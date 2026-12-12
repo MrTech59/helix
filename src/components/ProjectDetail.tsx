@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type {
   AgentConnection,
+  PermissionPolicy,
+  PermissionRule,
   Project,
   Session,
   SessionConfigOption,
@@ -9,10 +11,12 @@ import type {
 import {
   createSession,
   createSkill,
+  deletePermissionRule,
   deleteProject,
   deleteSession,
   deleteSkill,
   listAgentConnections,
+  listPermissionRules,
   listSessionsForProject,
   listSkillsForProject,
   probeAgentConfigOptions,
@@ -63,6 +67,10 @@ export default function ProjectDetail({
   const [defaultConfigOptions, setDefaultConfigOptions] = useState<
     Record<string, string>
   >(() => parseDefaultConfigOptions(project.default_config_options));
+  const [permissionPolicy, setPermissionPolicy] = useState<PermissionPolicy>(
+    project.permission_policy,
+  );
+  const [permissionRules, setPermissionRules] = useState<PermissionRule[]>([]);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [agentConfigOptions, setAgentConfigOptions] = useState<
     SessionConfigOption[]
@@ -86,11 +94,13 @@ export default function ProjectDetail({
     setDefaultConfigOptions(
       parseDefaultConfigOptions(project.default_config_options),
     );
+    setPermissionPolicy(project.permission_policy);
     setIsEditingProject(false);
     setProjectError(null);
     loadSkills();
     loadSessions();
     loadAgents();
+    loadPermissionRules();
   }, [project.id]);
 
   useEffect(() => {
@@ -128,6 +138,16 @@ export default function ProjectDetail({
     setAgentConnections(data);
   };
 
+  const loadPermissionRules = async () => {
+    const data = await listPermissionRules(project.id);
+    setPermissionRules(data);
+  };
+
+  const removePermissionRule = async (id: string) => {
+    await deletePermissionRule(id);
+    await loadPermissionRules();
+  };
+
   const loadSkills = async () => {
     const data = await listSkillsForProject(project.id);
     setSkills(data);
@@ -153,6 +173,7 @@ export default function ProjectDetail({
         workingDir.trim(),
         defaultAgentId,
         JSON.stringify(defaultConfigOptions),
+        permissionPolicy,
       );
       onProjectUpdated(updated);
       setIsEditingProject(false);
@@ -170,6 +191,7 @@ export default function ProjectDetail({
     setDefaultConfigOptions(
       parseDefaultConfigOptions(project.default_config_options),
     );
+    setPermissionPolicy(project.permission_policy);
     setProjectError(null);
     setIsEditingProject(false);
   };
@@ -346,6 +368,22 @@ export default function ProjectDetail({
             )}
             <div>
               <label className="block text-sm font-medium mb-1">
+                Tool permissions
+              </label>
+              <select
+                aria-label="Tool permissions"
+                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
+                value={permissionPolicy}
+                onChange={(e) =>
+                  setPermissionPolicy(e.target.value as PermissionPolicy)
+                }
+              >
+                <option value="ask">Ask every time</option>
+                <option value="allow_all">Allow all tool calls</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
                 Instructions
               </label>
               <textarea
@@ -424,6 +462,34 @@ export default function ProjectDetail({
                     </div>
                   );
                 })()}
+                <p className="text-xs text-neutral-500">
+                  Permissions:{" "}
+                  <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                    {project.permission_policy === "allow_all"
+                      ? "Allow all tool calls"
+                      : "Ask every time"}
+                  </span>
+                </p>
+                {permissionRules.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {permissionRules.map((rule) => (
+                      <span
+                        key={rule.id}
+                        className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-100 font-mono"
+                      >
+                        {rule.tool_name} ({rule.scope})
+                        <button
+                          type="button"
+                          aria-label={`Remove rule ${rule.tool_name}`}
+                          onClick={() => removePermissionRule(rule.id)}
+                          className="text-amber-700 dark:text-amber-300 hover:text-red-600 ml-0.5"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="flex gap-2">
                 <button

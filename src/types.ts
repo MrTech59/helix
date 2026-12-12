@@ -1,3 +1,21 @@
+export type PermissionPolicy = "ask" | "allow_all";
+
+export type PermissionScope =
+  | "once"
+  | "session_tool"
+  | "session_all"
+  | "project_tool"
+  | "project_all"
+  | "global_tool";
+
+export interface PermissionRule {
+  id: string;
+  scope: string;
+  project_id: string | null;
+  tool_name: string;
+  created_at: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -6,6 +24,7 @@ export interface Project {
   working_dir: string;
   default_agent_connection_id: string | null;
   default_config_options: string;
+  permission_policy: PermissionPolicy;
   created_at: string;
   updated_at: string;
 }

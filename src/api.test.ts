@@ -15,7 +15,7 @@ describe("api Tauri invoke wrappers", () => {
   });
 
   it("uses camelCase keys for project commands", async () => {
-    await api.createProject("Helix", "Desc", "Inst", "C:\\dev", "a1", '{"model":"m1"}');
+    await api.createProject("Helix", "Desc", "Inst", "C:\\dev", "a1", '{"model":"m1"}', "allow_all");
     expect(mockedInvoke).toHaveBeenCalledWith("create_project", {
       name: "Helix",
       description: "Desc",
@@ -23,9 +23,10 @@ describe("api Tauri invoke wrappers", () => {
       workingDir: "C:\\dev",
       defaultAgentConnectionId: "a1",
       defaultConfigOptions: '{"model":"m1"}',
+      permissionPolicy: "allow_all",
     });
 
-    await api.updateProject("p1", "Helix2", "D2", "I2", "C:\\temp", "a2", '{"mode":"plan"}');
+    await api.updateProject("p1", "Helix2", "D2", "I2", "C:\\temp", "a2", '{"mode":"plan"}', "ask");
     expect(mockedInvoke).toHaveBeenCalledWith("update_project", {
       id: "p1",
       name: "Helix2",
@@ -34,6 +35,7 @@ describe("api Tauri invoke wrappers", () => {
       workingDir: "C:\\temp",
       defaultAgentConnectionId: "a2",
       defaultConfigOptions: '{"mode":"plan"}',
+      permissionPolicy: "ask",
     });
 
     await api.listProjects();
@@ -126,10 +128,21 @@ describe("api Tauri invoke wrappers", () => {
       value: "gemini-4-neon",
     });
 
-    await api.respondPermission("req-1", "allow");
+    await api.respondPermission("req-1", "allow", "project_tool");
     expect(mockedInvoke).toHaveBeenCalledWith("respond_permission", {
       requestId: "req-1",
       optionId: "allow",
+      scope: "project_tool",
+    });
+
+    await api.listPermissionRules("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_permission_rules", {
+      projectId: "p1",
+    });
+
+    await api.deletePermissionRule("r1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_permission_rule", {
+      id: "r1",
     });
 
     await api.sendPrompt("s1", "hello");

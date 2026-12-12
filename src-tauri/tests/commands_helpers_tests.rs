@@ -1,6 +1,7 @@
 use chrono::Utc;
+use helix_acp_harness_lib::acp::protocol::PermissionOption;
 use helix_acp_harness_lib::commands::{
-    build_context, extract_working_dir, parse_default_config_options,
+    build_context, extract_working_dir, parse_default_config_options, pick_allow_option_id,
 };
 use helix_acp_harness_lib::models::{Project, Skill};
 
@@ -14,6 +15,7 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         working_dir: working_dir.to_string(),
         default_agent_connection_id: None,
         default_config_options: "{}".to_string(),
+        permission_policy: "ask".to_string(),
         created_at: now,
         updated_at: now,
     }
@@ -84,4 +86,22 @@ fn parse_default_config_options_orders_model_first_and_skips_empty() {
         ]
     );
     assert!(parse_default_config_options("not-json").is_empty());
+}
+
+#[test]
+fn pick_allow_option_id_prefers_allow_kind_then_name() {
+    let opts = vec![
+        PermissionOption {
+            option_id: "deny".to_string(),
+            name: "Deny".to_string(),
+            kind: Some("reject_once".to_string()),
+        },
+        PermissionOption {
+            option_id: "allow_once".to_string(),
+            name: "Allow".to_string(),
+            kind: Some("allow_once".to_string()),
+        },
+    ];
+    assert_eq!(pick_allow_option_id(&opts).as_deref(), Some("allow_once"));
+    assert_eq!(pick_allow_option_id(&[]), None);
 }

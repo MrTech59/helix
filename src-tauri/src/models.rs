@@ -10,6 +10,7 @@ pub struct Project {
     pub working_dir: String,
     pub default_agent_connection_id: Option<String>,
     pub default_config_options: String,
+    pub permission_policy: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -49,5 +50,14 @@ pub struct AgentConnection {
     pub name: String,
     pub transport: String,
     pub config: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct PermissionRule {
+    pub id: String,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub tool_name: String,
     pub created_at: DateTime<Utc>,
 }

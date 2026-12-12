@@ -201,8 +201,12 @@ describe("SessionView", () => {
       screen.getAllByText("Permission requested (run_command)"),
     ).toHaveLength(1);
 
-    await user.click(screen.getByRole("button", { name: "Allow" }));
-    expect(api.respondPermission).toHaveBeenCalledWith("req-1", "allow");
+    await user.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(api.respondPermission).toHaveBeenCalledWith(
+      "req-1",
+      "allow",
+      "once",
+    );
 
     await user.click(screen.getByRole("button", { name: /ACP Log \(1\)/ }));
     expect(screen.getByText("ACP Traffic Log")).toBeInTheDocument();

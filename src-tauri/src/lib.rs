@@ -47,6 +47,8 @@ pub fn run() {
             commands::probe_agent_config_options,
             commands::set_session_config_option,
             commands::respond_permission,
+            commands::list_permission_rules,
+            commands::delete_permission_rule,
             commands::send_prompt,
         ])
         .run(tauri::generate_context!())

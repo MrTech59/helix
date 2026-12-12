@@ -8,10 +8,12 @@ import type { Project } from "../types";
 vi.mock("../api", () => ({
   createSession: vi.fn(),
   createSkill: vi.fn(),
+  deletePermissionRule: vi.fn(),
   deleteProject: vi.fn(),
   deleteSession: vi.fn(),
   deleteSkill: vi.fn(),
   listAgentConnections: vi.fn(),
+  listPermissionRules: vi.fn(),
   listSessionsForProject: vi.fn(),
   listSkillsForProject: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
@@ -27,6 +29,7 @@ const project: Project = {
   working_dir: "C:\\temp",
   default_agent_connection_id: null,
   default_config_options: "{}",
+  permission_policy: "ask",
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
@@ -36,6 +39,7 @@ describe("ProjectDetail", () => {
     vi.clearAllMocks();
     vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
     vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listPermissionRules).mockResolvedValue([]);
     vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
       {
         id: "model",
@@ -119,6 +123,10 @@ describe("ProjectDetail", () => {
       screen.getByLabelText("Default Thinking Level"),
       "medium",
     );
+    await user.selectOptions(
+      screen.getByLabelText("Tool permissions"),
+      "allow_all",
+    );
 
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -130,6 +138,7 @@ describe("ProjectDetail", () => {
       "C:\\dev",
       "a1",
       JSON.stringify({ model: "claude-sonnet-5-5", thought_level: "medium" }),
+      "allow_all",
     );
     expect(onProjectUpdated).toHaveBeenCalledWith(updated);
   });

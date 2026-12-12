@@ -1,6 +1,8 @@
 use chrono::Utc;
 use helix_acp_harness_lib::db::init_memory_db;
-use helix_acp_harness_lib::models::{AgentConnection, Message, Project, Session, Skill};
+use helix_acp_harness_lib::models::{
+    AgentConnection, Message, PermissionRule, Project, Session, Skill,
+};
 use sqlx::{query, query_as};
 
 #[tokio::test]
@@ -91,6 +93,33 @@ async fn migrations_and_crud_work_across_all_tables() {
         proj_with_default.default_config_options,
         r#"{"model":"gemini-4-neon","thought_level":"medium"}"#
     );
+    assert_eq!(proj_with_default.permission_policy, "ask");
+
+    // Permission rules table supports project and global rules and cascades on project delete
+    query("INSERT INTO permission_rules (id, scope, project_id, tool_name, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind("r1")
+        .bind("project")
+        .bind("p1")
+        .bind("run_command")
+        .bind(&now)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    query("INSERT INTO permission_rules (id, scope, project_id, tool_name, created_at) VALUES (?, ?, NULL, ?, ?)")
+        .bind("r2")
+        .bind("global")
+        .bind("read_file")
+        .bind(&now)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let rules = query_as::<_, PermissionRule>("SELECT * FROM permission_rules")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(rules.len(), 2);
 
     // Sessions (including acp_session_id)
     query(

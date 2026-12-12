@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentConnection,
   Message,
+  PermissionPolicy,
+  PermissionRule,
+  PermissionScope,
   Project,
   Session,
   SessionConfigOption,
@@ -17,6 +20,7 @@ export const createProject = (
   workingDir = "",
   defaultAgentConnectionId: string | null = null,
   defaultConfigOptions = "{}",
+  permissionPolicy: PermissionPolicy = "ask",
 ): Promise<Project> =>
   invoke("create_project", {
     name,
@@ -25,6 +29,7 @@ export const createProject = (
     workingDir,
     defaultAgentConnectionId,
     defaultConfigOptions,
+    permissionPolicy,
   });
 
 export const listProjects = (): Promise<Project[]> => invoke("list_projects");
@@ -40,6 +45,7 @@ export const updateProject = (
   workingDir: string,
   defaultAgentConnectionId: string | null = null,
   defaultConfigOptions?: string,
+  permissionPolicy?: PermissionPolicy,
 ): Promise<Project> =>
   invoke("update_project", {
     id,
@@ -49,6 +55,7 @@ export const updateProject = (
     workingDir,
     defaultAgentConnectionId,
     defaultConfigOptions: defaultConfigOptions ?? null,
+    permissionPolicy: permissionPolicy ?? null,
   });
 
 export const deleteProject = (id: string): Promise<void> =>
@@ -144,7 +151,21 @@ export const setSessionConfigOption = (
 export const respondPermission = (
   requestId: string,
   optionId: string | null,
-): Promise<void> => invoke("respond_permission", { requestId, optionId });
+  scope?: PermissionScope,
+): Promise<void> =>
+  invoke("respond_permission", {
+    requestId,
+    optionId,
+    scope: scope ?? null,
+  });
+
+export const listPermissionRules = (
+  projectId?: string,
+): Promise<PermissionRule[]> =>
+  invoke("list_permission_rules", { projectId: projectId ?? null });
+
+export const deletePermissionRule = (id: string): Promise<void> =>
+  invoke("delete_permission_rule", { id });
 
 export const sendPrompt = (sessionId: string, content: string): Promise<void> =>
   invoke("send_prompt", { sessionId, content });

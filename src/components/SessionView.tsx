@@ -5,6 +5,7 @@ import type {
   AgentConnection,
   Message,
   PermissionRequestEvent,
+  PermissionScope,
   Session,
   SessionConfigOption,
   ToolCallState,
@@ -252,12 +253,16 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     }
   };
 
-  const handlePermission = async (requestId: string, optionId: string | null) => {
+  const handlePermission = async (
+    requestId: string,
+    optionId: string | null,
+    scope?: PermissionScope,
+  ) => {
     setPendingPermissions((prev) =>
       prev.filter((p) => p.requestId !== requestId),
     );
     try {
-      await respondPermission(requestId, optionId);
+      await respondPermission(requestId, optionId, scope);
     } catch (e) {
       setError(String(e));
     }
@@ -402,22 +407,118 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
               </pre>
             )}
             <div className="flex flex-wrap gap-2">
-              {perm.options.map((opt) => {
-                const isReject = opt.kind?.startsWith("reject");
-                return (
-                  <button
-                    key={opt.optionId}
-                    onClick={() => handlePermission(perm.requestId, opt.optionId)}
-                    className={`px-3 py-1 text-xs rounded text-white ${
-                      isReject
-                        ? "bg-red-600 hover:bg-red-700"
-                        : "bg-blue-600 hover:bg-blue-700"
-                    }`}
-                  >
-                    {opt.name}
-                  </button>
+              {(() => {
+                const allowOpt =
+                  perm.options.find((o) =>
+                    o.kind?.toLowerCase().startsWith("allow"),
+                  ) ??
+                  perm.options.find(
+                    (o) =>
+                      o.optionId.toLowerCase().includes("allow") ||
+                      o.name.toLowerCase().includes("allow"),
+                  ) ??
+                  perm.options[0];
+                const rejectOpts = perm.options.filter(
+                  (o) =>
+                    o.kind?.toLowerCase().startsWith("reject") ||
+                    o.optionId.toLowerCase().includes("deny") ||
+                    o.optionId.toLowerCase().includes("reject") ||
+                    o.name.toLowerCase().includes("deny") ||
+                    o.name.toLowerCase().includes("reject"),
                 );
-              })}
+                const toolLabel = perm.toolName ?? "this tool";
+                return (
+                  <>
+                    {allowOpt && (
+                      <>
+                        <button
+                          onClick={() =>
+                            handlePermission(
+                              perm.requestId,
+                              allowOpt.optionId,
+                              "once",
+                            )
+                          }
+                          className="px-3 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700"
+                        >
+                          Allow once
+                        </button>
+                        <button
+                          onClick={() =>
+                            handlePermission(
+                              perm.requestId,
+                              allowOpt.optionId,
+                              "session_tool",
+                            )
+                          }
+                          className="px-3 py-1 text-xs rounded bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/60 dark:text-blue-100"
+                        >
+                          Allow {toolLabel} (session)
+                        </button>
+                        <button
+                          onClick={() =>
+                            handlePermission(
+                              perm.requestId,
+                              allowOpt.optionId,
+                              "session_all",
+                            )
+                          }
+                          className="px-3 py-1 text-xs rounded bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/60 dark:text-blue-100"
+                        >
+                          Allow all (session)
+                        </button>
+                        <button
+                          onClick={() =>
+                            handlePermission(
+                              perm.requestId,
+                              allowOpt.optionId,
+                              "project_tool",
+                            )
+                          }
+                          className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
+                        >
+                          Allow {toolLabel} (project)
+                        </button>
+                        <button
+                          onClick={() =>
+                            handlePermission(
+                              perm.requestId,
+                              allowOpt.optionId,
+                              "project_all",
+                            )
+                          }
+                          className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
+                        >
+                          Allow all (project)
+                        </button>
+                        <button
+                          onClick={() =>
+                            handlePermission(
+                              perm.requestId,
+                              allowOpt.optionId,
+                              "global_tool",
+                            )
+                          }
+                          className="px-3 py-1 text-xs rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-900/60 dark:text-emerald-100"
+                        >
+                          Always allow {toolLabel}
+                        </button>
+                      </>
+                    )}
+                    {rejectOpts.map((opt) => (
+                      <button
+                        key={opt.optionId}
+                        onClick={() =>
+                          handlePermission(perm.requestId, opt.optionId, "once")
+                        }
+                        className="px-3 py-1 text-xs rounded bg-red-600 text-white hover:bg-red-700"
+                      >
+                        {opt.name}
+                      </button>
+                    ))}
+                  </>
+                );
+              })()}
               <button
                 onClick={() => handlePermission(perm.requestId, null)}
                 className="px-3 py-1 text-xs rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600"

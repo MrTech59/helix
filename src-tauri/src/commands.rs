@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
@@ -14,7 +14,14 @@ use crate::acp::protocol::{
 };
 use crate::acp::transports::{ServerRequestHandler, TrafficLogger};
 use crate::db::Db;
-use crate::models::{AgentConnection, Message, Project, Session, Skill};
+use crate::models::{AgentConnection, Message, PermissionRule, Project, Session, Skill};
+
+pub struct PendingPermission {
+    pub session_id: String,
+    pub project_id: String,
+    pub tool_name: String,
+    pub tx: oneshot::Sender<Option<String>>,
+}
 
 #[derive(Clone)]
 pub struct CachedAcpSession {
@@ -28,8 +35,10 @@ pub struct CachedAcpSession {
 #[derive(Default)]
 pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
-    pub pending_permissions: Arc<TokioMutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
+    pub pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
+    pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
+    pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
 }
 
 // Keep the original greet command for a quick health check.
@@ -48,12 +57,14 @@ pub async fn create_project(
     working_dir: String,
     default_agent_connection_id: Option<String>,
     default_config_options: Option<String>,
+    permission_policy: Option<String>,
 ) -> Result<Project, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     let config_opts_json = default_config_options.unwrap_or_else(|| "{}".to_string());
+    let policy = permission_policy.unwrap_or_else(|| "ask".to_string());
     query(
-        "INSERT INTO projects (id, name, description, instructions, working_dir, default_agent_connection_id, default_config_options, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO projects (id, name, description, instructions, working_dir, default_agent_connection_id, default_config_options, permission_policy, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
@@ -62,6 +73,7 @@ pub async fn create_project(
     .bind(&working_dir)
     .bind(&default_agent_connection_id)
     .bind(&config_opts_json)
+    .bind(&policy)
     .bind(&now)
     .bind(&now)
     .execute(&*db)
@@ -103,14 +115,16 @@ pub async fn update_project(
     working_dir: String,
     default_agent_connection_id: Option<String>,
     default_config_options: Option<String>,
+    permission_policy: Option<String>,
 ) -> Result<Project, String> {
     let existing = fetch_project(&db, &id).await?;
     let working_dir_changed = existing.working_dir != working_dir;
     let config_opts_json = default_config_options.unwrap_or(existing.default_config_options);
+    let policy = permission_policy.unwrap_or(existing.permission_policy);
 
     let now = Utc::now();
     query(
-        "UPDATE projects SET name = ?, description = ?, instructions = ?, working_dir = ?, default_agent_connection_id = ?, default_config_options = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET name = ?, description = ?, instructions = ?, working_dir = ?, default_agent_connection_id = ?, default_config_options = ?, permission_policy = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(&description)
@@ -118,6 +132,7 @@ pub async fn update_project(
     .bind(&working_dir)
     .bind(&default_agent_connection_id)
     .bind(&config_opts_json)
+    .bind(&policy)
     .bind(&now)
     .bind(&id)
     .execute(&*db)
@@ -359,6 +374,8 @@ pub async fn delete_session(
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
         let _ = cached.client.close().await;
     }
+    acp_manager.session_allow_all.lock().await.remove(&id);
+    acp_manager.session_allowed_tools.lock().await.remove(&id);
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
@@ -821,19 +838,161 @@ pub async fn set_session_config_option(
     Ok(updated)
 }
 
+pub fn pick_allow_option_id(options: &[PermissionOption]) -> Option<String> {
+    if let Some(opt) = options.iter().find(|o| {
+        o.kind
+            .as_deref()
+            .map(|k| k.to_ascii_lowercase().starts_with("allow"))
+            .unwrap_or(false)
+    }) {
+        return Some(opt.option_id.clone());
+    }
+    if let Some(opt) = options.iter().find(|o| {
+        o.option_id.to_ascii_lowercase().contains("allow")
+            || o.name.to_ascii_lowercase().contains("allow")
+    }) {
+        return Some(opt.option_id.clone());
+    }
+    options.first().map(|o| o.option_id.clone())
+}
+
+#[tauri::command]
+pub async fn list_permission_rules(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<PermissionRule>, String> {
+    match project_id {
+        Some(pid) => query_as::<_, PermissionRule>(
+            "SELECT * FROM permission_rules WHERE scope = 'global' OR project_id = ? ORDER BY created_at DESC",
+        )
+        .bind(pid)
+        .fetch_all(&*db)
+        .await
+        .map_err(|e| e.to_string()),
+        None => query_as::<_, PermissionRule>(
+            "SELECT * FROM permission_rules WHERE scope = 'global' ORDER BY created_at DESC",
+        )
+        .fetch_all(&*db)
+        .await
+        .map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn delete_permission_rule(db: State<'_, Db>, id: String) -> Result<(), String> {
+    query("DELETE FROM permission_rules WHERE id = ?")
+        .bind(&id)
+        .execute(&*db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn insert_permission_rule_if_missing(
+    db: &Db,
+    scope: &str,
+    project_id: Option<&str>,
+    tool_name: &str,
+) -> Result<(), String> {
+    let existing: Option<(String,)> = match project_id {
+        Some(pid) => query_as(
+            "SELECT id FROM permission_rules WHERE scope = ? AND project_id = ? AND tool_name = ?",
+        )
+        .bind(scope)
+        .bind(pid)
+        .bind(tool_name)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?,
+        None => query_as(
+            "SELECT id FROM permission_rules WHERE scope = ? AND project_id IS NULL AND tool_name = ?",
+        )
+        .bind(scope)
+        .bind(tool_name)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?,
+    };
+
+    if existing.is_none() {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        query(
+            "INSERT INTO permission_rules (id, scope, project_id, tool_name, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(scope)
+        .bind(project_id)
+        .bind(tool_name)
+        .bind(&now)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn respond_permission(
+    db: State<'_, Db>,
     acp_manager: State<'_, AcpSessionManager>,
     request_id: String,
     option_id: Option<String>,
+    scope: Option<String>,
 ) -> Result<(), String> {
-    if let Some(tx) = acp_manager
+    if let Some(pending) = acp_manager
         .pending_permissions
         .lock()
         .await
         .remove(&request_id)
     {
-        let _ = tx.send(option_id);
+        if option_id.is_some() {
+            match scope.as_deref() {
+                Some("session_tool") => {
+                    acp_manager
+                        .session_allowed_tools
+                        .lock()
+                        .await
+                        .entry(pending.session_id.clone())
+                        .or_default()
+                        .insert(pending.tool_name.clone());
+                }
+                Some("session_all") => {
+                    acp_manager
+                        .session_allow_all
+                        .lock()
+                        .await
+                        .insert(pending.session_id.clone());
+                }
+                Some("project_tool") => {
+                    insert_permission_rule_if_missing(
+                        &db,
+                        "project",
+                        Some(&pending.project_id),
+                        &pending.tool_name,
+                    )
+                    .await?;
+                }
+                Some("project_all") => {
+                    query("UPDATE projects SET permission_policy = 'allow_all' WHERE id = ?")
+                        .bind(&pending.project_id)
+                        .execute(&*db)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                Some("global_tool") => {
+                    insert_permission_rule_if_missing(
+                        &db,
+                        "global",
+                        None,
+                        &pending.tool_name,
+                    )
+                    .await?;
+                }
+                _ => {}
+            }
+        }
+        let _ = pending.tx.send(option_id);
     }
     Ok(())
 }
@@ -883,10 +1042,18 @@ pub async fn send_prompt(
     });
 
     let pending_perms = acp_manager.pending_permissions.clone();
+    let session_allow_all = acp_manager.session_allow_all.clone();
+    let session_allowed_tools = acp_manager.session_allowed_tools.clone();
+    let db_pool = db.inner().clone();
+    let project_id_perm = session.project_id.clone();
     let app_perm = app.clone();
     let session_id_perm = session_id.clone();
     let server_req_handler: ServerRequestHandler = Arc::new(move |method: String, params: Value| {
         let pending_perms = pending_perms.clone();
+        let session_allow_all = session_allow_all.clone();
+        let session_allowed_tools = session_allowed_tools.clone();
+        let db_pool = db_pool.clone();
+        let project_id_perm = project_id_perm.clone();
         let app_perm = app_perm.clone();
         let session_id_perm = session_id_perm.clone();
         Box::pin(async move {
@@ -897,9 +1064,6 @@ pub async fn send_prompt(
                         tool_call: None,
                         options: Vec::new(),
                     });
-                let request_id = Uuid::new_v4().to_string();
-                let (tx, rx) = oneshot::channel();
-                pending_perms.lock().await.insert(request_id.clone(), tx);
 
                 let tool_name = parsed
                     .tool_call
@@ -926,6 +1090,101 @@ pub async fn send_prompt(
                     .as_ref()
                     .and_then(|tc| tc.get("rawInput").or_else(|| tc.get("args")))
                     .cloned();
+
+                let tool_key = tool_name.clone().unwrap_or_else(|| title.clone());
+
+                let mut auto_reason: Option<&'static str> = None;
+                if let Ok(Some((policy,))) =
+                    query_as::<_, (String,)>("SELECT permission_policy FROM projects WHERE id = ?")
+                        .bind(&project_id_perm)
+                        .fetch_optional(&db_pool)
+                        .await
+                {
+                    if policy == "allow_all" {
+                        auto_reason = Some("project policy (allow_all)");
+                    }
+                }
+                if auto_reason.is_none()
+                    && session_allow_all.lock().await.contains(&session_id_perm)
+                {
+                    auto_reason = Some("session (allow all)");
+                }
+                if auto_reason.is_none() {
+                    let tools = session_allowed_tools.lock().await;
+                    if tools
+                        .get(&session_id_perm)
+                        .map(|s| s.contains(&tool_key))
+                        .unwrap_or(false)
+                    {
+                        auto_reason = Some("session rule");
+                    }
+                }
+                if auto_reason.is_none() {
+                    if let Ok(Some(_)) = query_as::<_, (String,)>(
+                        "SELECT id FROM permission_rules WHERE scope = 'project' AND project_id = ? AND (tool_name = ? OR tool_name = '*') LIMIT 1",
+                    )
+                    .bind(&project_id_perm)
+                    .bind(&tool_key)
+                    .fetch_optional(&db_pool)
+                    .await
+                    {
+                        auto_reason = Some("project rule");
+                    }
+                }
+                if auto_reason.is_none() {
+                    if let Ok(Some(_)) = query_as::<_, (String,)>(
+                        "SELECT id FROM permission_rules WHERE scope = 'global' AND (tool_name = ? OR tool_name = '*') LIMIT 1",
+                    )
+                    .bind(&tool_key)
+                    .fetch_optional(&db_pool)
+                    .await
+                    {
+                        auto_reason = Some("global rule");
+                    }
+                }
+
+                if let Some(reason) = auto_reason {
+                    if let Some(allow_opt_id) = pick_allow_option_id(&parsed.options) {
+                        app_perm
+                            .emit(
+                                "acp-log",
+                                AcpLogEvent {
+                                    session_id: session_id_perm.clone(),
+                                    timestamp: Utc::now().to_rfc3339(),
+                                    direction: "in".to_string(),
+                                    summary: format!(
+                                        "Auto-approved {} via {}",
+                                        tool_key, reason
+                                    ),
+                                    raw: serde_json::json!({
+                                        "tool": tool_key,
+                                        "reason": reason,
+                                        "optionId": allow_opt_id,
+                                    })
+                                    .to_string(),
+                                },
+                            )
+                            .ok();
+                        return Ok(serde_json::json!({
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": allow_opt_id
+                            }
+                        }));
+                    }
+                }
+
+                let request_id = Uuid::new_v4().to_string();
+                let (tx, rx) = oneshot::channel();
+                pending_perms.lock().await.insert(
+                    request_id.clone(),
+                    PendingPermission {
+                        session_id: session_id_perm.clone(),
+                        project_id: project_id_perm.clone(),
+                        tool_name: tool_key,
+                        tx,
+                    },
+                );
 
                 app_perm
                     .emit(
