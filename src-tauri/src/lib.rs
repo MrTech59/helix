@@ -1,14 +1,46 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod commands;
+mod db;
+mod models;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::block_on(async move {
+                let pool = db::init_db(&handle).await.expect("failed to init db");
+                handle.manage(pool);
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::greet,
+            commands::create_project,
+            commands::list_projects,
+            commands::get_project,
+            commands::update_project,
+            commands::delete_project,
+            commands::create_skill,
+            commands::list_skills_for_project,
+            commands::update_skill,
+            commands::delete_skill,
+            commands::create_session,
+            commands::list_sessions_for_project,
+            commands::get_session,
+            commands::update_session_title,
+            commands::delete_session,
+            commands::create_message,
+            commands::list_messages_for_session,
+            commands::delete_message,
+            commands::create_agent_connection,
+            commands::list_agent_connections,
+            commands::get_agent_connection,
+            commands::update_agent_connection,
+            commands::delete_agent_connection,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
