@@ -29,6 +29,7 @@ pub struct CachedAcpSession {
 pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
     pub pending_permissions: Arc<TokioMutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
+    pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
 }
 
 // Keep the original greet command for a quick health check.
@@ -45,17 +46,22 @@ pub async fn create_project(
     description: String,
     instructions: String,
     working_dir: String,
+    default_agent_connection_id: Option<String>,
+    default_config_options: Option<String>,
 ) -> Result<Project, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    let config_opts_json = default_config_options.unwrap_or_else(|| "{}".to_string());
     query(
-        "INSERT INTO projects (id, name, description, instructions, working_dir, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO projects (id, name, description, instructions, working_dir, default_agent_connection_id, default_config_options, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
     .bind(&description)
     .bind(&instructions)
     .bind(&working_dir)
+    .bind(&default_agent_connection_id)
+    .bind(&config_opts_json)
     .bind(&now)
     .bind(&now)
     .execute(&*db)
@@ -95,18 +101,23 @@ pub async fn update_project(
     description: String,
     instructions: String,
     working_dir: String,
+    default_agent_connection_id: Option<String>,
+    default_config_options: Option<String>,
 ) -> Result<Project, String> {
     let existing = fetch_project(&db, &id).await?;
     let working_dir_changed = existing.working_dir != working_dir;
+    let config_opts_json = default_config_options.unwrap_or(existing.default_config_options);
 
     let now = Utc::now();
     query(
-        "UPDATE projects SET name = ?, description = ?, instructions = ?, working_dir = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET name = ?, description = ?, instructions = ?, working_dir = ?, default_agent_connection_id = ?, default_config_options = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(&description)
     .bind(&instructions)
     .bind(&working_dir)
+    .bind(&default_agent_connection_id)
+    .bind(&config_opts_json)
     .bind(&now)
     .bind(&id)
     .execute(&*db)
@@ -236,6 +247,13 @@ pub async fn create_session(
     title: String,
     agent_connection_id: Option<String>,
 ) -> Result<Session, String> {
+    let resolved_agent_id = match agent_connection_id {
+        Some(id) => Some(id),
+        None => fetch_project(&db, &project_id)
+            .await
+            .ok()
+            .and_then(|p| p.default_agent_connection_id),
+    };
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
@@ -244,7 +262,7 @@ pub async fn create_session(
     .bind(&id)
     .bind(&project_id)
     .bind(&title)
-    .bind(&agent_connection_id)
+    .bind(&resolved_agent_id)
     .bind(None::<&str>)
     .bind(&now)
     .bind(&now)
@@ -458,6 +476,7 @@ pub async fn get_agent_connection(
 }
 
 async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
+    acp_manager.probed_options.lock().await.remove(agent_id);
     let stale_clients: Vec<Arc<AcpClient>> = {
         let mut map = acp_manager.sessions.lock().await;
         let keys: Vec<String> = map
@@ -609,6 +628,71 @@ fn summarize_acp_message(raw: &str) -> String {
     raw.chars().take(120).collect()
 }
 
+pub fn parse_default_config_options(raw: &str) -> Vec<(String, String)> {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let mut pairs: Vec<(String, String)> = map
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let s = v.as_str()?.trim().to_string();
+            if s.is_empty() {
+                None
+            } else {
+                Some((k, s))
+            }
+        })
+        .collect();
+    // Apply "model" first so model-dependent options (e.g. thought_level) apply cleanly.
+    pairs.sort_by(|(a, _), (b, _)| {
+        let a_is_model = a == "model";
+        let b_is_model = b == "model";
+        b_is_model.cmp(&a_is_model).then_with(|| a.cmp(b))
+    });
+    pairs
+}
+
+#[tauri::command]
+pub async fn probe_agent_config_options(
+    db: State<'_, Db>,
+    acp_manager: State<'_, AcpSessionManager>,
+    agent_connection_id: String,
+    working_dir: Option<String>,
+) -> Result<Vec<SessionConfigOption>, String> {
+    if let Some(cached) = acp_manager
+        .probed_options
+        .lock()
+        .await
+        .get(&agent_connection_id)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+
+    let agent = fetch_agent_connection(&db, &agent_connection_id).await?;
+    let cwd = working_dir
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string())
+        });
+
+    let client = build_acp_client(&agent, Some(cwd.clone())).await?;
+    client.initialize().await.map_err(|e| e.to_string())?;
+    let new_res = client.session_new(cwd).await.map_err(|e| e.to_string())?;
+    let options = new_res.resolved_config_options();
+    let _ = client.close().await;
+
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_connection_id, options.clone());
+
+    Ok(options)
+}
+
 async fn ensure_acp_session(
     db: &State<'_, Db>,
     acp_manager: &State<'_, AcpSessionManager>,
@@ -639,7 +723,37 @@ async fn ensure_acp_session(
     client.initialize().await.map_err(|e| e.to_string())?;
     let new_res = client.session_new(cwd).await.map_err(|e| e.to_string())?;
     let acp_session_id = new_res.session_id.clone();
-    let config_options = new_res.resolved_config_options();
+    let mut config_options = new_res.resolved_config_options();
+
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_id.clone(), config_options.clone());
+
+    for (config_id, value) in parse_default_config_options(&project.default_config_options) {
+        match client
+            .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
+            .await
+        {
+            Ok(updated) if !updated.is_empty() => {
+                config_options = updated;
+            }
+            Ok(_) => {
+                for opt in &mut config_options {
+                    if opt.id == config_id {
+                        opt.current_value = value.clone();
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[acp] failed to apply project default config option {}={}: {}",
+                    config_id, value, err
+                );
+            }
+        }
+    }
 
     query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
         .bind(&acp_session_id)

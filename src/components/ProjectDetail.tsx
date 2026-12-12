@@ -1,16 +1,42 @@
 import { useEffect, useState } from "react";
-import type { Project, Session, Skill } from "../types";
+import type {
+  AgentConnection,
+  Project,
+  Session,
+  SessionConfigOption,
+  Skill,
+} from "../types";
 import {
   createSession,
   createSkill,
   deleteProject,
   deleteSession,
   deleteSkill,
+  listAgentConnections,
   listSessionsForProject,
   listSkillsForProject,
+  probeAgentConfigOptions,
   updateProject,
   updateSkill,
 } from "../api";
+
+function parseDefaultConfigOptions(raw: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const result: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v.trim()) {
+          result[k] = v;
+        }
+      }
+      return result;
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return {};
+}
 
 interface ProjectDetailProps {
   project: Project;
@@ -31,6 +57,18 @@ export default function ProjectDetail({
   const [description, setDescription] = useState(project.description);
   const [instructions, setInstructions] = useState(project.instructions);
   const [workingDir, setWorkingDir] = useState(project.working_dir);
+  const [defaultAgentId, setDefaultAgentId] = useState<string | null>(
+    project.default_agent_connection_id,
+  );
+  const [defaultConfigOptions, setDefaultConfigOptions] = useState<
+    Record<string, string>
+  >(() => parseDefaultConfigOptions(project.default_config_options));
+  const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
+  const [agentConfigOptions, setAgentConfigOptions] = useState<
+    SessionConfigOption[]
+  >([]);
+  const [isProbingAgent, setIsProbingAgent] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [isEditingProject, setIsEditingProject] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
 
@@ -44,11 +82,51 @@ export default function ProjectDetail({
     setDescription(project.description);
     setInstructions(project.instructions);
     setWorkingDir(project.working_dir);
+    setDefaultAgentId(project.default_agent_connection_id);
+    setDefaultConfigOptions(
+      parseDefaultConfigOptions(project.default_config_options),
+    );
     setIsEditingProject(false);
     setProjectError(null);
     loadSkills();
     loadSessions();
+    loadAgents();
   }, [project.id]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isEditingProject || !defaultAgentId) {
+      setAgentConfigOptions([]);
+      setIsProbingAgent(false);
+      setProbeError(null);
+      return;
+    }
+
+    setIsProbingAgent(true);
+    setProbeError(null);
+    probeAgentConfigOptions(defaultAgentId, workingDir.trim() || undefined)
+      .then((opts) => {
+        if (active) setAgentConfigOptions(opts);
+      })
+      .catch((err) => {
+        if (active) {
+          setAgentConfigOptions([]);
+          setProbeError(String(err));
+        }
+      })
+      .finally(() => {
+        if (active) setIsProbingAgent(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isEditingProject, defaultAgentId]);
+
+  const loadAgents = async () => {
+    const data = await listAgentConnections();
+    setAgentConnections(data);
+  };
 
   const loadSkills = async () => {
     const data = await listSkillsForProject(project.id);
@@ -73,6 +151,8 @@ export default function ProjectDetail({
         description.trim(),
         instructions,
         workingDir.trim(),
+        defaultAgentId,
+        JSON.stringify(defaultConfigOptions),
       );
       onProjectUpdated(updated);
       setIsEditingProject(false);
@@ -86,6 +166,10 @@ export default function ProjectDetail({
     setDescription(project.description);
     setInstructions(project.instructions);
     setWorkingDir(project.working_dir);
+    setDefaultAgentId(project.default_agent_connection_id);
+    setDefaultConfigOptions(
+      parseDefaultConfigOptions(project.default_config_options),
+    );
     setProjectError(null);
     setIsEditingProject(false);
   };
@@ -110,7 +194,11 @@ export default function ProjectDetail({
 
   const startNewSession = async () => {
     try {
-      const session = await createSession(project.id, "New chat");
+      const session = await createSession(
+        project.id,
+        "New chat",
+        project.default_agent_connection_id ?? undefined,
+      );
       await loadSessions();
       onSessionSelected(session.id);
     } catch (err) {
@@ -179,6 +267,85 @@ export default function ProjectDetail({
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">
+                Default ACP agent
+              </label>
+              <select
+                aria-label="Default ACP agent"
+                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
+                value={defaultAgentId ?? ""}
+                onChange={(e) => {
+                  const next = e.target.value || null;
+                  setDefaultAgentId(next);
+                  if (next !== project.default_agent_connection_id) {
+                    setDefaultConfigOptions({});
+                  }
+                }}
+              >
+                <option value="">None (Local only)</option>
+                {agentConnections.map((conn) => (
+                  <option key={conn.id} value={conn.id}>
+                    {conn.name} ({conn.transport})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {defaultAgentId && (
+              <div className="space-y-2 pl-3 border-l-2 border-neutral-200 dark:border-neutral-700">
+                <div className="text-xs font-medium text-neutral-500">
+                  Default agent options
+                </div>
+                {isProbingAgent && (
+                  <p className="text-xs text-neutral-500">
+                    Loading agent options…
+                  </p>
+                )}
+                {probeError && (
+                  <p className="text-xs text-red-600">{probeError}</p>
+                )}
+                {!isProbingAgent &&
+                  agentConfigOptions.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {agentConfigOptions.map((opt) => (
+                        <div key={opt.id}>
+                          <label className="block text-xs text-neutral-500 mb-1">
+                            {opt.name}
+                          </label>
+                          <select
+                            aria-label={`Default ${opt.name}`}
+                            className="w-full px-2 py-1.5 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
+                            value={defaultConfigOptions[opt.id] ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDefaultConfigOptions((prev) => {
+                                const next = { ...prev };
+                                if (val) {
+                                  next[opt.id] = val;
+                                } else {
+                                  delete next[opt.id];
+                                }
+                                return next;
+                              });
+                            }}
+                          >
+                            <option value="">Agent default</option>
+                            {opt.options.map((choice) => (
+                              <option
+                                key={choice.value}
+                                value={choice.value}
+                                title={choice.description}
+                              >
+                                {choice.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+              </div>
+            )}
+            <div>
+              <label className="block text-sm font-medium mb-1">
                 Instructions
               </label>
               <textarea
@@ -223,6 +390,40 @@ export default function ProjectDetail({
                     <span>Not set (defaults to app directory)</span>
                   )}
                 </p>
+                <p className="text-xs text-neutral-500">
+                  Default agent:{" "}
+                  {(() => {
+                    const matched = agentConnections.find(
+                      (a) => a.id === project.default_agent_connection_id,
+                    );
+                    if (matched) {
+                      return (
+                        <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                          {matched.name} ({matched.transport})
+                        </span>
+                      );
+                    }
+                    return <span>None (Local only)</span>;
+                  })()}
+                </p>
+                {(() => {
+                  const entries = Object.entries(
+                    parseDefaultConfigOptions(project.default_config_options),
+                  );
+                  if (entries.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {entries.map(([k, v]) => (
+                        <span
+                          key={k}
+                          className="text-xs px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-mono"
+                        >
+                          {k}: {v}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex gap-2">
                 <button

@@ -69,6 +69,29 @@ async fn migrations_and_crud_work_across_all_tables() {
         .unwrap();
     assert_eq!(agent.transport, "stdio");
 
+    // Project can store default_agent_connection_id and default_config_options
+    query("UPDATE projects SET default_agent_connection_id = ?, default_config_options = ? WHERE id = ?")
+        .bind("a1")
+        .bind(r#"{"model":"gemini-4-neon","thought_level":"medium"}"#)
+        .bind("p1")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let proj_with_default = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+        .bind("p1")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        proj_with_default.default_agent_connection_id.as_deref(),
+        Some("a1")
+    );
+    assert_eq!(
+        proj_with_default.default_config_options,
+        r#"{"model":"gemini-4-neon","thought_level":"medium"}"#
+    );
+
     // Sessions (including acp_session_id)
     query(
         "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",

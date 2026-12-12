@@ -1,5 +1,7 @@
 use chrono::Utc;
-use helix_acp_harness_lib::commands::{build_context, extract_working_dir};
+use helix_acp_harness_lib::commands::{
+    build_context, extract_working_dir, parse_default_config_options,
+};
 use helix_acp_harness_lib::models::{Project, Skill};
 
 fn sample_project(instructions: &str, working_dir: &str) -> Project {
@@ -10,6 +12,8 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         description: "".to_string(),
         instructions: instructions.to_string(),
         working_dir: working_dir.to_string(),
+        default_agent_connection_id: None,
+        default_config_options: "{}".to_string(),
         created_at: now,
         updated_at: now,
     }
@@ -65,4 +69,19 @@ fn extract_working_dir_prefers_project_then_agent_config_then_current_dir() {
 
     let fallback = extract_working_dir(&proj_without_dir, r#"{"command":"agy"}"#);
     assert!(!fallback.is_empty());
+}
+
+#[test]
+fn parse_default_config_options_orders_model_first_and_skips_empty() {
+    let parsed = parse_default_config_options(
+        r#"{"thought_level":"medium","model":"gemini-4-neon","mode":" "}"#,
+    );
+    assert_eq!(
+        parsed,
+        vec![
+            ("model".to_string(), "gemini-4-neon".to_string()),
+            ("thought_level".to_string(), "medium".to_string()),
+        ]
+    );
+    assert!(parse_default_config_options("not-json").is_empty());
 }

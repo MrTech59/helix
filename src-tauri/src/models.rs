@@ -8,6 +8,8 @@ pub struct Project {
     pub description: String,
     pub instructions: String,
     pub working_dir: String,
+    pub default_agent_connection_id: Option<String>,
+    pub default_config_options: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

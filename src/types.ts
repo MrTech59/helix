@@ -4,6 +4,8 @@ export interface Project {
   description: string;
   instructions: string;
   working_dir: string;
+  default_agent_connection_id: string | null;
+  default_config_options: string;
   created_at: string;
   updated_at: string;
 }

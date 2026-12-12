@@ -44,6 +44,7 @@ pub fn run() {
             commands::update_agent_connection,
             commands::delete_agent_connection,
             commands::connect_acp_session,
+            commands::probe_agent_config_options,
             commands::set_session_config_option,
             commands::respond_permission,
             commands::send_prompt,

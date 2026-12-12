@@ -15,8 +15,17 @@ export const createProject = (
   description: string,
   instructions: string,
   workingDir = "",
+  defaultAgentConnectionId: string | null = null,
+  defaultConfigOptions = "{}",
 ): Promise<Project> =>
-  invoke("create_project", { name, description, instructions, workingDir });
+  invoke("create_project", {
+    name,
+    description,
+    instructions,
+    workingDir,
+    defaultAgentConnectionId,
+    defaultConfigOptions,
+  });
 
 export const listProjects = (): Promise<Project[]> => invoke("list_projects");
 
@@ -29,6 +38,8 @@ export const updateProject = (
   description: string,
   instructions: string,
   workingDir: string,
+  defaultAgentConnectionId: string | null = null,
+  defaultConfigOptions?: string,
 ): Promise<Project> =>
   invoke("update_project", {
     id,
@@ -36,6 +47,8 @@ export const updateProject = (
     description,
     instructions,
     workingDir,
+    defaultAgentConnectionId,
+    defaultConfigOptions: defaultConfigOptions ?? null,
   });
 
 export const deleteProject = (id: string): Promise<void> =>
@@ -111,6 +124,15 @@ export const connectAcpSession = (
   sessionId: string,
 ): Promise<SessionConfigOption[]> =>
   invoke("connect_acp_session", { sessionId });
+
+export const probeAgentConfigOptions = (
+  agentConnectionId: string,
+  workingDir?: string,
+): Promise<SessionConfigOption[]> =>
+  invoke("probe_agent_config_options", {
+    agentConnectionId,
+    workingDir: workingDir ?? null,
+  });
 
 export const setSessionConfigOption = (
   sessionId: string,

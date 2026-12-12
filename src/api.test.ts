@@ -15,21 +15,25 @@ describe("api Tauri invoke wrappers", () => {
   });
 
   it("uses camelCase keys for project commands", async () => {
-    await api.createProject("Helix", "Desc", "Inst", "C:\\dev");
+    await api.createProject("Helix", "Desc", "Inst", "C:\\dev", "a1", '{"model":"m1"}');
     expect(mockedInvoke).toHaveBeenCalledWith("create_project", {
       name: "Helix",
       description: "Desc",
       instructions: "Inst",
       workingDir: "C:\\dev",
+      defaultAgentConnectionId: "a1",
+      defaultConfigOptions: '{"model":"m1"}',
     });
 
-    await api.updateProject("p1", "Helix2", "D2", "I2", "C:\\temp");
+    await api.updateProject("p1", "Helix2", "D2", "I2", "C:\\temp", "a2", '{"mode":"plan"}');
     expect(mockedInvoke).toHaveBeenCalledWith("update_project", {
       id: "p1",
       name: "Helix2",
       description: "D2",
       instructions: "I2",
       workingDir: "C:\\temp",
+      defaultAgentConnectionId: "a2",
+      defaultConfigOptions: '{"mode":"plan"}',
     });
 
     await api.listProjects();
@@ -107,6 +111,12 @@ describe("api Tauri invoke wrappers", () => {
     await api.connectAcpSession("s1");
     expect(mockedInvoke).toHaveBeenCalledWith("connect_acp_session", {
       sessionId: "s1",
+    });
+
+    await api.probeAgentConfigOptions("a1", "C:\\temp");
+    expect(mockedInvoke).toHaveBeenCalledWith("probe_agent_config_options", {
+      agentConnectionId: "a1",
+      workingDir: "C:\\temp",
     });
 
     await api.setSessionConfigOption("s1", "model", "gemini-4-neon");

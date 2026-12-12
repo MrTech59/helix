@@ -11,8 +11,10 @@ vi.mock("../api", () => ({
   deleteProject: vi.fn(),
   deleteSession: vi.fn(),
   deleteSkill: vi.fn(),
+  listAgentConnections: vi.fn(),
   listSessionsForProject: vi.fn(),
   listSkillsForProject: vi.fn(),
+  probeAgentConfigOptions: vi.fn(),
   updateProject: vi.fn(),
   updateSkill: vi.fn(),
 }));
@@ -23,6 +25,8 @@ const project: Project = {
   description: "Desc",
   instructions: "Be helpful",
   working_dir: "C:\\temp",
+  default_agent_connection_id: null,
+  default_config_options: "{}",
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
@@ -32,6 +36,37 @@ describe("ProjectDetail", () => {
     vi.clearAllMocks();
     vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
     vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        type: "select",
+        currentValue: "gemini-4-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thinking Level",
+        type: "select",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+        ],
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: '{"command":"agy","args":["acp"]}',
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
   });
 
   it("displays project details and supports editing with working directory", async () => {
@@ -67,6 +102,24 @@ describe("ProjectDetail", () => {
     await user.clear(dirInput);
     await user.type(dirInput, "C:\\dev");
 
+    await user.selectOptions(
+      screen.getByLabelText("Default ACP agent"),
+      "a1",
+    );
+
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("a1", "C:\\dev");
+    });
+
+    await user.selectOptions(
+      screen.getByLabelText("Default Model"),
+      "claude-sonnet-5-5",
+    );
+    await user.selectOptions(
+      screen.getByLabelText("Default Thinking Level"),
+      "medium",
+    );
+
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(api.updateProject).toHaveBeenCalledWith(
@@ -75,11 +128,13 @@ describe("ProjectDetail", () => {
       "Desc",
       "Be helpful",
       "C:\\dev",
+      "a1",
+      JSON.stringify({ model: "claude-sonnet-5-5", thought_level: "medium" }),
     );
     expect(onProjectUpdated).toHaveBeenCalledWith(updated);
   });
 
-  it("creates skills and sessions", async () => {
+  it("creates skills and sessions using project default agent", async () => {
     const user = userEvent.setup();
     const onSessionSelected = vi.fn();
     vi.mocked(api.createSkill).mockResolvedValue({
@@ -101,7 +156,7 @@ describe("ProjectDetail", () => {
 
     render(
       <ProjectDetail
-        project={project}
+        project={{ ...project, default_agent_connection_id: "a1" }}
         onProjectUpdated={vi.fn()}
         onProjectDeleted={vi.fn()}
         onSessionSelected={onSessionSelected}
@@ -117,7 +172,7 @@ describe("ProjectDetail", () => {
     expect(api.createSkill).toHaveBeenCalledWith("p1", "Testing", "Write tests");
 
     await user.click(screen.getByRole("button", { name: "+ New chat" }));
-    expect(api.createSession).toHaveBeenCalledWith("p1", "New chat");
+    expect(api.createSession).toHaveBeenCalledWith("p1", "New chat", "a1");
     await waitFor(() => {
       expect(onSessionSelected).toHaveBeenCalledWith("s1");
     });
