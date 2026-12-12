@@ -239,13 +239,48 @@ pub struct SessionUpdateNotification {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRequestParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub tool_call: Option<Value>,
+    #[serde(default)]
+    pub options: Vec<PermissionOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionUpdate {
-    TextDelta { delta: String },
-    ToolCall { tool_call: Value },
-    Usage { usage: Value },
-    Stop { stop_reason: String },
-    Error { message: String },
+    TextDelta {
+        delta: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        tool_call_id: String,
+        title: String,
+        name: Option<String>,
+        status: String,
+        kind: Option<String>,
+    },
+    Usage {
+        usage: Value,
+    },
+    Stop {
+        stop_reason: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 /// Parses a JSON-RPC `session/update` notification line into a `SessionUpdate`.
@@ -267,6 +302,39 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     .and_then(|t| t.as_str())?;
                 Some(SessionUpdate::TextDelta {
                     delta: text.to_string(),
+                })
+            }
+            "tool_call" | "tool_call_update" => {
+                let tool_call_id = update
+                    .get("toolCallId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let name = update
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let title = update
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| name.clone())
+                    .unwrap_or_else(|| "Tool call".to_string());
+                let status = update
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pending")
+                    .to_string();
+                let kind = update
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                Some(SessionUpdate::ToolCall {
+                    tool_call_id,
+                    title,
+                    name,
+                    status,
+                    kind,
                 })
             }
             _ => None,

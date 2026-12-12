@@ -5,11 +5,14 @@ use chrono::Utc;
 use serde_json::Value;
 use sqlx::{query, query_as};
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::Mutex as TokioMutex;
+use tokio::sync::{oneshot, Mutex as TokioMutex};
 use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
-use crate::acp::protocol::{SessionConfigOption, SessionUpdate};
+use crate::acp::protocol::{
+    PermissionOption, PermissionRequestParams, SessionConfigOption, SessionUpdate,
+};
+use crate::acp::transports::{ServerRequestHandler, TrafficLogger};
 use crate::db::Db;
 use crate::models::{AgentConnection, Message, Project, Session, Skill};
 
@@ -23,7 +26,10 @@ pub struct CachedAcpSession {
 }
 
 #[derive(Default)]
-pub struct AcpSessionManager(pub TokioMutex<HashMap<String, CachedAcpSession>>);
+pub struct AcpSessionManager {
+    pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
+    pub pending_permissions: Arc<TokioMutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
+}
 
 // Keep the original greet command for a quick health check.
 #[tauri::command]
@@ -116,7 +122,7 @@ pub async fn update_project(
                 .map_err(|e| e.to_string())?;
 
         let stale_clients: Vec<Arc<AcpClient>> = {
-            let mut map = acp_manager.0.lock().await;
+            let mut map = acp_manager.sessions.lock().await;
             session_ids
                 .iter()
                 .filter_map(|(sid,)| map.remove(sid).map(|cached| cached.client))
@@ -303,7 +309,7 @@ pub async fn update_session_agent(
     id: String,
     agent_connection_id: Option<String>,
 ) -> Result<Session, String> {
-    if let Some(cached) = acp_manager.0.lock().await.remove(&id) {
+    if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
         let _ = cached.client.close().await;
     }
 
@@ -332,7 +338,7 @@ pub async fn delete_session(
     acp_manager: State<'_, AcpSessionManager>,
     id: String,
 ) -> Result<(), String> {
-    if let Some(cached) = acp_manager.0.lock().await.remove(&id) {
+    if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
         let _ = cached.client.close().await;
     }
 
@@ -453,7 +459,7 @@ pub async fn get_agent_connection(
 
 async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
     let stale_clients: Vec<Arc<AcpClient>> = {
-        let mut map = acp_manager.0.lock().await;
+        let mut map = acp_manager.sessions.lock().await;
         let keys: Vec<String> = map
             .iter()
             .filter_map(|(session_id, cached)| {
@@ -531,9 +537,76 @@ struct PromptUpdateEvent {
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum PromptUpdate {
-    Delta { delta: String },
-    Stop { stop_reason: String },
-    Error { message: String },
+    Delta {
+        delta: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        tool_call_id: String,
+        title: String,
+        name: Option<String>,
+        status: String,
+        kind: Option<String>,
+    },
+    Stop {
+        stop_reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRequestEvent {
+    request_id: String,
+    session_id: String,
+    title: String,
+    tool_name: Option<String>,
+    kind: Option<String>,
+    raw_input: Option<Value>,
+    options: Vec<PermissionOption>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpLogEvent {
+    session_id: String,
+    timestamp: String,
+    direction: String,
+    summary: String,
+    raw: String,
+}
+
+fn summarize_acp_message(raw: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return raw.chars().take(120).collect();
+    };
+    if let Some(method) = v.get("method").and_then(|m| m.as_str()) {
+        if method == "session/update" {
+            if let Some(kind) = v
+                .get("params")
+                .and_then(|p| p.get("update"))
+                .and_then(|u| u.get("sessionUpdate"))
+                .and_then(|s| s.as_str())
+            {
+                return format!("session/update ({})", kind);
+            }
+        }
+        return method.to_string();
+    }
+    if v.get("result").is_some() {
+        let id = v.get("id").map(|i| i.to_string()).unwrap_or_default();
+        return format!("response #{}", id);
+    }
+    if let Some(err) = v.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("error");
+        return format!("error: {}", msg);
+    }
+    raw.chars().take(120).collect()
 }
 
 async fn ensure_acp_session(
@@ -547,7 +620,7 @@ async fn ensure_acp_session(
         .ok_or("No agent connection selected for this session")?;
 
     {
-        let mut map = acp_manager.0.lock().await;
+        let mut map = acp_manager.sessions.lock().await;
         if let Some(cached) = map.get(session_id) {
             if cached.agent_id == agent_id {
                 return Ok(cached.clone());
@@ -584,7 +657,7 @@ async fn ensure_acp_session(
     };
 
     acp_manager
-        .0
+        .sessions
         .lock()
         .await
         .insert(session_id.to_string(), cached.clone());
@@ -617,7 +690,7 @@ pub async fn set_session_config_option(
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut map = acp_manager.0.lock().await;
+    let mut map = acp_manager.sessions.lock().await;
     if let Some(entry) = map.get_mut(&session_id) {
         if !updated.is_empty() {
             entry.config_options = updated;
@@ -632,6 +705,23 @@ pub async fn set_session_config_option(
     }
 
     Ok(updated)
+}
+
+#[tauri::command]
+pub async fn respond_permission(
+    acp_manager: State<'_, AcpSessionManager>,
+    request_id: String,
+    option_id: Option<String>,
+) -> Result<(), String> {
+    if let Some(tx) = acp_manager
+        .pending_permissions
+        .lock()
+        .await
+        .remove(&request_id)
+    {
+        let _ = tx.send(option_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -659,43 +749,185 @@ pub async fn send_prompt(
     let app_cb = app.clone();
     let session_id_cb = session_id.clone();
 
+    let app_log = app.clone();
+    let session_id_log = session_id.clone();
+    let traffic_logger: TrafficLogger = Arc::new(move |direction: &str, raw: &str| {
+        let summary = summarize_acp_message(raw);
+        eprintln!("[acp {}] {}", direction, summary);
+        app_log
+            .emit(
+                "acp-log",
+                AcpLogEvent {
+                    session_id: session_id_log.clone(),
+                    timestamp: Utc::now().to_rfc3339(),
+                    direction: direction.to_string(),
+                    summary,
+                    raw: raw.to_string(),
+                },
+            )
+            .ok();
+    });
+
+    let pending_perms = acp_manager.pending_permissions.clone();
+    let app_perm = app.clone();
+    let session_id_perm = session_id.clone();
+    let server_req_handler: ServerRequestHandler = Arc::new(move |method: String, params: Value| {
+        let pending_perms = pending_perms.clone();
+        let app_perm = app_perm.clone();
+        let session_id_perm = session_id_perm.clone();
+        Box::pin(async move {
+            if method == "session/request_permission" {
+                let parsed: PermissionRequestParams =
+                    serde_json::from_value(params).unwrap_or(PermissionRequestParams {
+                        session_id: String::new(),
+                        tool_call: None,
+                        options: Vec::new(),
+                    });
+                let request_id = Uuid::new_v4().to_string();
+                let (tx, rx) = oneshot::channel();
+                pending_perms.lock().await.insert(request_id.clone(), tx);
+
+                let tool_name = parsed
+                    .tool_call
+                    .as_ref()
+                    .and_then(|tc| tc.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let title = parsed
+                    .tool_call
+                    .as_ref()
+                    .and_then(|tc| tc.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| tool_name.clone())
+                    .unwrap_or_else(|| "Permission requested".to_string());
+                let kind = parsed
+                    .tool_call
+                    .as_ref()
+                    .and_then(|tc| tc.get("kind"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let raw_input = parsed
+                    .tool_call
+                    .as_ref()
+                    .and_then(|tc| tc.get("rawInput").or_else(|| tc.get("args")))
+                    .cloned();
+
+                app_perm
+                    .emit(
+                        "acp-permission-request",
+                        PermissionRequestEvent {
+                            request_id: request_id.clone(),
+                            session_id: session_id_perm.clone(),
+                            title,
+                            tool_name,
+                            kind,
+                            raw_input,
+                            options: parsed.options,
+                        },
+                    )
+                    .ok();
+
+                let outcome = match rx.await {
+                    Ok(Some(option_id)) => serde_json::json!({
+                        "outcome": {
+                            "outcome": "selected",
+                            "optionId": option_id
+                        }
+                    }),
+                    _ => serde_json::json!({
+                        "outcome": {
+                            "outcome": "cancelled"
+                        }
+                    }),
+                };
+
+                pending_perms.lock().await.remove(&request_id);
+                Ok(outcome)
+            } else {
+                app_perm
+                    .emit(
+                        "acp-log",
+                        AcpLogEvent {
+                            session_id: session_id_perm,
+                            timestamp: Utc::now().to_rfc3339(),
+                            direction: "error".to_string(),
+                            summary: format!("Unsupported client method: {}", method),
+                            raw: params.to_string(),
+                        },
+                    )
+                    .ok();
+                Err((-32601, format!("Client method '{}' not supported", method)))
+            }
+        })
+    });
+
     let prompt_result = match cached
         .client
-        .prompt_streaming(cached.acp_session_id, full_content, move |update| match update {
-            SessionUpdate::TextDelta { delta } => {
-                if !delta.is_empty() {
-                    if let Ok(mut buf) = assistant_content_cb.lock() {
-                        buf.push_str(&delta);
+        .prompt_streaming_with_handlers(
+            cached.acp_session_id,
+            full_content,
+            move |update| match update {
+                SessionUpdate::TextDelta { delta } => {
+                    if !delta.is_empty() {
+                        if let Ok(mut buf) = assistant_content_cb.lock() {
+                            buf.push_str(&delta);
+                        }
+                        app_cb
+                            .emit(
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id_cb.clone(),
+                                    update: PromptUpdate::Delta { delta },
+                                },
+                            )
+                            .ok();
                     }
+                }
+                SessionUpdate::ToolCall {
+                    tool_call_id,
+                    title,
+                    name,
+                    status,
+                    kind,
+                } => {
                     app_cb
                         .emit(
                             "prompt-update",
                             PromptUpdateEvent {
                                 session_id: session_id_cb.clone(),
-                                update: PromptUpdate::Delta { delta },
+                                update: PromptUpdate::ToolCall {
+                                    tool_call_id,
+                                    title,
+                                    name,
+                                    status,
+                                    kind,
+                                },
                             },
                         )
                         .ok();
                 }
-            }
-            SessionUpdate::Error { message } => {
-                app_cb
-                    .emit(
-                        "prompt-update",
-                        PromptUpdateEvent {
-                            session_id: session_id_cb.clone(),
-                            update: PromptUpdate::Error { message },
-                        },
-                    )
-                    .ok();
-            }
-            _ => {}
-        })
+                SessionUpdate::Error { message } => {
+                    app_cb
+                        .emit(
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::Error { message },
+                            },
+                        )
+                        .ok();
+                }
+                _ => {}
+            },
+            Some(server_req_handler),
+            Some(traffic_logger),
+        )
         .await
     {
         Ok(res) => res,
         Err(e) => {
-            if let Some(stale) = acp_manager.0.lock().await.remove(&session_id) {
+            if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
             }
             let _ = query("UPDATE sessions SET acp_session_id = NULL WHERE id = ?")
@@ -706,7 +938,7 @@ pub async fn send_prompt(
         }
     };
 
-    if let Some(entry) = acp_manager.0.lock().await.get_mut(&session_id) {
+    if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
         entry.context_sent = true;
     }
 
@@ -729,15 +961,31 @@ pub async fn send_prompt(
         }
     }
 
+    let stop_reason = prompt_result
+        .stop_reason
+        .unwrap_or_else(|| "end_turn".to_string());
+
+    if final_content.is_empty() {
+        app.emit(
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id: session_id.clone(),
+                update: PromptUpdate::Error {
+                    message: format!(
+                        "Agent returned no text response (stopReason: {}). Check the ACP Log for details.",
+                        stop_reason
+                    ),
+                },
+            },
+        )
+        .ok();
+    }
+
     app.emit(
         "prompt-update",
         PromptUpdateEvent {
             session_id: session_id.clone(),
-            update: PromptUpdate::Stop {
-                stop_reason: prompt_result
-                    .stop_reason
-                    .unwrap_or_else(|| "end_turn".to_string()),
-            },
+            update: PromptUpdate::Stop { stop_reason },
         },
     )
     .ok();

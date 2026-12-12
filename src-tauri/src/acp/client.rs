@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use crate::acp::protocol::*;
 use crate::acp::transports::{
-    HttpSseTransport, StdioTransport, Transport, TransportError, WebSocketTransport,
+    HttpSseTransport, ServerRequestHandler, StdioTransport, TrafficLogger, Transport,
+    TransportError, WebSocketTransport,
 };
 
 pub struct AcpClient {
@@ -108,11 +109,13 @@ impl AcpClient {
         }
     }
 
-    pub async fn prompt_streaming(
+    pub async fn prompt_streaming_with_handlers(
         &self,
         session_id: String,
         content: String,
         on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
+        on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
     ) -> Result<SessionPromptResult, TransportError> {
         let id = self.next_id();
         let req = JsonRpcRequest {
@@ -130,13 +133,15 @@ impl AcpClient {
         let request = serde_json::to_string(&req)?;
         let response = self
             .transport
-            .request_response_with_notifications(
+            .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     if let Some(u) = parse_session_update_notification(&line) {
                         on_update(u);
                     }
                 }),
+                on_server_request,
+                on_traffic,
             )
             .await?;
         let resp: JsonRpcResponse<SessionPromptResult> = serde_json::from_str(&response)?;
@@ -145,6 +150,16 @@ impl AcpClient {
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
             _ => Err(TransportError::NoResponse),
         }
+    }
+
+    pub async fn prompt_streaming(
+        &self,
+        session_id: String,
+        content: String,
+        on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
+    ) -> Result<SessionPromptResult, TransportError> {
+        self.prompt_streaming_with_handlers(session_id, content, on_update, None, None)
+            .await
     }
 
     pub async fn prompt(

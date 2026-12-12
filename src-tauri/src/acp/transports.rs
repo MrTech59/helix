@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use eventsource_client::Client as EventSourceClient;
 use futures::{SinkExt, StreamExt};
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -35,6 +37,11 @@ pub enum TransportError {
     Closed,
 }
 
+pub type ServerRequestFuture =
+    Pin<Box<dyn Future<Output = std::result::Result<Value, (i32, String)>> + Send>>;
+pub type ServerRequestHandler = Arc<dyn Fn(String, Value) -> ServerRequestFuture + Send + Sync>;
+pub type TrafficLogger = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 #[async_trait]
 pub trait Transport: Send + Sync {
     /// Send a one-way JSON-RPC message (request or notification).
@@ -56,6 +63,16 @@ pub trait Transport: Send + Sync {
         on_notification: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<String>;
 
+    /// Send a request, forward notifications, handle server-to-client requests,
+    /// and optionally log all traffic.
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<String>;
+
     async fn close(&self) -> Result<()>;
 }
 
@@ -72,24 +89,37 @@ fn is_response_for_id(message: &str, req_id: u64) -> bool {
     v.get("id").and_then(|id| id.as_u64()) == Some(req_id) && v.get("method").is_none()
 }
 
-fn extract_server_request_id(message: &str) -> Option<Value> {
+fn extract_server_request(message: &str) -> Option<(String, Value, Value)> {
     let v = serde_json::from_str::<Value>(message).ok()?;
-    if v.get("method").is_some() {
-        return v.get("id").cloned();
-    }
-    None
+    let method = v.get("method")?.as_str()?.to_string();
+    let id = v.get("id")?.clone();
+    let params = v.get("params").cloned().unwrap_or(Value::Null);
+    Some((method, id, params))
 }
 
-fn unsupported_client_method_error(id: Value) -> String {
+fn json_rpc_result_reply(id: Value, result: Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+    .to_string()
+}
+
+fn json_rpc_error_reply(id: Value, code: i32, message: String) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {
-            "code": -32601,
-            "message": "Client method not supported"
+            "code": code,
+            "message": message
         }
     })
     .to_string()
+}
+
+fn unsupported_client_method_error(id: Value) -> String {
+    json_rpc_error_reply(id, -32601, "Client method not supported".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -192,17 +222,47 @@ impl Transport for StdioTransport {
         request: String,
         on_notification: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<String> {
         let req_id = extract_id(&request).ok_or(TransportError::IdMismatch)?;
+        if let Some(logger) = &on_traffic {
+            logger("out", &request);
+        }
         self.send(request).await?;
         loop {
             match self.recv().await? {
                 Some(line) => {
+                    if let Some(logger) = &on_traffic {
+                        logger("in", &line);
+                    }
                     if is_response_for_id(&line, req_id) {
                         return Ok(line);
-                    } else if let Some(server_req_id) = extract_server_request_id(&line) {
-                        let _ = self
-                            .send(unsupported_client_method_error(server_req_id))
-                            .await;
+                    } else if let Some((method, server_req_id, params)) =
+                        extract_server_request(&line)
+                    {
+                        let reply = if let Some(handler) = &on_server_request {
+                            match handler(method, params).await {
+                                Ok(res) => json_rpc_result_reply(server_req_id, res),
+                                Err((code, msg)) => {
+                                    json_rpc_error_reply(server_req_id, code, msg)
+                                }
+                            }
+                        } else {
+                            unsupported_client_method_error(server_req_id)
+                        };
+                        if let Some(logger) = &on_traffic {
+                            logger("out", &reply);
+                        }
+                        let _ = self.send(reply).await;
                     } else {
                         on_notification(line);
                     }
@@ -210,7 +270,11 @@ impl Transport for StdioTransport {
                 None => {
                     let lines = self.stderr_lines.lock().await;
                     if !lines.is_empty() {
-                        return Err(TransportError::NoResponseDetails(lines.join(" | ")));
+                        let joined = lines.join(" | ");
+                        if let Some(logger) = &on_traffic {
+                            logger("stderr", &joined);
+                        }
+                        return Err(TransportError::NoResponseDetails(joined));
                     }
                     return Err(TransportError::NoResponse);
                 }
@@ -275,17 +339,47 @@ impl Transport for WebSocketTransport {
         request: String,
         on_notification: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<String> {
         let req_id = extract_id(&request).ok_or(TransportError::IdMismatch)?;
+        if let Some(logger) = &on_traffic {
+            logger("out", &request);
+        }
         self.send(request).await?;
         loop {
             match self.recv().await? {
                 Some(line) => {
+                    if let Some(logger) = &on_traffic {
+                        logger("in", &line);
+                    }
                     if is_response_for_id(&line, req_id) {
                         return Ok(line);
-                    } else if let Some(server_req_id) = extract_server_request_id(&line) {
-                        let _ = self
-                            .send(unsupported_client_method_error(server_req_id))
-                            .await;
+                    } else if let Some((method, server_req_id, params)) =
+                        extract_server_request(&line)
+                    {
+                        let reply = if let Some(handler) = &on_server_request {
+                            match handler(method, params).await {
+                                Ok(res) => json_rpc_result_reply(server_req_id, res),
+                                Err((code, msg)) => {
+                                    json_rpc_error_reply(server_req_id, code, msg)
+                                }
+                            }
+                        } else {
+                            unsupported_client_method_error(server_req_id)
+                        };
+                        if let Some(logger) = &on_traffic {
+                            logger("out", &reply);
+                        }
+                        let _ = self.send(reply).await;
                     } else {
                         on_notification(line);
                     }
@@ -394,6 +488,23 @@ impl Transport for HttpSseTransport {
         _on_notification: Box<dyn Fn(String) + Send + Sync>,
     ) -> Result<String> {
         self.request_response(request).await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        _on_notification: Box<dyn Fn(String) + Send + Sync>,
+        _on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<String> {
+        if let Some(logger) = &on_traffic {
+            logger("out", &request);
+        }
+        let resp = self.request_response(request).await?;
+        if let Some(logger) = &on_traffic {
+            logger("in", &resp);
+        }
+        Ok(resp)
     }
 
     async fn close(&self) -> Result<()> {

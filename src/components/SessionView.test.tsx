@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
@@ -15,6 +15,7 @@ vi.mock("../api", () => ({
   createMessage: vi.fn(),
   listAgentConnections: vi.fn(),
   listMessagesForSession: vi.fn(),
+  respondPermission: vi.fn(),
   sendPrompt: vi.fn(),
   setSessionConfigOption: vi.fn(),
   updateSessionAgent: vi.fn(),
@@ -123,5 +124,130 @@ describe("SessionView", () => {
       "assistant",
       "Select an ACP agent from the dropdown to get a real response.",
     );
+  });
+
+  it("renders permission requests, tool calls, and ACP log drawer", async () => {
+    const user = userEvent.setup();
+    const handlers: Record<string, (event: { payload: unknown }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      handlers[eventName] = cb as (event: { payload: unknown }) => void;
+      return () => {};
+    });
+    vi.mocked(api.respondPermission).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(handlers["acp-permission-request"]).toBeDefined();
+    });
+
+    act(() => {
+      handlers["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc1",
+          name: "run_command",
+          title: "Get-ChildItem C:\\temp\\live-kill",
+          status: "pending",
+          kind: "execute",
+        },
+      });
+      handlers["acp-permission-request"]({
+        payload: {
+          requestId: "req-1",
+          sessionId: "s1",
+          title: "Get-ChildItem C:\\temp\\live-kill",
+          toolName: "run_command",
+          kind: "execute",
+          options: [
+            { optionId: "allow", name: "Allow" },
+            { optionId: "reject", name: "Reject" },
+          ],
+        },
+      });
+      handlers["acp-log"]({
+        payload: {
+          sessionId: "s1",
+          timestamp: "2026-12-12T23:35:00Z",
+          direction: "in",
+          summary: "session/request_permission",
+          raw: '{"method":"session/request_permission"}',
+        },
+      });
+    });
+
+    expect(
+      screen.getByText("Permission requested (run_command)"),
+    ).toBeInTheDocument();
+
+    // Duplicate event with same requestId should not create a second card
+    act(() => {
+      handlers["acp-permission-request"]({
+        payload: {
+          requestId: "req-1",
+          sessionId: "s1",
+          title: "Get-ChildItem C:\\temp\\live-kill",
+          toolName: "run_command",
+          kind: "execute",
+          options: [
+            { optionId: "allow", name: "Allow" },
+            { optionId: "reject", name: "Reject" },
+          ],
+        },
+      });
+    });
+    expect(
+      screen.getAllByText("Permission requested (run_command)"),
+    ).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Allow" }));
+    expect(api.respondPermission).toHaveBeenCalledWith("req-1", "allow");
+
+    await user.click(screen.getByRole("button", { name: /ACP Log \(1\)/ }));
+    expect(screen.getByText("ACP Traffic Log")).toBeInTheDocument();
+    expect(
+      screen.getByText("session/request_permission"),
+    ).toBeInTheDocument();
+  });
+
+  it("unsubscribes async listeners if unmounted before listen resolves and renders markdown", async () => {
+    const unlistenSpy = vi.fn();
+    let resolveListen!: (fn: () => void) => void;
+    vi.mocked(listen).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveListen = resolve;
+        }),
+    );
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "assistant",
+        content: "**Bold** response\n\n| A | B |\n|---|---|\n| 1 | 2 |",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    const { unmount } = render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: null }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Bold").tagName).toBe("STRONG");
+    });
+    expect(screen.getByRole("cell", { name: "2" })).toBeInTheDocument();
+
+    unmount();
+    act(() => {
+      resolveListen(unlistenSpy);
+    });
+    await waitFor(() => {
+      expect(unlistenSpy).toHaveBeenCalled();
+    });
   });
 });

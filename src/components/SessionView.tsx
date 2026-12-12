@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AcpLogEntry,
   AgentConnection,
   Message,
+  PermissionRequestEvent,
   Session,
   SessionConfigOption,
+  ToolCallState,
 } from "../types";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import MarkdownMessage from "./MarkdownMessage";
 import {
   connectAcpSession,
   createMessage,
   listMessagesForSession,
   listAgentConnections,
+  respondPermission,
   sendPrompt,
   setSessionConfigOption,
   updateSessionAgent,
@@ -24,8 +29,13 @@ interface SessionViewProps {
 
 interface PromptUpdatePayload {
   session_id: string;
-  type: "delta" | "stop" | "error";
+  type: "delta" | "toolCall" | "stop" | "error";
   delta?: string;
+  toolCallId?: string;
+  title?: string;
+  name?: string;
+  status?: string;
+  kind?: string;
   stop_reason?: string;
   message?: string;
 }
@@ -42,17 +52,44 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
   const [showAgents, setShowAgents] = useState(false);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
+  const [pendingPermissions, setPendingPermissions] = useState<
+    PermissionRequestEvent[]
+  >([]);
+  const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
+  const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
+  const [showLogs, setShowLogs] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     loadMessages();
     loadAgents();
 
-    let unlisten: UnlistenFn | undefined;
+    let active = true;
+    let unlistenPrompt: UnlistenFn | undefined;
+    let unlistenPerm: UnlistenFn | undefined;
+    let unlistenLog: UnlistenFn | undefined;
+
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
       if (event.payload.type === "delta" && event.payload.delta) {
         appendStreamingDelta(event.payload.delta);
+      } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
+        const tc: ToolCallState = {
+          toolCallId: event.payload.toolCallId,
+          title: event.payload.title ?? event.payload.name ?? "Tool call",
+          name: event.payload.name,
+          status: event.payload.status ?? "pending",
+          kind: event.payload.kind,
+        };
+        setToolCalls((prev) => {
+          const idx = prev.findIndex((p) => p.toolCallId === tc.toolCallId);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = tc;
+            return copy;
+          }
+          return [...prev, tc];
+        });
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
         setIsLoading(false);
@@ -60,11 +97,44 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
         setIsLoading(false);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (!active) {
+        fn();
+      } else {
+        unlistenPrompt = fn;
+      }
+    });
+
+    listen<PermissionRequestEvent>("acp-permission-request", (event) => {
+      if (event.payload.sessionId !== session.id) return;
+      setPendingPermissions((prev) =>
+        prev.some((p) => p.requestId === event.payload.requestId)
+          ? prev
+          : [...prev, event.payload],
+      );
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenPerm = fn;
+      }
+    });
+
+    listen<AcpLogEntry>("acp-log", (event) => {
+      if (event.payload.sessionId !== session.id) return;
+      setAcpLogs((prev) => [...prev.slice(-199), event.payload]);
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenLog = fn;
+      }
     });
 
     return () => {
-      if (unlisten) unlisten();
+      active = false;
+      if (unlistenPrompt) unlistenPrompt();
+      if (unlistenPerm) unlistenPerm();
+      if (unlistenLog) unlistenLog();
     };
   }, [session.id]);
 
@@ -153,6 +223,7 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     }
 
     setIsLoading(true);
+    setToolCalls([]);
     try {
       await sendPrompt(session.id, text);
       // Streaming updates append live; once stopped we persist happened on the backend.
@@ -161,6 +232,7 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
       setError(String(e));
     } finally {
       setIsLoading(false);
+      setPendingPermissions([]);
     }
   };
 
@@ -175,6 +247,17 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     try {
       const updated = await setSessionConfigOption(session.id, configId, value);
       setConfigOptions(updated);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handlePermission = async (requestId: string, optionId: string | null) => {
+    setPendingPermissions((prev) =>
+      prev.filter((p) => p.requestId !== requestId),
+    );
+    try {
+      await respondPermission(requestId, optionId);
     } catch (e) {
       setError(String(e));
     }
@@ -209,6 +292,12 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
             className="text-sm px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
           >
             Manage
+          </button>
+          <button
+            onClick={() => setShowLogs((v) => !v)}
+            className="text-sm px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          >
+            ACP Log ({acpLogs.length})
           </button>
         </div>
       </div>
@@ -260,14 +349,81 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
               msg.role === "user" ? "justify-end" : "justify-start"
             }`}
           >
-            <div
-              className={`max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap ${
-                msg.role === "user"
-                  ? "bg-blue-600 text-white rounded-br-none"
-                  : "bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-bl-none"
-              }`}
-            >
-              {msg.content}
+            {msg.role === "user" ? (
+              <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none">
+                {msg.content}
+              </div>
+            ) : (
+              <div className="max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
+                <MarkdownMessage content={msg.content} />
+              </div>
+            )}
+          </div>
+        ))}
+        {toolCalls.length > 0 && (
+          <div className="space-y-1.5">
+            {toolCalls.map((tc) => (
+              <div
+                key={tc.toolCallId}
+                className="flex items-center justify-between px-3 py-1.5 rounded border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-xs"
+              >
+                <span className="font-mono truncate mr-2">
+                  {tc.name ? `${tc.name}: ` : ""}
+                  {tc.title}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
+                  {tc.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {pendingPermissions.map((perm) => (
+          <div
+            key={perm.requestId}
+            className="p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                Permission requested{perm.toolName ? ` (${perm.toolName})` : ""}
+              </span>
+              {perm.kind && (
+                <span className="text-xs px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100">
+                  {perm.kind}
+                </span>
+              )}
+            </div>
+            <p className="text-xs font-mono break-all text-neutral-800 dark:text-neutral-200">
+              {perm.title}
+            </p>
+            {perm.rawInput !== undefined && perm.rawInput !== null && (
+              <pre className="text-xs p-2 rounded bg-white/70 dark:bg-neutral-900 overflow-auto max-h-32">
+                {JSON.stringify(perm.rawInput, null, 2)}
+              </pre>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {perm.options.map((opt) => {
+                const isReject = opt.kind?.startsWith("reject");
+                return (
+                  <button
+                    key={opt.optionId}
+                    onClick={() => handlePermission(perm.requestId, opt.optionId)}
+                    className={`px-3 py-1 text-xs rounded text-white ${
+                      isReject
+                        ? "bg-red-600 hover:bg-red-700"
+                        : "bg-blue-600 hover:bg-blue-700"
+                    }`}
+                  >
+                    {opt.name}
+                  </button>
+                );
+              })}
+              <button
+                onClick={() => handlePermission(perm.requestId, null)}
+                className="px-3 py-1 text-xs rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         ))}
@@ -278,6 +434,51 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
         )}
         <div ref={bottomRef} />
       </div>
+
+      {showLogs && (
+        <div className="h-48 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-200 flex flex-col">
+          <div className="flex items-center justify-between px-3 py-1.5 border-b border-neutral-800 text-xs">
+            <span className="font-semibold">ACP Traffic Log</span>
+            <button
+              onClick={() => setAcpLogs([])}
+              className="text-neutral-400 hover:text-white"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
+            {acpLogs.length === 0 ? (
+              <p className="text-neutral-500">No ACP traffic yet.</p>
+            ) : (
+              acpLogs.map((entry, idx) => (
+                <details key={idx} className="border-b border-neutral-900 pb-1">
+                  <summary className="cursor-pointer select-none">
+                    <span className="text-neutral-500 mr-2">
+                      {entry.timestamp.slice(11, 19)}
+                    </span>
+                    <span
+                      className={
+                        entry.direction === "error" ||
+                        entry.direction === "stderr"
+                          ? "text-red-400 mr-2"
+                          : entry.direction === "out"
+                            ? "text-blue-400 mr-2"
+                            : "text-green-400 mr-2"
+                      }
+                    >
+                      [{entry.direction}]
+                    </span>
+                    <span>{entry.summary}</span>
+                  </summary>
+                  <pre className="mt-1 pl-4 text-neutral-400 whitespace-pre-wrap break-all">
+                    {entry.raw}
+                  </pre>
+                </details>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="p-4 border-t border-neutral-200 dark:border-neutral-800">
         <form

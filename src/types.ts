@@ -58,3 +58,35 @@ export interface SessionConfigOption {
   currentValue: string;
   options: ConfigOptionChoice[];
 }
+
+export interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind?: string;
+}
+
+export interface PermissionRequestEvent {
+  requestId: string;
+  sessionId: string;
+  title: string;
+  toolName?: string;
+  kind?: string;
+  rawInput?: unknown;
+  options: PermissionOption[];
+}
+
+export interface ToolCallState {
+  toolCallId: string;
+  title: string;
+  name?: string;
+  status: string;
+  kind?: string;
+}
+
+export interface AcpLogEntry {
+  sessionId: string;
+  timestamp: string;
+  direction: string;
+  summary: string;
+  raw: string;
+}

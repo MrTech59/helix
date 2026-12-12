@@ -1,7 +1,7 @@
 use helix_acp_harness_lib::acp::protocol::{
-    parse_session_update_notification, InitializeParams, InitializeResult, PromptContentBlock,
-    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult, SessionUpdate,
-    SetConfigOptionParams,
+    parse_session_update_notification, InitializeParams, InitializeResult, PermissionRequestParams,
+    PromptContentBlock, SessionNewParams, SessionNewResult, SessionPromptParams,
+    SessionPromptResult, SessionUpdate, SetConfigOptionParams,
 };
 
 #[test]
@@ -158,4 +158,44 @@ fn serializes_set_config_option_params() {
     assert_eq!(json["sessionId"], "s1");
     assert_eq!(json["configId"], "thought_level");
     assert_eq!(json["value"], "medium");
+}
+
+#[test]
+fn parses_tool_call_updates_and_permission_request_params() {
+    let tc = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","title":"List files","status":"in_progress","kind":"execute"}}}"#;
+    assert_eq!(
+        parse_session_update_notification(tc),
+        Some(SessionUpdate::ToolCall {
+            tool_call_id: "call_1".to_string(),
+            title: "List files".to_string(),
+            name: Some("run_command".to_string()),
+            status: "in_progress".to_string(),
+            kind: Some("execute".to_string()),
+        })
+    );
+
+    let tc_update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed"}}}"#;
+    assert_eq!(
+        parse_session_update_notification(tc_update),
+        Some(SessionUpdate::ToolCall {
+            tool_call_id: "call_1".to_string(),
+            title: "run_command".to_string(),
+            name: Some("run_command".to_string()),
+            status: "completed".to_string(),
+            kind: None,
+        })
+    );
+
+    let perm_json = serde_json::json!({
+        "sessionId": "s1",
+        "toolCall": { "name": "run_command", "title": "dir" },
+        "options": [
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+        ]
+    });
+    let perm: PermissionRequestParams = serde_json::from_value(perm_json).unwrap();
+    assert_eq!(perm.session_id, "s1");
+    assert_eq!(perm.options.len(), 2);
+    assert_eq!(perm.options[0].option_id, "allow");
 }

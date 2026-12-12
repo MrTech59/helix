@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use helix_acp_harness_lib::acp::client::AcpClient;
 use helix_acp_harness_lib::acp::protocol::SessionUpdate;
-use helix_acp_harness_lib::acp::transports::TransportError;
+use helix_acp_harness_lib::acp::transports::{ServerRequestHandler, TrafficLogger, TransportError};
 
 const MOCK_ACP_SERVER: &str = r#"
 import sys, json
@@ -146,6 +146,122 @@ async fn acp_client_stdio_lifecycle_and_streaming() {
 
     assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
     assert_eq!(deltas.lock().unwrap().join(""), "Hello world!");
+
+    client.close().await.expect("close");
+}
+
+const MOCK_PERMISSION_SERVER: &str = r#"
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "perm-sess-1"}})
+    elif method == "session/prompt":
+        sid = req["params"]["sessionId"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc1", "name": "run_command", "title": "dir", "status": "pending", "kind": "execute"}
+            }
+        })
+        send({
+            "jsonrpc": "2.0",
+            "id": "perm-1",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sid,
+                "toolCall": {"name": "run_command", "title": "dir"},
+                "options": [{"optionId": "allow", "name": "Allow"}]
+            }
+        })
+        reply = json.loads(sys.stdin.readline())
+        assert reply["id"] == "perm-1"
+        assert reply["result"]["outcome"]["optionId"] == "allow"
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Approved!"}}
+            }
+        })
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+"#;
+
+#[tokio::test]
+async fn acp_client_handles_permission_requests_tool_calls_and_traffic_logs() {
+    let client = AcpClient::stdio(
+        "python".to_string(),
+        vec![
+            "-u".to_string(),
+            "-c".to_string(),
+            MOCK_PERMISSION_SERVER.to_string(),
+        ],
+        None,
+    )
+    .await
+    .expect("spawn mock permission server");
+
+    client.initialize().await.expect("initialize");
+    let new_sess = client.session_new("C:\\temp".to_string()).await.unwrap();
+
+    let tool_calls = Arc::new(Mutex::new(Vec::new()));
+    let deltas = Arc::new(Mutex::new(Vec::new()));
+    let logs = Arc::new(Mutex::new(Vec::new()));
+
+    let tc_cb = tool_calls.clone();
+    let d_cb = deltas.clone();
+    let logs_cb = logs.clone();
+
+    let handler: ServerRequestHandler = Arc::new(|method, _params| {
+        Box::pin(async move {
+            assert_eq!(method, "session/request_permission");
+            Ok(serde_json::json!({
+                "outcome": { "outcome": "selected", "optionId": "allow" }
+            }))
+        })
+    });
+    let logger: TrafficLogger = Arc::new(move |dir, raw| {
+        logs_cb.lock().unwrap().push((dir.to_string(), raw.to_string()));
+    });
+
+    let res = client
+        .prompt_streaming_with_handlers(
+            new_sess.session_id,
+            "List dir".to_string(),
+            move |u| match u {
+                SessionUpdate::ToolCall { title, status, .. } => {
+                    tc_cb.lock().unwrap().push(format!("{}:{}", title, status));
+                }
+                SessionUpdate::TextDelta { delta } => {
+                    d_cb.lock().unwrap().push(delta);
+                }
+                _ => {}
+            },
+            Some(handler),
+            Some(logger),
+        )
+        .await
+        .expect("prompt with permission");
+
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+    assert_eq!(tool_calls.lock().unwrap().as_slice(), &["dir:pending"]);
+    assert_eq!(deltas.lock().unwrap().join(""), "Approved!");
+    assert!(!logs.lock().unwrap().is_empty());
 
     client.close().await.expect("close");
 }

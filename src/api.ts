@@ -119,6 +119,11 @@ export const setSessionConfigOption = (
 ): Promise<SessionConfigOption[]> =>
   invoke("set_session_config_option", { sessionId, configId, value });
 
+export const respondPermission = (
+  requestId: string,
+  optionId: string | null,
+): Promise<void> => invoke("respond_permission", { requestId, optionId });
+
 export const sendPrompt = (sessionId: string, content: string): Promise<void> =>
   invoke("send_prompt", { sessionId, content });
 

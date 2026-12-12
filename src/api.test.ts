@@ -116,6 +116,12 @@ describe("api Tauri invoke wrappers", () => {
       value: "gemini-4-neon",
     });
 
+    await api.respondPermission("req-1", "allow");
+    expect(mockedInvoke).toHaveBeenCalledWith("respond_permission", {
+      requestId: "req-1",
+      optionId: "allow",
+    });
+
     await api.sendPrompt("s1", "hello");
     expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
       sessionId: "s1",
