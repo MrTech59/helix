@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import * as api from "./api";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const mockedInvoke = vi.mocked(invoke);
+
+describe("api Tauri invoke wrappers", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+    mockedInvoke.mockResolvedValue(undefined);
+  });
+
+  it("uses camelCase keys for project commands", async () => {
+    await api.createProject("Helix", "Desc", "Inst", "C:\\dev");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_project", {
+      name: "Helix",
+      description: "Desc",
+      instructions: "Inst",
+      workingDir: "C:\\dev",
+    });
+
+    await api.updateProject("p1", "Helix2", "D2", "I2", "C:\\temp");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project", {
+      id: "p1",
+      name: "Helix2",
+      description: "D2",
+      instructions: "I2",
+      workingDir: "C:\\temp",
+    });
+
+    await api.listProjects();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_projects");
+
+    await api.getProject("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_project", { id: "p1" });
+
+    await api.deleteProject("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_project", { id: "p1" });
+  });
+
+  it("uses camelCase keys for skill commands", async () => {
+    await api.createSkill("p1", "Rust", "Use cargo");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_skill", {
+      projectId: "p1",
+      name: "Rust",
+      content: "Use cargo",
+    });
+
+    await api.listSkillsForProject("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_skills_for_project", {
+      projectId: "p1",
+    });
+
+    await api.updateSkill("sk1", "Rust2", "Content2");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_skill", {
+      id: "sk1",
+      name: "Rust2",
+      content: "Content2",
+    });
+
+    await api.deleteSkill("sk1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_skill", { id: "sk1" });
+  });
+
+  it("uses camelCase keys for session, message, and ACP commands", async () => {
+    await api.createSession("p1", "New chat", "a1");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_session", {
+      projectId: "p1",
+      title: "New chat",
+      agentConnectionId: "a1",
+    });
+
+    await api.createSession("p1", "New chat");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_session", {
+      projectId: "p1",
+      title: "New chat",
+      agentConnectionId: null,
+    });
+
+    await api.listSessionsForProject("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_sessions_for_project", {
+      projectId: "p1",
+    });
+
+    await api.updateSessionAgent("s1", "a2");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_session_agent", {
+      id: "s1",
+      agentConnectionId: "a2",
+    });
+
+    await api.createMessage("s1", "user", "hi");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_message", {
+      sessionId: "s1",
+      role: "user",
+      content: "hi",
+    });
+
+    await api.listMessagesForSession("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_messages_for_session", {
+      sessionId: "s1",
+    });
+
+    await api.connectAcpSession("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("connect_acp_session", {
+      sessionId: "s1",
+    });
+
+    await api.setSessionConfigOption("s1", "model", "gemini-4-neon");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_session_config_option", {
+      sessionId: "s1",
+      configId: "model",
+      value: "gemini-4-neon",
+    });
+
+    await api.sendPrompt("s1", "hello");
+    expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
+      sessionId: "s1",
+      content: "hello",
+    });
+  });
+});

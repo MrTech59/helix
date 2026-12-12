@@ -1,0 +1,161 @@
+use helix_acp_harness_lib::acp::protocol::{
+    parse_session_update_notification, InitializeParams, InitializeResult, PromptContentBlock,
+    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult, SessionUpdate,
+    SetConfigOptionParams,
+};
+
+#[test]
+fn serializes_initialize_params_with_numeric_protocol_version() {
+    let params = InitializeParams::default_for("helix");
+    let json = serde_json::to_value(&params).unwrap();
+    assert_eq!(json["protocolVersion"], 1);
+    assert_eq!(json["clientInfo"]["name"], "helix");
+}
+
+#[test]
+fn deserializes_initialize_result_minimal_and_full() {
+    let full = serde_json::json!({
+        "protocolVersion": 1,
+        "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.3" },
+        "agentCapabilities": { "loadSession": true }
+    });
+    let parsed_full: InitializeResult = serde_json::from_value(full).unwrap();
+    assert_eq!(parsed_full.protocol_version, serde_json::json!(1));
+    assert_eq!(
+        parsed_full.agent_info.unwrap().name,
+        "Antigravity ACP Server"
+    );
+
+    let minimal = serde_json::json!({
+        "protocolVersion": "1"
+    });
+    let parsed_min: InitializeResult = serde_json::from_value(minimal).unwrap();
+    assert!(parsed_min.agent_info.is_none());
+    assert!(parsed_min.agent_capabilities.is_none());
+}
+
+#[test]
+fn serializes_session_new_params() {
+    let params = SessionNewParams {
+        cwd: "C:\\dev\\helix-acp".to_string(),
+        mcp_servers: vec![],
+    };
+    let json = serde_json::to_value(&params).unwrap();
+    assert_eq!(json["cwd"], "C:\\dev\\helix-acp");
+    assert_eq!(json["mcpServers"], serde_json::json!([]));
+}
+
+#[test]
+fn serializes_session_prompt_params() {
+    let params = SessionPromptParams {
+        session_id: "sess-1".to_string(),
+        prompt: vec![PromptContentBlock {
+            kind: "text".to_string(),
+            text: "hello".to_string(),
+        }],
+    };
+    let json = serde_json::to_value(&params).unwrap();
+    assert_eq!(json["sessionId"], "sess-1");
+    assert_eq!(json["prompt"][0]["type"], "text");
+    assert_eq!(json["prompt"][0]["text"], "hello");
+}
+
+#[test]
+fn deserializes_session_prompt_result_without_content() {
+    let json = serde_json::json!({
+        "stopReason": "end_turn",
+        "usage": { "totalTokens": 42 }
+    });
+    let parsed: SessionPromptResult = serde_json::from_value(json).unwrap();
+    assert!(parsed.content.is_none());
+    assert_eq!(parsed.stop_reason.as_deref(), Some("end_turn"));
+}
+
+#[test]
+fn parses_session_update_notifications() {
+    let chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello there, friend!"}}}}"#;
+    assert_eq!(
+        parse_session_update_notification(chunk),
+        Some(SessionUpdate::TextDelta {
+            delta: "Hello there, friend!".to_string()
+        })
+    );
+
+    let user_chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}"#;
+    assert_eq!(parse_session_update_notification(user_chunk), None);
+
+    let info_update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"session_info_update","title":"Test"}}}"#;
+    assert_eq!(parse_session_update_notification(info_update), None);
+
+    let legacy_delta = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"type":"textDelta","delta":"hi"}}}"#;
+    assert_eq!(
+        parse_session_update_notification(legacy_delta),
+        Some(SessionUpdate::TextDelta {
+            delta: "hi".to_string()
+        })
+    );
+
+    let legacy_err = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"type":"error","message":"boom"}}}"#;
+    assert_eq!(
+        parse_session_update_notification(legacy_err),
+        Some(SessionUpdate::Error {
+            message: "boom".to_string()
+        })
+    );
+
+    assert_eq!(parse_session_update_notification("not json"), None);
+}
+
+#[test]
+fn parses_session_new_config_options_and_legacy_fallback() {
+    let with_options = serde_json::json!({
+        "sessionId": "s1",
+        "configOptions": [
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}]
+            }
+        ]
+    });
+    let parsed: SessionNewResult = serde_json::from_value(with_options).unwrap();
+    let resolved = parsed.resolved_config_options();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].id, "model");
+    assert_eq!(resolved[0].current_value, "gemini-4-neon");
+
+    let legacy = serde_json::json!({
+        "sessionId": "s2",
+        "models": {
+            "currentModelId": "m1",
+            "availableModels": [{"modelId": "m1", "name": "Model One"}]
+        },
+        "modes": {
+            "currentModeId": "default",
+            "availableModes": [{"id": "default", "name": "Default", "description": "Standard"}]
+        }
+    });
+    let parsed_legacy: SessionNewResult = serde_json::from_value(legacy).unwrap();
+    let resolved_legacy = parsed_legacy.resolved_config_options();
+    assert_eq!(resolved_legacy.len(), 2);
+    assert_eq!(resolved_legacy[0].id, "model");
+    assert_eq!(resolved_legacy[0].current_value, "m1");
+    assert_eq!(resolved_legacy[1].id, "mode");
+    assert_eq!(resolved_legacy[1].current_value, "default");
+}
+
+#[test]
+fn serializes_set_config_option_params() {
+    let params = SetConfigOptionParams {
+        session_id: "s1".to_string(),
+        config_id: "thought_level".to_string(),
+        value: "medium".to_string(),
+    };
+    let json = serde_json::to_value(&params).unwrap();
+    assert_eq!(json["sessionId"], "s1");
+    assert_eq!(json["configId"], "thought_level");
+    assert_eq!(json["value"], "medium");
+}

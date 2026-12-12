@@ -749,7 +749,7 @@ pub async fn send_prompt(
     Ok(())
 }
 
-fn build_context(project: &Project, skills: &[Skill]) -> String {
+pub fn build_context(project: &Project, skills: &[Skill]) -> String {
     let mut context = String::new();
     if !project.instructions.is_empty() {
         context.push_str(&format!("[Instructions]\n{}\n\n", project.instructions));
@@ -763,7 +763,7 @@ fn build_context(project: &Project, skills: &[Skill]) -> String {
     context
 }
 
-fn extract_working_dir(project: &Project, config_str: &str) -> String {
+pub fn extract_working_dir(project: &Project, config_str: &str) -> String {
     if !project.working_dir.trim().is_empty() {
         return project.working_dir.trim().to_string();
     }

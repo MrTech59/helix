@@ -1,7 +1,7 @@
-mod acp;
-mod commands;
-mod db;
-mod models;
+pub mod acp;
+pub mod commands;
+pub mod db;
+pub mod models;
 
 use tauri::Manager;
 

@@ -28,3 +28,9 @@ pub async fn init_db(app: &AppHandle) -> Result<Db, sqlx::Error> {
 
     Ok(pool)
 }
+
+pub async fn init_memory_db() -> Result<Db, sqlx::Error> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
+    Ok(pool)
+}

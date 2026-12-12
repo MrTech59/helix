@@ -1,0 +1,125 @@
+use chrono::Utc;
+use helix_acp_harness_lib::db::init_memory_db;
+use helix_acp_harness_lib::models::{AgentConnection, Message, Project, Session, Skill};
+use sqlx::{query, query_as};
+
+#[tokio::test]
+async fn migrations_and_crud_work_across_all_tables() {
+    let db = init_memory_db().await.expect("init memory db");
+    let now = Utc::now();
+
+    // Projects (including working_dir)
+    query(
+        "INSERT INTO projects (id, name, description, instructions, working_dir, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind("p1")
+    .bind("Helix")
+    .bind("Test project")
+    .bind("Be concise")
+    .bind("C:\\dev\\helix-acp")
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let proj = query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+        .bind("p1")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(proj.working_dir, "C:\\dev\\helix-acp");
+
+    // Skills
+    query("INSERT INTO skills (id, project_id, name, content, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind("sk1")
+        .bind("p1")
+        .bind("Rust")
+        .bind("Use idiomatic Rust")
+        .bind(&now)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let skills = query_as::<_, Skill>("SELECT * FROM skills WHERE project_id = ?")
+        .bind("p1")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "Rust");
+
+    // Agent connections
+    query(
+        "INSERT INTO agent_connections (id, name, transport, config, created_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind("a1")
+    .bind("Antigravity")
+    .bind("stdio")
+    .bind(r#"{"command":"agy","args":["acp"]}"#)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let agent = query_as::<_, AgentConnection>("SELECT * FROM agent_connections WHERE id = ?")
+        .bind("a1")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(agent.transport, "stdio");
+
+    // Sessions (including acp_session_id)
+    query(
+        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind("s1")
+    .bind("p1")
+    .bind("Chat 1")
+    .bind("a1")
+    .bind("acp-123")
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let sess = query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind("s1")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(sess.acp_session_id.as_deref(), Some("acp-123"));
+
+    // Messages
+    query("INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind("m1")
+        .bind("s1")
+        .bind("user")
+        .bind("Hello")
+        .bind(&now)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let msgs = query_as::<_, Message>("SELECT * FROM messages WHERE session_id = ?")
+        .bind("s1")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].content, "Hello");
+
+    // Cascade delete project cleans up sessions, skills, and messages
+    query("DELETE FROM projects WHERE id = ?")
+        .bind("p1")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let remaining_sessions = query_as::<_, Session>("SELECT * FROM sessions")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert!(remaining_sessions.is_empty());
+}
