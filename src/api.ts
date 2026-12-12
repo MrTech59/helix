@@ -70,8 +70,19 @@ export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
 export const getSession = (id: string): Promise<Session> =>
   invoke("get_session", { id });
 
-export const updateSessionTitle = (id: string, title: string): Promise<Session> =>
-  invoke("update_session_title", { id, title });
+export const updateSessionTitle = (
+  id: string,
+  title: string,
+): Promise<Session> => invoke("update_session_title", { id, title });
+
+export const updateSessionAgent = (
+  id: string,
+  agentConnectionId: string | null,
+): Promise<Session> =>
+  invoke("update_session_agent", {
+    id,
+    agent_connection_id: agentConnectionId,
+  });
 
 export const deleteSession = (id: string): Promise<void> =>
   invoke("delete_session", { id });
@@ -87,10 +98,11 @@ export const createMessage = (
 export const listMessagesForSession = (sessionId: string): Promise<Message[]> =>
   invoke("list_messages_for_session", { session_id: sessionId });
 
+export const sendPrompt = (sessionId: string, content: string): Promise<void> =>
+  invoke("send_prompt", { session_id: sessionId, content });
+
 export const deleteMessage = (id: string): Promise<void> =>
   invoke("delete_message", { id });
-
-// Agent connections
 export const createAgentConnection = (
   name: string,
   transport: Transport,

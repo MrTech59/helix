@@ -1,0 +1,297 @@
+use async_trait::async_trait;
+use eventsource_client::Client as EventSourceClient;
+use futures::{SinkExt, StreamExt};
+use serde_json::Value;
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+
+pub type Result<T> = std::result::Result<T, TransportError>;
+
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("reqwest error: {0}")]
+    Reqwest(#[from] reqwest::Error),
+    #[error("websocket error: {0}")]
+    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
+    #[error("eventsource error: {0}")]
+    EventSource(String),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("no response from agent")]
+    NoResponse,
+    #[error("response id mismatch")]
+    IdMismatch,
+    #[error("agent error: {0}")]
+    Agent(String),
+    #[error("transport closed")]
+    Closed,
+}
+
+#[async_trait]
+pub trait Transport: Send + Sync {
+    /// Send a one-way JSON-RPC message (request or notification).
+    async fn send(&self, message: String) -> Result<()>;
+
+    /// Receive the next incoming JSON-RPC message or notification.
+    async fn recv(&self) -> Result<Option<String>>;
+
+    /// Send a request and block until the matching response is received.
+    /// For HTTP/SSE this is a direct POST/response; for bidirectional
+    /// transports it sends and then loops `recv` until the id matches.
+    async fn request_response(&self, request: String) -> Result<String>;
+
+    async fn close(&self) -> Result<()>;
+}
+
+fn extract_id(message: &str) -> Option<u64> {
+    serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|id| id.as_u64()))
+}
+
+// ---------------------------------------------------------------------------
+// stdio transport
+// ---------------------------------------------------------------------------
+
+pub struct StdioTransport {
+    stdin: Arc<Mutex<ChildStdin>>,
+    stdout: Arc<Mutex<BufReader<ChildStdout>>>,
+}
+
+impl StdioTransport {
+    pub async fn spawn(command: String, args: Vec<String>) -> Result<Self> {
+        let mut child = Command::new(command)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+
+        let stdin = child.stdin.take().ok_or(TransportError::Closed)?;
+        let stdout = child.stdout.take().ok_or(TransportError::Closed)?;
+
+        // Forward stderr to the Tauri log so it doesn't corrupt stdout.
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(log_stderr(stderr));
+        }
+
+        Ok(Self {
+            stdin: Arc::new(Mutex::new(stdin)),
+            stdout: Arc::new(Mutex::new(BufReader::new(stdout))),
+        })
+    }
+}
+
+async fn log_stderr(stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = reader.next_line().await {
+        eprintln!("[agent stderr] {}", line);
+    }
+}
+
+#[async_trait]
+impl Transport for StdioTransport {
+    async fn send(&self, message: String) -> Result<()> {
+        let mut stdin = self.stdin.lock().await;
+        let line = message.replace('\n', " ");
+        stdin.write_all(line.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<Option<String>> {
+        let mut stdout = self.stdout.lock().await;
+        let mut line = String::new();
+        match stdout.read_line(&mut line).await? {
+            0 => Ok(None),
+            _ => {
+                line.truncate(line.trim_end().len());
+                Ok(Some(line))
+            }
+        }
+    }
+
+    async fn request_response(&self, request: String) -> Result<String> {
+        let req_id = extract_id(&request).ok_or(TransportError::IdMismatch)?;
+        self.send(request).await?;
+        loop {
+            match self.recv().await? {
+                Some(line) => {
+                    if let Some(id) = extract_id(&line) {
+                        if id == req_id {
+                            return Ok(line);
+                        }
+                    }
+                    // Drop unrelated notifications/updates during the wait.
+                }
+                None => return Err(TransportError::NoResponse),
+            }
+        }
+    }
+
+    async fn close(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket transport
+// ---------------------------------------------------------------------------
+
+pub struct WebSocketTransport {
+    stream: Arc<Mutex<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>>,
+}
+
+impl WebSocketTransport {
+    pub async fn connect(url: String) -> Result<Self> {
+        let (ws_stream, _) = connect_async(&url).await?;
+        Ok(Self {
+            stream: Arc::new(Mutex::new(ws_stream)),
+        })
+    }
+}
+
+#[async_trait]
+impl Transport for WebSocketTransport {
+    async fn send(&self, message: String) -> Result<()> {
+        let mut stream = self.stream.lock().await;
+        stream
+            .send(tokio_tungstenite::tungstenite::Message::Text(message.into()))
+            .await?;
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<Option<String>> {
+        let mut stream = self.stream.lock().await;
+        match stream.next().await {
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                Ok(Some(text.to_string()))
+            }
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => Ok(None),
+            Some(Ok(_)) => self.recv().await, // ignore ping/pong/binary
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    async fn request_response(&self, request: String) -> Result<String> {
+        let req_id = extract_id(&request).ok_or(TransportError::IdMismatch)?;
+        self.send(request).await?;
+        loop {
+            match self.recv().await? {
+                Some(line) => {
+                    if let Some(id) = extract_id(&line) {
+                        if id == req_id {
+                            return Ok(line);
+                        }
+                    }
+                }
+                None => return Err(TransportError::NoResponse),
+            }
+        }
+    }
+
+    async fn close(&self) -> Result<()> {
+        let mut stream = self.stream.lock().await;
+        futures::SinkExt::close(&mut *stream).await?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP/SSE transport
+// ---------------------------------------------------------------------------
+
+pub struct HttpSseTransport {
+    client: reqwest::Client,
+    post_url: String,
+    sse_rx: Arc<Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>>,
+}
+
+impl HttpSseTransport {
+    pub async fn connect(base_url: String) -> Result<Self> {
+        let post_url = if base_url.ends_with('/') {
+            format!("{}message", base_url)
+        } else {
+            format!("{}/message", base_url)
+        };
+        let sse_url = if base_url.ends_with('/') {
+            format!("{}events", base_url)
+        } else {
+            format!("{}/events", base_url)
+        };
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+
+        tokio::spawn(async move {
+            let client = match eventsource_client::ClientBuilder::for_url(&sse_url) {
+                Ok(b) => b,
+                Err(_) => return,
+            };
+            let client = match client.header("Accept", "text/event-stream") {
+                Ok(b) => b,
+                Err(_) => return,
+            };
+            let client = client.build();
+            let mut stream = client.stream();
+            loop {
+                match stream.next().await {
+                    Some(Ok(eventsource_client::SSE::Event(ev))) => {
+                        let _ = tx.send(ev.data);
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                    None => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            client: reqwest::Client::new(),
+            post_url,
+            sse_rx: Arc::new(Mutex::new(rx)),
+        })
+    }
+}
+
+#[async_trait]
+impl Transport for HttpSseTransport {
+    async fn send(&self, message: String) -> Result<()> {
+        self.client
+            .post(&self.post_url)
+            .header("Content-Type", "application/json")
+            .body(message)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<Option<String>> {
+        let mut rx = self.sse_rx.lock().await;
+        Ok(rx.recv().await)
+    }
+
+    async fn request_response(&self, request: String) -> Result<String> {
+        let resp = self
+            .client
+            .post(&self.post_url)
+            .header("Content-Type", "application/json")
+            .body(request)
+            .send()
+            .await?;
+        let text = resp.error_for_status()?.text().await?;
+        Ok(text)
+    }
+
+    async fn close(&self) -> Result<()> {
+        Ok(())
+    }
+}

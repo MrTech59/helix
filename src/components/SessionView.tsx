@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState } from "react";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type { AgentConnection, Message, Session } from "../types";
 import {
   createMessage,
   listMessagesForSession,
   listAgentConnections,
+  sendPrompt,
+  updateSessionAgent,
 } from "../api";
 
 interface SessionViewProps {
   session: Session;
   onBack: () => void;
+}
+
+interface PromptUpdatePayload {
+  session_id: string;
+  type: "delta" | "stop" | "error";
+  delta?: string;
+  stop_reason?: string;
+  message?: string;
 }
 
 export default function SessionView({ session, onBack }: SessionViewProps) {
@@ -19,11 +30,31 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     session.agent_connection_id,
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     loadMessages();
     loadAgents();
+
+    let unlisten: UnlistenFn | undefined;
+    listen<PromptUpdatePayload>("prompt-update", (event) => {
+      if (event.payload.session_id !== session.id) return;
+      if (event.payload.type === "delta" && event.payload.delta) {
+        appendStreamingDelta(event.payload.delta);
+      } else if (event.payload.type === "error") {
+        setError(event.payload.message ?? "Agent error");
+        setIsLoading(false);
+      } else if (event.payload.type === "stop") {
+        setIsLoading(false);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, [session.id]);
 
   useEffect(() => {
@@ -40,29 +71,61 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     setAgentConnections(data);
   };
 
+  const appendStreamingDelta = (delta: string) => {
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.role === "assistant") {
+        return [
+          ...prev.slice(0, -1),
+          { ...last, content: last.content + delta },
+        ];
+      }
+      return [
+        ...prev,
+        {
+          id: `streaming-${Date.now()}`,
+          session_id: session.id,
+          role: "assistant",
+          content: delta,
+          created_at: new Date().toISOString(),
+        },
+      ];
+    });
+  };
+
   const send = async () => {
     if (!input.trim() || isLoading) return;
     const text = input.trim();
     setInput("");
-    setIsLoading(true);
+    setError(null);
 
-    // Save user message.
     await createMessage(session.id, "user", text);
     await loadMessages();
 
-    // Placeholder: echo until ACP wiring is done.
-    await createMessage(
-      session.id,
-      "assistant",
-      "Agent response will appear here once ACP is connected.",
-    );
-    await loadMessages();
-    setIsLoading(false);
+    if (!selectedAgentId) {
+      await createMessage(
+        session.id,
+        "assistant",
+        "Select an ACP agent from the dropdown to get a real response.",
+      );
+      await loadMessages();
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      await sendPrompt(session.id, text);
+      // Streaming updates append live; once stopped we persist happened on the backend.
+      await loadMessages();
+    } catch (e) {
+      setError(String(e));
+      setIsLoading(false);
+    }
   };
 
   const pickAgent = async (id: string) => {
-    setSelectedAgentId(id);
-    // We will add a backend command to update session agent later; for now just local state.
+    setSelectedAgentId(id || null);
+    await updateSessionAgent(session.id, id || null);
   };
 
   return (
@@ -116,6 +179,11 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
             </div>
           </div>
         ))}
+        {error && (
+          <div className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
+            {error}
+          </div>
+        )}
         <div ref={bottomRef} />
       </div>
 
@@ -139,7 +207,7 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
             disabled={isLoading || !input.trim()}
             className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
           >
-            Send
+            {isLoading ? "…" : "Send"}
           </button>
         </form>
       </div>

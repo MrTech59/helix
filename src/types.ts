@@ -20,6 +20,7 @@ export interface Session {
   project_id: string;
   title: string;
   agent_connection_id: string | null;
+  acp_session_id: string | null;
   created_at: string;
   updated_at: string;
 }

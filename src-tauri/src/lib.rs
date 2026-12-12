@@ -1,3 +1,4 @@
+mod acp;
 mod commands;
 mod db;
 mod models;
@@ -31,6 +32,7 @@ pub fn run() {
             commands::list_sessions_for_project,
             commands::get_session,
             commands::update_session_title,
+            commands::update_session_agent,
             commands::delete_session,
             commands::create_message,
             commands::list_messages_for_session,
@@ -40,6 +42,7 @@ pub fn run() {
             commands::get_agent_connection,
             commands::update_agent_connection,
             commands::delete_agent_connection,
+            commands::send_prompt,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
