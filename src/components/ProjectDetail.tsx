@@ -83,9 +83,14 @@ export default function ProjectDetail({
   };
 
   const startNewSession = async () => {
-    const session = await createSession(project.id, "New chat");
-    await loadSessions();
-    onSessionSelected(session.id);
+    try {
+      const session = await createSession(project.id, "New chat");
+      await loadSessions();
+      onSessionSelected(session.id);
+    } catch (err) {
+      console.error("Failed to create session:", err);
+      alert("Failed to create session: " + String(err));
+    }
   };
 
   const removeSession = async (e: React.MouseEvent, id: string) => {

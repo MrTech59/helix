@@ -107,10 +107,27 @@ function SessionViewLoader({
   onBack: () => void;
 }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getSession(id).then(setSession);
+    getSession(id)
+      .then(setSession)
+      .catch((err) => setError(String(err)));
   }, [id]);
+
+  if (error) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8">
+        <p className="text-red-600 mb-4">Error loading session: {error}</p>
+        <button
+          onClick={onBack}
+          className="px-4 py-2 rounded bg-neutral-200 dark:bg-neutral-800"
+        >
+          Back
+        </button>
+      </div>
+    );
+  }
 
   if (!session) {
     return (
