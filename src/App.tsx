@@ -25,8 +25,12 @@ function App() {
     setProjects(data);
   };
 
-  const handleCreateProject = async (name: string, description: string) => {
-    const project = await createProject(name, description, "");
+  const handleCreateProject = async (
+    name: string,
+    description: string,
+    workingDir: string,
+  ) => {
+    const project = await createProject(name, description, "", workingDir);
     await loadProjects();
     setSelectedProjectId(project.id);
     setSelectedSessionId(null);
@@ -67,6 +71,7 @@ function App() {
           setSelectedSessionId(null);
         }}
         onCreate={handleCreateProject}
+        onOpenAgents={() => setShowAgents(true)}
       />
 
       {selectedProject ? (

@@ -4,6 +4,7 @@ import type {
   Message,
   Project,
   Session,
+  SessionConfigOption,
   Skill,
   Transport,
 } from "./types";
@@ -13,8 +14,9 @@ export const createProject = (
   name: string,
   description: string,
   instructions: string,
+  workingDir = "",
 ): Promise<Project> =>
-  invoke("create_project", { name, description, instructions });
+  invoke("create_project", { name, description, instructions, workingDir });
 
 export const listProjects = (): Promise<Project[]> => invoke("list_projects");
 
@@ -26,8 +28,15 @@ export const updateProject = (
   name: string,
   description: string,
   instructions: string,
+  workingDir: string,
 ): Promise<Project> =>
-  invoke("update_project", { id, name, description, instructions });
+  invoke("update_project", {
+    id,
+    name,
+    description,
+    instructions,
+    workingDir,
+  });
 
 export const deleteProject = (id: string): Promise<void> =>
   invoke("delete_project", { id });
@@ -38,10 +47,10 @@ export const createSkill = (
   name: string,
   content: string,
 ): Promise<Skill> =>
-  invoke("create_skill", { project_id: projectId, name, content });
+  invoke("create_skill", { projectId, name, content });
 
 export const listSkillsForProject = (projectId: string): Promise<Skill[]> =>
-  invoke("list_skills_for_project", { project_id: projectId });
+  invoke("list_skills_for_project", { projectId });
 
 export const updateSkill = (
   id: string,
@@ -59,13 +68,13 @@ export const createSession = (
   agentConnectionId?: string,
 ): Promise<Session> =>
   invoke("create_session", {
-    project_id: projectId,
+    projectId,
     title,
-    agent_connection_id: agentConnectionId ?? null,
+    agentConnectionId: agentConnectionId ?? null,
   });
 
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
-  invoke("list_sessions_for_project", { project_id: projectId });
+  invoke("list_sessions_for_project", { projectId });
 
 export const getSession = (id: string): Promise<Session> =>
   invoke("get_session", { id });
@@ -81,7 +90,7 @@ export const updateSessionAgent = (
 ): Promise<Session> =>
   invoke("update_session_agent", {
     id,
-    agent_connection_id: agentConnectionId,
+    agentConnectionId,
   });
 
 export const deleteSession = (id: string): Promise<void> =>
@@ -93,13 +102,25 @@ export const createMessage = (
   role: string,
   content: string,
 ): Promise<Message> =>
-  invoke("create_message", { session_id: sessionId, role, content });
+  invoke("create_message", { sessionId, role, content });
 
 export const listMessagesForSession = (sessionId: string): Promise<Message[]> =>
-  invoke("list_messages_for_session", { session_id: sessionId });
+  invoke("list_messages_for_session", { sessionId });
+
+export const connectAcpSession = (
+  sessionId: string,
+): Promise<SessionConfigOption[]> =>
+  invoke("connect_acp_session", { sessionId });
+
+export const setSessionConfigOption = (
+  sessionId: string,
+  configId: string,
+  value: string,
+): Promise<SessionConfigOption[]> =>
+  invoke("set_session_config_option", { sessionId, configId, value });
 
 export const sendPrompt = (sessionId: string, content: string): Promise<void> =>
-  invoke("send_prompt", { session_id: sessionId, content });
+  invoke("send_prompt", { sessionId, content });
 
 export const deleteMessage = (id: string): Promise<void> =>
   invoke("delete_message", { id });

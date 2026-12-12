@@ -12,8 +12,12 @@ pub struct AcpClient {
 }
 
 impl AcpClient {
-    pub async fn stdio(command: String, args: Vec<String>) -> Result<Self, TransportError> {
-        let transport = StdioTransport::spawn(command, args).await?;
+    pub async fn stdio(
+        command: String,
+        args: Vec<String>,
+        working_dir: Option<String>,
+    ) -> Result<Self, TransportError> {
+        let transport = StdioTransport::spawn(command, args, working_dir).await?;
         Ok(Self::new(Arc::new(transport)))
     }
 
@@ -56,19 +60,88 @@ impl AcpClient {
         }
     }
 
-    pub async fn session_new(&self) -> Result<String, TransportError> {
+    pub async fn session_new(&self, cwd: String) -> Result<SessionNewResult, TransportError> {
         let id = self.next_id();
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id,
             method: "session/new".to_string(),
-            params: Some(SessionNewParams::default()),
+            params: Some(SessionNewParams {
+                cwd,
+                mcp_servers: vec![],
+            }),
         };
         let request = serde_json::to_string(&req)?;
         let response = self.transport.request_response(request).await?;
         let resp: JsonRpcResponse<SessionNewResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
-            (Some(r), _) => Ok(r.session_id),
+            (Some(r), _) => Ok(r),
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+            _ => Err(TransportError::NoResponse),
+        }
+    }
+
+    pub async fn set_config_option(
+        &self,
+        session_id: String,
+        config_id: String,
+        value: String,
+    ) -> Result<Vec<SessionConfigOption>, TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: "session/set_config_option".to_string(),
+            params: Some(SetConfigOptionParams {
+                session_id,
+                config_id,
+                value,
+            }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let response = self.transport.request_response(request).await?;
+        let resp: JsonRpcResponse<SetConfigOptionResult> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(r), _) => Ok(r.config_options),
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+            _ => Err(TransportError::NoResponse),
+        }
+    }
+
+    pub async fn prompt_streaming(
+        &self,
+        session_id: String,
+        content: String,
+        on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
+    ) -> Result<SessionPromptResult, TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: "session/prompt".to_string(),
+            params: Some(SessionPromptParams {
+                session_id,
+                prompt: vec![PromptContentBlock {
+                    kind: "text".to_string(),
+                    text: content,
+                }],
+            }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let response = self
+            .transport
+            .request_response_with_notifications(
+                request,
+                Box::new(move |line| {
+                    if let Some(u) = parse_session_update_notification(&line) {
+                        on_update(u);
+                    }
+                }),
+            )
+            .await?;
+        let resp: JsonRpcResponse<SessionPromptResult> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(r), _) => Ok(r),
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
             _ => Err(TransportError::NoResponse),
         }
@@ -79,39 +152,12 @@ impl AcpClient {
         session_id: String,
         content: String,
     ) -> Result<SessionPromptResult, TransportError> {
-        let id = self.next_id();
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id,
-            method: "session/prompt".to_string(),
-            params: Some(SessionPromptParams {
-                session_id,
-                content,
-            }),
-        };
-        let request = serde_json::to_string(&req)?;
-        let response = self.transport.request_response(request).await?;
-        let resp: JsonRpcResponse<SessionPromptResult> = serde_json::from_str(&response)?;
-        match (resp.result, resp.error) {
-            (Some(r), _) => Ok(r),
-            (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
-        }
+        self.prompt_streaming(session_id, content, |_| {}).await
     }
 
     pub async fn recv_update(&self) -> Result<Option<SessionUpdate>, TransportError> {
         match self.transport.recv().await? {
-            Some(line) => {
-                // Try to parse as a session/update notification.
-                if let Ok(notif) =
-                    serde_json::from_str::<JsonRpcNotification<SessionUpdate>>(&line)
-                {
-                    if notif.method == "session/update" {
-                        return Ok(notif.params);
-                    }
-                }
-                Ok(None)
-            }
+            Some(line) => Ok(parse_session_update_notification(&line)),
             None => Ok(None),
         }
     }

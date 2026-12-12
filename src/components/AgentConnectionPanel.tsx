@@ -19,6 +19,7 @@ export default function AgentConnectionPanel({
   const [transport, setTransport] = useState<Transport>("stdio");
   const [config, setConfig] = useState("");
   const [editing, setEditing] = useState<AgentConnection | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     load();
@@ -30,14 +31,45 @@ export default function AgentConnectionPanel({
   };
 
   const save = async () => {
-    if (!name.trim() || !config.trim()) return;
-    if (editing) {
-      await updateAgentConnection(editing.id, name, transport, config);
-    } else {
-      await createAgentConnection(name, transport, config);
+    setError(null);
+    if (!name.trim()) {
+      setError("Agent name is required.");
+      return;
     }
-    reset();
-    await load();
+    if (!config.trim()) {
+      setError("Config JSON is required.");
+      return;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(config);
+    } catch {
+      setError("Config must be valid JSON.");
+      return;
+    }
+
+    if (transport === "stdio") {
+      if (typeof parsed.command !== "string" || !parsed.command.trim()) {
+        setError('stdio config requires a non-empty "command" string.');
+        return;
+      }
+    } else if (typeof parsed.url !== "string" || !parsed.url.trim()) {
+      setError(`${transport} config requires a non-empty "url" string.`);
+      return;
+    }
+
+    try {
+      if (editing) {
+        await updateAgentConnection(editing.id, name.trim(), transport, config);
+      } else {
+        await createAgentConnection(name.trim(), transport, config);
+      }
+      reset();
+      await load();
+    } catch (err) {
+      setError(String(err));
+    }
   };
 
   const reset = () => {
@@ -45,6 +77,16 @@ export default function AgentConnectionPanel({
     setTransport("stdio");
     setConfig("");
     setEditing(null);
+    setError(null);
+  };
+
+  const applyAntigravityPreset = () => {
+    if (!name.trim()) {
+      setName("Antigravity");
+    }
+    setTransport("stdio");
+    setConfig(JSON.stringify({ command: "agy", args: ["acp"] }, null, 2));
+    setError(null);
   };
 
   const remove = async (id: string) => {
@@ -54,11 +96,7 @@ export default function AgentConnectionPanel({
 
   const exampleFor = (t: Transport) => {
     if (t === "stdio") {
-      return JSON.stringify(
-        { command: "python3", args: ["-m", "my_agent"] },
-        null,
-        2,
-      );
+      return JSON.stringify({ command: "agy", args: ["acp"] }, null, 2);
     }
     return JSON.stringify({ url: "http://localhost:3000/acp" }, null, 2);
   };
@@ -77,25 +115,46 @@ export default function AgentConnectionPanel({
         </div>
 
         <div className="space-y-4 mb-6">
+          {editing && (
+            <div className="text-sm font-medium text-blue-600 dark:text-blue-400">
+              Editing: {editing.name}
+            </div>
+          )}
+          {error && (
+            <div className="p-2 text-sm rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
+              {error}
+            </div>
+          )}
           <input
             className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
             placeholder="Agent name"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
-          <select
-            className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-            value={transport}
-            onChange={(e) => {
-              const t = e.target.value as Transport;
-              setTransport(t);
-              if (!editing) setConfig(exampleFor(t));
-            }}
-          >
-            <option value="stdio">stdio (subprocess)</option>
-            <option value="http">HTTP / SSE</option>
-            <option value="websocket">WebSocket</option>
-          </select>
+          <div className="flex gap-2">
+            <select
+              className="flex-1 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+              value={transport}
+              onChange={(e) => {
+                const t = e.target.value as Transport;
+                setTransport(t);
+                if (!editing) setConfig(exampleFor(t));
+              }}
+            >
+              <option value="stdio">stdio (subprocess)</option>
+              <option value="http">HTTP / SSE</option>
+              <option value="websocket">WebSocket</option>
+            </select>
+            {transport === "stdio" && (
+              <button
+                type="button"
+                onClick={applyAntigravityPreset}
+                className="px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                Antigravity ACP preset
+              </button>
+            )}
+          </div>
           <textarea
             className="w-full h-32 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-sm"
             placeholder={exampleFor(transport)}
@@ -144,6 +203,7 @@ export default function AgentConnectionPanel({
                       setName(conn.name);
                       setTransport(conn.transport);
                       setConfig(conn.config);
+                      setError(null);
                     }}
                     className="text-xs text-blue-600 hover:underline"
                   >

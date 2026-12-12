@@ -7,6 +7,7 @@ pub struct Project {
     pub name: String,
     pub description: String,
     pub instructions: String,
+    pub working_dir: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

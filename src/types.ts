@@ -3,6 +3,7 @@ export interface Project {
   name: string;
   description: string;
   instructions: string;
+  working_dir: string;
   created_at: string;
   updated_at: string;
 }
@@ -41,4 +42,19 @@ export interface AgentConnection {
   transport: Transport;
   config: string;
   created_at: string;
+}
+
+export interface ConfigOptionChoice {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+export interface SessionConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  type: string;
+  currentValue: string;
+  options: ConfigOptionChoice[];
 }

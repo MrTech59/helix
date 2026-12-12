@@ -14,6 +14,7 @@ pub fn run() {
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(&handle).await.expect("failed to init db");
                 handle.manage(pool);
+                handle.manage(commands::AcpSessionManager::default());
             });
             Ok(())
         })
@@ -42,6 +43,8 @@ pub fn run() {
             commands::get_agent_connection,
             commands::update_agent_connection,
             commands::delete_agent_connection,
+            commands::connect_acp_session,
+            commands::set_session_config_option,
             commands::send_prompt,
         ])
         .run(tauri::generate_context!())

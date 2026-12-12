@@ -30,6 +30,9 @@ export default function ProjectDetail({
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
   const [instructions, setInstructions] = useState(project.instructions);
+  const [workingDir, setWorkingDir] = useState(project.working_dir);
+  const [isEditingProject, setIsEditingProject] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
 
   // Skill form
   const [skillName, setSkillName] = useState("");
@@ -40,6 +43,9 @@ export default function ProjectDetail({
     setName(project.name);
     setDescription(project.description);
     setInstructions(project.instructions);
+    setWorkingDir(project.working_dir);
+    setIsEditingProject(false);
+    setProjectError(null);
     loadSkills();
     loadSessions();
   }, [project.id]);
@@ -55,13 +61,33 @@ export default function ProjectDetail({
   };
 
   const saveProject = async () => {
-    const updated = await updateProject(
-      project.id,
-      name,
-      description,
-      instructions,
-    );
-    onProjectUpdated(updated);
+    if (!name.trim()) {
+      setProjectError("Project name cannot be empty.");
+      return;
+    }
+    setProjectError(null);
+    try {
+      const updated = await updateProject(
+        project.id,
+        name.trim(),
+        description.trim(),
+        instructions,
+        workingDir.trim(),
+      );
+      onProjectUpdated(updated);
+      setIsEditingProject(false);
+    } catch (err) {
+      setProjectError(String(err));
+    }
+  };
+
+  const cancelEditProject = () => {
+    setName(project.name);
+    setDescription(project.description);
+    setInstructions(project.instructions);
+    setWorkingDir(project.working_dir);
+    setProjectError(null);
+    setIsEditingProject(false);
   };
 
   const saveSkill = async () => {
@@ -108,40 +134,134 @@ export default function ProjectDetail({
   return (
     <div className="flex-1 h-full overflow-auto p-6">
       <div className="max-w-3xl mx-auto space-y-6">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex-1 space-y-2">
-            <input
-              className="w-full text-2xl font-bold bg-transparent border-b border-transparent hover:border-neutral-300 focus:border-blue-500 focus:outline-none"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onBlur={saveProject}
-            />
-            <input
-              className="w-full text-sm text-neutral-500 bg-transparent border-b border-transparent hover:border-neutral-300 focus:border-blue-500 focus:outline-none"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              onBlur={saveProject}
-              placeholder="Project description"
-            />
+        {isEditingProject ? (
+          <div className="p-4 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">Edit project</h2>
+            </div>
+            {projectError && (
+              <div className="p-2 text-sm rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
+                {projectError}
+              </div>
+            )}
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                Project name
+              </label>
+              <input
+                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Project name"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                Description
+              </label>
+              <input
+                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Project description"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                Working directory
+              </label>
+              <input
+                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-sm"
+                value={workingDir}
+                onChange={(e) => setWorkingDir(e.target.value)}
+                placeholder="C:\path\to\workspace"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                Instructions
+              </label>
+              <textarea
+                className="w-full h-32 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
+                placeholder="Instructions applied to every chat in this project..."
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={saveProject}
+                className="px-4 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-700"
+              >
+                Save
+              </button>
+              <button
+                onClick={cancelEditProject}
+                className="px-4 py-1.5 rounded bg-neutral-300 dark:bg-neutral-700"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
-          <button
-            onClick={removeProject}
-            className="px-3 py-1 text-sm rounded bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900 dark:text-red-100"
-          >
-            Delete
-          </button>
-        </div>
+        ) : (
+          <>
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex-1 space-y-1">
+                <h1 className="text-2xl font-bold">{project.name}</h1>
+                {project.description && (
+                  <p className="text-sm text-neutral-500">
+                    {project.description}
+                  </p>
+                )}
+                <p className="text-xs text-neutral-500">
+                  Working directory:{" "}
+                  {project.working_dir ? (
+                    <span className="font-mono text-neutral-700 dark:text-neutral-300">
+                      {project.working_dir}
+                    </span>
+                  ) : (
+                    <span>Not set (defaults to app directory)</span>
+                  )}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setIsEditingProject(true)}
+                  className="px-3 py-1 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  Edit
+                </button>
+                <button
+                  onClick={removeProject}
+                  className="px-3 py-1 text-sm rounded bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900 dark:text-red-100"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
 
-        <div>
-          <label className="block text-sm font-medium mb-1">Instructions</label>
-          <textarea
-            className="w-full h-32 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-            onBlur={saveProject}
-            placeholder="Instructions applied to every chat in this project..."
-          />
-        </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-sm font-medium">
+                  Instructions
+                </label>
+                <button
+                  onClick={() => setIsEditingProject(true)}
+                  className="text-xs text-blue-600 hover:underline"
+                >
+                  Edit
+                </button>
+              </div>
+              <div className="p-3 rounded border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-sm whitespace-pre-wrap">
+                {project.instructions ? (
+                  project.instructions
+                ) : (
+                  <span className="text-neutral-500">No instructions set.</span>
+                )}
+              </div>
+            </div>
+          </>
+        )}
 
         <div>
           <h3 className="font-semibold mb-2">Skills</h3>

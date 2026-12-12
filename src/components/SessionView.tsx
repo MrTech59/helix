@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
-import type { AgentConnection, Message, Session } from "../types";
+import type {
+  AgentConnection,
+  Message,
+  Session,
+  SessionConfigOption,
+} from "../types";
+import AgentConnectionPanel from "./AgentConnectionPanel";
 import {
+  connectAcpSession,
   createMessage,
   listMessagesForSession,
   listAgentConnections,
   sendPrompt,
+  setSessionConfigOption,
   updateSessionAgent,
 } from "../api";
 
@@ -31,6 +39,9 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
   );
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showAgents, setShowAgents] = useState(false);
+  const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
+  const [isConnectingAgent, setIsConnectingAgent] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,6 +71,35 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedAgentId) {
+      setConfigOptions([]);
+      setIsConnectingAgent(false);
+      return;
+    }
+
+    setIsConnectingAgent(true);
+    setError(null);
+    connectAcpSession(session.id)
+      .then((opts) => {
+        if (!cancelled) setConfigOptions(opts);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setConfigOptions([]);
+          setError(String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsConnectingAgent(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, selectedAgentId]);
 
   const loadMessages = async () => {
     const data = await listMessagesForSession(session.id);
@@ -119,13 +159,25 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
       await loadMessages();
     } catch (e) {
       setError(String(e));
+    } finally {
       setIsLoading(false);
     }
   };
 
   const pickAgent = async (id: string) => {
-    setSelectedAgentId(id || null);
-    await updateSessionAgent(session.id, id || null);
+    const nextId = id || null;
+    await updateSessionAgent(session.id, nextId);
+    setSelectedAgentId(nextId);
+  };
+
+  const changeConfigOption = async (configId: string, value: string) => {
+    setError(null);
+    try {
+      const updated = await setSessionConfigOption(session.id, configId, value);
+      setConfigOptions(updated);
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   return (
@@ -152,8 +204,48 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
               </option>
             ))}
           </select>
+          <button
+            onClick={() => setShowAgents(true)}
+            className="text-sm px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          >
+            Manage
+          </button>
         </div>
       </div>
+
+      {selectedAgentId && (
+        <div className="flex flex-wrap items-center gap-4 px-4 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-sm">
+          {isConnectingAgent ? (
+            <span className="text-neutral-500">Loading agent options…</span>
+          ) : configOptions.length === 0 ? (
+            <span className="text-neutral-500">
+              No configurable options reported by agent.
+            </span>
+          ) : (
+            configOptions.map((opt) => (
+              <div key={opt.id} className="flex items-center gap-1.5">
+                <label className="text-neutral-500 text-xs">{opt.name}:</label>
+                <select
+                  className="text-xs px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+                  value={opt.currentValue}
+                  disabled={isLoading}
+                  onChange={(e) => changeConfigOption(opt.id, e.target.value)}
+                >
+                  {opt.options.map((choice) => (
+                    <option
+                      key={choice.value}
+                      value={choice.value}
+                      title={choice.description}
+                    >
+                      {choice.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       <div className="flex-1 overflow-auto p-4 space-y-4">
         {messages.length === 0 && (
@@ -211,6 +303,22 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
           </button>
         </form>
       </div>
+
+      {showAgents && (
+        <AgentConnectionPanel
+          onClose={() => {
+            setShowAgents(false);
+            loadAgents();
+            if (selectedAgentId) {
+              setIsConnectingAgent(true);
+              connectAcpSession(session.id)
+                .then(setConfigOptions)
+                .catch((err) => setError(String(err)))
+                .finally(() => setIsConnectingAgent(false));
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

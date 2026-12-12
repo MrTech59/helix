@@ -5,7 +5,8 @@ interface ProjectSidebarProps {
   projects: Project[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onCreate: (name: string, description: string) => void;
+  onCreate: (name: string, description: string, workingDir: string) => void;
+  onOpenAgents: () => void;
 }
 
 export default function ProjectSidebar({
@@ -13,16 +14,19 @@ export default function ProjectSidebar({
   selectedId,
   onSelect,
   onCreate,
+  onOpenAgents,
 }: ProjectSidebarProps) {
   const [isCreating, setIsCreating] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [workingDir, setWorkingDir] = useState("");
 
   const submit = () => {
     if (!name.trim()) return;
-    onCreate(name.trim(), description.trim());
+    onCreate(name.trim(), description.trim(), workingDir.trim());
     setName("");
     setDescription("");
+    setWorkingDir("");
     setIsCreating(false);
   };
 
@@ -51,6 +55,12 @@ export default function ProjectSidebar({
             placeholder="Description (optional)"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
+          />
+          <input
+            className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-xs"
+            placeholder="Working directory (optional)"
+            value={workingDir}
+            onChange={(e) => setWorkingDir(e.target.value)}
           />
           <div className="flex gap-2">
             <button
@@ -91,6 +101,15 @@ export default function ProjectSidebar({
             )}
           </button>
         ))}
+      </div>
+
+      <div className="p-3 border-t border-neutral-200 dark:border-neutral-800">
+        <button
+          onClick={onOpenAgents}
+          className="w-full px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+        >
+          ACP Agents
+        </button>
       </div>
     </aside>
   );

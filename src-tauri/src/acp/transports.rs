@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
@@ -25,6 +25,8 @@ pub enum TransportError {
     Json(#[from] serde_json::Error),
     #[error("no response from agent")]
     NoResponse,
+    #[error("no response from agent: {0}")]
+    NoResponseDetails(String),
     #[error("response id mismatch")]
     IdMismatch,
     #[error("agent error: {0}")]
@@ -46,6 +48,14 @@ pub trait Transport: Send + Sync {
     /// transports it sends and then loops `recv` until the id matches.
     async fn request_response(&self, request: String) -> Result<String>;
 
+    /// Send a request and forward any intermediate notifications to `on_notification`
+    /// while waiting for the matching response.
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String>;
+
     async fn close(&self) -> Result<()>;
 }
 
@@ -55,43 +65,97 @@ fn extract_id(message: &str) -> Option<u64> {
         .and_then(|v| v.get("id").and_then(|id| id.as_u64()))
 }
 
+fn is_response_for_id(message: &str, req_id: u64) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(message) else {
+        return false;
+    };
+    v.get("id").and_then(|id| id.as_u64()) == Some(req_id) && v.get("method").is_none()
+}
+
+fn extract_server_request_id(message: &str) -> Option<Value> {
+    let v = serde_json::from_str::<Value>(message).ok()?;
+    if v.get("method").is_some() {
+        return v.get("id").cloned();
+    }
+    None
+}
+
+fn unsupported_client_method_error(id: Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32601,
+            "message": "Client method not supported"
+        }
+    })
+    .to_string()
+}
+
 // ---------------------------------------------------------------------------
 // stdio transport
 // ---------------------------------------------------------------------------
 
 pub struct StdioTransport {
+    child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<ChildStdin>>,
     stdout: Arc<Mutex<BufReader<ChildStdout>>>,
+    stderr_lines: Arc<Mutex<Vec<String>>>,
 }
 
 impl StdioTransport {
-    pub async fn spawn(command: String, args: Vec<String>) -> Result<Self> {
-        let mut child = Command::new(command)
-            .args(args)
+    pub async fn spawn(
+        command: String,
+        args: Vec<String>,
+        working_dir: Option<String>,
+    ) -> Result<Self> {
+        let mut cmd = Command::new(command);
+        cmd.args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
+            .stderr(std::process::Stdio::piped());
+
+        if let Some(dir) = working_dir {
+            if !dir.trim().is_empty() {
+                cmd.current_dir(dir);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd.spawn()?;
 
         let stdin = child.stdin.take().ok_or(TransportError::Closed)?;
         let stdout = child.stdout.take().ok_or(TransportError::Closed)?;
+        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
 
-        // Forward stderr to the Tauri log so it doesn't corrupt stdout.
+        // Forward stderr to the Tauri log and keep recent lines for error diagnostics.
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(log_stderr(stderr));
+            tokio::spawn(log_stderr(stderr, stderr_lines.clone()));
         }
 
         Ok(Self {
+            child: Arc::new(Mutex::new(child)),
             stdin: Arc::new(Mutex::new(stdin)),
             stdout: Arc::new(Mutex::new(BufReader::new(stdout))),
+            stderr_lines,
         })
     }
 }
 
-async fn log_stderr(stderr: ChildStderr) {
+async fn log_stderr(stderr: ChildStderr, stderr_lines: Arc<Mutex<Vec<String>>>) {
     let mut reader = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = reader.next_line().await {
         eprintln!("[agent stderr] {}", line);
+        let mut lines = stderr_lines.lock().await;
+        if lines.len() >= 20 {
+            lines.remove(0);
+        }
+        lines.push(line);
     }
 }
 
@@ -119,24 +183,44 @@ impl Transport for StdioTransport {
     }
 
     async fn request_response(&self, request: String) -> Result<String> {
+        self.request_response_with_notifications(request, Box::new(|_| {}))
+            .await
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String> {
         let req_id = extract_id(&request).ok_or(TransportError::IdMismatch)?;
         self.send(request).await?;
         loop {
             match self.recv().await? {
                 Some(line) => {
-                    if let Some(id) = extract_id(&line) {
-                        if id == req_id {
-                            return Ok(line);
-                        }
+                    if is_response_for_id(&line, req_id) {
+                        return Ok(line);
+                    } else if let Some(server_req_id) = extract_server_request_id(&line) {
+                        let _ = self
+                            .send(unsupported_client_method_error(server_req_id))
+                            .await;
+                    } else {
+                        on_notification(line);
                     }
-                    // Drop unrelated notifications/updates during the wait.
                 }
-                None => return Err(TransportError::NoResponse),
+                None => {
+                    let lines = self.stderr_lines.lock().await;
+                    if !lines.is_empty() {
+                        return Err(TransportError::NoResponseDetails(lines.join(" | ")));
+                    }
+                    return Err(TransportError::NoResponse);
+                }
             }
         }
     }
 
     async fn close(&self) -> Result<()> {
+        let mut child = self.child.lock().await;
+        let _ = child.kill().await;
         Ok(())
     }
 }
@@ -182,15 +266,28 @@ impl Transport for WebSocketTransport {
     }
 
     async fn request_response(&self, request: String) -> Result<String> {
+        self.request_response_with_notifications(request, Box::new(|_| {}))
+            .await
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String> {
         let req_id = extract_id(&request).ok_or(TransportError::IdMismatch)?;
         self.send(request).await?;
         loop {
             match self.recv().await? {
                 Some(line) => {
-                    if let Some(id) = extract_id(&line) {
-                        if id == req_id {
-                            return Ok(line);
-                        }
+                    if is_response_for_id(&line, req_id) {
+                        return Ok(line);
+                    } else if let Some(server_req_id) = extract_server_request_id(&line) {
+                        let _ = self
+                            .send(unsupported_client_method_error(server_req_id))
+                            .await;
+                    } else {
+                        on_notification(line);
                     }
                 }
                 None => return Err(TransportError::NoResponse),
@@ -289,6 +386,14 @@ impl Transport for HttpSseTransport {
             .await?;
         let text = resp.error_for_status()?.text().await?;
         Ok(text)
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        _on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String> {
+        self.request_response(request).await
     }
 
     async fn close(&self) -> Result<()> {

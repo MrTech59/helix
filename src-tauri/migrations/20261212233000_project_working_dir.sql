@@ -1,0 +1,1 @@
+ALTER TABLE projects ADD COLUMN working_dir TEXT NOT NULL DEFAULT '';
