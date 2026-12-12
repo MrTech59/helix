@@ -1,0 +1,43 @@
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Skill {
+  id: string;
+  project_id: string;
+  name: string;
+  content: string;
+  created_at: string;
+}
+
+export interface Session {
+  id: string;
+  project_id: string;
+  title: string;
+  agent_connection_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Message {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
+export type Transport = "stdio" | "http" | "websocket";
+
+export interface AgentConnection {
+  id: string;
+  name: string;
+  transport: Transport;
+  config: string;
+  created_at: string;
+}
