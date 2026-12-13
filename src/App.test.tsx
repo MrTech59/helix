@@ -22,6 +22,7 @@ vi.mock("./backend", async (importOriginal) => {
 });
 
 vi.mock("./api", () => ({
+  createMessage: vi.fn(),
   createProject: vi.fn(),
   createSession: vi.fn(),
   deleteSession: vi.fn(),
@@ -81,6 +82,7 @@ vi.mock("./api", () => ({
   probeAgentConfigOptions: vi.fn(),
   cancelPrompt: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
+  sendPrompt: vi.fn(),
   updateSessionTitle: vi.fn(),
   connectAcpSession: vi.fn(),
 }));
@@ -100,6 +102,8 @@ describe("App", () => {
     vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
     vi.mocked(api.listPermissionRules).mockResolvedValue([]);
     vi.mocked(api.deleteSession).mockResolvedValue(undefined);
+    vi.mocked(api.connectAcpSession).mockResolvedValue([]);
+    vi.mocked(api.sessionSupportsImages).mockResolvedValue(false);
   });
 
   it("renders empty state and opens ACP Agents modal from sidebar", async () => {
@@ -341,5 +345,125 @@ describe("App", () => {
     } finally {
       window.history.replaceState({}, "", originalUrl);
     }
+  });
+
+  it("opens a tiled BTW side session when submitting /btw from an open session", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const mainSession = {
+      id: "s1",
+      project_id: "p1",
+      title: "Main Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const btwSession = {
+      id: "s-btw",
+      project_id: "p1",
+      title: "BTW: What is 2+2?",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listMessagesForSession).mockImplementation(async (sid) => {
+      if (sid === "s1") {
+        return [
+          {
+            id: "m1",
+            session_id: "s1",
+            role: "user",
+            content: "List URLs on example.com",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+          {
+            id: "m2",
+            session_id: "s1",
+            role: "assistant",
+            content: "Found https://iana.org/help/example-domains",
+            created_at: "2026-01-01T00:00:01Z",
+          },
+        ];
+      }
+      return [];
+    });
+    vi.mocked(api.listSessionsForProject)
+      .mockResolvedValueOnce([mainSession])
+      .mockResolvedValue([mainSession, btwSession]);
+    vi.mocked(api.createSession).mockResolvedValue(btwSession);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-btw",
+      session_id: "s-btw",
+      role: "user",
+      content: "What is 2+2?",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<App />);
+
+    await user.click(await screen.findByText("Main Chat"));
+    await screen.findByText(/example-domains/);
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "/btw What is 2+2?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.createSession).toHaveBeenCalledWith(
+        "p1",
+        "BTW: What is 2+2?",
+        "a1",
+      );
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "s-btw",
+        "user",
+        "What is 2+2?",
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s-btw",
+        expect.stringContaining('Context from the parent conversation "Main Chat"'),
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s-btw",
+        expect.stringContaining("Assistant: Found https://iana.org/help/example-domains"),
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s-btw",
+        expect.stringContaining("Side question:\nWhat is 2+2?"),
+      );
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Close tab BTW: What is 2+2?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close tab Main Chat" }),
+    ).toBeInTheDocument();
   });
 });

@@ -1482,4 +1482,153 @@ describe("SessionView", () => {
     expect(screen.getByText("M src/App.tsx")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
   });
+
+  it("handles /btw locally without interrupting an in-flight prompt", async () => {
+    const user = userEvent.setup();
+    const onBtwQuestion = vi.fn().mockResolvedValue(undefined);
+    let resolvePrompt!: () => void;
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-prior",
+        session_id: "s1",
+        role: "assistant",
+        content: "Postgres defaults to port 5432.",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-busy",
+      session_id: "s1",
+      role: "user",
+      content: "Long task",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+        onBtwQuestion={onBtwQuestion}
+      />,
+    );
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "Long task");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop generation" }),
+      ).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(
+      /Working… type \/btw <question> for a side chat/i,
+    );
+    expect(busyInput).not.toBeDisabled();
+
+    await user.type(busyInput, "/btw what port does postgres use?");
+    await user.click(screen.getByRole("button", { name: "Ask side question" }));
+
+    await waitFor(() => {
+      expect(onBtwQuestion).toHaveBeenCalledWith({
+        question: "what port does postgres use?",
+        agentConnectionId: "a1",
+        context: "Assistant: Postgres defaults to port 5432.",
+      });
+    });
+    expect(api.cancelPrompt).not.toHaveBeenCalled();
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+    resolvePrompt();
+  });
+
+  it("yields /btw to ACP agent when agent advertises btw, keeping /helix:btw local", async () => {
+    const user = userEvent.setup();
+    const onBtwQuestion = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([
+      { name: "btw", description: "Native agent side question" },
+    ]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-native",
+      session_id: "s1",
+      role: "user",
+      content: "/btw native question",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+        onBtwQuestion={onBtwQuestion}
+      />,
+    );
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await waitFor(() => {
+      expect(api.listSessionAvailableCommands).toHaveBeenCalledWith("s1");
+    });
+
+    await user.type(input, "/");
+    expect(
+      screen.getByRole("option", { name: /\/helix:btw/i }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.clear(input);
+    await user.type(input, "/btw native question");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "/btw native question",
+        undefined,
+      );
+    });
+    expect(onBtwQuestion).not.toHaveBeenCalled();
+
+    const readyInput = await screen.findByPlaceholderText("Type a message...");
+    await user.type(readyInput, "/helix:btw local side question");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(onBtwQuestion).toHaveBeenCalledWith({
+        question: "local side question",
+        agentConnectionId: "a1",
+        context: undefined,
+      });
+    });
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+  });
 });

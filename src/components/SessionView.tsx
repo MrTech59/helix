@@ -114,6 +114,11 @@ interface SessionViewProps {
     prompt: string;
     useWorktree: boolean;
   }) => Promise<void>;
+  onBtwQuestion?: (opts: {
+    question: string;
+    agentConnectionId: string | null;
+    context?: string;
+  }) => Promise<void> | void;
 }
 
 interface PromptUpdatePayload {
@@ -195,6 +200,7 @@ export default function SessionView({
   compact = false,
   settings,
   onDelegateToAgent,
+  onBtwQuestion,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -566,10 +572,74 @@ export default function SessionView({
     });
   };
 
+  const agentHasBtw = availableCommands.some(
+    (cmd) => cmd.name.toLowerCase() === "btw",
+  );
+
+  const matchLocalBtw = (raw: string): { question: string } | null => {
+    if (!onBtwQuestion) return null;
+    const match = raw.match(/^\/(helix:btw|btw)(?:\s+([\s\S]+))?$/i);
+    if (!match) return null;
+    const cmdName = match[1].toLowerCase();
+    if (cmdName === "btw" && agentHasBtw) return null;
+    return { question: (match[2] ?? "").trim() };
+  };
+
+  const buildBtwContext = (msgs: Message[]): string => {
+    const relevant = msgs
+      .filter(
+        (m) =>
+          (m.role === "user" || m.role === "assistant") && m.content.trim(),
+      )
+      .slice(-12);
+    if (relevant.length === 0) return "";
+
+    const formatted = relevant.map((m) => {
+      const speaker = m.role === "user" ? "User" : "Assistant";
+      const trimmed = m.content.trim();
+      const body =
+        trimmed.length > 1500 ? `${trimmed.slice(0, 1500)}…` : trimmed;
+      return `${speaker}: ${body}`;
+    });
+
+    const selected: string[] = [];
+    let totalLen = 0;
+    for (let i = formatted.length - 1; i >= 0; i--) {
+      const entry = formatted[i];
+      const nextLen = totalLen + entry.length + (selected.length > 0 ? 2 : 0);
+      if (nextLen > 8000 && selected.length > 0) break;
+      selected.unshift(entry);
+      totalLen = nextLen;
+    }
+    return selected.join("\n\n");
+  };
+
   const send = async (overrideText?: string) => {
     const usingOverride = typeof overrideText === "string";
     const text = usingOverride ? overrideText.trim() : input.trim();
     const pendingAttachments = usingOverride ? [] : [...attachments];
+
+    const localBtw = matchLocalBtw(text);
+    if (localBtw) {
+      const context = buildBtwContext(messages);
+      if (!usingOverride) {
+        setInput("");
+        setFileResults([]);
+        setSlashDismissed(false);
+      }
+      setError(null);
+      try {
+        await onBtwQuestion?.({
+          question: localBtw.question,
+          agentConnectionId: selectedAgentId,
+          context: context || undefined,
+        });
+      } catch (err) {
+        setError(String(err));
+      }
+      return;
+    }
+
     if ((!text && pendingAttachments.length === 0) || isLoading) return;
     if (!usingOverride) {
       setInput("");
@@ -702,6 +772,16 @@ export default function SessionView({
       description: "Open URL in integrated browser (<url>)",
       isBuiltin: true,
     },
+    ...(onBtwQuestion
+      ? [
+          {
+            name: agentHasBtw ? "helix:btw" : "btw",
+            description:
+              "Ask a quick question in a new side session without interrupting this chat (<question>)",
+            isBuiltin: true,
+          },
+        ]
+      : []),
   ];
   const matchingSlashCommands = slashMatch
     ? allSlashCommands.filter((cmd) =>
@@ -917,6 +997,7 @@ export default function SessionView({
   };
 
   const activeAgent = agentConnections.find((c) => c.id === selectedAgentId);
+  const isLocalBtwDraft = Boolean(matchLocalBtw(input.trim()));
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
   const subagentRuns = extractSubagentRuns(messages, toolCalls);
 
@@ -1897,7 +1978,13 @@ export default function SessionView({
             <input
               ref={composerInputRef}
               className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
-              placeholder="Type a message..."
+              placeholder={
+                isLoading && onBtwQuestion
+                  ? agentHasBtw
+                    ? "Working… type /helix:btw <question> for a side chat"
+                    : "Working… type /btw <question> for a side chat"
+                  : "Type a message..."
+              }
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
@@ -1926,19 +2013,31 @@ export default function SessionView({
                   handleAttachFiles(files);
                 }
               }}
-              disabled={isLoading}
+              disabled={isLoading && !onBtwQuestion}
             />
             {isLoading ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="destructive"
-                aria-label="Stop generation"
-                onClick={handleStop}
-              >
-                <Square className="h-3 w-3 fill-current" />
-                Stop
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {isLocalBtwDraft && (
+                  <Button
+                    type="submit"
+                    size="xs"
+                    aria-label="Ask side question"
+                  >
+                    <Send className="h-3 w-3" />
+                    Ask BTW
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="destructive"
+                  aria-label="Stop generation"
+                  onClick={handleStop}
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  Stop
+                </Button>
+              </div>
             ) : (
               <Button
                 type="submit"

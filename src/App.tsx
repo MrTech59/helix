@@ -356,6 +356,44 @@ function App() {
     void sendPrompt(child.id, opts.prompt).catch(() => {});
   };
 
+  const handleBtwQuestion = async (
+    parentSession: Session,
+    opts: { question: string; agentConnectionId: string | null; context?: string },
+  ) => {
+    const question = opts.question.trim();
+    const words = question.split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
+    const shortTitle = words
+      ? `BTW: ${words.length > 36 ? `${words.slice(0, 35)}…` : words}`
+      : "BTW: Side question";
+    const agentId =
+      opts.agentConnectionId ?? parentSession.agent_connection_id ?? undefined;
+    const child = await createSession(
+      parentSession.project_id,
+      shortTitle,
+      agentId,
+    );
+    if (question) {
+      await createMessage(child.id, "user", question);
+    }
+    if (parentSession.project_id) {
+      await refreshProjectSessions(parentSession.project_id);
+    } else {
+      try {
+        const standalone = await listStandaloneSessions();
+        setStandaloneSessions(standalone);
+      } catch {
+        setStandaloneSessions((prev) => [child, ...prev]);
+      }
+    }
+    openSession(child, "tile");
+    if (question) {
+      const promptToSend = opts.context?.trim()
+        ? `Context from the parent conversation "${parentSession.title}" (read-only background for this side question):\n\n${opts.context.trim()}\n\nSide question:\n${question}`
+        : question;
+      void sendPrompt(child.id, promptToSend).catch(() => {});
+    }
+  };
+
   const openSession = (session: Session, mode: "focus" | "tile") => {
     setSelectedProjectId(session.project_id);
     setOpenSessions((prev) => {
@@ -682,6 +720,7 @@ function App() {
                       onDelegateToAgent={(opts) =>
                         handleDelegateToAgent(sess, opts)
                       }
+                      onBtwQuestion={(opts) => handleBtwQuestion(sess, opts)}
                       onClose={() => closeSession(sess.id)}
                       onActivityChange={(status) =>
                         setSessionActivity((prev) => ({
