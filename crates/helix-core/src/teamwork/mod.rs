@@ -1,0 +1,963 @@
+pub mod engine;
+pub mod mcp;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{query, query_as};
+use uuid::Uuid;
+
+use crate::db::Db;
+use crate::events::EventSink;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRoleConfig {
+    pub role: String,
+    pub label: String,
+    #[serde(default)]
+    pub agent_connection_id: Option<String>,
+    #[serde(default)]
+    pub config_options: HashMap<String, String>,
+    #[serde(default)]
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TeamPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub project_id: Option<String>,
+    pub roles_json: String,
+    pub max_parallel_workers: i64,
+    pub max_retries: i64,
+    pub auto_run_plan: bool,
+    pub auto_approve_workers: bool,
+    pub is_default: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamworkRunConfig {
+    #[serde(default)]
+    pub roles: Vec<TeamRoleConfig>,
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel_workers: i64,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: i64,
+    #[serde(default)]
+    pub auto_run_plan: bool,
+    #[serde(default)]
+    pub auto_approve_workers: bool,
+}
+
+impl Default for TeamworkRunConfig {
+    fn default() -> Self {
+        Self {
+            roles: Vec::new(),
+            max_parallel_workers: default_max_parallel(),
+            max_retries: default_max_retries(),
+            auto_run_plan: false,
+            auto_approve_workers: false,
+        }
+    }
+}
+
+fn default_max_parallel() -> i64 {
+    3
+}
+
+fn default_max_retries() -> i64 {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TeamworkRun {
+    pub id: String,
+    pub session_id: String,
+    pub preset_id: Option<String>,
+    pub goal_prompt: String,
+    pub status: String,
+    pub config_json: String,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TeamworkTask {
+    pub id: String,
+    pub run_id: String,
+    pub task_key: String,
+    pub title: String,
+    pub description: String,
+    pub acceptance_criteria: String,
+    pub assigned_role: String,
+    pub agent_connection_id: Option<String>,
+    pub depends_on_json: String,
+    pub status: String,
+    pub use_worktree: bool,
+    pub worker_session_id: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_merged: bool,
+    pub retry_count: i64,
+    pub max_retries: i64,
+    pub result_summary: Option<String>,
+    pub rework_feedback: Option<String>,
+    pub position: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TeamworkNote {
+    pub id: String,
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub author_role: String,
+    pub author_label: String,
+    pub kind: String,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamworkTaskStats {
+    pub task_id: String,
+    pub turns: i64,
+    pub steps: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub total_tokens: i64,
+    pub llm_ms: i64,
+    pub tool_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamworkRunStats {
+    pub run_id: String,
+    pub total_turns: i64,
+    pub total_steps: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub total_tokens: i64,
+    pub total_llm_ms: i64,
+    pub total_tool_ms: i64,
+    pub planner_tokens: i64,
+    pub by_task: HashMap<String, TeamworkTaskStats>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamworkRunSnapshot {
+    pub run: TeamworkRun,
+    pub tasks: Vec<TeamworkTask>,
+    pub notes: Vec<TeamworkNote>,
+    pub stats: TeamworkRunStats,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamPresetInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub roles: Vec<TeamRoleConfig>,
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel_workers: i64,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: i64,
+    #[serde(default)]
+    pub auto_run_plan: bool,
+    #[serde(default)]
+    pub auto_approve_workers: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartTeamworkRunInput {
+    pub session_id: String,
+    pub goal_prompt: String,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub roles: Option<Vec<TeamRoleConfig>>,
+    #[serde(default)]
+    pub max_parallel_workers: Option<i64>,
+    #[serde(default)]
+    pub max_retries: Option<i64>,
+    #[serde(default)]
+    pub auto_run_plan: Option<bool>,
+    #[serde(default)]
+    pub auto_approve_workers: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertTeamworkTaskInput {
+    pub task_key: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub acceptance_criteria: String,
+    #[serde(default = "default_role")]
+    pub assigned_role: String,
+    #[serde(default)]
+    pub agent_connection_id: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub use_worktree: bool,
+}
+
+fn default_role() -> String {
+    "implementer".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTeamworkTaskPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub acceptance_criteria: Option<String>,
+    pub assigned_role: Option<String>,
+    pub agent_connection_id: Option<Option<String>>,
+    pub depends_on: Option<Vec<String>>,
+    pub use_worktree: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TeamworkSessionBinding {
+    Planner {
+        run_id: String,
+    },
+    Worker {
+        run_id: String,
+        task_id: String,
+        task_key: String,
+        role: String,
+        parent_session_id: String,
+    },
+}
+
+pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfig> {
+    vec![
+        TeamRoleConfig {
+            role: "planner".to_string(),
+            label: "Planner".to_string(),
+            agent_connection_id: default_agent_id.clone(),
+            config_options: HashMap::new(),
+            instructions: "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments. Set use_worktree=true only for parallel tasks that would otherwise edit overlapping files.".to_string(),
+        },
+        TeamRoleConfig {
+            role: "implementer".to_string(),
+            label: "Implementer".to_string(),
+            agent_connection_id: default_agent_id.clone(),
+            config_options: HashMap::new(),
+            instructions: "Implement the assigned task cleanly, following existing codebase patterns and adding tests for new behavior.".to_string(),
+        },
+        TeamRoleConfig {
+            role: "tester".to_string(),
+            label: "Tester".to_string(),
+            agent_connection_id: default_agent_id.clone(),
+            config_options: HashMap::new(),
+            instructions: "Run tests, typechecks, and verification commands against the implementation. Report needs_rework with concrete failure details if anything fails.".to_string(),
+        },
+        TeamRoleConfig {
+            role: "reviewer".to_string(),
+            label: "Reviewer".to_string(),
+            agent_connection_id: default_agent_id,
+            config_options: HashMap::new(),
+            instructions: "Review the code changes for correctness, edge cases, and adherence to acceptance criteria. Report needs_rework if fixes are needed.".to_string(),
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// DAG validation & JSON fallback parsing
+// ---------------------------------------------------------------------------
+
+pub fn validate_task_dag(tasks: &[UpsertTeamworkTaskInput]) -> Result<(), String> {
+    let mut keys: HashSet<String> = HashSet::new();
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+
+    for t in tasks {
+        let key = t.task_key.trim().to_string();
+        if key.is_empty() {
+            return Err("Task key cannot be empty".to_string());
+        }
+        if !keys.insert(key.clone()) {
+            return Err(format!("Duplicate task_key '{}'", key));
+        }
+        let mut deps = Vec::new();
+        for d in &t.depends_on {
+            let dep = d.trim().to_string();
+            if dep == key {
+                return Err(format!("Task '{}' cannot depend on itself", key));
+            }
+            if !dep.is_empty() {
+                deps.push(dep);
+            }
+        }
+        adj.insert(key, deps);
+    }
+
+    for (key, deps) in &adj {
+        for dep in deps {
+            if !keys.contains(dep) {
+                return Err(format!(
+                    "Task '{}' depends on unknown task '{}'",
+                    key, dep
+                ));
+            }
+        }
+    }
+
+    // Kahn / 3-color DFS cycle detection
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Color {
+        White,
+        Gray,
+        Black,
+    }
+    let mut color: HashMap<String, Color> = keys.iter().map(|k| (k.clone(), Color::White)).collect();
+
+    fn dfs(
+        node: &str,
+        adj: &HashMap<String, Vec<String>>,
+        color: &mut HashMap<String, Color>,
+    ) -> Result<(), String> {
+        color.insert(node.to_string(), Color::Gray);
+        if let Some(deps) = adj.get(node) {
+            for dep in deps {
+                match color.get(dep).copied().unwrap_or(Color::White) {
+                    Color::Gray => {
+                        return Err(format!(
+                            "Dependency cycle detected involving '{}' and '{}'",
+                            node, dep
+                        ));
+                    }
+                    Color::White => dfs(dep, adj, color)?,
+                    Color::Black => {}
+                }
+            }
+        }
+        color.insert(node.to_string(), Color::Black);
+        Ok(())
+    }
+
+    for k in &keys {
+        if color.get(k).copied() == Some(Color::White) {
+            dfs(k, &adj, &mut color)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Parses a fenced ```json teamwork-plan ... ``` (or ```json ... ```) block from a Planner
+/// response when the ACP agent did not invoke `teamwork_upsert_tasks` via MCP.
+pub fn parse_json_plan_fallback(text: &str) -> Option<Vec<UpsertTeamworkTaskInput>> {
+    let mut candidates: Vec<&str> = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("```") {
+        let after_fence = &rest[start + 3..];
+        let Some(nl) = after_fence.find('\n') else {
+            break;
+        };
+        let lang = after_fence[..nl].trim().to_ascii_lowercase();
+        let body_start = &after_fence[nl + 1..];
+        let Some(end) = body_start.find("```") else {
+            break;
+        };
+        let body = body_start[..end].trim();
+        if lang.contains("teamwork-plan") || lang == "json" || lang.is_empty() {
+            candidates.push(body);
+        }
+        rest = &body_start[end + 3..];
+    }
+
+    // Prefer explicit teamwork-plan or arrays with task_key
+    for body in candidates.into_iter().rev() {
+        if let Ok(tasks) = serde_json::from_str::<Vec<UpsertTeamworkTaskInput>>(body) {
+            if !tasks.is_empty() {
+                return Some(tasks);
+            }
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(body) {
+            if let Some(arr) = val.get("tasks") {
+                if let Ok(tasks) = serde_json::from_value::<Vec<UpsertTeamworkTaskInput>>(arr.clone()) {
+                    if !tasks.is_empty() {
+                        return Some(tasks);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Event helpers
+// ---------------------------------------------------------------------------
+
+pub fn emit_run_updated(sink: Option<&Arc<dyn EventSink>>, run: &TeamworkRun) {
+    if let Some(s) = sink {
+        s.emit("teamwork:run_updated", json!(run));
+    }
+}
+
+pub fn emit_task_updated(sink: Option<&Arc<dyn EventSink>>, task: &TeamworkTask) {
+    if let Some(s) = sink {
+        s.emit("teamwork:task_updated", json!(task));
+    }
+}
+
+pub fn emit_note_added(sink: Option<&Arc<dyn EventSink>>, note: &TeamworkNote) {
+    if let Some(s) = sink {
+        s.emit("teamwork:note_added", json!(note));
+    }
+}
+
+pub fn emit_stats_updated(sink: Option<&Arc<dyn EventSink>>, stats: &TeamworkRunStats) {
+    if let Some(s) = sink {
+        s.emit("teamwork:stats_updated", json!(stats));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Team Presets CRUD
+// ---------------------------------------------------------------------------
+
+pub async fn list_team_presets(
+    db: &Db,
+    project_id: Option<String>,
+) -> Result<Vec<TeamPreset>, String> {
+    if let Some(pid) = project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        query_as::<_, TeamPreset>(
+            "SELECT * FROM team_presets WHERE project_id IS NULL OR project_id = ? ORDER BY is_default DESC, updated_at DESC",
+        )
+        .bind(pid)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    } else {
+        query_as::<_, TeamPreset>(
+            "SELECT * FROM team_presets ORDER BY is_default DESC, updated_at DESC",
+        )
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub async fn get_team_preset(db: &Db, id: &str) -> Result<TeamPreset, String> {
+    query_as::<_, TeamPreset>("SELECT * FROM team_presets WHERE id = ?")
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamPreset, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("Preset name cannot be empty".to_string());
+    }
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let roles_json = serde_json::to_string(&input.roles).map_err(|e| e.to_string())?;
+    let max_parallel = input.max_parallel_workers.clamp(1, 8);
+    let max_retries = input.max_retries.clamp(0, 10);
+
+    if input.is_default {
+        query("UPDATE team_presets SET is_default = 0")
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    query(
+        "INSERT INTO team_presets (id, name, description, project_id, roles_json, max_parallel_workers, max_retries, auto_run_plan, auto_approve_workers, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(&input.description)
+    .bind(&input.project_id)
+    .bind(&roles_json)
+    .bind(max_parallel)
+    .bind(max_retries)
+    .bind(input.auto_run_plan)
+    .bind(input.auto_approve_workers)
+    .bind(input.is_default)
+    .bind(&now)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    get_team_preset(db, &id).await
+}
+
+pub async fn update_team_preset(
+    db: &Db,
+    id: String,
+    input: TeamPresetInput,
+) -> Result<TeamPreset, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("Preset name cannot be empty".to_string());
+    }
+    let now = Utc::now();
+    let roles_json = serde_json::to_string(&input.roles).map_err(|e| e.to_string())?;
+    let max_parallel = input.max_parallel_workers.clamp(1, 8);
+    let max_retries = input.max_retries.clamp(0, 10);
+
+    if input.is_default {
+        query("UPDATE team_presets SET is_default = 0")
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    let res = query(
+        "UPDATE team_presets SET name = ?, description = ?, project_id = ?, roles_json = ?, max_parallel_workers = ?, max_retries = ?, auto_run_plan = ?, auto_approve_workers = ?, is_default = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&name)
+    .bind(&input.description)
+    .bind(&input.project_id)
+    .bind(&roles_json)
+    .bind(max_parallel)
+    .bind(max_retries)
+    .bind(input.auto_run_plan)
+    .bind(input.auto_approve_workers)
+    .bind(input.is_default)
+    .bind(&now)
+    .bind(&id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Err(format!("Team preset '{}' not found", id));
+    }
+
+    get_team_preset(db, &id).await
+}
+
+pub async fn delete_team_preset(db: &Db, id: String) -> Result<(), String> {
+    query("DELETE FROM team_presets WHERE id = ?")
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Runs, Tasks & Notes CRUD
+// ---------------------------------------------------------------------------
+
+pub async fn list_teamwork_runs_for_session(
+    db: &Db,
+    session_id: String,
+) -> Result<Vec<TeamworkRun>, String> {
+    query_as::<_, TeamworkRun>(
+        "SELECT * FROM teamwork_runs WHERE session_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&session_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn get_teamwork_run(db: &Db, run_id: &str) -> Result<TeamworkRun, String> {
+    query_as::<_, TeamworkRun>("SELECT * FROM teamwork_runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_teamwork_tasks(db: &Db, run_id: &str) -> Result<Vec<TeamworkTask>, String> {
+    query_as::<_, TeamworkTask>(
+        "SELECT * FROM teamwork_tasks WHERE run_id = ? ORDER BY position ASC, created_at ASC",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn get_teamwork_task(db: &Db, task_id: &str) -> Result<TeamworkTask, String> {
+    query_as::<_, TeamworkTask>("SELECT * FROM teamwork_tasks WHERE id = ?")
+        .bind(task_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_teamwork_notes(db: &Db, run_id: &str) -> Result<Vec<TeamworkNote>, String> {
+    query_as::<_, TeamworkNote>(
+        "SELECT * FROM teamwork_notes WHERE run_id = ? ORDER BY created_at ASC",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn get_teamwork_run_stats(
+    db: &Db,
+    run_id: &str,
+) -> Result<TeamworkRunStats, String> {
+    let run = get_teamwork_run(db, run_id).await?;
+    let tasks = list_teamwork_tasks(db, run_id).await?;
+
+    let mut stats = TeamworkRunStats {
+        run_id: run.id.clone(),
+        ..Default::default()
+    };
+
+    type MetricAggRow = (i64, i64, i64, i64, i64, i64, i64, i64);
+
+    for t in &tasks {
+        let Some(ref wsid) = t.worker_session_id else {
+            continue;
+        };
+        let row: MetricAggRow = query_as(
+            "SELECT COUNT(*), COALESCE(SUM(steps),0), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cached_read_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(llm_ms),0), COALESCE(SUM(tool_ms),0) FROM session_turn_metrics WHERE session_id = ?",
+        )
+        .bind(wsid)
+        .fetch_one(db)
+        .await
+        .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0));
+
+        let ts = TeamworkTaskStats {
+            task_id: t.id.clone(),
+            turns: row.0,
+            steps: row.1,
+            input_tokens: row.2,
+            output_tokens: row.3,
+            cached_read_tokens: row.4,
+            total_tokens: row.5,
+            llm_ms: row.6,
+            tool_ms: row.7,
+        };
+        stats.total_turns += ts.turns;
+        stats.total_steps += ts.steps;
+        stats.input_tokens += ts.input_tokens;
+        stats.output_tokens += ts.output_tokens;
+        stats.cached_read_tokens += ts.cached_read_tokens;
+        stats.total_tokens += ts.total_tokens;
+        stats.total_llm_ms += ts.llm_ms;
+        stats.total_tool_ms += ts.tool_ms;
+        stats.by_task.insert(t.id.clone(), ts);
+    }
+
+    let parent_row: MetricAggRow = query_as(
+        "SELECT COUNT(*), COALESCE(SUM(steps),0), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cached_read_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(llm_ms),0), COALESCE(SUM(tool_ms),0) FROM session_turn_metrics WHERE session_id = ? AND created_at >= ?",
+    )
+    .bind(&run.session_id)
+    .bind(&run.created_at)
+    .fetch_one(db)
+    .await
+    .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0));
+
+    stats.total_turns += parent_row.0;
+    stats.total_steps += parent_row.1;
+    stats.input_tokens += parent_row.2;
+    stats.output_tokens += parent_row.3;
+    stats.cached_read_tokens += parent_row.4;
+    stats.total_tokens += parent_row.5;
+    stats.total_llm_ms += parent_row.6;
+    stats.total_tool_ms += parent_row.7;
+    stats.planner_tokens = parent_row.5;
+
+    Ok(stats)
+}
+
+pub async fn get_teamwork_run_snapshot(
+    db: &Db,
+    run_id: String,
+) -> Result<TeamworkRunSnapshot, String> {
+    let run = get_teamwork_run(db, &run_id).await?;
+    let tasks = list_teamwork_tasks(db, &run_id).await?;
+    let notes = list_teamwork_notes(db, &run_id).await?;
+    let stats = get_teamwork_run_stats(db, &run_id).await?;
+    Ok(TeamworkRunSnapshot {
+        run,
+        tasks,
+        notes,
+        stats,
+    })
+}
+
+pub async fn upsert_teamwork_tasks(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: String,
+    tasks: Vec<UpsertTeamworkTaskInput>,
+) -> Result<Vec<TeamworkTask>, String> {
+    let run = get_teamwork_run(db, &run_id).await?;
+    let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+    let max_retries = cfg.max_retries.clamp(0, 10);
+
+    let existing = list_teamwork_tasks(db, &run_id).await?;
+    let mut by_key: HashMap<String, TeamworkTask> = existing
+        .into_iter()
+        .map(|t| (t.task_key.clone(), t))
+        .collect();
+
+    // Build combined set for DAG validation (existing + incoming overrides)
+    let mut combined: Vec<UpsertTeamworkTaskInput> = Vec::new();
+    let incoming_keys: HashSet<String> = tasks.iter().map(|t| t.task_key.trim().to_string()).collect();
+    for (k, ex) in &by_key {
+        if !incoming_keys.contains(k) {
+            let deps: Vec<String> = serde_json::from_str(&ex.depends_on_json).unwrap_or_default();
+            combined.push(UpsertTeamworkTaskInput {
+                task_key: ex.task_key.clone(),
+                title: ex.title.clone(),
+                description: ex.description.clone(),
+                acceptance_criteria: ex.acceptance_criteria.clone(),
+                assigned_role: ex.assigned_role.clone(),
+                agent_connection_id: ex.agent_connection_id.clone(),
+                depends_on: deps,
+                use_worktree: ex.use_worktree,
+            });
+        }
+    }
+    combined.extend(tasks.clone());
+    validate_task_dag(&combined)?;
+
+    let mut next_pos = by_key.values().map(|t| t.position).max().unwrap_or(-1) + 1;
+    let now = Utc::now();
+
+    for input in tasks {
+        let key = input.task_key.trim().to_string();
+        let deps_json = serde_json::to_string(&input.depends_on).map_err(|e| e.to_string())?;
+        let role = if input.assigned_role.trim().is_empty() {
+            "implementer".to_string()
+        } else {
+            input.assigned_role.trim().to_lowercase()
+        };
+
+        if let Some(ex) = by_key.remove(&key) {
+            query(
+                "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, depends_on_json = ?, use_worktree = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(input.title.trim())
+            .bind(&input.description)
+            .bind(&input.acceptance_criteria)
+            .bind(&role)
+            .bind(&input.agent_connection_id)
+            .bind(&deps_json)
+            .bind(input.use_worktree)
+            .bind(&now)
+            .bind(&ex.id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if let Ok(updated) = get_teamwork_task(db, &ex.id).await {
+                emit_task_updated(sink, &updated);
+            }
+        } else {
+            let id = Uuid::new_v4().to_string();
+            let pos = next_pos;
+            next_pos += 1;
+            query(
+                "INSERT INTO teamwork_tasks (id, run_id, task_key, title, description, acceptance_criteria, assigned_role, agent_connection_id, depends_on_json, status, use_worktree, max_retries, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&run_id)
+            .bind(&key)
+            .bind(input.title.trim())
+            .bind(&input.description)
+            .bind(&input.acceptance_criteria)
+            .bind(&role)
+            .bind(&input.agent_connection_id)
+            .bind(&deps_json)
+            .bind(input.use_worktree)
+            .bind(max_retries)
+            .bind(pos)
+            .bind(&now)
+            .bind(&now)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if let Ok(created) = get_teamwork_task(db, &id).await {
+                emit_task_updated(sink, &created);
+            }
+        }
+    }
+
+    list_teamwork_tasks(db, &run_id).await
+}
+
+pub async fn update_teamwork_task(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    task_id: String,
+    patch: UpdateTeamworkTaskPatch,
+) -> Result<TeamworkTask, String> {
+    let existing = get_teamwork_task(db, &task_id).await?;
+    let title = patch.title.unwrap_or(existing.title);
+    let description = patch.description.unwrap_or(existing.description);
+    let acceptance_criteria = patch
+        .acceptance_criteria
+        .unwrap_or(existing.acceptance_criteria);
+    let assigned_role = patch
+        .assigned_role
+        .map(|r| r.trim().to_lowercase())
+        .unwrap_or(existing.assigned_role);
+    let agent_connection_id = patch
+        .agent_connection_id
+        .unwrap_or(existing.agent_connection_id);
+    let use_worktree = patch.use_worktree.unwrap_or(existing.use_worktree);
+
+    let deps_json = match patch.depends_on {
+        Some(deps) => {
+            // Validate DAG with updated dependencies
+            let all = list_teamwork_tasks(db, &existing.run_id).await?;
+            let mut inputs: Vec<UpsertTeamworkTaskInput> = Vec::with_capacity(all.len());
+            for t in all {
+                let d = if t.id == task_id {
+                    deps.clone()
+                } else {
+                    serde_json::from_str(&t.depends_on_json).unwrap_or_default()
+                };
+                inputs.push(UpsertTeamworkTaskInput {
+                    task_key: t.task_key,
+                    title: t.title,
+                    description: t.description,
+                    acceptance_criteria: t.acceptance_criteria,
+                    assigned_role: t.assigned_role,
+                    agent_connection_id: t.agent_connection_id,
+                    depends_on: d,
+                    use_worktree: t.use_worktree,
+                });
+            }
+            validate_task_dag(&inputs)?;
+            serde_json::to_string(&deps).map_err(|e| e.to_string())?
+        }
+        None => existing.depends_on_json,
+    };
+
+    let now = Utc::now();
+    query(
+        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, depends_on_json = ?, use_worktree = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(title.trim())
+    .bind(&description)
+    .bind(&acceptance_criteria)
+    .bind(&assigned_role)
+    .bind(&agent_connection_id)
+    .bind(&deps_json)
+    .bind(use_worktree)
+    .bind(&now)
+    .bind(&task_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let updated = get_teamwork_task(db, &task_id).await?;
+    emit_task_updated(sink, &updated);
+    Ok(updated)
+}
+
+pub async fn delete_teamwork_task(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    task_id: String,
+) -> Result<(), String> {
+    let task = get_teamwork_task(db, &task_id).await?;
+    query("DELETE FROM teamwork_tasks WHERE id = ?")
+        .bind(&task_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Remove deleted task_key from any downstream depends_on_json
+    let remaining = list_teamwork_tasks(db, &task.run_id).await?;
+    let now = Utc::now();
+    for other in remaining {
+        let mut deps: Vec<String> =
+            serde_json::from_str(&other.depends_on_json).unwrap_or_default();
+        let orig_len = deps.len();
+        deps.retain(|k| k != &task.task_key);
+        if deps.len() != orig_len {
+            let deps_json = serde_json::to_string(&deps).map_err(|e| e.to_string())?;
+            query("UPDATE teamwork_tasks SET depends_on_json = ?, updated_at = ? WHERE id = ?")
+                .bind(&deps_json)
+                .bind(&now)
+                .bind(&other.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Ok(updated) = get_teamwork_task(db, &other.id).await {
+                emit_task_updated(sink, &updated);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn add_teamwork_note(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: String,
+    task_id: Option<String>,
+    author_role: String,
+    author_label: String,
+    kind: String,
+    content: String,
+) -> Result<TeamworkNote, String> {
+    let trimmed = content.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Note content cannot be empty".to_string());
+    }
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    query(
+        "INSERT INTO teamwork_notes (id, run_id, task_id, author_role, author_label, kind, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .bind(&author_role)
+    .bind(&author_label)
+    .bind(&kind)
+    .bind(&trimmed)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let note = query_as::<_, TeamworkNote>("SELECT * FROM teamwork_notes WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_note_added(sink, &note);
+    Ok(note)
+}

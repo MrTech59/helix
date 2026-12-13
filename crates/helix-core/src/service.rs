@@ -52,6 +52,11 @@ pub struct AcpSessionManager {
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
+    pub teamwork_mcp: TokioMutex<Option<Arc<crate::teamwork::mcp::TeamworkMcpServer>>>,
+    pub teamwork_session_bindings:
+        Arc<TokioMutex<HashMap<String, crate::teamwork::TeamworkSessionBinding>>>,
+    pub teamwork_cancel_tokens:
+        Arc<TokioMutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
 }
 
 pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> Vec<Value> {
@@ -1418,6 +1423,38 @@ async fn ensure_acp_session(
         }
     }
 
+    let teamwork_binding = acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .get(session_id)
+        .cloned();
+    if let Some(binding) = teamwork_binding {
+        let mut tmcp_guard = acp_manager.teamwork_mcp.lock().await;
+        if tmcp_guard.is_none() {
+            if let Ok(srv) = crate::teamwork::mcp::TeamworkMcpServer::start(db.clone()).await {
+                *tmcp_guard = Some(srv);
+            }
+        }
+        if let Some(ref srv) = *tmcp_guard {
+            srv.set_event_sink(sink.cloned()).await;
+            let url = match &binding {
+                crate::teamwork::TeamworkSessionBinding::Planner { run_id } => {
+                    srv.url_for_planner(run_id)
+                }
+                crate::teamwork::TeamworkSessionBinding::Worker {
+                    run_id, task_id, ..
+                } => srv.url_for_worker(run_id, task_id),
+            };
+            mcp_servers.push(serde_json::json!({
+                "type": "http",
+                "name": "helix-teamwork",
+                "url": url,
+                "headers": []
+            }));
+        }
+    }
+
     if let Ok(all_mcp) = list_mcp_servers(db).await {
         let proj_ids = project.as_ref().map(|p| p.enabled_mcp_server_ids.as_str());
         let effective_ids = resolve_effective_mcp_server_ids(
@@ -2200,6 +2237,7 @@ pub async fn send_prompt(
     let session_allow_all = acp_manager.session_allow_all.clone();
     let session_allowed_tools = acp_manager.session_allowed_tools.clone();
     let terminal_manager = acp_manager.terminal_manager.clone();
+    let teamwork_bindings = acp_manager.teamwork_session_bindings.clone();
     let default_cwd = cached.working_dir.clone();
     let db_pool = db.clone();
     let project_id_perm = session.project_id.clone();
@@ -2210,6 +2248,7 @@ pub async fn send_prompt(
         let session_allow_all = session_allow_all.clone();
         let session_allowed_tools = session_allowed_tools.clone();
         let terminal_manager = terminal_manager.clone();
+        let teamwork_bindings = teamwork_bindings.clone();
         let default_cwd = default_cwd.clone();
         let db_pool = db_pool.clone();
         let project_id_perm = project_id_perm.clone();
@@ -2354,7 +2393,22 @@ pub async fn send_prompt(
                     raw_input,
                     options: parsed.options,
                 };
-                let event_payload = serde_json::to_value(&event).unwrap_or(Value::Null);
+                let mut event_payload = serde_json::to_value(&event).unwrap_or(Value::Null);
+                if let Some(crate::teamwork::TeamworkSessionBinding::Worker {
+                    run_id,
+                    task_key,
+                    role,
+                    parent_session_id,
+                    ..
+                }) = teamwork_bindings.lock().await.get(&session_id_perm).cloned()
+                {
+                    if let Some(obj) = event_payload.as_object_mut() {
+                        obj.insert("parentSessionId".to_string(), Value::String(parent_session_id));
+                        obj.insert("teamworkRunId".to_string(), Value::String(run_id));
+                        obj.insert("taskKey".to_string(), Value::String(task_key));
+                        obj.insert("workerRole".to_string(), Value::String(role));
+                    }
+                }
 
                 pending_perms.lock().await.insert(
                     request_id.clone(),

@@ -25,9 +25,18 @@ import type {
   Session,
   SessionConfigOption,
   Skill,
+  StartTeamworkRunInput,
   SubagentActivitySnapshot,
+  TeamPreset,
+  TeamPresetInput,
+  TeamworkNote,
+  TeamworkRun,
+  TeamworkRunSnapshot,
+  TeamworkTask,
   TerminalConfig,
   Transport,
+  UpdateTeamworkTaskPatch,
+  UpsertTeamworkTaskInput,
   UsageReport,
   UsageTimeframe,
 } from "./types";
@@ -572,3 +581,86 @@ export const listEmbeddedPairedDevices = (): Promise<
 
 export const revokeEmbeddedPairedDevice = (id: string): Promise<void> =>
   invoke("revoke_embedded_paired_device", { id });
+
+// Orchestrator / Agent Teamwork
+export const listTeamPresets = (
+  projectId?: string | null,
+): Promise<TeamPreset[]> =>
+  invoke("list_team_presets", { projectId: projectId ?? null });
+
+export const createTeamPreset = (
+  input: TeamPresetInput,
+): Promise<TeamPreset> => invoke("create_team_preset", { input });
+
+export const updateTeamPreset = (
+  id: string,
+  input: TeamPresetInput,
+): Promise<TeamPreset> => invoke("update_team_preset", { id, input });
+
+export const deleteTeamPreset = (id: string): Promise<void> =>
+  invoke("delete_team_preset", { id });
+
+export const startTeamworkRun = (
+  input: StartTeamworkRunInput,
+): Promise<TeamworkRun> => invoke("start_teamwork_run", { input });
+
+export const listTeamworkRunsForSession = (
+  sessionId: string,
+): Promise<TeamworkRun[]> =>
+  invoke("list_teamwork_runs_for_session", { sessionId });
+
+export const getTeamworkRunSnapshot = (
+  runId: string,
+): Promise<TeamworkRunSnapshot> =>
+  invoke("get_teamwork_run_snapshot", { runId });
+
+export const approveTeamworkRun = (runId: string): Promise<TeamworkRun> =>
+  invoke("approve_teamwork_run", { runId });
+
+export const cancelTeamworkRun = (runId: string): Promise<TeamworkRun> =>
+  invoke("cancel_teamwork_run", { runId });
+
+export const upsertTeamworkTask = (
+  runId: string,
+  task: UpsertTeamworkTaskInput,
+): Promise<TeamworkTask[]> =>
+  invoke("upsert_teamwork_task", { runId, task });
+
+export const updateTeamworkTask = (
+  taskId: string,
+  patch: UpdateTeamworkTaskPatch,
+): Promise<TeamworkTask> => invoke("update_teamwork_task", { taskId, patch });
+
+export const deleteTeamworkTask = (taskId: string): Promise<void> =>
+  invoke("delete_teamwork_task", { taskId });
+
+export const retryTeamworkTask = (
+  taskId: string,
+  assignedRole?: string | null,
+  agentConnectionId?: string | null,
+): Promise<TeamworkTask> =>
+  invoke("retry_teamwork_task", {
+    taskId,
+    assignedRole: assignedRole ?? null,
+    agentConnectionId: agentConnectionId ?? null,
+  });
+
+export const skipTeamworkTask = (taskId: string): Promise<TeamworkTask> =>
+  invoke("skip_teamwork_task", { taskId });
+
+export const addTeamworkNote = (
+  runId: string,
+  kind: string,
+  content: string,
+  taskId?: string | null,
+): Promise<TeamworkNote> =>
+  invoke("add_teamwork_note", {
+    runId,
+    taskId: taskId ?? null,
+    kind,
+    content,
+  });
+
+export const mergeTeamworkTaskWorktree = (
+  taskId: string,
+): Promise<TeamworkTask> => invoke("merge_teamwork_task_worktree", { taskId });

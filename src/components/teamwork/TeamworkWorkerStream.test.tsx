@@ -1,0 +1,133 @@
+import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import TeamworkWorkerStream from "./TeamworkWorkerStream";
+import type { TeamworkTask } from "../../types";
+
+const { listeners } = vi.hoisted(() => ({
+  listeners: new Map<string, (ev: { payload: unknown }) => void>(),
+}));
+
+vi.mock("../../api", () => ({
+  listMessagesForSession: vi.fn().mockResolvedValue([
+    {
+      id: "m1",
+      session_id: "ws1",
+      role: "user",
+      content: "Assignment prompt",
+      created_at: "",
+    },
+    {
+      id: "m2",
+      session_id: "ws1",
+      role: "assistant",
+      content: "Initial analysis complete.",
+      created_at: "",
+    },
+    {
+      id: "m3",
+      session_id: "ws1",
+      role: "changes",
+      content: JSON.stringify([
+        {
+          path: "pyproject.toml",
+          status: "added",
+          added: 28,
+          removed: 0,
+          diff: "@@ -1,0 +1,28 @@\n+[project]\n+name = \"mdnotes\"",
+        },
+      ]),
+      created_at: "",
+    },
+  ]),
+}));
+
+vi.mock("../../backend", () => ({
+  backendListen: vi.fn((event: string, cb: (ev: { payload: unknown }) => void) => {
+    listeners.set(event, cb);
+    return Promise.resolve(() => {
+      listeners.delete(event);
+    });
+  }),
+}));
+
+const task: TeamworkTask = {
+  id: "t1",
+  run_id: "run-1",
+  task_key: "T1",
+  title: "Implement parser",
+  description: "",
+  acceptance_criteria: "",
+  assigned_role: "implementer",
+  agent_connection_id: null,
+  depends_on_json: "[]",
+  status: "in_progress",
+  use_worktree: false,
+  worker_session_id: "ws1",
+  worktree_branch: null,
+  worktree_merged: false,
+  retry_count: 0,
+  max_retries: 2,
+  result_summary: null,
+  rework_feedback: null,
+  position: 0,
+  created_at: "",
+  updated_at: "",
+};
+
+describe("TeamworkWorkerStream", () => {
+  it("streams live deltas, thoughts, tool calls, and console logs for the worker session", async () => {
+    render(<TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Initial analysis complete.")).toBeInTheDocument();
+      expect(screen.getByText("1 file changed")).toBeInTheDocument();
+      expect(screen.getByText("pyproject.toml")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /pyproject\.toml/i }));
+    expect(screen.getByText(/\+\[project\]/)).toBeInTheDocument();
+
+    act(() => {
+      listeners.get("acp-prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "thoughtDelta",
+          delta: "Checking edge cases",
+        },
+      });
+      listeners.get("acp-prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "toolCall",
+          toolCallId: "tc-1",
+          title: "Running pytest",
+          status: "in_progress",
+          command: "pytest -q",
+        },
+      });
+      listeners.get("acp-prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "delta",
+          delta: "Writing parser tests now.",
+        },
+      });
+      listeners.get("acp-console")?.({
+        payload: {
+          sessionId: "ws1",
+          timestamp: "2026-12-13T21:10:00Z",
+          source: "info",
+          title: "bash",
+          text: "69 passed in 0.2s",
+        },
+      });
+    });
+
+    expect(screen.getByText("Thinking…")).toBeInTheDocument();
+    expect(screen.getByText("Running pytest")).toBeInTheDocument();
+    expect(screen.getByText("Writing parser tests now.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /console \(1\)/i }));
+    expect(screen.getByText("69 passed in 0.2s")).toBeInTheDocument();
+  });
+});

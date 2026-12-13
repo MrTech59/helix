@@ -1,0 +1,132 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import TeamworkSetupPanel from "./TeamworkSetupPanel";
+import { buildDefaultTeamRoles } from "./TeamworkComposerControl";
+
+const { probedOpts } = vi.hoisted(() => ({
+  probedOpts: [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "claude-opus-4-6",
+      options: [
+        { value: "claude-opus-4-6", name: "Claude Opus 4.6" },
+        { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+      ],
+    },
+    {
+      id: "thought_level",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "medium",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    },
+  ],
+}));
+
+vi.mock("../../api", () => ({
+  probeAgentConfigOptions: vi.fn().mockResolvedValue(probedOpts),
+}));
+
+describe("TeamworkSetupPanel", () => {
+  it("renders inheritance labels, hides duplicate summary when expanded, shows token badge, and updates role options", async () => {
+    const onChangeConfig = vi.fn();
+    const roles = buildDefaultTeamRoles("a1");
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles,
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: false,
+        }}
+        onChangeConfig={onChangeConfig}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Claude Code",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        defaultAgentId="a1"
+        defaultAgentConfigOptions={probedOpts}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("complementary", { name: /team setup & guardrails/i }),
+    ).toBeInTheDocument();
+
+    // Explicit model inheritance & token multiplier badge
+    expect(
+      screen.getAllByText(/Inherits \(Claude Opus 4\.6\)/i).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/~4x–12x token usage · Max 2 retries/i),
+    ).toBeInTheDocument();
+
+    // Planner is expanded by default: instructions appear once (in the textarea), not duplicated in a <p>
+    const plannerInstrMatches = screen.getAllByDisplayValue(
+      roles[0].instructions,
+    );
+    expect(plannerInstrMatches).toHaveLength(1);
+
+    await waitFor(() => {
+      const modelSelect = screen.getByLabelText("Model for Planner");
+      expect(modelSelect.tagName).toBe("SELECT");
+    });
+
+    fireEvent.change(screen.getByLabelText("Model for Planner"), {
+      target: { value: "claude-sonnet-4-6" },
+    });
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roles: expect.arrayContaining([
+          expect.objectContaining({
+            role: "planner",
+            configOptions: expect.objectContaining({
+              model: "claude-sonnet-4-6",
+            }),
+          }),
+        ]),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText("Thinking level for Planner"), {
+      target: { value: "high" },
+    });
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roles: expect.arrayContaining([
+          expect.objectContaining({
+            role: "planner",
+            configOptions: expect.objectContaining({ thought_level: "high" }),
+          }),
+        ]),
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /increase max parallel workers/i }),
+    );
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ maxParallelWorkers: 4 }),
+    );
+  });
+});

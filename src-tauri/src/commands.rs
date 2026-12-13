@@ -1004,3 +1004,202 @@ pub async fn revoke_embedded_paired_device(
 ) -> Result<(), String> {
     helix_core::auth::revoke_paired_device(&db, &id).await
 }
+
+// ---------------------------------------------------------------------------
+// Orchestrator / Agent Teamwork
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_team_presets(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::teamwork::TeamPreset>, String> {
+    helix_core::teamwork::list_team_presets(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn create_team_preset(
+    db: State<'_, Db>,
+    input: helix_core::teamwork::TeamPresetInput,
+) -> Result<helix_core::teamwork::TeamPreset, String> {
+    helix_core::teamwork::create_team_preset(&db, input).await
+}
+
+#[tauri::command]
+pub async fn update_team_preset(
+    db: State<'_, Db>,
+    id: String,
+    input: helix_core::teamwork::TeamPresetInput,
+) -> Result<helix_core::teamwork::TeamPreset, String> {
+    helix_core::teamwork::update_team_preset(&db, id, input).await
+}
+
+#[tauri::command]
+pub async fn delete_team_preset(db: State<'_, Db>, id: String) -> Result<(), String> {
+    helix_core::teamwork::delete_team_preset(&db, id).await
+}
+
+#[tauri::command]
+pub async fn start_teamwork_run(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::teamwork::StartTeamworkRunInput,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::teamwork::engine::start_teamwork_run(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_teamwork_runs_for_session(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<helix_core::teamwork::TeamworkRun>, String> {
+    helix_core::teamwork::list_teamwork_runs_for_session(&db, session_id).await
+}
+
+#[tauri::command]
+pub async fn get_teamwork_run_snapshot(
+    db: State<'_, Db>,
+    run_id: String,
+) -> Result<helix_core::teamwork::TeamworkRunSnapshot, String> {
+    helix_core::teamwork::get_teamwork_run_snapshot(&db, run_id).await
+}
+
+#[tauri::command]
+pub async fn approve_teamwork_run(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    run_id: String,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::teamwork::engine::approve_teamwork_run(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        run_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_teamwork_run(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    run_id: String,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::teamwork::engine::cancel_teamwork_run(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        run_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_teamwork_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    run_id: String,
+    task: helix_core::teamwork::UpsertTeamworkTaskInput,
+) -> Result<Vec<helix_core::teamwork::TeamworkTask>, String> {
+    let sink = sink_for(&app);
+    helix_core::teamwork::upsert_teamwork_tasks(&db, Some(&sink), run_id, vec![task]).await
+}
+
+#[tauri::command]
+pub async fn update_teamwork_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    task_id: String,
+    patch: helix_core::teamwork::UpdateTeamworkTaskPatch,
+) -> Result<helix_core::teamwork::TeamworkTask, String> {
+    let sink = sink_for(&app);
+    helix_core::teamwork::update_teamwork_task(&db, Some(&sink), task_id, patch).await
+}
+
+#[tauri::command]
+pub async fn delete_teamwork_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    task_id: String,
+) -> Result<(), String> {
+    let sink = sink_for(&app);
+    helix_core::teamwork::delete_teamwork_task(&db, Some(&sink), task_id).await
+}
+
+#[tauri::command]
+pub async fn retry_teamwork_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    task_id: String,
+    assigned_role: Option<String>,
+    agent_connection_id: Option<String>,
+) -> Result<helix_core::teamwork::TeamworkTask, String> {
+    helix_core::teamwork::engine::retry_teamwork_task(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        task_id,
+        assigned_role,
+        agent_connection_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn skip_teamwork_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    task_id: String,
+) -> Result<helix_core::teamwork::TeamworkTask, String> {
+    helix_core::teamwork::engine::skip_teamwork_task(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        task_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn add_teamwork_note(
+    app: AppHandle,
+    db: State<'_, Db>,
+    run_id: String,
+    task_id: Option<String>,
+    kind: String,
+    content: String,
+) -> Result<helix_core::teamwork::TeamworkNote, String> {
+    let sink = sink_for(&app);
+    helix_core::teamwork::add_teamwork_note(
+        &db,
+        Some(&sink),
+        run_id,
+        task_id,
+        "user".to_string(),
+        "User".to_string(),
+        kind,
+        content,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn merge_teamwork_task_worktree(
+    app: AppHandle,
+    db: State<'_, Db>,
+    task_id: String,
+) -> Result<helix_core::teamwork::TeamworkTask, String> {
+    let sink = sink_for(&app);
+    helix_core::teamwork::engine::merge_teamwork_task_worktree(Some(&sink), &db, task_id).await
+}

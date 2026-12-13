@@ -1,0 +1,739 @@
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Database,
+  Eye,
+  FileCode2,
+  GitBranch,
+  GitMerge,
+  Loader2,
+  MessageSquare,
+  Play,
+  Plus,
+  RotateCcw,
+  SkipForward,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import type {
+  AgentConnection,
+  TeamworkNote,
+  TeamworkRun,
+  TeamworkRunStats,
+  TeamworkTask,
+  UpdateTeamworkTaskPatch,
+  UpsertTeamworkTaskInput,
+} from "../../types";
+import { cn } from "../../lib/utils";
+import {
+  formatCompactTokens,
+  formatStatDuration,
+} from "../../utils/sessionStats";
+import { Button } from "../ui/button";
+import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import TeamworkWorkerStream from "./TeamworkWorkerStream";
+
+interface TeamworkDrawerProps {
+  run: TeamworkRun;
+  tasks: TeamworkTask[];
+  notes: TeamworkNote[];
+  stats?: TeamworkRunStats | null;
+  agents: AgentConnection[];
+  embedded?: boolean;
+  hideNoteInput?: boolean;
+  initialTab?: DrawerTab;
+  selectedWorkerTaskId?: string | null;
+  onSelectWorkerTaskId?: (taskId: string | null) => void;
+  onClose: () => void;
+  onApprove: (runId: string) => void;
+  onUpdateTask: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
+  onAddTask: (runId: string, task: UpsertTeamworkTaskInput) => void;
+  onDeleteTask: (taskId: string) => void;
+  onRetryTask: (
+    taskId: string,
+    role?: string | null,
+    agentId?: string | null,
+  ) => void;
+  onSkipTask: (taskId: string) => void;
+  onMergeWorktree: (taskId: string) => void;
+  onAddNote: (runId: string, content: string) => void;
+  onOpenWorkerSession?: (sessionId: string) => void;
+}
+
+type DrawerTab = "board" | "workers" | "feed";
+
+function extractHandoffHighlights(content: string): {
+  badges: string[];
+  files: string[];
+} {
+  const badges: string[] = [];
+  const passMatches = content.match(
+    /\b(\d+\/\d+\s+tests?|all\s+\d+\s+tests?\s+passed|passed\s+\d+\/\d+|approved)\b/gi,
+  );
+  if (passMatches) {
+    for (const m of passMatches) {
+      const clean = m.trim();
+      if (!badges.some((b) => b.toLowerCase() === clean.toLowerCase())) {
+        badges.push(clean);
+      }
+      if (badges.length >= 3) break;
+    }
+  }
+
+  const files: string[] = [];
+  const fileMatches = content.match(
+    /\b[\w./-]+\.(?:py|ts|tsx|js|jsx|rs|sql|toml|json|md)\b/g,
+  );
+  if (fileMatches) {
+    for (const f of fileMatches) {
+      if (!files.includes(f)) files.push(f);
+      if (files.length >= 6) break;
+    }
+  }
+  return { badges, files };
+}
+
+export default function TeamworkDrawer({
+  run,
+  tasks,
+  notes,
+  stats,
+  agents,
+  embedded = false,
+  hideNoteInput = false,
+  initialTab = "board",
+  selectedWorkerTaskId: controlledWorkerId,
+  onSelectWorkerTaskId,
+  onClose,
+  onApprove,
+  onUpdateTask,
+  onAddTask,
+  onDeleteTask,
+  onRetryTask,
+  onSkipTask,
+  onMergeWorktree,
+  onAddNote,
+  onOpenWorkerSession,
+}: TeamworkDrawerProps) {
+  const [tab, setTab] = useState<DrawerTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  const [internalWorkerTaskId, setInternalWorkerTaskId] = useState<
+    string | null
+  >(null);
+  const selectedWorkerTaskId =
+    controlledWorkerId !== undefined ? controlledWorkerId : internalWorkerTaskId;
+  const setSelectedWorkerTaskId = (id: string | null) => {
+    if (onSelectWorkerTaskId) onSelectWorkerTaskId(id);
+    else setInternalWorkerTaskId(id);
+  };
+  const [expandedTaskIds, setExpandedTaskIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedNoteIds, setExpandedNoteIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [noteInput, setNoteInput] = useState("");
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskRole, setNewTaskRole] = useState("implementer");
+
+  const editable = run.status === "awaiting_approval";
+  const workerTasks = tasks.filter((t) => Boolean(t.worker_session_id));
+  const activeWorkerTask =
+    workerTasks.find((t) => t.id === selectedWorkerTaskId) ??
+    workerTasks.find((t) => t.status === "in_progress") ??
+    workerTasks[workerTasks.length - 1] ??
+    null;
+
+  const handleAddTask = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTaskTitle.trim()) return;
+    const nextNum = tasks.length + 1;
+    onAddTask(run.id, {
+      taskKey: `T${nextNum}`,
+      title: newTaskTitle.trim(),
+      assignedRole: newTaskRole,
+      dependsOn: [],
+      useWorktree: false,
+    });
+    setNewTaskTitle("");
+  };
+
+  const handleSendNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteInput.trim()) return;
+    onAddNote(run.id, noteInput.trim());
+    setNoteInput("");
+  };
+
+  return (
+    <aside
+      aria-label="Teamwork drawer"
+      className={cn(
+        "bg-background flex flex-col h-full min-h-0",
+        embedded
+          ? "flex-1 w-full"
+          : "w-[420px] max-w-full border-l border-border shrink-0",
+      )}
+    >
+      {!embedded && (
+        <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/60">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-primary" />
+            <span className="text-xs font-semibold">Teamwork Board</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Close teamwork drawer"
+            onClick={onClose}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      <div className="shrink-0 flex border-b border-border text-xs">
+        {(
+          [
+            ["board", `Tasks (${tasks.length})`],
+            ["workers", `Workers (${workerTasks.length})`],
+            ["feed", `Feed (${notes.length})`],
+          ] as Array<[DrawerTab, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={cn(
+              "flex-1 py-2 text-center font-medium border-b-2 transition-colors",
+              tab === id
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "workers" ? (
+        <div className="flex-1 min-h-0 flex flex-col p-3 text-xs space-y-2.5">
+          {workerTasks.length === 0 ? (
+            <div className="text-muted-foreground text-center py-6">
+              No worker sessions have started yet.
+            </div>
+          ) : (
+            <>
+              <div className="shrink-0 flex flex-wrap gap-1.5">
+                {workerTasks.map((wt) => {
+                  const roleMeta = getRoleVisualMeta(wt.assigned_role);
+                  const isActive = activeWorkerTask?.id === wt.id;
+                  return (
+                    <button
+                      key={wt.id}
+                      type="button"
+                      onClick={() => setSelectedWorkerTaskId(wt.id)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition-colors",
+                        isActive
+                          ? roleMeta.activePillClass
+                          : "border-border text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {wt.status === "in_progress" ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            roleMeta.dotColorClass,
+                          )}
+                        />
+                      )}
+                      <span>
+                        {wt.task_key} · {wt.assigned_role}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {activeWorkerTask && (
+                <div className="flex-1 min-h-0">
+                  <TeamworkWorkerStream
+                    task={activeWorkerTask}
+                    taskStats={stats?.byTask?.[activeWorkerTask.id] ?? null}
+                    onRetryTask={(taskId) => onRetryTask(taskId)}
+                    onOpenWorkerSession={onOpenWorkerSession}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-3 text-xs space-y-2.5">
+          {tab === "board" && (
+            <>
+              {stats &&
+                (stats.totalTokens > 0 ||
+                  stats.totalLlmMs + stats.totalToolMs > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/50 px-2.5 py-1.5 text-[11px] font-mono text-muted-foreground tabular-nums">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                        <Database className="h-3 w-3 text-primary" />
+                        {formatCompactTokens(stats.totalTokens)} tok
+                      </span>
+                      {stats.plannerTokens > 0 && (
+                        <span>
+                          (Planner {formatCompactTokens(stats.plannerTokens)} ·
+                          Workers{" "}
+                          {formatCompactTokens(
+                            Math.max(0, stats.totalTokens - stats.plannerTokens),
+                          )}
+                          )
+                        </span>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3 opacity-70" />
+                      {formatStatDuration(stats.totalLlmMs + stats.totalToolMs)}
+                    </span>
+                  </div>
+                )}
+
+              {editable && (
+                <div className="flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2">
+                  <span className="text-[11px] font-medium">
+                    Review &amp; edit tasks before running
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-7 px-2.5 text-[11px]"
+                    onClick={() => onApprove(run.id)}
+                  >
+                    <Play className="h-3 w-3 mr-1" />
+                    Approve &amp; Run
+                  </Button>
+                </div>
+              )}
+
+              {tasks.map((task) => {
+                const deps: string[] = (() => {
+                  try {
+                    return JSON.parse(task.depends_on_json);
+                  } catch {
+                    return [];
+                  }
+                })();
+                const isBlockedOrFailed =
+                  task.status === "blocked" || task.status === "failed";
+                const roleMeta = getRoleVisualMeta(task.assigned_role);
+                const isDescExpanded = Boolean(expandedTaskIds[task.id]);
+
+                return (
+                  <div
+                    key={task.id}
+                    className={cn(
+                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5",
+                      task.status === "in_progress"
+                        ? roleMeta.activeCardClass
+                        : "border-border",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-semibold text-primary">
+                            {task.task_key}
+                          </span>
+                          <span className="font-medium text-foreground truncate">
+                            {task.title}
+                          </span>
+                        </div>
+                        {task.description && (
+                          <div className="mt-0.5">
+                            <p
+                              className={cn(
+                                "text-[11px] text-muted-foreground",
+                                !isDescExpanded && "line-clamp-2",
+                              )}
+                            >
+                              {task.description}
+                            </p>
+                            {task.description.length > 90 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTaskIds((prev) => ({
+                                    ...prev,
+                                    [task.id]: !prev[task.id],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline"
+                              >
+                                {isDescExpanded ? (
+                                  <>
+                                    <ChevronDown className="h-3 w-3" /> Less
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronRight className="h-3 w-3" /> More
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <span className="shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                        {task.status === "in_progress" && (
+                          <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
+                        )}
+                        {task.status === "completed" && (
+                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
+                        )}
+                        {isBlockedOrFailed && (
+                          <AlertTriangle className="h-2.5 w-2.5 text-destructive" />
+                        )}
+                        {task.status.replace("_", " ")}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {editable ? (
+                        <>
+                          <select
+                            aria-label={`Role for ${task.task_key}`}
+                            value={task.assigned_role}
+                            onChange={(e) =>
+                              onUpdateTask(task.id, {
+                                assignedRole: e.target.value,
+                              })
+                            }
+                            className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
+                          >
+                            <option value="implementer">implementer</option>
+                            <option value="tester">tester</option>
+                            <option value="reviewer">reviewer</option>
+                          </select>
+                          <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={task.use_worktree}
+                              onChange={(e) =>
+                                onUpdateTask(task.id, {
+                                  useWorktree: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>Worktree</span>
+                          </label>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${task.task_key}`}
+                            onClick={() => onDeleteTask(task.id)}
+                            className="ml-auto text-muted-foreground hover:text-destructive"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            className={cn(
+                              "px-2 py-0.5 rounded-full border capitalize font-medium",
+                              roleMeta.activePillClass,
+                            )}
+                          >
+                            {task.assigned_role}
+                          </span>
+                          {task.retry_count > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                              retry {task.retry_count}/{task.max_retries}
+                            </span>
+                          )}
+                        </>
+                      )}
+
+                      {deps.map((d) => (
+                        <span
+                          key={d}
+                          className="px-1.5 py-0.5 rounded border border-border text-muted-foreground"
+                        >
+                          after {d}
+                        </span>
+                      ))}
+
+                      {(() => {
+                        const tStats = stats?.byTask?.[task.id];
+                        const tMs =
+                          (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
+                        if (
+                          !tStats ||
+                          (tStats.totalTokens === 0 && tMs === 0)
+                        ) {
+                          return null;
+                        }
+                        return (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono tabular-nums">
+                            {tStats.totalTokens > 0 && (
+                              <span>
+                                {formatCompactTokens(tStats.totalTokens)} tok
+                              </span>
+                            )}
+                            {tStats.totalTokens > 0 && tMs > 0 && (
+                              <span>·</span>
+                            )}
+                            {tMs > 0 && <span>{formatStatDuration(tMs)}</span>}
+                          </span>
+                        );
+                      })()}
+
+                      {task.worker_session_id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedWorkerTaskId(task.id);
+                            setTab("workers");
+                          }}
+                          className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
+                        >
+                          <Eye className="h-2.5 w-2.5" />
+                          <span>
+                            {task.status === "in_progress"
+                              ? "Watch Live"
+                              : "View Output"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {task.worktree_branch && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px]">
+                        <span className="inline-flex items-center gap-1 font-mono text-muted-foreground truncate">
+                          <GitBranch className="h-3 w-3 shrink-0" />
+                          {task.worktree_branch}
+                        </span>
+                        {task.worktree_merged ? (
+                          <span className="text-emerald-500 font-medium">
+                            Merged
+                          </span>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="h-5 px-1.5 text-[10px]"
+                            onClick={() => onMergeWorktree(task.id)}
+                          >
+                            <GitMerge className="h-2.5 w-2.5 mr-1" />
+                            Merge
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    {task.rework_feedback && (
+                      <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200">
+                        {task.rework_feedback}
+                      </div>
+                    )}
+
+                    {isBlockedOrFailed && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => onRetryTask(task.id)}
+                        >
+                          <RotateCcw className="h-3 w-3 mr-1" />
+                          Retry
+                        </Button>
+                        {agents.length > 0 && (
+                          <select
+                            aria-label={`Reassign ${task.task_key}`}
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                onRetryTask(task.id, null, e.target.value);
+                              }
+                            }}
+                            className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
+                          >
+                            <option value="">Reassign agent…</option>
+                            {agents.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => onSkipTask(task.id)}
+                        >
+                          <SkipForward className="h-3 w-3 mr-1" />
+                          Skip
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {editable && (
+                <form
+                  onSubmit={handleAddTask}
+                  className="flex items-center gap-1.5 pt-1"
+                >
+                  <input
+                    type="text"
+                    placeholder="Add task title..."
+                    value={newTaskTitle}
+                    onChange={(e) => setNewTaskTitle(e.target.value)}
+                    className="flex-1 h-7 px-2 rounded border border-input bg-background text-xs"
+                  />
+                  <select
+                    value={newTaskRole}
+                    onChange={(e) => setNewTaskRole(e.target.value)}
+                    className="h-7 px-1.5 rounded border border-input bg-background text-xs"
+                  >
+                    <option value="implementer">implementer</option>
+                    <option value="tester">tester</option>
+                    <option value="reviewer">reviewer</option>
+                  </select>
+                  <Button type="submit" size="sm" className="h-7 px-2">
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </form>
+              )}
+            </>
+          )}
+
+          {tab === "feed" && (
+            <div className="space-y-2">
+              {notes.length === 0 ? (
+                <div className="text-muted-foreground text-center py-6">
+                  No handoff notes yet.
+                </div>
+              ) : (
+                notes.map((n) => {
+                  const roleMeta = getRoleVisualMeta(n.author_role);
+                  const { badges, files } = extractHandoffHighlights(n.content);
+                  const isNoteExpanded = Boolean(expandedNoteIds[n.id]);
+                  const isLong = n.content.length > 180;
+
+                  return (
+                    <div
+                      key={n.id}
+                      className="rounded-lg border border-border/70 bg-card/40 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "h-2 w-2 rounded-full shrink-0",
+                              roleMeta.dotColorClass,
+                            )}
+                          />
+                          <span className="font-semibold text-foreground truncate">
+                            {n.author_label}
+                          </span>
+                        </div>
+                        <span className="uppercase px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                          {n.kind}
+                        </span>
+                      </div>
+
+                      {(badges.length > 0 || files.length > 0) && (
+                        <div className="flex flex-wrap gap-1">
+                          {badges.map((b) => (
+                            <span
+                              key={b}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium"
+                            >
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                              {b}
+                            </span>
+                          ))}
+                          {files.map((f) => (
+                            <span
+                              key={f}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 border border-border/60 font-mono text-[10px] text-foreground"
+                            >
+                              <FileCode2 className="h-2.5 w-2.5 text-muted-foreground" />
+                              {f}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className={cn(
+                          "text-[11px] text-muted-foreground whitespace-pre-wrap leading-relaxed",
+                          !isNoteExpanded && isLong && "line-clamp-3",
+                        )}
+                      >
+                        {n.content}
+                      </div>
+
+                      {isLong && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedNoteIds((prev) => ({
+                              ...prev,
+                              [n.id]: !prev[n.id],
+                            }))
+                          }
+                          className="text-[10px] text-primary hover:underline"
+                        >
+                          {isNoteExpanded ? "Show less" : "Show more"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "feed" && !hideNoteInput && (
+        <form
+          onSubmit={handleSendNote}
+          className="p-2.5 border-t border-border flex items-center gap-1.5"
+        >
+          <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <input
+            type="text"
+            placeholder="Post steering note to team..."
+            value={noteInput}
+            onChange={(e) => setNoteInput(e.target.value)}
+            className="flex-1 h-7 px-2 rounded border border-input bg-background text-xs"
+          />
+          <Button type="submit" size="sm" className="h-7 px-2.5 text-[11px]">
+            Send
+          </Button>
+        </form>
+      )}
+    </aside>
+  );
+}

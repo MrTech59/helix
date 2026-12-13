@@ -1,0 +1,1230 @@
+use std::collections::{HashMap, HashSet};
+use std::process::Command;
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde_json::Value;
+use sqlx::query;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+use crate::db::Db;
+use crate::events::EventSink;
+use crate::models::Message;
+use crate::service::{
+    self, AcpSessionManager,
+};
+
+use super::{
+    add_teamwork_note, default_team_roles, emit_run_updated, emit_stats_updated,
+    emit_task_updated, get_team_preset, get_teamwork_run, get_teamwork_run_stats,
+    get_teamwork_task, list_teamwork_notes, list_teamwork_tasks, parse_json_plan_fallback,
+    upsert_teamwork_tasks, validate_task_dag, StartTeamworkRunInput, TeamRoleConfig, TeamworkRun,
+    TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask, UpsertTeamworkTaskInput,
+};
+
+// ---------------------------------------------------------------------------
+// Pure scheduling & rework helpers (unit-tested in teamwork_engine_tests.rs)
+// ---------------------------------------------------------------------------
+
+pub fn select_ready_tasks(tasks: &[TeamworkTask], max_parallel: usize) -> Vec<TeamworkTask> {
+    let in_progress_count = tasks.iter().filter(|t| t.status == "in_progress").count();
+    let slots = max_parallel.saturating_sub(in_progress_count);
+    if slots == 0 {
+        return Vec::new();
+    }
+
+    let status_by_key: HashMap<&str, &str> = tasks
+        .iter()
+        .map(|t| (t.task_key.as_str(), t.status.as_str()))
+        .collect();
+
+    let mut ready = Vec::new();
+    for task in tasks {
+        if task.status != "pending" && task.status != "rework" {
+            continue;
+        }
+        let deps: Vec<String> = serde_json::from_str(&task.depends_on_json).unwrap_or_default();
+        let all_deps_done = deps.iter().all(|dep_key| {
+            matches!(
+                status_by_key.get(dep_key.as_str()).copied(),
+                Some("completed") | Some("skipped")
+            )
+        });
+        if all_deps_done {
+            ready.push(task.clone());
+            if ready.len() >= slots {
+                break;
+            }
+        }
+    }
+    ready
+}
+
+fn find_default_rework_target<'a>(
+    reporting_task: &TeamworkTask,
+    all_tasks: &'a [TeamworkTask],
+) -> Option<&'a TeamworkTask> {
+    let deps: Vec<String> =
+        serde_json::from_str(&reporting_task.depends_on_json).unwrap_or_default();
+    for dep_key in &deps {
+        if let Some(t) = all_tasks.iter().find(|t| &t.task_key == dep_key) {
+            if t.assigned_role == "implementer" {
+                return Some(t);
+            }
+        }
+    }
+    deps.first()
+        .and_then(|dep_key| all_tasks.iter().find(|t| &t.task_key == dep_key))
+}
+
+fn collect_downstream_keys(start_key: &str, all_tasks: &[TeamworkTask]) -> HashSet<String> {
+    let mut visited = HashSet::new();
+    let mut queue = vec![start_key.to_string()];
+    while let Some(cur) = queue.pop() {
+        for t in all_tasks {
+            let deps: Vec<String> = serde_json::from_str(&t.depends_on_json).unwrap_or_default();
+            if deps.iter().any(|d| d == &cur) && visited.insert(t.task_key.clone()) {
+                queue.push(t.task_key.clone());
+            }
+        }
+    }
+    visited
+}
+
+/// Applies automatic rework routing when a worker reports `needs_rework` or `failed`.
+/// Returns `true` if rework was scheduled, or `false` if retries were exhausted (task marked `blocked`).
+pub async fn handle_worker_rework_or_failure(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    reporting_task_id: &str,
+) -> Result<bool, String> {
+    let reporting = get_teamwork_task(db, reporting_task_id).await?;
+    let all_tasks = list_teamwork_tasks(db, &reporting.run_id).await?;
+    let now = Utc::now();
+
+    if reporting.status == "needs_rework" {
+        let mut target_key: Option<String> = None;
+        let mut feedback = reporting
+            .result_summary
+            .clone()
+            .unwrap_or_else(|| "Rework requested".to_string());
+
+        if let Some(ref raw) = reporting.rework_feedback {
+            if let Ok(val) = serde_json::from_str::<Value>(raw) {
+                if let Some(k) = val.get("targetTaskKey").and_then(|v| v.as_str()) {
+                    if !k.trim().is_empty() {
+                        target_key = Some(k.trim().to_string());
+                    }
+                }
+                if let Some(f) = val.get("feedback").and_then(|v| v.as_str()) {
+                    if !f.trim().is_empty() {
+                        feedback = f.trim().to_string();
+                    }
+                }
+            } else if !raw.trim().is_empty() {
+                feedback = raw.clone();
+            }
+        }
+
+        let target = target_key
+            .as_deref()
+            .and_then(|k| all_tasks.iter().find(|t| t.task_key == k))
+            .or_else(|| find_default_rework_target(&reporting, &all_tasks));
+
+        if let Some(target_task) = target {
+            if target_task.retry_count < target_task.max_retries {
+                let next_retry = target_task.retry_count + 1;
+                query(
+                    "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(next_retry)
+                .bind(&feedback)
+                .bind(&now)
+                .bind(&target_task.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                if let Ok(updated) = get_teamwork_task(db, &target_task.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+
+                // Reset downstream verification tasks (including reporting task) back to pending
+                let downstream = collect_downstream_keys(&target_task.task_key, &all_tasks);
+                for dt in &all_tasks {
+                    if downstream.contains(&dt.task_key) || dt.id == reporting.id {
+                        query(
+                            "UPDATE teamwork_tasks SET status = 'pending', updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&now)
+                        .bind(&dt.id)
+                        .execute(db)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        if let Ok(updated) = get_teamwork_task(db, &dt.id).await {
+                            emit_task_updated(sink, &updated);
+                        }
+                    }
+                }
+
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    reporting.run_id.clone(),
+                    Some(target_task.id.clone()),
+                    reporting.assigned_role.clone(),
+                    format!("{} ({})", reporting.assigned_role, reporting.task_key),
+                    "rework_request".to_string(),
+                    format!(
+                        "Auto-routing {} back to {} (retry {}/{}): {}",
+                        reporting.task_key,
+                        target_task.task_key,
+                        next_retry,
+                        target_task.max_retries,
+                        feedback
+                    ),
+                )
+                .await;
+                return Ok(true);
+            } else {
+                query("UPDATE teamwork_tasks SET status = 'blocked', updated_at = ? WHERE id = ?")
+                    .bind(&now)
+                    .bind(&reporting.id)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if let Ok(updated) = get_teamwork_task(db, &reporting.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    reporting.run_id.clone(),
+                    Some(reporting.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Retry cap reached for {} ({}/{}). Escalated to user (Retry / Reassign / Skip).",
+                        target_task.task_key, target_task.retry_count, target_task.max_retries
+                    ),
+                )
+                .await;
+                return Ok(false);
+            }
+        }
+    }
+
+    // Worker failed directly
+    if reporting.status == "failed" {
+        if reporting.retry_count < reporting.max_retries {
+            let next_retry = reporting.retry_count + 1;
+            let feedback = reporting
+                .rework_feedback
+                .clone()
+                .or_else(|| reporting.result_summary.clone())
+                .unwrap_or_else(|| "Previous attempt failed".to_string());
+            query(
+                "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(next_retry)
+            .bind(&feedback)
+            .bind(&now)
+            .bind(&reporting.id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Ok(updated) = get_teamwork_task(db, &reporting.id).await {
+                emit_task_updated(sink, &updated);
+            }
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                reporting.run_id.clone(),
+                Some(reporting.id.clone()),
+                "system".to_string(),
+                "Orchestrator".to_string(),
+                "rework_request".to_string(),
+                format!(
+                    "Retrying {} (attempt {}/{}): {}",
+                    reporting.task_key, next_retry, reporting.max_retries, feedback
+                ),
+            )
+            .await;
+            return Ok(true);
+        } else {
+            query("UPDATE teamwork_tasks SET status = 'blocked', updated_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(&reporting.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Ok(updated) = get_teamwork_task(db, &reporting.id).await {
+                emit_task_updated(sink, &updated);
+            }
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                reporting.run_id.clone(),
+                Some(reporting.id.clone()),
+                "system".to_string(),
+                "Orchestrator".to_string(),
+                "status".to_string(),
+                format!(
+                    "Task {} blocked after {} retries. Use Retry, Reassign, or Skip.",
+                    reporting.task_key, reporting.retry_count
+                ),
+            )
+            .await;
+            return Ok(false);
+        }
+    }
+
+    Ok(false)
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration lifecycle
+// ---------------------------------------------------------------------------
+
+async fn set_run_status(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    status: &str,
+    error: Option<String>,
+) -> Result<TeamworkRun, String> {
+    let now = Utc::now();
+    query("UPDATE teamwork_runs SET status = ?, error = ?, updated_at = ? WHERE id = ?")
+        .bind(status)
+        .bind(&error)
+        .bind(&now)
+        .bind(run_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let run = get_teamwork_run(db, run_id).await?;
+    emit_run_updated(sink, &run);
+    Ok(run)
+}
+
+async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<TeamworkRunConfig, String> {
+    let session = service::get_session(db, input.session_id.clone()).await?;
+    let preset = match input.preset_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(pid) => get_team_preset(db, pid).await.ok(),
+        None => None,
+    };
+
+    let mut roles: Vec<TeamRoleConfig> = if let Some(ref r) = input.roles {
+        r.clone()
+    } else if let Some(ref p) = preset {
+        serde_json::from_str(&p.roles_json).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    if roles.is_empty() {
+        roles = default_team_roles(session.agent_connection_id.clone());
+    }
+
+    Ok(TeamworkRunConfig {
+        roles,
+        max_parallel_workers: input
+            .max_parallel_workers
+            .or_else(|| preset.as_ref().map(|p| p.max_parallel_workers))
+            .unwrap_or(3)
+            .clamp(1, 8),
+        max_retries: input
+            .max_retries
+            .or_else(|| preset.as_ref().map(|p| p.max_retries))
+            .unwrap_or(2)
+            .clamp(0, 10),
+        auto_run_plan: input
+            .auto_run_plan
+            .or_else(|| preset.as_ref().map(|p| p.auto_run_plan))
+            .unwrap_or(false),
+        auto_approve_workers: input
+            .auto_approve_workers
+            .or_else(|| preset.as_ref().map(|p| p.auto_approve_workers))
+            .unwrap_or(false),
+    })
+}
+
+fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
+    let roles_desc = cfg
+        .roles
+        .iter()
+        .filter(|r| r.role != "planner")
+        .map(|r| {
+            let instr = if r.instructions.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", r.instructions.trim())
+            };
+            format!("- `{}` ({}){}", r.role, r.label, instr)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    format!(
+        r#"[Helix Agent Teamwork — Planning Phase]
+You are the **Planner** orchestrating a multi-agent team.
+
+Goal:
+{goal}
+
+Available worker roles:
+{roles_desc}
+
+Instructions:
+1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and `dependsOn` keys.
+2. Assign each task to the best-suited `assignedRole` (e.g., `implementer`, `tester`, `reviewer`).
+3. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
+4. Call the `teamwork_upsert_tasks` MCP tool with your task list (and optionally `teamwork_post_note` to share context).
+5. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`.
+6. Stop after creating the plan — do NOT implement the tasks yourself."#
+    )
+}
+
+async fn apply_role_agent_and_config(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    role_cfg: Option<&TeamRoleConfig>,
+) {
+    let Some(cfg) = role_cfg else {
+        return;
+    };
+    if let Some(ref agent_id) = cfg.agent_connection_id {
+        if !agent_id.trim().is_empty() {
+            let _ = service::update_session_agent(
+                db,
+                acp_manager,
+                session_id.to_string(),
+                Some(agent_id.clone()),
+            )
+            .await;
+        }
+    }
+    if !cfg.config_options.is_empty() {
+        if service::connect_acp_session(sink.cloned(), db, acp_manager, session_id.to_string())
+            .await
+            .is_ok()
+        {
+            for (config_id, value) in &cfg.config_options {
+                let _ = service::set_session_config_option(
+                    sink.cloned(),
+                    db,
+                    acp_manager,
+                    session_id.to_string(),
+                    config_id.clone(),
+                    value.clone(),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+pub async fn start_teamwork_run(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    input: StartTeamworkRunInput,
+) -> Result<TeamworkRun, String> {
+    let goal = input.goal_prompt.trim().to_string();
+    if goal.is_empty() {
+        return Err("Goal prompt cannot be empty".to_string());
+    }
+    let _ = service::get_session(&db, input.session_id.clone()).await?;
+    let cfg = resolve_run_config(&db, &input).await?;
+    let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+
+    let run_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    query(
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'planning', ?, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(&input.session_id)
+    .bind(&input.preset_id)
+    .bind(&goal)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let run = get_teamwork_run(&db, &run_id).await?;
+    emit_run_updated(sink.as_ref(), &run);
+
+    // Bind parent session as Planner and clear stale cached ACP client so helix-teamwork MCP attaches
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .insert(
+            input.session_id.clone(),
+            TeamworkSessionBinding::Planner {
+                run_id: run_id.clone(),
+            },
+        );
+    if let Some(stale) = acp_manager.sessions.lock().await.remove(&input.session_id) {
+        let _ = stale.client.close().await;
+    }
+
+    let run_id_bg = run_id.clone();
+    let session_id_bg = input.session_id.clone();
+    tokio::spawn(async move {
+        let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
+        apply_role_agent_and_config(
+            sink.as_ref(),
+            &db,
+            &acp_manager,
+            &session_id_bg,
+            planner_role,
+        )
+        .await;
+
+        let planner_prompt = build_planner_prompt(&goal, &cfg);
+        if let Err(err) = service::send_prompt(
+            sink.clone(),
+            &db,
+            &acp_manager,
+            session_id_bg.clone(),
+            planner_prompt,
+            None,
+        )
+        .await
+        {
+            let _ = set_run_status(&db, sink.as_ref(), &run_id_bg, "failed", Some(err)).await;
+            return;
+        }
+
+        // Check if Planner populated tasks via MCP; if not, try JSON fallback
+        let mut tasks = list_teamwork_tasks(&db, &run_id_bg).await.unwrap_or_default();
+        if tasks.is_empty() {
+            if let Ok(msgs) =
+                service::list_messages_for_session(&db, session_id_bg.clone()).await
+            {
+                if let Some(last_assistant) =
+                    msgs.into_iter().rev().find(|m| m.role == "assistant")
+                {
+                    if let Some(fallback_tasks) = parse_json_plan_fallback(&last_assistant.content)
+                    {
+                        if let Ok(saved) = upsert_teamwork_tasks(
+                            &db,
+                            sink.as_ref(),
+                            run_id_bg.clone(),
+                            fallback_tasks,
+                        )
+                        .await
+                        {
+                            tasks = saved;
+                        }
+                    }
+                }
+            }
+        }
+
+        if tasks.is_empty() {
+            let _ = set_run_status(
+                &db,
+                sink.as_ref(),
+                &run_id_bg,
+                "failed",
+                Some("Planner did not produce any tasks on the teamwork board.".to_string()),
+            )
+            .await;
+            return;
+        }
+
+        if cfg.auto_run_plan {
+            let _ = set_run_status(&db, sink.as_ref(), &run_id_bg, "running", None).await;
+            execute_teamwork_dag(sink, db, acp_manager, run_id_bg).await;
+        } else {
+            let _ =
+                set_run_status(&db, sink.as_ref(), &run_id_bg, "awaiting_approval", None).await;
+        }
+    });
+
+    Ok(run)
+}
+
+pub async fn approve_teamwork_run(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+) -> Result<TeamworkRun, String> {
+    let run = get_teamwork_run(&db, &run_id).await?;
+    if run.status != "awaiting_approval" && run.status != "paused" {
+        return Err(format!(
+            "Run cannot be approved from status '{}'",
+            run.status
+        ));
+    }
+
+    let tasks = list_teamwork_tasks(&db, &run_id).await?;
+    if tasks.is_empty() {
+        return Err("Cannot approve a run with no tasks".to_string());
+    }
+    let inputs: Vec<UpsertTeamworkTaskInput> = tasks
+        .iter()
+        .map(|t| UpsertTeamworkTaskInput {
+            task_key: t.task_key.clone(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            acceptance_criteria: t.acceptance_criteria.clone(),
+            assigned_role: t.assigned_role.clone(),
+            agent_connection_id: t.agent_connection_id.clone(),
+            depends_on: serde_json::from_str(&t.depends_on_json).unwrap_or_default(),
+            use_worktree: t.use_worktree,
+        })
+        .collect();
+    validate_task_dag(&inputs)?;
+
+    let updated = set_run_status(&db, sink.as_ref(), &run_id, "running", None).await?;
+    tokio::spawn(async move {
+        execute_teamwork_dag(sink, db, acp_manager, run_id).await;
+    });
+    Ok(updated)
+}
+
+async fn run_single_worker_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run: TeamworkRun,
+    cfg: TeamworkRunConfig,
+    task: TeamworkTask,
+) -> String {
+    let parent_session = match service::get_session(&db, run.session_id.clone()).await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = mark_task_failed(&db, sink.as_ref(), &task.id, e).await;
+            return task.id;
+        }
+    };
+
+    let role_cfg = cfg.roles.iter().find(|r| r.role == task.assigned_role);
+    let agent_id = task
+        .agent_connection_id
+        .clone()
+        .or_else(|| role_cfg.and_then(|r| r.agent_connection_id.clone()))
+        .or_else(|| parent_session.agent_connection_id.clone());
+
+    let child_title = format!("[{}] {}", task.task_key, task.title);
+    let child_session = match service::create_session(
+        &db,
+        parent_session.project_id.clone(),
+        child_title,
+        agent_id,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = mark_task_failed(&db, sink.as_ref(), &task.id, e).await;
+            return task.id;
+        }
+    };
+
+    let now = Utc::now();
+    let _ = query("UPDATE sessions SET parent_session_id = ?, updated_at = ? WHERE id = ?")
+        .bind(&run.session_id)
+        .bind(&now)
+        .bind(&child_session.id)
+        .execute(&db)
+        .await;
+
+    let _ = query("UPDATE teamwork_tasks SET worker_session_id = ?, updated_at = ? WHERE id = ?")
+        .bind(&child_session.id)
+        .bind(&now)
+        .bind(&task.id)
+        .execute(&db)
+        .await;
+
+    if task.use_worktree {
+        let short_run = &run.id[..6.min(run.id.len())];
+        let branch = format!("helix-tw-{}-{}", short_run, task.task_key.to_lowercase());
+        match service::create_session_worktree(
+            &db,
+            &acp_manager,
+            child_session.id.clone(),
+            Some(branch),
+        )
+        .await
+        {
+            Ok(wt_sess) => {
+                let _ = query(
+                    "UPDATE teamwork_tasks SET worktree_branch = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&wt_sess.worktree_branch)
+                .bind(&Utc::now())
+                .bind(&task.id)
+                .execute(&db)
+                .await;
+            }
+            Err(e) => {
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run.id.clone(),
+                    Some(task.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Worktree requested for {} but fell back to shared workspace: {}",
+                        task.task_key, e
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+        emit_task_updated(sink.as_ref(), &updated);
+    }
+
+    if cfg.auto_approve_workers {
+        acp_manager
+            .session_allow_all
+            .lock()
+            .await
+            .insert(child_session.id.clone());
+    }
+
+    acp_manager.teamwork_session_bindings.lock().await.insert(
+        child_session.id.clone(),
+        TeamworkSessionBinding::Worker {
+            run_id: run.id.clone(),
+            task_id: task.id.clone(),
+            task_key: task.task_key.clone(),
+            role: task.assigned_role.clone(),
+            parent_session_id: run.session_id.clone(),
+        },
+    );
+
+    if let Some(rc) = role_cfg {
+        if !rc.config_options.is_empty()
+            && service::connect_acp_session(
+                sink.clone(),
+                &db,
+                &acp_manager,
+                child_session.id.clone(),
+            )
+            .await
+            .is_ok()
+        {
+            for (k, v) in &rc.config_options {
+                let _ = service::set_session_config_option(
+                    sink.clone(),
+                    &db,
+                    &acp_manager,
+                    child_session.id.clone(),
+                    k.clone(),
+                    v.clone(),
+                )
+                .await;
+            }
+        }
+    }
+
+    let prompt = build_worker_prompt(&db, &run, &task, role_cfg).await;
+    let prompt_res = service::send_prompt(
+        sink.clone(),
+        &db,
+        &acp_manager,
+        child_session.id.clone(),
+        prompt,
+        None,
+    )
+    .await;
+
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .remove(&child_session.id);
+
+    // Check if worker reported outcome via MCP
+    if let Ok(current) = get_teamwork_task(&db, &task.id).await {
+        if current.status == "in_progress" {
+            match prompt_res {
+                Ok(()) => {
+                    let summary = service::list_messages_for_session(&db, child_session.id.clone())
+                        .await
+                        .ok()
+                        .and_then(|msgs| {
+                            msgs.into_iter()
+                                .rev()
+                                .find(|m| m.role == "assistant")
+                                .map(|m| m.content)
+                        })
+                        .unwrap_or_else(|| "Completed".to_string());
+                    let _ = query(
+                        "UPDATE teamwork_tasks SET status = 'completed', result_summary = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&summary)
+                    .bind(&Utc::now())
+                    .bind(&task.id)
+                    .execute(&db)
+                    .await;
+                    if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+                        emit_task_updated(sink.as_ref(), &updated);
+                    }
+                }
+                Err(err) => {
+                    let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err).await;
+                }
+            }
+        }
+    }
+
+    task.id
+}
+
+async fn mark_task_failed(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    task_id: &str,
+    err: String,
+) -> Result<(), String> {
+    query(
+        "UPDATE teamwork_tasks SET status = 'failed', result_summary = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&err)
+    .bind(&err)
+    .bind(&Utc::now())
+    .bind(task_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Ok(updated) = get_teamwork_task(db, task_id).await {
+        emit_task_updated(sink, &updated);
+    }
+    Ok(())
+}
+
+async fn build_worker_prompt(
+    db: &Db,
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    role_cfg: Option<&TeamRoleConfig>,
+) -> String {
+    let all_tasks = list_teamwork_tasks(db, &run.id).await.unwrap_or_default();
+    let deps: Vec<String> = serde_json::from_str(&task.depends_on_json).unwrap_or_default();
+    let dep_context = deps
+        .iter()
+        .filter_map(|k| all_tasks.iter().find(|t| &t.task_key == k))
+        .map(|t| {
+            let wt = t
+                .worktree_branch
+                .as_deref()
+                .map(|b| format!(" [branch: {}]", b))
+                .unwrap_or_default();
+            let summary = t
+                .result_summary
+                .as_deref()
+                .unwrap_or("(no summary)")
+                .chars()
+                .take(800)
+                .collect::<String>();
+            format!("- {} ({}){}: {}", t.task_key, t.title, wt, summary)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let notes = list_teamwork_notes(db, &run.id).await.unwrap_or_default();
+    let recent_notes = notes
+        .into_iter()
+        .rev()
+        .take(10)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|n| format!("- [{}] {}: {}", n.kind, n.author_label, n.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let role_instr = role_cfg
+        .map(|r| r.instructions.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Complete your assigned task accurately.");
+
+    let rework_section = task
+        .rework_feedback
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|fb| format!("\n[REWORK FEEDBACK — MUST ADDRESS]\n{}\n", fb))
+        .unwrap_or_default();
+
+    format!(
+        r#"[Helix Agent Teamwork — Worker Assignment]
+Role: {role}
+Role Instructions: {role_instr}
+Overall Goal: {goal}
+
+Assigned Task [{key}]: {title}
+Description:
+{desc}
+
+Acceptance Criteria:
+{criteria}
+{rework_section}
+Dependency Outputs:
+{deps_block}
+
+Shared Board Notes:
+{notes_block}
+
+Coordination Instructions:
+- Use `teamwork_post_note` to share important handoffs or findings.
+- When finished, call `teamwork_report_task_result` with outcome `completed`, `needs_rework` (include `targetTaskKey` and `feedback`), or `failed`."#,
+        role = task.assigned_role,
+        role_instr = role_instr,
+        goal = run.goal_prompt,
+        key = task.task_key,
+        title = task.title,
+        desc = task.description,
+        criteria = if task.acceptance_criteria.trim().is_empty() {
+            "None specified"
+        } else {
+            task.acceptance_criteria.trim()
+        },
+        rework_section = rework_section,
+        deps_block = if dep_context.is_empty() {
+            "(none)"
+        } else {
+            &dep_context
+        },
+        notes_block = if recent_notes.is_empty() {
+            "(none)"
+        } else {
+            &recent_notes
+        },
+    )
+}
+
+pub async fn execute_teamwork_dag(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+) {
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    acp_manager
+        .teamwork_cancel_tokens
+        .lock()
+        .await
+        .insert(run_id.clone(), cancel_tx);
+
+    let mut join_set: JoinSet<String> = JoinSet::new();
+
+    loop {
+        if *cancel_rx.borrow() {
+            join_set.abort_all();
+            let _ = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await;
+            break;
+        }
+
+        let Ok(run) = get_teamwork_run(&db, &run_id).await else {
+            break;
+        };
+        let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+        let tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+
+        if tasks
+            .iter()
+            .all(|t| t.status == "completed" || t.status == "skipped")
+        {
+            run_final_synthesis(sink.as_ref(), &db, &acp_manager, &run).await;
+            break;
+        }
+
+        let ready = select_ready_tasks(&tasks, cfg.max_parallel_workers.max(1) as usize);
+        for task in ready {
+            let now = Utc::now();
+            let _ = query("UPDATE teamwork_tasks SET status = 'in_progress', updated_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(&task.id)
+                .execute(&db)
+                .await;
+            if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
+
+            let s = sink.clone();
+            let d = db.clone();
+            let m = acp_manager.clone();
+            let r = run.clone();
+            let c = cfg.clone();
+            join_set.spawn(async move { run_single_worker_task(s, d, m, r, c, task).await });
+        }
+
+        if join_set.is_empty() {
+            let tasks_after = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+            if tasks_after
+                .iter()
+                .any(|t| t.status == "blocked" || t.status == "failed")
+            {
+                let _ = set_run_status(&db, sink.as_ref(), &run_id, "paused", None).await;
+            } else {
+                let _ = set_run_status(
+                    &db,
+                    sink.as_ref(),
+                    &run_id,
+                    "failed",
+                    Some("No runnable tasks remaining (dependency deadlock).".to_string()),
+                )
+                .await;
+            }
+            break;
+        }
+
+        if let Some(Ok(finished_task_id)) = join_set.join_next().await {
+            let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
+            if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
+                emit_stats_updated(sink.as_ref(), &stats);
+            }
+        }
+    }
+
+    acp_manager
+        .teamwork_cancel_tokens
+        .lock()
+        .await
+        .remove(&run_id);
+}
+
+async fn run_final_synthesis(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run: &TeamworkRun,
+) {
+    let _ = set_run_status(db, sink, &run.id, "synthesizing", None).await;
+    let tasks = list_teamwork_tasks(db, &run.id).await.unwrap_or_default();
+    let task_lines = tasks
+        .iter()
+        .map(|t| {
+            let wt = t
+                .worktree_branch
+                .as_deref()
+                .map(|b| format!(" (worktree branch: {})", b))
+                .unwrap_or_default();
+            let summary = t.result_summary.as_deref().unwrap_or("No summary");
+            format!("- {} [{}] {}: {}{}", t.task_key, t.status, t.title, summary, wt)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let synth_prompt = format!(
+        r#"[Helix Agent Teamwork — Final Synthesis]
+All scheduled tasks for goal: "{}" have finished.
+
+Task Results:
+{}
+
+Please provide a concise, clear final summary for the user covering what was implemented, verification/test outcomes, and any worktree branches ready for review/merge."#,
+        run.goal_prompt, task_lines
+    );
+
+    let _ = service::send_prompt(
+        sink.cloned(),
+        db,
+        acp_manager,
+        run.session_id.clone(),
+        synth_prompt,
+        None,
+    )
+    .await;
+
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .remove(&run.session_id);
+    if let Ok(stats) = get_teamwork_run_stats(db, &run.id).await {
+        emit_stats_updated(sink, &stats);
+    }
+    let _ = set_run_status(db, sink, &run.id, "completed", None).await;
+}
+
+pub async fn cancel_teamwork_run(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+) -> Result<TeamworkRun, String> {
+    if let Some(tx) = acp_manager.teamwork_cancel_tokens.lock().await.get(&run_id) {
+        let _ = tx.send(true);
+    }
+
+    let tasks = list_teamwork_tasks(&db, &run_id).await?;
+    for t in &tasks {
+        if t.status == "in_progress" {
+            if let Some(ref wsid) = t.worker_session_id {
+                let _ = service::cancel_prompt(sink.clone(), &acp_manager, wsid.clone()).await;
+            }
+            let _ = query("UPDATE teamwork_tasks SET status = 'failed', updated_at = ? WHERE id = ?")
+                .bind(&Utc::now())
+                .bind(&t.id)
+                .execute(&db)
+                .await;
+            if let Ok(updated) = get_teamwork_task(&db, &t.id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
+        }
+    }
+
+    let run = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await?;
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .remove(&run.session_id);
+    Ok(run)
+}
+
+pub async fn retry_teamwork_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    task_id: String,
+    assigned_role: Option<String>,
+    agent_connection_id: Option<String>,
+) -> Result<TeamworkTask, String> {
+    let existing = get_teamwork_task(&db, &task_id).await?;
+    let role = assigned_role
+        .map(|r| r.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.assigned_role);
+    let agent = if agent_connection_id.is_some() {
+        agent_connection_id
+    } else {
+        existing.agent_connection_id
+    };
+
+    query(
+        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, assigned_role = ?, agent_connection_id = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&role)
+    .bind(&agent)
+    .bind(&Utc::now())
+    .bind(&task_id)
+    .execute(&db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let updated = get_teamwork_task(&db, &task_id).await?;
+    emit_task_updated(sink.as_ref(), &updated);
+
+    let run = get_teamwork_run(&db, &updated.run_id).await?;
+    if run.status == "paused" || run.status == "failed" {
+        let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
+        let run_id = run.id.clone();
+        tokio::spawn(async move {
+            execute_teamwork_dag(sink, db, acp_manager, run_id).await;
+        });
+    }
+
+    Ok(updated)
+}
+
+pub async fn skip_teamwork_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    task_id: String,
+) -> Result<TeamworkTask, String> {
+    query("UPDATE teamwork_tasks SET status = 'skipped', updated_at = ? WHERE id = ?")
+        .bind(&Utc::now())
+        .bind(&task_id)
+        .execute(&db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let updated = get_teamwork_task(&db, &task_id).await?;
+    emit_task_updated(sink.as_ref(), &updated);
+
+    let run = get_teamwork_run(&db, &updated.run_id).await?;
+    if run.status == "paused" || run.status == "failed" {
+        let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
+        let run_id = run.id.clone();
+        tokio::spawn(async move {
+            execute_teamwork_dag(sink, db, acp_manager, run_id).await;
+        });
+    }
+
+    Ok(updated)
+}
+
+pub async fn merge_teamwork_task_worktree(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    task_id: String,
+) -> Result<TeamworkTask, String> {
+    let task = get_teamwork_task(db, &task_id).await?;
+    let branch = task
+        .worktree_branch
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Task does not have a worktree branch".to_string())?;
+
+    let run = get_teamwork_run(db, &task.run_id).await?;
+    let parent_session = service::get_session(db, run.session_id.clone()).await?;
+    let working_dir = match parent_session.project_id.as_deref() {
+        Some(pid) => service::get_project(db, pid.to_string())
+            .await
+            .map(|p| p.working_dir)
+            .unwrap_or_else(|_| ".".to_string()),
+        None => ".".to_string(),
+    };
+
+    let out = Command::new("git")
+        .current_dir(&working_dir)
+        .args(["merge", "--no-ff", branch, "-m", &format!("Merge teamwork task {} ({})", task.task_key, branch)])
+        .output()
+        .map_err(|e| format!("Failed to run git merge: {}", e))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() { stderr } else { stdout });
+    }
+
+    query("UPDATE teamwork_tasks SET worktree_merged = 1, updated_at = ? WHERE id = ?")
+        .bind(&Utc::now())
+        .bind(&task_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let updated = get_teamwork_task(db, &task_id).await?;
+    emit_task_updated(sink, &updated);
+
+    let _ = add_teamwork_note(
+        db,
+        sink,
+        task.run_id.clone(),
+        Some(task.id.clone()),
+        "user".to_string(),
+        "User".to_string(),
+        "status".to_string(),
+        format!("Merged worktree branch `{}` for {}", branch, task.task_key),
+    )
+    .await;
+
+    Ok(updated)
+}
+
+// Keep unused Message import silenced if not directly referenced
+#[allow(dead_code)]
+fn _touch_message(_: &Message) {}

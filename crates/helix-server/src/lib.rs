@@ -1017,6 +1017,157 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Err("This action is only available in the desktop app".to_string())
         }
         "pick_executable_file" | "pick_directory" => Ok(Value::Null),
+        "list_team_presets" => {
+            let res = helix_core::teamwork::list_team_presets(db, opt_str_arg(args, "projectId"))
+                .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_team_preset" => {
+            let input: helix_core::teamwork::TeamPresetInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = helix_core::teamwork::create_team_preset(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_team_preset" => {
+            let input: helix_core::teamwork::TeamPresetInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = helix_core::teamwork::update_team_preset(db, str_arg(args, "id")?, input)
+                .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_team_preset" => {
+            helix_core::teamwork::delete_team_preset(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "start_teamwork_run" => {
+            let input: helix_core::teamwork::StartTeamworkRunInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = helix_core::teamwork::engine::start_teamwork_run(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_teamwork_runs_for_session" => {
+            let res = helix_core::teamwork::list_teamwork_runs_for_session(
+                db,
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_teamwork_run_snapshot" => {
+            let res =
+                helix_core::teamwork::get_teamwork_run_snapshot(db, str_arg(args, "runId")?)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "approve_teamwork_run" => {
+            let res = helix_core::teamwork::engine::approve_teamwork_run(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "runId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cancel_teamwork_run" => {
+            let res = helix_core::teamwork::engine::cancel_teamwork_run(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "runId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "upsert_teamwork_task" => {
+            let task: helix_core::teamwork::UpsertTeamworkTaskInput =
+                serde_json::from_value(args.get("task").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = helix_core::teamwork::upsert_teamwork_tasks(
+                db,
+                Some(&state.event_sink),
+                str_arg(args, "runId")?,
+                vec![task],
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_teamwork_task" => {
+            let patch: helix_core::teamwork::UpdateTeamworkTaskPatch =
+                serde_json::from_value(args.get("patch").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = helix_core::teamwork::update_teamwork_task(
+                db,
+                Some(&state.event_sink),
+                str_arg(args, "taskId")?,
+                patch,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_teamwork_task" => {
+            helix_core::teamwork::delete_teamwork_task(
+                db,
+                Some(&state.event_sink),
+                str_arg(args, "taskId")?,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "retry_teamwork_task" => {
+            let res = helix_core::teamwork::engine::retry_teamwork_task(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "taskId")?,
+                opt_str_arg(args, "assignedRole"),
+                opt_str_arg(args, "agentConnectionId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "skip_teamwork_task" => {
+            let res = helix_core::teamwork::engine::skip_teamwork_task(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "taskId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "add_teamwork_note" => {
+            let res = helix_core::teamwork::add_teamwork_note(
+                db,
+                Some(&state.event_sink),
+                str_arg(args, "runId")?,
+                opt_str_arg(args, "taskId"),
+                "user".to_string(),
+                "User".to_string(),
+                str_arg(args, "kind")?,
+                str_arg(args, "content")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "merge_teamwork_task_worktree" => {
+            let res = helix_core::teamwork::engine::merge_teamwork_task_worktree(
+                Some(&state.event_sink),
+                db,
+                str_arg(args, "taskId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

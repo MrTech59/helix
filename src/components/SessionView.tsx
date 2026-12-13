@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import {
+  ArrowRight,
   Bot,
   BookmarkPlus,
   Brain,
@@ -21,6 +22,8 @@ import {
   GitBranch,
   GitFork,
   Globe,
+  LayoutGrid,
+  MessageSquare,
   MessageSquarePlus,
   Paperclip,
   Pencil,
@@ -50,8 +53,26 @@ import type {
   PromptAttachment,
   Session,
   SessionConfigOption,
+  TeamPreset,
+  TeamPresetInput,
+  TeamworkNote,
+  TeamworkRun,
+  TeamworkRunStats,
+  TeamworkTask,
   ToolCallState,
 } from "../types";
+import TeamworkComposerControl, {
+  buildDefaultTeamRoles,
+  type TeamworkDraftConfig,
+} from "./teamwork/TeamworkComposerControl";
+import TeamworkDagGraph, {
+  computeDagStages,
+} from "./teamwork/TeamworkDagGraph";
+import TeamworkDrawer from "./teamwork/TeamworkDrawer";
+import TeamworkMissionCard from "./teamwork/TeamworkMissionCard";
+import TeamworkSetupPanel, {
+  getRoleVisualMeta,
+} from "./teamwork/TeamworkSetupPanel";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
@@ -91,16 +112,23 @@ import {
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
+  addTeamworkNote,
+  approveTeamworkRun,
   browserGetState,
   browserOpen,
   cancelPrompt,
+  cancelTeamworkRun,
   checkSessionAgentAuth,
   commitSessionChanges,
   connectAcpSession,
   createMessage,
   createSessionWorktree,
+  createTeamPreset,
+  deleteTeamPreset,
+  deleteTeamworkTask,
   getProject,
   getSessionStats,
+  getTeamworkRunSnapshot,
   listMessagesForSession,
   listAgentConnections,
   listAgentAcpSessions,
@@ -108,14 +136,23 @@ import {
   listMcpServers,
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
+  listTeamPresets,
+  listTeamworkRunsForSession,
+  mergeTeamworkTaskWorktree,
   respondPermission,
   retainMemory,
+  retryTeamworkTask,
   sendPrompt,
   sessionSupportsImages,
   setSessionConfigOption,
+  skipTeamworkTask,
+  startTeamworkRun,
   updateSessionAgent,
   updateSessionMcpServers,
   updateSessionTitle,
+  updateTeamPreset,
+  updateTeamworkTask,
+  upsertTeamworkTask,
 } from "../api";
 
 function parseMcpIdList(raw?: string | null): string[] | null {
@@ -164,6 +201,7 @@ interface SessionViewProps {
   initialParentContext?: { title: string; context: string } | null;
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
+  onOpenSession?: (sessionId: string) => void;
 }
 
 interface PromptUpdatePayload {
@@ -286,6 +324,7 @@ export default function SessionView({
   initialParentContext,
   onConsumeInitialDraft,
   onOpenAgents,
+  onOpenSession,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -350,6 +389,36 @@ export default function SessionView({
   >({});
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
+  const [teamworkEnabled, setTeamworkEnabled] = useState(false);
+  const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
+  const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
+    presetId: null,
+    roles: buildDefaultTeamRoles(session.agent_connection_id),
+    maxParallelWorkers: 3,
+    maxRetries: 2,
+    autoRunPlan: false,
+    autoApproveWorkers: false,
+  }));
+  const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
+  const [teamworkTasks, setTeamworkTasks] = useState<TeamworkTask[]>([]);
+  const [teamworkNotes, setTeamworkNotes] = useState<TeamworkNote[]>([]);
+  const [teamworkStats, setTeamworkStats] = useState<TeamworkRunStats | null>(
+    null,
+  );
+  const [showTeamworkDrawer, setShowTeamworkDrawer] = useState(false);
+  const [showTeamworkSetup, setShowTeamworkSetup] = useState(false);
+  const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
+    number | null
+  >(0);
+  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<"chat" | "dag">(
+    "chat",
+  );
+  const [teamworkDrawerTab, setTeamworkDrawerTab] = useState<
+    "board" | "workers" | "feed"
+  >("board");
+  const [selectedWorkerTaskId, setSelectedWorkerTaskId] = useState<
+    string | null
+  >(null);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
   const [externalAcpSessions, setExternalAcpSessions] = useState<
     AcpListedSession[]
@@ -651,7 +720,12 @@ export default function SessionView({
     });
 
     listen<PermissionRequestEvent>("acp-permission-request", (event) => {
-      if (event.payload.sessionId !== session.id) return;
+      if (
+        event.payload.sessionId !== session.id &&
+        event.payload.parentSessionId !== session.id
+      ) {
+        return;
+      }
       setPendingPermissions((prev) =>
         prev.some((p) => p.requestId === event.payload.requestId)
           ? prev
@@ -707,6 +781,96 @@ export default function SessionView({
       }
     });
 
+    let unlistenTeamworkRun: (() => void) | undefined;
+    let unlistenTeamworkTask: (() => void) | undefined;
+    let unlistenTeamworkNote: (() => void) | undefined;
+    let unlistenTeamworkStats: (() => void) | undefined;
+
+    listTeamPresets?.(session.project_id ?? null)
+      ?.then((list) => {
+        if (active && Array.isArray(list)) setTeamPresets(list);
+      })
+      .catch(() => {});
+
+    listTeamworkRunsForSession?.(session.id)
+      ?.then((runs) => {
+        if (!active || !Array.isArray(runs) || runs.length === 0) {
+          if (active) {
+            setActiveTeamworkRun(null);
+            setTeamworkTasks([]);
+            setTeamworkNotes([]);
+            setTeamworkStats(null);
+          }
+          return;
+        }
+        const latest = runs[0];
+        setActiveTeamworkRun(latest);
+        setTeamworkEnabled(true);
+        getTeamworkRunSnapshot?.(latest.id)
+          ?.then((snap) => {
+            if (!active) return;
+            setActiveTeamworkRun(snap.run);
+            setTeamworkTasks(snap.tasks);
+            setTeamworkNotes(snap.notes);
+            setTeamworkStats(snap.stats ?? null);
+          })
+          .catch(() => {});
+      })
+      .catch(() => {});
+
+    listen<TeamworkRun>("teamwork:run_updated", (event) => {
+      const run = event.payload;
+      if (!run || run.session_id !== session.id) return;
+      setActiveTeamworkRun(run);
+      if (
+        run.status === "completed" ||
+        run.status === "failed" ||
+        run.status === "cancelled"
+      ) {
+        loadMessages();
+      }
+    }).then((fn) => {
+      if (!active) fn();
+      else unlistenTeamworkRun = fn;
+    });
+
+    listen<TeamworkTask>("teamwork:task_updated", (event) => {
+      const task = event.payload;
+      if (!task) return;
+      setTeamworkTasks((prev) => {
+        const idx = prev.findIndex((t) => t.id === task.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = task;
+          return next;
+        }
+        return [...prev, task].sort((a, b) => a.position - b.position);
+      });
+    }).then((fn) => {
+      if (!active) fn();
+      else unlistenTeamworkTask = fn;
+    });
+
+    listen<TeamworkNote>("teamwork:note_added", (event) => {
+      const note = event.payload;
+      if (!note) return;
+      setTeamworkNotes((prev) =>
+        prev.some((n) => n.id === note.id) ? prev : [...prev, note],
+      );
+    }).then((fn) => {
+      if (!active) fn();
+      else unlistenTeamworkNote = fn;
+    });
+
+    listen<TeamworkRunStats>("teamwork:stats_updated", (event) => {
+      const st = event.payload;
+      if (!st) return;
+      setTeamworkStats(st);
+    }).then((fn) => {
+      if (!active) fn();
+      else unlistenTeamworkStats = fn;
+    });
+
     return () => {
       active = false;
       if (unlistenPrompt) unlistenPrompt();
@@ -714,6 +878,10 @@ export default function SessionView({
       if (unlistenLog) unlistenLog();
       if (unlistenConsole) unlistenConsole();
       if (unlistenBrowser) unlistenBrowser();
+      if (unlistenTeamworkRun) unlistenTeamworkRun();
+      if (unlistenTeamworkTask) unlistenTeamworkTask();
+      if (unlistenTeamworkNote) unlistenTeamworkNote();
+      if (unlistenTeamworkStats) unlistenTeamworkStats();
     };
   }, [session.id]);
 
@@ -1177,6 +1345,50 @@ export default function SessionView({
             : `[File: ${a.name ?? a.mimeType}]`,
         )
         .join(" ");
+
+    if (
+      activeTeamworkRun &&
+      (activeTeamworkRun.status === "planning" ||
+        activeTeamworkRun.status === "running" ||
+        activeTeamworkRun.status === "synthesizing")
+    ) {
+      try {
+        await addTeamworkNote(
+          activeTeamworkRun.id,
+          "handoff",
+          promptTextForAgent,
+        );
+        setTeamworkDrawerTab("feed");
+        setShowTeamworkDrawer(true);
+      } catch (e) {
+        setError(String(e));
+      }
+      return;
+    }
+
+    if (teamworkEnabled) {
+      try {
+        const run = await startTeamworkRun({
+          sessionId: session.id,
+          goalPrompt: promptTextForAgent,
+          presetId: teamworkConfig.presetId,
+          roles: teamworkConfig.roles,
+          maxParallelWorkers: teamworkConfig.maxParallelWorkers,
+          maxRetries: teamworkConfig.maxRetries,
+          autoRunPlan: teamworkConfig.autoRunPlan,
+          autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+        });
+        setActiveTeamworkRun(run);
+        setTeamworkTasks([]);
+        setTeamworkNotes([]);
+        setTeamworkStats(null);
+        setTeamworkDrawerTab("board");
+        setShowTeamworkDrawer(true);
+      } catch (e) {
+        setError(String(e));
+      }
+      return;
+    }
 
     if (pendingAttachments.length > 0) {
       await createMessage(session.id, "user", displayText, pendingAttachments);
@@ -2026,7 +2238,128 @@ export default function SessionView({
       </div>
 
       <div className="flex-1 flex min-h-0">
+        {teamworkEnabled && showTeamworkSetup && (
+          <TeamworkSetupPanel
+            config={teamworkConfig}
+            onChangeConfig={setTeamworkConfig}
+            presets={teamPresets}
+            agents={agentConnections}
+            projectId={session.project_id ?? null}
+            defaultAgentId={selectedAgentId}
+            defaultAgentConfigOptions={configOptions}
+            expandedRoleIdx={focusedTeamworkRoleIdx}
+            onExpandedRoleIdxChange={setFocusedTeamworkRoleIdx}
+            onSavePreset={async (
+              input: TeamPresetInput,
+              existingId?: string | null,
+            ) => {
+              const saved = existingId
+                ? await updateTeamPreset(existingId, input)
+                : await createTeamPreset(input);
+              setTeamPresets((prev) => {
+                const idx = prev.findIndex((p) => p.id === saved.id);
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = saved;
+                  return next;
+                }
+                return [saved, ...prev];
+              });
+              return saved;
+            }}
+            onDeletePreset={async (id) => {
+              await deleteTeamPreset(id);
+              setTeamPresets((prev) => prev.filter((p) => p.id !== id));
+            }}
+            onClose={() => setShowTeamworkSetup(false)}
+          />
+        )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          {(teamworkEnabled || activeTeamworkRun) && (
+            <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
+              <div className="inline-flex items-center rounded-lg border border-border/80 bg-background/60 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTeamworkCanvasTab("chat")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
+                    teamworkCanvasTab === "chat"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTeamworkCanvasTab("dag")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
+                    teamworkCanvasTab === "dag"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span>Execution Graph (DAG)</span>
+                  {teamworkTasks.length > 0 && (
+                    <span className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px]">
+                      {teamworkTasks.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {teamworkCanvasTab === "dag" && (teamworkEnabled || activeTeamworkRun) ? (
+            activeTeamworkRun && teamworkTasks.length > 0 ? (
+              <TeamworkDagGraph
+                run={activeTeamworkRun}
+                tasks={teamworkTasks}
+                stats={teamworkStats}
+                agents={agentConnections}
+                onApprove={(runId) => {
+                  void approveTeamworkRun(runId).catch((e) =>
+                    setError(String(e)),
+                  );
+                }}
+                onInspectWorker={(taskId) => {
+                  setSelectedWorkerTaskId(taskId);
+                  setTeamworkDrawerTab("workers");
+                  setShowTeamworkDrawer(true);
+                }}
+                onRetryTask={(taskId, role, agentId) => {
+                  void retryTeamworkTask(taskId, role, agentId).catch((e) =>
+                    setError(String(e)),
+                  );
+                }}
+                onSkipTask={(taskId) => {
+                  void skipTeamworkTask(taskId).catch((e) =>
+                    setError(String(e)),
+                  );
+                }}
+                onMergeWorktree={(taskId) => {
+                  void mergeTeamworkTaskWorktree(taskId).catch((e) =>
+                    setError(String(e)),
+                  );
+                }}
+              />
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-muted-foreground">
+                <LayoutGrid className="h-8 w-8 opacity-40" />
+                <div className="text-sm font-medium text-foreground">
+                  No execution graph yet
+                </div>
+                <p className="text-xs max-w-md">
+                  Describe your goal in the composer below to let your{" "}
+                  {teamworkConfig.roles.length}-agent team generate a parallel
+                  DAG execution graph.
+                </p>
+              </div>
+            )
+          ) : (
           <div
             ref={messagesContainerRef}
             onMouseUp={updateSelectionAction}
@@ -2040,9 +2373,74 @@ export default function SessionView({
             )}
           >
         {messages.length === 0 && (
-          <p className="text-center text-neutral-500 mt-8">
-            Start the conversation.
-          </p>
+          teamworkEnabled ? (
+            <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-10 space-y-5">
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2.5 text-xs font-medium text-violet-300">
+                  DAG Plan
+                </div>
+                <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs font-medium text-sky-300">
+                  Shared Task Board
+                </div>
+                <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-300">
+                  Verify &amp; Synthesize
+                </div>
+              </div>
+              <div className="space-y-1.5 max-w-md">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Define your goal and let the {teamworkConfig.roles.length}-agent team orchestrate the solution.
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Configure roles &amp; guardrails on the left, then describe your task below.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {teamworkConfig.roles.map((r, i) => {
+                  const meta = getRoleVisualMeta(r.role);
+                  const isFocused =
+                    showTeamworkSetup && focusedTeamworkRoleIdx === i;
+                  return (
+                    <span
+                      key={`${r.role}-${i}`}
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowTeamworkSetup(true);
+                          setFocusedTeamworkRoleIdx(i);
+                        }}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors",
+                          isFocused
+                            ? meta.activePillClass
+                            : "border-border bg-card/70 text-foreground hover:bg-muted/60",
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            meta.dotColorClass,
+                          )}
+                        />
+                        {r.label}
+                      </button>
+                      {i < teamworkConfig.roles.length - 1 && (
+                        <ArrowRight className="h-3 w-3 text-muted-foreground/60" />
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <p className="text-center text-neutral-500 mt-8">
+              Start the conversation.
+            </p>
+          )
         )}
         {messages.map((msg, idx) => {
           if (msg.role === "tool") {
@@ -2263,9 +2661,58 @@ export default function SessionView({
                   idx,
                   responseDurations,
                 );
+                const isPlannerTableMsg =
+                  Boolean(activeTeamworkRun) &&
+                  teamworkTasks.length > 0 &&
+                  (/\|[^\n]*task[^\n]*\|[^\n]*role[^\n]*\|/i.test(msg.content) ||
+                    /```json\s+teamwork-plan/i.test(msg.content));
+                const stagesForCard = isPlannerTableMsg
+                  ? computeDagStages(teamworkTasks)
+                  : [];
+                const parallelCount = stagesForCard.filter(
+                  (s) => s.length > 1,
+                ).length;
+
                 return (
                 <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
-                  <MarkdownMessage content={msg.content} />
+                  {isPlannerTableMsg ? (
+                    <div className="space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-semibold">
+                            Plan Generated
+                          </span>
+                          <span className="font-medium text-foreground">
+                            {teamworkTasks.length} tasks ·{" "}
+                            {stagesForCard.length} stages
+                            {parallelCount > 0
+                              ? ` (${parallelCount} parallel wave${parallelCount > 1 ? "s" : ""})`
+                              : ""}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 px-2.5 text-[11px]"
+                          onClick={() => setTeamworkCanvasTab("dag")}
+                        >
+                          <LayoutGrid className="h-3 w-3 mr-1" />
+                          Inspect Plan
+                        </Button>
+                      </div>
+                      <details className="rounded-lg border border-border/70 bg-background/50 px-2.5 py-1.5">
+                        <summary className="cursor-pointer text-[11px] text-muted-foreground select-none">
+                          Show raw planner output
+                        </summary>
+                        <div className="mt-2 pt-2 border-t border-border/50">
+                          <MarkdownMessage content={msg.content} />
+                        </div>
+                      </details>
+                    </div>
+                  ) : (
+                    <MarkdownMessage content={msg.content} />
+                  )}
                   <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
                     {durationMs !== null ? (
                       <span
@@ -2381,15 +2828,50 @@ export default function SessionView({
             {toolCalls.map((tc) => renderToolCallCard(tc, tc.toolCallId))}
           </div>
         )}
+        {activeTeamworkRun && (
+          <TeamworkMissionCard
+            run={activeTeamworkRun}
+            tasks={teamworkTasks}
+            stats={teamworkStats}
+            onOpenBoard={() => {
+              setTeamworkDrawerTab("board");
+              setShowTeamworkDrawer((v) => !v);
+            }}
+            onInspectWorker={(taskId) => {
+              setSelectedWorkerTaskId(taskId);
+              setTeamworkDrawerTab("workers");
+              setShowTeamworkDrawer(true);
+            }}
+            onApprove={(runId) => {
+              void approveTeamworkRun(runId).catch((e) => setError(String(e)));
+            }}
+            onCancel={(runId) => {
+              void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
+            }}
+            onMergeWorktree={(taskId) => {
+              void mergeTeamworkTaskWorktree(taskId).catch((e) =>
+                setError(String(e)),
+              );
+            }}
+          />
+        )}
         {pendingPermissions.map((perm) => (
           <div
             key={perm.requestId}
             className="p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 space-y-2"
           >
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-                Permission requested{perm.toolName ? ` (${perm.toolName})` : ""}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                  Permission requested{perm.toolName ? ` (${perm.toolName})` : ""}
+                </span>
+                {perm.workerRole && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/15 text-primary font-medium">
+                    {perm.workerRole}
+                    {perm.taskKey ? ` · ${perm.taskKey}` : ""}
+                  </span>
+                )}
+              </div>
               {perm.kind && (
                 <span className="text-xs px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100">
                   {perm.kind}
@@ -2577,6 +3059,7 @@ export default function SessionView({
         )}
         <div ref={bottomRef} />
       </div>
+          )}
 
       {selectionAction && (
         <div
@@ -3056,11 +3539,20 @@ export default function SessionView({
               ref={composerInputRef}
               className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
               placeholder={
-                isLoading && onBtwQuestion
-                  ? agentHasBtw
-                    ? "Working… type /helix:btw <question> for a side chat"
-                    : "Working… type /btw <question> for a side chat"
-                  : "Type a message..."
+                activeTeamworkRun &&
+                (activeTeamworkRun.status === "planning" ||
+                  activeTeamworkRun.status === "running" ||
+                  activeTeamworkRun.status === "synthesizing")
+                  ? "Send steering instruction to active team..."
+                  : isLoading && onBtwQuestion
+                    ? agentHasBtw
+                      ? "Working… type /helix:btw <question> for a side chat"
+                      : "Working… type /btw <question> for a side chat"
+                    : teamworkEnabled
+                      ? activeTeamworkRun
+                        ? "Follow up with team (or toggle teamwork off for quick chat)..."
+                        : "Describe a complex task for the team to coordinate on..."
+                      : "Type a message..."
               }
               value={input}
               onChange={(e) => {
@@ -3127,8 +3619,19 @@ export default function SessionView({
 
           <div
             ref={composerMenuRef}
-            className="flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
+            className={cn(
+              "flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs transition-opacity",
+              teamworkEnabled && "opacity-65 hover:opacity-100",
+            )}
           >
+            {teamworkEnabled && (
+              <span
+                title="Used when a role is set to Inherit session model"
+                className="px-1.5 py-0.5 rounded bg-muted/80 text-[10px] font-medium text-muted-foreground"
+              >
+                Fallback
+              </span>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -3612,6 +4115,20 @@ export default function SessionView({
               );
             })()}
           </div>
+          <div className="px-3 pb-2 pt-0.5 flex items-center justify-between gap-2">
+            <TeamworkComposerControl
+              enabled={teamworkEnabled}
+              onToggleEnabled={(next) => {
+                setTeamworkEnabled(next);
+                setShowTeamworkSetup(next);
+                if (!next) setTeamworkCanvasTab("chat");
+              }}
+              config={teamworkConfig}
+              presets={teamPresets}
+              setupOpen={showTeamworkSetup}
+              onToggleSetup={() => setShowTeamworkSetup((v) => !v)}
+            />
+          </div>
         </form>
       </div>
         </div>
@@ -3848,6 +4365,64 @@ export default function SessionView({
             )}
           </aside>
           </>
+        )}
+
+        {showTeamworkDrawer && activeTeamworkRun && (
+          <TeamworkDrawer
+            initialTab={teamworkDrawerTab}
+            hideNoteInput={
+              activeTeamworkRun.status === "planning" ||
+              activeTeamworkRun.status === "running" ||
+              activeTeamworkRun.status === "synthesizing"
+            }
+            selectedWorkerTaskId={selectedWorkerTaskId}
+            onSelectWorkerTaskId={setSelectedWorkerTaskId}
+            run={activeTeamworkRun}
+            tasks={teamworkTasks}
+            notes={teamworkNotes}
+            stats={teamworkStats}
+            agents={agentConnections}
+            onClose={() => setShowTeamworkDrawer(false)}
+            onApprove={(runId) => {
+              void approveTeamworkRun(runId).catch((e) => setError(String(e)));
+            }}
+            onUpdateTask={(taskId, patch) => {
+              void updateTeamworkTask(taskId, patch).catch((e) =>
+                setError(String(e)),
+              );
+            }}
+            onAddTask={(runId, task) => {
+              void upsertTeamworkTask(runId, task).catch((e) =>
+                setError(String(e)),
+              );
+            }}
+            onDeleteTask={(taskId) => {
+              void deleteTeamworkTask(taskId)
+                .then(() =>
+                  setTeamworkTasks((prev) => prev.filter((t) => t.id !== taskId)),
+                )
+                .catch((e) => setError(String(e)));
+            }}
+            onRetryTask={(taskId, role, agentId) => {
+              void retryTeamworkTask(taskId, role, agentId).catch((e) =>
+                setError(String(e)),
+              );
+            }}
+            onSkipTask={(taskId) => {
+              void skipTeamworkTask(taskId).catch((e) => setError(String(e)));
+            }}
+            onMergeWorktree={(taskId) => {
+              void mergeTeamworkTaskWorktree(taskId).catch((e) =>
+                setError(String(e)),
+              );
+            }}
+            onAddNote={(runId, content) => {
+              void addTeamworkNote(runId, "handoff", content).catch((e) =>
+                setError(String(e)),
+              );
+            }}
+            onOpenWorkerSession={onOpenSession}
+          />
         )}
       </div>
 

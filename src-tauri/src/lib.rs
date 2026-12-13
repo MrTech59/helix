@@ -252,6 +252,22 @@ pub fn run() {
             commands::generate_embedded_pairing_code,
             commands::list_embedded_paired_devices,
             commands::revoke_embedded_paired_device,
+            commands::list_team_presets,
+            commands::create_team_preset,
+            commands::update_team_preset,
+            commands::delete_team_preset,
+            commands::start_teamwork_run,
+            commands::list_teamwork_runs_for_session,
+            commands::get_teamwork_run_snapshot,
+            commands::approve_teamwork_run,
+            commands::cancel_teamwork_run,
+            commands::upsert_teamwork_task,
+            commands::update_teamwork_task,
+            commands::delete_teamwork_task,
+            commands::retry_teamwork_task,
+            commands::skip_teamwork_task,
+            commands::add_teamwork_note,
+            commands::merge_teamwork_task_worktree,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

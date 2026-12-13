@@ -1,0 +1,397 @@
+use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
+use helix_core::service::{create_project, create_session};
+use helix_core::teamwork::{
+    add_teamwork_note, create_team_preset, default_team_roles, delete_team_preset,
+    delete_teamwork_task, get_teamwork_run_snapshot, list_team_presets,
+    list_teamwork_runs_for_session, parse_json_plan_fallback, update_team_preset,
+    update_teamwork_task, upsert_teamwork_tasks, validate_task_dag, TeamPresetInput,
+    TeamworkRunConfig, UpdateTeamworkTaskPatch, UpsertTeamworkTaskInput,
+};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+
+struct RecordingSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn take(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events.lock().unwrap().push((event.to_string(), payload));
+    }
+}
+
+#[tokio::test]
+async fn team_presets_crud_and_project_scoping() {
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Team Proj".into(),
+        "".into(),
+        "".into(),
+        ".".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let roles = default_team_roles(None);
+    let global = create_team_preset(
+        &db,
+        TeamPresetInput {
+            name: "Default Quartet".into(),
+            description: "Planner + Impl + Tester + Reviewer".into(),
+            project_id: None,
+            roles: roles.clone(),
+            max_parallel_workers: 3,
+            max_retries: 2,
+            auto_run_plan: false,
+            auto_approve_workers: false,
+            is_default: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(global.is_default);
+    assert_eq!(global.max_parallel_workers, 3);
+
+    let scoped = create_team_preset(
+        &db,
+        TeamPresetInput {
+            name: "Fast Duo".into(),
+            description: "".into(),
+            project_id: Some(proj.id.clone()),
+            roles: roles[..2].to_vec(),
+            max_parallel_workers: 2,
+            max_retries: 1,
+            auto_run_plan: true,
+            auto_approve_workers: true,
+            is_default: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let all_for_proj = list_team_presets(&db, Some(proj.id.clone())).await.unwrap();
+    assert_eq!(all_for_proj.len(), 2);
+
+    let updated = update_team_preset(
+        &db,
+        scoped.id.clone(),
+        TeamPresetInput {
+            name: "Fast Duo v2".into(),
+            description: "Updated".into(),
+            project_id: Some(proj.id.clone()),
+            roles: roles[..2].to_vec(),
+            max_parallel_workers: 4,
+            max_retries: 1,
+            auto_run_plan: true,
+            auto_approve_workers: true,
+            is_default: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "Fast Duo v2");
+    assert_eq!(updated.max_parallel_workers, 4);
+
+    delete_team_preset(&db, global.id).await.unwrap();
+    let remaining = list_team_presets(&db, None).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, scoped.id);
+}
+
+#[tokio::test]
+async fn teamwork_tasks_notes_and_dag_validation() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Orch Session".into(), None)
+        .await
+        .unwrap();
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let cfg_json = serde_json::to_string(&TeamworkRunConfig::default()).unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, ?, 'planning', ?, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(&sess.id)
+    .bind("Build feature X")
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let runs = list_teamwork_runs_for_session(&db, sess.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+
+    let rec = RecordingSink::new();
+    let sink: Arc<dyn EventSink> = rec.clone();
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        Some(&sink),
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Implement API".into(),
+                description: "Add endpoint".into(),
+                acceptance_criteria: "Unit test passes".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Test API".into(),
+                description: "Run suite".into(),
+                acceptance_criteria: "All green".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks[0].use_worktree);
+    assert!(!tasks[1].use_worktree);
+
+    let patched = update_teamwork_task(
+        &db,
+        Some(&sink),
+        tasks[0].id.clone(),
+        UpdateTeamworkTaskPatch {
+            use_worktree: Some(false),
+            title: Some("Implement API v2".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!patched.use_worktree);
+    assert_eq!(patched.title, "Implement API v2");
+
+    let note = add_teamwork_note(
+        &db,
+        Some(&sink),
+        run_id.clone(),
+        Some(tasks[0].id.clone()),
+        "planner".into(),
+        "Planner".into(),
+        "handoff".into(),
+        "Ready to start T1".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(note.kind, "handoff");
+
+    // Deleting T1 should clean T1 out of T2's depends_on_json
+    delete_teamwork_task(&db, Some(&sink), tasks[0].id.clone())
+        .await
+        .unwrap();
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks.len(), 1);
+    assert_eq!(snap.tasks[0].depends_on_json, "[]");
+    assert_eq!(snap.notes.len(), 1);
+
+    let emitted = rec.take();
+    assert!(emitted.iter().any(|(e, _)| e == "teamwork:task_updated"));
+    assert!(emitted.iter().any(|(e, _)| e == "teamwork:note_added"));
+}
+
+#[test]
+fn dag_validation_rejects_cycles_and_unknown_deps() {
+    let cycle = vec![
+        UpsertTeamworkTaskInput {
+            task_key: "T1".into(),
+            title: "A".into(),
+            description: "".into(),
+            acceptance_criteria: "".into(),
+            assigned_role: "implementer".into(),
+            agent_connection_id: None,
+            depends_on: vec!["T2".into()],
+            use_worktree: false,
+        },
+        UpsertTeamworkTaskInput {
+            task_key: "T2".into(),
+            title: "B".into(),
+            description: "".into(),
+            acceptance_criteria: "".into(),
+            assigned_role: "tester".into(),
+            agent_connection_id: None,
+            depends_on: vec!["T1".into()],
+            use_worktree: false,
+        },
+    ];
+    let err = validate_task_dag(&cycle).unwrap_err();
+    assert!(err.contains("cycle"));
+
+    let unknown = vec![UpsertTeamworkTaskInput {
+        task_key: "T1".into(),
+        title: "A".into(),
+        description: "".into(),
+        acceptance_criteria: "".into(),
+        assigned_role: "implementer".into(),
+        agent_connection_id: None,
+        depends_on: vec!["T99".into()],
+        use_worktree: false,
+    }];
+    assert!(validate_task_dag(&unknown).unwrap_err().contains("unknown"));
+}
+
+#[test]
+fn json_plan_fallback_parses_fenced_block() {
+    let reply = r#"
+Here is the plan:
+
+```json teamwork-plan
+[
+  {
+    "taskKey": "T1",
+    "title": "Add model",
+    "description": "Create struct",
+    "acceptanceCriteria": "Compiles",
+    "assignedRole": "implementer",
+    "dependsOn": [],
+    "useWorktree": true
+  },
+  {
+    "taskKey": "T2",
+    "title": "Test model",
+    "description": "Write unit tests",
+    "acceptanceCriteria": "cargo test passes",
+    "assignedRole": "tester",
+    "dependsOn": ["T1"],
+    "useWorktree": false
+  }
+]
+```
+"#;
+    let parsed = parse_json_plan_fallback(reply).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].task_key, "T1");
+    assert!(parsed[0].use_worktree);
+    assert_eq!(parsed[1].depends_on, vec!["T1"]);
+}
+
+#[tokio::test]
+async fn teamwork_run_snapshot_aggregates_per_task_and_planner_metrics() {
+    let db = init_memory_db().await.unwrap();
+    let parent = create_session(&db, None, "Parent".into(), None)
+        .await
+        .unwrap();
+    let w1 = create_session(&db, None, "Worker 1".into(), None)
+        .await
+        .unwrap();
+    let w2 = create_session(&db, None, "Worker 2".into(), None)
+        .await
+        .unwrap();
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let cfg_json = serde_json::to_string(&TeamworkRunConfig::default()).unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'Goal', 'completed', ?, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(&parent.id)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Task 1".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Task 2".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET worker_session_id = ? WHERE id = ?")
+        .bind(&w1.id)
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET worker_session_id = ? WHERE id = ?")
+        .bind(&w2.id)
+        .bind(&tasks[1].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let insert_metric = |sid: &str, inp: i64, out: i64, tot: i64, llm: i64, tool: i64| {
+        let mid = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO session_turn_metrics (id, session_id, steps, input_tokens, output_tokens, cached_read_tokens, total_tokens, llm_ms, tool_ms, created_at) VALUES (?, ?, 2, ?, ?, 0, ?, ?, ?, ?)",
+        )
+        .bind(mid)
+        .bind(sid.to_string())
+        .bind(inp)
+        .bind(out)
+        .bind(tot)
+        .bind(llm)
+        .bind(tool)
+        .bind(now)
+    };
+
+    insert_metric(&parent.id, 1000, 200, 1200, 5000, 100).execute(&db).await.unwrap();
+    insert_metric(&w1.id, 3000, 500, 3500, 8000, 1000).execute(&db).await.unwrap();
+    insert_metric(&w2.id, 2000, 400, 2400, 6000, 500).execute(&db).await.unwrap();
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.stats.planner_tokens, 1200);
+    assert_eq!(snap.stats.total_tokens, 7100);
+    assert_eq!(snap.stats.total_llm_ms, 19000);
+    assert_eq!(snap.stats.total_tool_ms, 1600);
+    assert_eq!(snap.stats.by_task[&tasks[0].id].total_tokens, 3500);
+    assert_eq!(snap.stats.by_task[&tasks[1].id].total_tokens, 2400);
+}

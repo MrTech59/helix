@@ -180,6 +180,10 @@ export interface PermissionRequestEvent {
   kind?: string;
   rawInput?: unknown;
   options: PermissionOption[];
+  parentSessionId?: string;
+  teamworkRunId?: string;
+  taskKey?: string;
+  workerRole?: string;
 }
 
 export interface ToolCallState {
@@ -374,4 +378,179 @@ export interface EmbeddedPairingCodeInfo {
   expiresAt: string;
   pairingUrl: string;
   qrSvg?: string | null;
+}
+
+export interface TeamRoleConfig {
+  role: string;
+  label: string;
+  agentConnectionId?: string | null;
+  configOptions: Record<string, string>;
+  instructions: string;
+}
+
+export interface TeamPreset {
+  id: string;
+  name: string;
+  description: string;
+  project_id?: string | null;
+  roles_json: string;
+  max_parallel_workers: number;
+  max_retries: number;
+  auto_run_plan: boolean;
+  auto_approve_workers: boolean;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeamPresetInput {
+  name: string;
+  description?: string;
+  projectId?: string | null;
+  roles: TeamRoleConfig[];
+  maxParallelWorkers?: number;
+  maxRetries?: number;
+  autoRunPlan?: boolean;
+  autoApproveWorkers?: boolean;
+  isDefault?: boolean;
+}
+
+export interface TeamworkRunConfig {
+  roles: TeamRoleConfig[];
+  maxParallelWorkers: number;
+  maxRetries: number;
+  autoRunPlan: boolean;
+  autoApproveWorkers: boolean;
+}
+
+export type TeamworkRunStatus =
+  | "planning"
+  | "awaiting_approval"
+  | "running"
+  | "synthesizing"
+  | "completed"
+  | "paused"
+  | "failed"
+  | "cancelled";
+
+export interface TeamworkRun {
+  id: string;
+  session_id: string;
+  preset_id?: string | null;
+  goal_prompt: string;
+  status: TeamworkRunStatus | string;
+  config_json: string;
+  error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type TeamworkTaskStatus =
+  | "pending"
+  | "in_progress"
+  | "rework"
+  | "needs_rework"
+  | "completed"
+  | "failed"
+  | "blocked"
+  | "skipped";
+
+export interface TeamworkTask {
+  id: string;
+  run_id: string;
+  task_key: string;
+  title: string;
+  description: string;
+  acceptance_criteria: string;
+  assigned_role: string;
+  agent_connection_id?: string | null;
+  depends_on_json: string;
+  status: TeamworkTaskStatus | string;
+  use_worktree: boolean;
+  worker_session_id?: string | null;
+  worktree_branch?: string | null;
+  worktree_merged: boolean;
+  retry_count: number;
+  max_retries: number;
+  result_summary?: string | null;
+  rework_feedback?: string | null;
+  position: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeamworkNote {
+  id: string;
+  run_id: string;
+  task_id?: string | null;
+  author_role: string;
+  author_label: string;
+  kind: "handoff" | "finding" | "rework_request" | "question" | "status" | string;
+  content: string;
+  created_at: string;
+}
+
+export interface TeamworkTaskStats {
+  taskId: string;
+  turns: number;
+  steps: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  totalTokens: number;
+  llmMs: number;
+  toolMs: number;
+}
+
+export interface TeamworkRunStats {
+  runId: string;
+  totalTurns: number;
+  totalSteps: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  totalTokens: number;
+  totalLlmMs: number;
+  totalToolMs: number;
+  plannerTokens: number;
+  byTask: Record<string, TeamworkTaskStats>;
+}
+
+export interface TeamworkRunSnapshot {
+  run: TeamworkRun;
+  tasks: TeamworkTask[];
+  notes: TeamworkNote[];
+  stats?: TeamworkRunStats;
+}
+
+export interface StartTeamworkRunInput {
+  sessionId: string;
+  goalPrompt: string;
+  presetId?: string | null;
+  roles?: TeamRoleConfig[];
+  maxParallelWorkers?: number;
+  maxRetries?: number;
+  autoRunPlan?: boolean;
+  autoApproveWorkers?: boolean;
+}
+
+export interface UpsertTeamworkTaskInput {
+  taskKey: string;
+  title: string;
+  description?: string;
+  acceptanceCriteria?: string;
+  assignedRole: string;
+  agentConnectionId?: string | null;
+  dependsOn?: string[];
+  useWorktree?: boolean;
+}
+
+export interface UpdateTeamworkTaskPatch {
+  title?: string;
+  description?: string;
+  acceptanceCriteria?: string;
+  assignedRole?: string;
+  agentConnectionId?: string | null;
+  dependsOn?: string[];
+  useWorktree?: boolean;
 }

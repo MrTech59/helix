@@ -1,0 +1,294 @@
+import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Clock,
+  Database,
+  GitBranch,
+  GitMerge,
+  LayoutGrid,
+  Loader2,
+  Play,
+  Square,
+  Users,
+  XCircle,
+} from "lucide-react";
+import type {
+  TeamworkRun,
+  TeamworkRunStats,
+  TeamworkTask,
+} from "../../types";
+import { cn } from "../../lib/utils";
+import { formatElapsedDuration } from "../../lib/duration";
+import {
+  formatCompactTokens,
+  formatStatDuration,
+} from "../../utils/sessionStats";
+import { Button } from "../ui/button";
+import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+
+interface TeamworkMissionCardProps {
+  run: TeamworkRun;
+  tasks: TeamworkTask[];
+  stats?: TeamworkRunStats | null;
+  onOpenBoard: () => void;
+  onInspectWorker?: (taskId: string) => void;
+  onApprove: (runId: string) => void;
+  onCancel: (runId: string) => void;
+  onMergeWorktree: (taskId: string) => void;
+}
+
+const STATUS_BADGE: Record<string, string> = {
+  planning: "bg-sky-500/15 text-sky-400 border-sky-500/30",
+  awaiting_approval: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+  running: "bg-primary/15 text-primary border-primary/30",
+  synthesizing: "bg-violet-500/15 text-violet-400 border-violet-500/30",
+  completed: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+  paused: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+  failed: "bg-destructive/15 text-destructive border-destructive/30",
+  cancelled: "bg-muted text-muted-foreground border-border",
+};
+
+export default function TeamworkMissionCard({
+  run,
+  tasks,
+  stats,
+  onOpenBoard,
+  onInspectWorker,
+  onApprove,
+  onCancel,
+  onMergeWorktree,
+}: TeamworkMissionCardProps) {
+  const totalMs = (stats?.totalLlmMs ?? 0) + (stats?.totalToolMs ?? 0);
+  const hasStats = Boolean(
+    stats && (stats.totalTokens > 0 || totalMs > 0),
+  );
+  const isActive =
+    run.status === "planning" ||
+    run.status === "running" ||
+    run.status === "synthesizing";
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!isActive || !run.created_at) {
+      setElapsedMs(0);
+      return;
+    }
+    const startMs = Date.parse(run.created_at);
+    if (Number.isNaN(startMs)) return;
+    const update = () => setElapsedMs(Math.max(0, Date.now() - startMs));
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [isActive, run.created_at]);
+  const total = tasks.length;
+  const doneCount = tasks.filter(
+    (t) => t.status === "completed" || t.status === "skipped",
+  ).length;
+  const activeWorkers = tasks.filter((t) => t.status === "in_progress");
+  const worktreeTasks = tasks.filter(
+    (t) => Boolean(t.worktree_branch) && (t.status === "completed" || t.worktree_merged),
+  );
+  const percent = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+
+  return (
+    <div
+      className="rounded-xl border border-border/80 bg-card/70 p-3 text-xs space-y-2.5"
+      aria-label="Agent teamwork mission"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Users className="h-4 w-4 text-primary shrink-0" />
+          <span className="font-semibold text-foreground truncate">
+            Agent Teamwork
+          </span>
+          <span
+            className={cn(
+              "px-2 py-0.5 rounded-full border text-[10px] font-medium uppercase tracking-wide",
+              STATUS_BADGE[run.status] ?? STATUS_BADGE.running,
+            )}
+          >
+            {run.status.replace("_", " ")}
+          </span>
+          {total > 0 && (
+            <span className="text-[11px] text-muted-foreground tabular-nums">
+              {doneCount}/{total} tasks
+            </span>
+          )}
+          {isActive && elapsedMs > 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
+              <Clock className="h-3 w-3 opacity-70" />
+              {formatElapsedDuration(elapsedMs)}
+            </span>
+          )}
+          {hasStats && stats && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-muted-foreground font-mono tabular-nums">
+              {stats.totalTokens > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <Database className="h-3 w-3 opacity-70" />
+                  {formatCompactTokens(stats.totalTokens)} tok
+                </span>
+              )}
+              {totalMs > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3 opacity-70" />
+                  {formatStatDuration(totalMs)}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="h-7 px-2.5 text-[11px]"
+            onClick={onOpenBoard}
+          >
+            <LayoutGrid className="h-3 w-3 mr-1" />
+            Open Board
+          </Button>
+          {isActive && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11px] text-destructive"
+              onClick={() => onCancel(run.id)}
+            >
+              <Square className="h-3 w-3 mr-1" />
+              Cancel
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {total > 0 && (
+        <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden">
+          <div
+            className={cn(
+              "h-full transition-all duration-300",
+              run.status === "completed" ? "bg-emerald-500" : "bg-primary",
+            )}
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+      )}
+
+      {run.error && (
+        <div className="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-destructive">
+          <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+          <span>{run.error}</span>
+        </div>
+      )}
+
+      {activeWorkers.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {activeWorkers.map((w) => {
+            const roleMeta = getRoleVisualMeta(w.assigned_role);
+            return (
+              <button
+                key={w.id}
+                type="button"
+                title="Click to watch live worker activity"
+                onClick={() => onInspectWorker?.(w.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer hover:opacity-90",
+                  roleMeta.activePillClass,
+                )}
+              >
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span className="font-medium">{w.task_key}</span>
+                <span>{w.assigned_role}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {run.status === "awaiting_approval" && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">
+              Plan ready for review ({tasks.length} tasks)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => onCancel(run.id)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 px-2.5 text-[11px]"
+                onClick={() => onApprove(run.id)}
+              >
+                <Play className="h-3 w-3 mr-1" />
+                Approve &amp; Run
+              </Button>
+            </div>
+          </div>
+          <ul className="space-y-1">
+            {tasks.map((t) => (
+              <li
+                key={t.id}
+                className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+              >
+                <span className="truncate">
+                  <strong className="text-foreground">{t.task_key}</strong>{" "}
+                  {t.title}
+                </span>
+                <span className="flex items-center gap-1 shrink-0">
+                  {t.use_worktree && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                      <GitBranch className="h-2.5 w-2.5" /> worktree
+                    </span>
+                  )}
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize">
+                    {t.assigned_role}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {worktreeTasks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/60">
+          {worktreeTasks.map((t) => (
+            <div
+              key={t.id}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-2 py-1 text-[11px]"
+            >
+              <GitBranch className="h-3 w-3 text-muted-foreground" />
+              <span className="font-mono text-[10px]">{t.worktree_branch}</span>
+              {t.worktree_merged ? (
+                <span className="inline-flex items-center gap-0.5 text-emerald-500 font-medium">
+                  <CheckCircle2 className="h-3 w-3" /> Merged
+                </span>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-5 px-1.5 text-[10px]"
+                  onClick={() => onMergeWorktree(t.id)}
+                >
+                  <GitMerge className="h-2.5 w-2.5 mr-1" />
+                  Merge Branch
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

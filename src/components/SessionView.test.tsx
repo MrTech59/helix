@@ -22,7 +22,23 @@ vi.mock("../backend", async (importOriginal) => {
 });
 
 vi.mock("../api", () => ({
+  addTeamworkNote: vi.fn(),
+  approveTeamworkRun: vi.fn(),
   browserBack: vi.fn(),
+  cancelTeamworkRun: vi.fn(),
+  createTeamPreset: vi.fn(),
+  deleteTeamPreset: vi.fn(),
+  deleteTeamworkTask: vi.fn(),
+  getTeamworkRunSnapshot: vi.fn(),
+  listTeamPresets: vi.fn().mockResolvedValue([]),
+  listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
+  mergeTeamworkTaskWorktree: vi.fn(),
+  retryTeamworkTask: vi.fn(),
+  skipTeamworkTask: vi.fn(),
+  startTeamworkRun: vi.fn(),
+  updateTeamPreset: vi.fn(),
+  updateTeamworkTask: vi.fn(),
+  upsertTeamworkTask: vi.fn(),
   browserClickAt: vi.fn(),
   browserClose: vi.fn(),
   browserForward: vi.fn(),

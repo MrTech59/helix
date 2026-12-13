@@ -1,0 +1,420 @@
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Database,
+  Eye,
+  GitBranch,
+  GitMerge,
+  Loader2,
+  Play,
+  RotateCcw,
+  SkipForward,
+} from "lucide-react";
+import type {
+  AgentConnection,
+  TeamworkRun,
+  TeamworkRunStats,
+  TeamworkTask,
+} from "../../types";
+import { cn } from "../../lib/utils";
+import {
+  formatCompactTokens,
+  formatStatDuration,
+} from "../../utils/sessionStats";
+import { Button } from "../ui/button";
+import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+
+interface TeamworkDagGraphProps {
+  run: TeamworkRun;
+  tasks: TeamworkTask[];
+  stats?: TeamworkRunStats | null;
+  agents: AgentConnection[];
+  onApprove: (runId: string) => void;
+  onInspectWorker: (taskId: string) => void;
+  onRetryTask: (
+    taskId: string,
+    role?: string | null,
+    agentId?: string | null,
+  ) => void;
+  onSkipTask: (taskId: string) => void;
+  onMergeWorktree: (taskId: string) => void;
+}
+
+export function computeDagStages(tasks: TeamworkTask[]): TeamworkTask[][] {
+  if (tasks.length === 0) return [];
+  const byKey = new Map<string, TeamworkTask>();
+  for (const t of tasks) byKey.set(t.task_key, t);
+
+  const stageByKey = new Map<string, number>();
+  const visiting = new Set<string>();
+
+  const getStage = (key: string): number => {
+    if (stageByKey.has(key)) return stageByKey.get(key)!;
+    if (visiting.has(key)) return 0;
+    visiting.add(key);
+    const task = byKey.get(key);
+    let stage = 0;
+    if (task) {
+      const deps: string[] = (() => {
+        try {
+          return JSON.parse(task.depends_on_json);
+        } catch {
+          return [];
+        }
+      })();
+      for (const d of deps) {
+        if (byKey.has(d)) {
+          stage = Math.max(stage, getStage(d) + 1);
+        }
+      }
+    }
+    visiting.delete(key);
+    stageByKey.set(key, stage);
+    return stage;
+  };
+
+  for (const t of tasks) getStage(t.task_key);
+
+  const maxStage = Math.max(0, ...Array.from(stageByKey.values()));
+  const stages: TeamworkTask[][] = Array.from(
+    { length: maxStage + 1 },
+    () => [],
+  );
+  for (const t of tasks) {
+    const s = stageByKey.get(t.task_key) ?? 0;
+    stages[s].push(t);
+  }
+  return stages.filter((s) => s.length > 0);
+}
+
+export default function TeamworkDagGraph({
+  run,
+  tasks,
+  stats,
+  agents,
+  onApprove,
+  onInspectWorker,
+  onRetryTask,
+  onSkipTask,
+  onMergeWorktree,
+}: TeamworkDagGraphProps) {
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const stages = useMemo(() => computeDagStages(tasks), [tasks]);
+
+  const toggleExpand = (id: string) =>
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-background">
+      {/* Run summary bar */}
+      <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/50 px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-semibold text-foreground">
+            Execution Graph (DAG)
+          </span>
+          <span className="text-muted-foreground">
+            {stages.length} {stages.length === 1 ? "stage" : "stages"} ·{" "}
+            {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {stats &&
+            (stats.totalTokens > 0 ||
+              stats.totalLlmMs + stats.totalToolMs > 0) && (
+              <div className="flex items-center gap-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                  <Database className="h-3 w-3 text-primary" />
+                  {formatCompactTokens(stats.totalTokens)} tok
+                </span>
+                {stats.plannerTokens > 0 && (
+                  <span className="hidden md:inline">
+                    (Planner {formatCompactTokens(stats.plannerTokens)} · Workers{" "}
+                    {formatCompactTokens(
+                      Math.max(0, stats.totalTokens - stats.plannerTokens),
+                    )}
+                    )
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3 opacity-70" />
+                  {formatStatDuration(stats.totalLlmMs + stats.totalToolMs)}
+                </span>
+              </div>
+            )}
+          {run.status === "awaiting_approval" && (
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 px-3 text-xs"
+              onClick={() => onApprove(run.id)}
+            >
+              <Play className="h-3 w-3 mr-1" />
+              Approve &amp; Run
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Stages */}
+      <div className="max-w-5xl mx-auto space-y-3">
+        {stages.map((stageTasks, stageIdx) => (
+          <div key={stageIdx} className="space-y-3">
+            <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+              <span className="px-2 py-0.5 rounded-full border border-border bg-card/70 text-foreground">
+                Stage {stageIdx + 1}
+              </span>
+              {stageTasks.length > 1 && (
+                <span className="text-sky-400">
+                  {stageTasks.length} parallel tasks
+                </span>
+              )}
+              <div className="flex-1 h-px bg-border/60" />
+            </div>
+
+            <div
+              className={cn(
+                "grid gap-3",
+                stageTasks.length === 1
+                  ? "grid-cols-1 max-w-2xl"
+                  : stageTasks.length === 2
+                    ? "grid-cols-1 md:grid-cols-2"
+                    : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3",
+              )}
+            >
+              {stageTasks.map((task) => {
+                const roleMeta = getRoleVisualMeta(task.assigned_role);
+                const RoleIcon = roleMeta.Icon;
+                const isExpanded = Boolean(expandedIds[task.id]);
+                const isBlockedOrFailed =
+                  task.status === "blocked" || task.status === "failed";
+                const deps: string[] = (() => {
+                  try {
+                    return JSON.parse(task.depends_on_json);
+                  } catch {
+                    return [];
+                  }
+                })();
+                const tStats = stats?.byTask?.[task.id];
+                const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
+
+                return (
+                  <div
+                    key={task.id}
+                    data-stage={stageIdx + 1}
+                    className={cn(
+                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 transition-colors",
+                      task.status === "in_progress"
+                        ? roleMeta.activeCardClass
+                        : "border-border/80",
+                    )}
+                  >
+                    {/* Top row */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={cn(
+                            "h-6 w-6 rounded-md border flex items-center justify-center shrink-0",
+                            roleMeta.iconBgClass,
+                          )}
+                        >
+                          <RoleIcon className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[11px] font-semibold text-primary">
+                              {task.task_key}
+                            </span>
+                            <span className="font-semibold text-foreground truncate">
+                              {task.title}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <span className="shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                        {task.status === "in_progress" && (
+                          <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
+                        )}
+                        {task.status === "completed" && (
+                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
+                        )}
+                        {isBlockedOrFailed && (
+                          <AlertTriangle className="h-2.5 w-2.5 text-destructive" />
+                        )}
+                        {task.status.replace("_", " ")}
+                      </span>
+                    </div>
+
+                    {/* Description (2-line clamp + click to expand) */}
+                    {task.description && (
+                      <div>
+                        <p
+                          className={cn(
+                            "text-[11px] text-muted-foreground leading-relaxed",
+                            !isExpanded && "line-clamp-2",
+                          )}
+                        >
+                          {task.description}
+                        </p>
+                        {(task.description.length > 90 ||
+                          task.acceptance_criteria) && (
+                          <button
+                            type="button"
+                            onClick={() => toggleExpand(task.id)}
+                            className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline mt-0.5"
+                          >
+                            {isExpanded ? (
+                              <>
+                                <ChevronDown className="h-3 w-3" /> Less
+                              </>
+                            ) : (
+                              <>
+                                <ChevronRight className="h-3 w-3" /> Details
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {isExpanded && task.acceptance_criteria && (
+                          <div className="mt-1.5 rounded bg-muted/40 border border-border/60 p-2 text-[11px] text-muted-foreground">
+                            <span className="font-semibold text-foreground">
+                              Acceptance:{" "}
+                            </span>
+                            {task.acceptance_criteria}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Badges row */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span
+                        className={cn(
+                          "px-2 py-0.5 rounded-full border capitalize font-medium",
+                          roleMeta.activePillClass,
+                        )}
+                      >
+                        {task.assigned_role}
+                      </span>
+                      {deps.map((d) => (
+                        <span
+                          key={d}
+                          className="px-1.5 py-0.5 rounded border border-border text-muted-foreground"
+                        >
+                          after {d}
+                        </span>
+                      ))}
+                      {tStats && (tStats.totalTokens > 0 || tMs > 0) && (
+                        <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono tabular-nums">
+                          {tStats.totalTokens > 0
+                            ? `${formatCompactTokens(tStats.totalTokens)} tok`
+                            : ""}
+                          {tStats.totalTokens > 0 && tMs > 0 ? " · " : ""}
+                          {tMs > 0 ? formatStatDuration(tMs) : ""}
+                        </span>
+                      )}
+                      {task.worker_session_id && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectWorker(task.id)}
+                          className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
+                        >
+                          <Eye className="h-2.5 w-2.5" />
+                          <span>
+                            {task.status === "in_progress"
+                              ? "Watch Live"
+                              : "View Output"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {task.worktree_branch && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px]">
+                        <span className="inline-flex items-center gap-1 font-mono text-muted-foreground truncate">
+                          <GitBranch className="h-3 w-3 shrink-0" />
+                          {task.worktree_branch}
+                        </span>
+                        {task.worktree_merged ? (
+                          <span className="text-emerald-500 font-medium">
+                            Merged
+                          </span>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="h-5 px-1.5 text-[10px]"
+                            onClick={() => onMergeWorktree(task.id)}
+                          >
+                            <GitMerge className="h-2.5 w-2.5 mr-1" />
+                            Merge
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    {isBlockedOrFailed && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => onRetryTask(task.id)}
+                        >
+                          <RotateCcw className="h-3 w-3 mr-1" />
+                          Retry
+                        </Button>
+                        {agents.length > 0 && (
+                          <select
+                            aria-label={`Reassign ${task.task_key}`}
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                onRetryTask(task.id, null, e.target.value);
+                              }
+                            }}
+                            className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
+                          >
+                            <option value="">Reassign…</option>
+                            {agents.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => onSkipTask(task.id)}
+                        >
+                          <SkipForward className="h-3 w-3 mr-1" />
+                          Skip
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {stageIdx < stages.length - 1 && (
+              <div className="flex justify-center py-0.5">
+                <ArrowDown className="h-4 w-4 text-muted-foreground/50" />
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -150,6 +150,9 @@ export default function ProjectSidebar({
   const [expandedProjects, setExpandedProjects] = useState<
     Record<string, boolean>
   >({});
+  const [expandedChildGroups, setExpandedChildGroups] = useState<
+    Record<string, boolean>
+  >({});
   const [quickChatsExpanded, setQuickChatsExpanded] = useState(true);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(
     null,
@@ -289,15 +292,38 @@ export default function ProjectSidebar({
     return haystack.includes(normalizedQuery);
   };
 
+  const childrenByParentId = useMemo(() => {
+    const all: Session[] = [
+      ...standaloneSessions,
+      ...projects.flatMap((p) => sessionsByProject[p.id] ?? []),
+    ];
+    const idSet = new Set(all.map((s) => s.id));
+    const map: Record<string, Session[]> = {};
+    for (const s of all) {
+      if (s.parent_session_id && idSet.has(s.parent_session_id)) {
+        (map[s.parent_session_id] ??= []).push(s);
+      }
+    }
+    return map;
+  }, [standaloneSessions, projects, sessionsByProject]);
+
+  const isNestedChild = (s: Session) =>
+    Boolean(s.parent_session_id && childrenByParentId[s.parent_session_id]?.some((c) => c.id === s.id));
+
   const filteredStandalone = useMemo(
-    () => standaloneSessions.filter((s) => matchesSession(s)),
-    [standaloneSessions, normalizedQuery, statusFilter, sessionActivity, agentById, defaultAgent],
+    () =>
+      standaloneSessions.filter(
+        (s) => (!isNestedChild(s) || Boolean(normalizedQuery)) && matchesSession(s),
+      ),
+    [standaloneSessions, childrenByParentId, normalizedQuery, statusFilter, sessionActivity, agentById, defaultAgent],
   );
 
   const filteredProjects = useMemo(() => {
     return projects
       .map((project) => {
-        const allSessions = sessionsByProject[project.id] ?? [];
+        const allSessions = (sessionsByProject[project.id] ?? []).filter(
+          (s) => !isNestedChild(s) || Boolean(normalizedQuery),
+        );
         const matchedSessions = allSessions.filter((s) =>
           matchesSession(s, project),
         );
@@ -853,7 +879,46 @@ export default function ProjectSidebar({
                       {(isFiltering || showAllBySection["quick"]
                         ? filteredStandalone
                         : filteredStandalone.slice(0, DEFAULT_SECTION_CAP)
-                      ).map((s) => renderSessionRow(s))}
+                      ).map((s) => {
+                        const children = childrenByParentId[s.id] ?? [];
+                        const childOpen = Boolean(expandedChildGroups[s.id]);
+                        return (
+                          <div key={s.id} className="space-y-0.5">
+                            {renderSessionRow(s)}
+                            {children.length > 0 && (
+                              <div className="pl-3 space-y-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedChildGroups((prev) => ({
+                                      ...prev,
+                                      [s.id]: !prev[s.id],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
+                                >
+                                  {childOpen ? (
+                                    <ChevronDown className="h-3 w-3" />
+                                  ) : (
+                                    <ChevronRight className="h-3 w-3" />
+                                  )}
+                                  <span>
+                                    {children.length} agent{" "}
+                                    {children.length === 1 ? "run" : "runs"}
+                                  </span>
+                                </button>
+                                {childOpen && (
+                                  <div className="pl-2 border-l border-border/60 space-y-0.5">
+                                    {children.map((child) =>
+                                      renderSessionRow(child),
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                       {!isFiltering &&
                         filteredStandalone.length > DEFAULT_SECTION_CAP && (
                           <button
@@ -953,9 +1018,46 @@ export default function ProjectSidebar({
                           </p>
                         ) : (
                           <>
-                            {displayedSessions.map((s) =>
-                              renderSessionRow(s, project),
-                            )}
+                            {displayedSessions.map((s) => {
+                              const children = childrenByParentId[s.id] ?? [];
+                              const childOpen = Boolean(expandedChildGroups[s.id]);
+                              return (
+                                <div key={s.id} className="space-y-0.5">
+                                  {renderSessionRow(s, project)}
+                                  {children.length > 0 && (
+                                    <div className="pl-3 space-y-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedChildGroups((prev) => ({
+                                            ...prev,
+                                            [s.id]: !prev[s.id],
+                                          }))
+                                        }
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
+                                      >
+                                        {childOpen ? (
+                                          <ChevronDown className="h-3 w-3" />
+                                        ) : (
+                                          <ChevronRight className="h-3 w-3" />
+                                        )}
+                                        <span>
+                                          {children.length} agent{" "}
+                                          {children.length === 1 ? "run" : "runs"}
+                                        </span>
+                                      </button>
+                                      {childOpen && (
+                                        <div className="pl-2 border-l border-border/60 space-y-0.5">
+                                          {children.map((child) =>
+                                            renderSessionRow(child, project),
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                             {!isFiltering &&
                               sessions.length > DEFAULT_SECTION_CAP && (
                                 <button

@@ -435,4 +435,68 @@ describe("ProjectSidebar", () => {
     await user.type(screen.getByLabelText("Search chats"), "Session 7");
     expect(screen.getByText("Session 7")).toBeInTheDocument();
   });
+
+  it("nests child worker sessions under parent session behind a collapsed agent runs disclosure", async () => {
+    const user = userEvent.setup();
+    const parentSession: Session = {
+      id: "parent-1",
+      project_id: "p1",
+      title: "Markdown Note Taking CLI",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:00:00Z",
+      updated_at: "2026-12-13T10:00:00Z",
+    };
+    const child1: Session = {
+      id: "child-1",
+      project_id: "p1",
+      parent_session_id: "parent-1",
+      title: "[T1] Scaffold",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:01:00Z",
+      updated_at: "2026-12-13T10:01:00Z",
+    };
+    const child2: Session = {
+      id: "child-2",
+      project_id: "p1",
+      parent_session_id: "parent-1",
+      title: "[T2] Parser",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:02:00Z",
+      updated_at: "2026-12-13T10:02:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: [parentSession, child1, child2] }}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId="parent-1"
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Markdown Note Taking CLI")).toBeInTheDocument();
+    expect(screen.queryByText("[T1] Scaffold")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /2 agent runs/i }));
+    expect(screen.getByText("[T1] Scaffold")).toBeInTheDocument();
+    expect(screen.getByText("[T2] Parser")).toBeInTheDocument();
+  });
 });

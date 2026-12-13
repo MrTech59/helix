@@ -1,0 +1,397 @@
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
+use helix_core::service::{create_project, create_session};
+use helix_core::teamwork::engine::{
+    handle_worker_rework_or_failure, merge_teamwork_task_worktree, select_ready_tasks,
+};
+use helix_core::teamwork::mcp::TeamworkMcpServer;
+use helix_core::teamwork::{
+    get_teamwork_run_snapshot, upsert_teamwork_tasks, TeamworkRunConfig, UpsertTeamworkTaskInput,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+
+struct RecordingSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events.lock().unwrap().push((event.to_string(), payload));
+    }
+}
+
+async fn post_mcp(port: u16, path: &str, payload: Value) -> Value {
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
+        .await
+        .unwrap();
+    let body = payload.to_string();
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path,
+        body.len(),
+        body
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await.unwrap();
+        if n == 0 || line.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut buf = vec![0u8; content_length];
+    reader.read_exact(&mut buf).await.unwrap();
+    serde_json::from_slice(&buf).unwrap()
+}
+
+async fn insert_test_run(db: &helix_core::db::Db, session_id: &str) -> String {
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let cfg_json = serde_json::to_string(&TeamworkRunConfig::default()).unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'Build X', 'running', ?, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(session_id)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(db)
+    .await
+    .unwrap();
+    run_id
+}
+
+#[tokio::test]
+async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "MCP Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    let srv = TeamworkMcpServer::start(db.clone()).await.unwrap();
+    let rec = RecordingSink::new();
+    let sink: Arc<dyn EventSink> = rec.clone();
+    srv.set_event_sink(Some(sink)).await;
+
+    let planner_path = format!("/mcp/run/{}/planner", run_id);
+
+    let init = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "helix-teamwork");
+
+    let tools = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(tool_names.contains(&"teamwork_upsert_tasks"));
+    assert!(tool_names.contains(&"teamwork_get_board"));
+
+    let upsert = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_upsert_tasks",
+                "arguments": {
+                    "tasks": [
+                        {
+                            "taskKey": "T1",
+                            "title": "Build feature",
+                            "assignedRole": "implementer",
+                            "dependsOn": [],
+                            "useWorktree": true
+                        },
+                        {
+                            "taskKey": "T2",
+                            "title": "Verify feature",
+                            "assignedRole": "tester",
+                            "dependsOn": ["T1"],
+                            "useWorktree": false
+                        }
+                    ]
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(upsert["result"]["isError"].is_null());
+
+    let snap = get_teamwork_run_snapshot(&db, run_id.clone()).await.unwrap();
+    assert_eq!(snap.tasks.len(), 2);
+    let t1_id = snap.tasks[0].id.clone();
+
+    let worker_path = format!("/mcp/run/{}/task/{}", run_id, t1_id);
+    let report = post_mcp(
+        srv.port,
+        &worker_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_report_task_result",
+                "arguments": {
+                    "outcome": "completed",
+                    "summary": "Implemented cleanly"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(report["result"]["isError"].is_null());
+
+    let note = post_mcp(
+        srv.port,
+        &worker_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_post_note",
+                "arguments": {
+                    "kind": "handoff",
+                    "content": "Ready for T2"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(note["result"]["isError"].is_null());
+
+    let snap2 = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap2.tasks[0].status, "completed");
+    assert_eq!(
+        snap2.tasks[0].result_summary.as_deref(),
+        Some("Implemented cleanly")
+    );
+    assert_eq!(snap2.notes.len(), 1);
+}
+
+#[tokio::test]
+async fn dag_scheduler_and_automatic_rework_loop_with_retry_cap() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Rework Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Implement".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Test".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Initially only T1 is ready
+    let ready0 = select_ready_tasks(&tasks, 3);
+    assert_eq!(ready0.len(), 1);
+    assert_eq!(ready0[0].task_key, "T1");
+
+    // Mark T1 completed -> T2 becomes ready
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let snap1 = get_teamwork_run_snapshot(&db, run_id.clone()).await.unwrap();
+    let ready1 = select_ready_tasks(&snap1.tasks, 3);
+    assert_eq!(ready1.len(), 1);
+    assert_eq!(ready1[0].task_key, "T2");
+
+    // T2 reports needs_rework -> T1 becomes 'rework' (retry 1/2), T2 resets to 'pending'
+    let fb = json!({ "targetTaskKey": "T1", "feedback": "Missing edge case test" }).to_string();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'needs_rework', rework_feedback = ? WHERE id = ?")
+        .bind(&fb)
+        .bind(&tasks[1].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let rerouted = handle_worker_rework_or_failure(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(rerouted);
+
+    let snap2 = get_teamwork_run_snapshot(&db, run_id.clone()).await.unwrap();
+    assert_eq!(snap2.tasks[0].status, "rework");
+    assert_eq!(snap2.tasks[0].retry_count, 1);
+    assert_eq!(
+        snap2.tasks[0].rework_feedback.as_deref(),
+        Some("Missing edge case test")
+    );
+    assert_eq!(snap2.tasks[1].status, "pending");
+
+    // Exhaust retries on T1 (set retry_count = max_retries = 2) -> T2 becomes blocked
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', retry_count = 2 WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'needs_rework', rework_feedback = ? WHERE id = ?")
+        .bind(&fb)
+        .bind(&tasks[1].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let rerouted2 = handle_worker_rework_or_failure(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(!rerouted2);
+
+    let snap3 = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap3.tasks[1].status, "blocked");
+}
+
+#[tokio::test]
+async fn merge_teamwork_task_worktree_merges_branch_into_repo() {
+    let repo_dir = std::env::temp_dir().join(format!("helix-tw-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let repo_dir = repo_dir.as_path();
+
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(repo_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+    std::fs::write(repo_dir.join("README.md"), "init\n").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+
+    // Create a feature branch with a commit, then switch back to main/master
+    let default_branch_out = Command::new("git")
+        .current_dir(repo_dir)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .unwrap();
+    let default_branch = String::from_utf8_lossy(&default_branch_out.stdout)
+        .trim()
+        .to_string();
+
+    run_git(&["checkout", "-b", "helix-tw-feat"]);
+    std::fs::write(repo_dir.join("feature.txt"), "hello\n").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "feat"]);
+    run_git(&["checkout", &default_branch]);
+
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Git Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = create_session(&db, Some(proj.id), "Merge Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id,
+        vec![UpsertTeamworkTaskInput {
+            task_key: "T1".into(),
+            title: "Feat".into(),
+            description: "".into(),
+            acceptance_criteria: "".into(),
+            assigned_role: "implementer".into(),
+            agent_connection_id: None,
+            depends_on: vec![],
+            use_worktree: true,
+        }],
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET worktree_branch = 'helix-tw-feat' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let merged = merge_teamwork_task_worktree(None, &db, tasks[0].id.clone())
+        .await
+        .unwrap();
+    assert!(merged.worktree_merged);
+    assert!(repo_dir.join("feature.txt").exists());
+    let _ = std::fs::remove_dir_all(repo_dir);
+}

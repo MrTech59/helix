@@ -1,0 +1,586 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Database,
+  ExternalLink,
+  FileCode2,
+  FileDiff,
+  Loader2,
+  RotateCcw,
+  Terminal,
+  Wrench,
+  XCircle,
+} from "lucide-react";
+import type {
+  AcpConsoleEntry,
+  FileChangeEntry,
+  Message,
+  PlanEntry,
+  TeamworkTask,
+  TeamworkTaskStats,
+  ToolCallState,
+} from "../../types";
+import { listMessagesForSession } from "../../api";
+import { backendListen } from "../../backend";
+import { cn } from "../../lib/utils";
+import { formatElapsedDuration } from "../../lib/duration";
+import {
+  formatCompactTokens,
+  formatStatDuration,
+} from "../../utils/sessionStats";
+import MarkdownMessage from "../MarkdownMessage";
+import PlanChecklistCard from "../PlanChecklistCard";
+import { Button } from "../ui/button";
+import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+
+interface WorkerPromptUpdate {
+  session_id: string;
+  type: "delta" | "thoughtDelta" | "toolCall" | "done" | string;
+  delta?: string;
+  toolCallId?: string;
+  title?: string;
+  name?: string;
+  status?: string;
+  kind?: string;
+  command?: string;
+  output?: string;
+}
+
+interface TeamworkWorkerStreamProps {
+  task: TeamworkTask;
+  taskStats?: TeamworkTaskStats | null;
+  onRetryTask?: (taskId: string) => void;
+  onOpenWorkerSession?: (sessionId: string) => void;
+}
+
+function parseToolMessage(content: string): ToolCallState | null {
+  try {
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed === "object" && "toolCallId" in parsed) {
+      return parsed as ToolCallState;
+    }
+  } catch {
+    // ignore non-JSON
+  }
+  return null;
+}
+
+function WorkerChangesCard({ entries }: { entries: FileChangeEntry[] }) {
+  const [openPaths, setOpenPaths] = useState<Record<string, boolean>>({});
+  const totalAdded = entries.reduce((acc, e) => acc + (e.added ?? 0), 0);
+  const totalRemoved = entries.reduce((acc, e) => acc + (e.removed ?? 0), 0);
+
+  return (
+    <div className="rounded-lg border border-border/80 bg-card/60 text-[11px] overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-muted/30 border-b border-border/60">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <FileDiff className="h-3.5 w-3.5 text-primary" />
+          <span>
+            {entries.length} {entries.length === 1 ? "file" : "files"} changed
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5 font-mono text-[10px]">
+          <span className="text-emerald-500">+{totalAdded}</span>
+          <span className="text-rose-500">-{totalRemoved}</span>
+        </span>
+      </div>
+      <div className="divide-y divide-border/50">
+        {entries.map((entry) => {
+          const isOpen = Boolean(openPaths[entry.path]);
+          return (
+            <div key={entry.path}>
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenPaths((prev) => ({
+                    ...prev,
+                    [entry.path]: !prev[entry.path],
+                  }))
+                }
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/30 transition-colors text-left"
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {isOpen ? (
+                    <ChevronDown className="h-3 w-3 text-muted-foreground shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                  )}
+                  <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span className="font-mono text-foreground truncate">
+                    {entry.path}
+                  </span>
+                  <span className="px-1.5 py-0 rounded bg-muted text-[9px] uppercase text-muted-foreground shrink-0">
+                    {entry.status}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5 font-mono text-[10px] shrink-0">
+                  <span className="text-emerald-500">+{entry.added}</span>
+                  <span className="text-rose-500">-{entry.removed}</span>
+                </span>
+              </button>
+              {isOpen && entry.diff && (
+                <pre className="border-t border-border/50 bg-neutral-950 p-2 font-mono text-[10px] max-h-60 overflow-auto leading-relaxed">
+                  {entry.diff.split("\n").map((line, i) => (
+                    <div
+                      key={i}
+                      className={cn(
+                        line.startsWith("+") && !line.startsWith("+++")
+                          ? "text-emerald-400 bg-emerald-500/10"
+                          : line.startsWith("-") && !line.startsWith("---")
+                            ? "text-rose-400 bg-rose-500/10"
+                            : line.startsWith("@@")
+                              ? "text-sky-400"
+                              : "text-neutral-300",
+                      )}
+                    >
+                      {line}
+                    </div>
+                  ))}
+                </pre>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ToolCallItem({ tc }: { tc: ToolCallState }) {
+  const [expanded, setExpanded] = useState(false);
+  const status = (tc.status || "pending").toLowerCase();
+  const isDone = status === "completed" || status === "done";
+  const isFailed =
+    status === "failed" || status === "error" || status === "cancelled";
+
+  return (
+    <div className="rounded-lg border border-border/80 bg-card/50 text-[11px] overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isDone ? (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+          ) : isFailed ? (
+            <XCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+          )}
+          <Wrench className="h-3 w-3 text-muted-foreground shrink-0" />
+          <span className="font-medium text-foreground truncate">
+            {tc.title || tc.name || "Tool call"}
+          </span>
+        </div>
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="border-t border-border/60 p-2 space-y-1.5 bg-background/60">
+          {tc.command && (
+            <pre className="p-1.5 rounded bg-muted/50 font-mono text-[10px] overflow-x-auto whitespace-pre-wrap break-all">
+              {tc.command}
+            </pre>
+          )}
+          {tc.output && (
+            <pre className="p-1.5 rounded bg-muted/50 font-mono text-[10px] max-h-48 overflow-auto whitespace-pre-wrap break-words">
+              {tc.output}
+            </pre>
+          )}
+          {!tc.command && !tc.output && (
+            <span className="text-muted-foreground text-[10px]">
+              No command/output details recorded.
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function TeamworkWorkerStream({
+  task,
+  taskStats,
+  onRetryTask,
+  onOpenWorkerSession,
+}: TeamworkWorkerStreamProps) {
+  const workerSessionId = task.worker_session_id;
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [streamingText, setStreamingText] = useState("");
+  const [streamingThought, setStreamingThought] = useState("");
+  const [showThought, setShowThought] = useState(false);
+  const [liveToolCalls, setLiveToolCalls] = useState<ToolCallState[]>([]);
+  const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
+  const [showConsole, setShowConsole] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (task.status !== "in_progress") {
+      setElapsedMs(0);
+      return;
+    }
+    const startMs = Date.parse(task.updated_at) || Date.now();
+    const update = () => setElapsedMs(Math.max(0, Date.now() - startMs));
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [task.status, task.updated_at]);
+
+  useEffect(() => {
+    setMessages([]);
+    setStreamingText("");
+    setStreamingThought("");
+    setLiveToolCalls([]);
+    setConsoleEntries([]);
+    if (!workerSessionId) return;
+
+    let active = true;
+    const load = () => {
+      listMessagesForSession(workerSessionId)
+        .then((msgs) => {
+          if (active && Array.isArray(msgs)) setMessages(msgs);
+        })
+        .catch(() => {});
+    };
+    load();
+
+    let unlistenPrompt: (() => void) | undefined;
+    let unlistenConsole: (() => void) | undefined;
+
+    Promise.resolve(
+      backendListen?.<WorkerPromptUpdate>("acp-prompt-update", (event) => {
+        const p = event.payload;
+        if (!p || p.session_id !== workerSessionId) return;
+        if (p.type === "delta" && p.delta) {
+          setStreamingText((prev) => prev + p.delta);
+        } else if (p.type === "thoughtDelta" && p.delta) {
+          setStreamingThought((prev) => prev + p.delta);
+        } else if (p.type === "toolCall" && p.toolCallId) {
+          const callId = p.toolCallId;
+          setLiveToolCalls((prev) => {
+            const idx = prev.findIndex((t) => t.toolCallId === callId);
+            const existing = idx >= 0 ? prev[idx] : undefined;
+            const merged: ToolCallState = {
+              toolCallId: callId,
+              title:
+                p.title && (p.title !== "Tool call" || !existing?.title)
+                  ? p.title
+                  : existing?.title ?? p.name ?? "Tool call",
+              name: p.name ?? existing?.name,
+              status: p.status ?? existing?.status ?? "pending",
+              kind: p.kind ?? existing?.kind,
+              command:
+                p.command && p.command.trim() ? p.command : existing?.command,
+              output:
+                p.output && p.output.trim() ? p.output : existing?.output,
+            };
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = merged;
+              return next;
+            }
+            return [...prev, merged];
+          });
+        } else if (p.type === "done") {
+          setStreamingText("");
+          setStreamingThought("");
+          setLiveToolCalls([]);
+          load();
+        }
+      }),
+    )
+      .then((fn) => {
+        if (!active) fn?.();
+        else unlistenPrompt = fn;
+      })
+      .catch(() => {});
+
+    Promise.resolve(
+      backendListen?.<AcpConsoleEntry>("acp-console", (event) => {
+        const c = event.payload;
+        if (!c || c.sessionId !== workerSessionId) return;
+        setConsoleEntries((prev) => [...prev.slice(-199), c]);
+      }),
+    )
+      .then((fn) => {
+        if (!active) fn?.();
+        else unlistenConsole = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlistenPrompt?.();
+      unlistenConsole?.();
+    };
+  }, [workerSessionId]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
+  }, [messages.length, streamingText, liveToolCalls.length]);
+
+  const roleMeta = getRoleVisualMeta(task.assigned_role);
+  const isRunning = task.status === "in_progress";
+
+  return (
+    <div className="flex flex-col h-full min-h-0 rounded-xl border border-border bg-card/30 overflow-hidden">
+      {/* Header */}
+      <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-border bg-card/60">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            aria-hidden="true"
+            className={cn("h-2 w-2 rounded-full shrink-0", roleMeta.dotColorClass)}
+          />
+          <span className="font-mono text-[11px] font-semibold text-primary shrink-0">
+            {task.task_key}
+          </span>
+          <span className="text-xs font-semibold text-foreground truncate">
+            {task.title}
+          </span>
+          <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] capitalize shrink-0">
+            {task.assigned_role}
+          </span>
+          {isRunning && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-primary/15 text-primary text-[10px] font-medium shrink-0 tabular-nums">
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              Live {elapsedMs > 0 ? `· ${formatElapsedDuration(elapsedMs)}` : ""}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {(task.status === "failed" || task.status === "blocked") &&
+            onRetryTask && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-6 px-2 text-[10px]"
+                onClick={() => onRetryTask(task.id)}
+              >
+                <RotateCcw className="h-3 w-3 mr-1" />
+                Retry
+              </Button>
+            )}
+          {taskStats &&
+            (taskStats.totalTokens > 0 ||
+              taskStats.llmMs + taskStats.toolMs > 0) && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-muted/60 text-[10px] font-mono text-muted-foreground tabular-nums">
+                {taskStats.totalTokens > 0 && (
+                  <span className="inline-flex items-center gap-1">
+                    <Database className="h-2.5 w-2.5 opacity-70" />
+                    {formatCompactTokens(taskStats.totalTokens)} tok
+                  </span>
+                )}
+                {taskStats.llmMs + taskStats.toolMs > 0 && (
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-2.5 w-2.5 opacity-70" />
+                    {formatStatDuration(taskStats.llmMs + taskStats.toolMs)}
+                  </span>
+                )}
+              </span>
+            )}
+          <Button
+            type="button"
+            size="sm"
+            variant={showConsole ? "secondary" : "outline"}
+            className="h-6 px-2 text-[10px]"
+            onClick={() => setShowConsole((v) => !v)}
+          >
+            <Terminal className="h-3 w-3 mr-1" />
+            Console ({consoleEntries.length})
+          </Button>
+          {workerSessionId && onOpenWorkerSession && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 px-2 text-[10px]"
+              onClick={() => onOpenWorkerSession(workerSessionId)}
+            >
+              <ExternalLink className="h-3 w-3 mr-1" />
+              Open in Chat
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Transcript + Live Stream */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+        {!workerSessionId ? (
+          <div className="text-center text-muted-foreground py-8">
+            Worker session has not started yet.
+          </div>
+        ) : (
+          <>
+            {messages.map((m) => {
+              if (m.role === "user") {
+                return (
+                  <details
+                    key={m.id}
+                    className="rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px]"
+                  >
+                    <summary className="cursor-pointer font-medium text-muted-foreground select-none">
+                      Task assignment prompt
+                    </summary>
+                    <pre className="mt-1.5 whitespace-pre-wrap break-words text-[11px] text-muted-foreground font-sans">
+                      {m.content}
+                    </pre>
+                  </details>
+                );
+              }
+              if (m.role === "tool") {
+                const tc = parseToolMessage(m.content);
+                if (!tc) return null;
+                return <ToolCallItem key={m.id} tc={tc} />;
+              }
+              if (m.role === "changes") {
+                try {
+                  const parsed = JSON.parse(m.content);
+                  if (Array.isArray(parsed) && parsed.length > 0) {
+                    return (
+                      <WorkerChangesCard
+                        key={m.id}
+                        entries={parsed as FileChangeEntry[]}
+                      />
+                    );
+                  }
+                } catch {
+                  // fall through
+                }
+                return null;
+              }
+              if (m.role === "plan") {
+                try {
+                  const parsed = JSON.parse(m.content);
+                  if (Array.isArray(parsed) && parsed.length > 0) {
+                    return (
+                      <PlanChecklistCard
+                        key={m.id}
+                        entries={parsed as PlanEntry[]}
+                      />
+                    );
+                  }
+                } catch {
+                  // fall through
+                }
+                return null;
+              }
+              if (m.role === "error") {
+                return (
+                  <div
+                    key={m.id}
+                    className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-destructive text-[11px]"
+                  >
+                    {m.content}
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={m.id}
+                  className="rounded-lg border border-border/70 bg-background/70 p-2.5"
+                >
+                  <MarkdownMessage content={m.content} />
+                </div>
+              );
+            })}
+
+            {streamingThought && (
+              <div className="rounded-lg border border-border/70 bg-muted/30 p-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setShowThought((v) => !v)}
+                  className="flex items-center gap-1.5 w-full text-left font-medium text-muted-foreground"
+                >
+                  <Brain className="h-3.5 w-3.5 text-primary" />
+                  <span>{isRunning ? "Thinking…" : "Thought"}</span>
+                  {showThought ? (
+                    <ChevronDown className="h-3.5 w-3.5 ml-auto" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 ml-auto" />
+                  )}
+                </button>
+                {showThought && (
+                  <pre className="mt-1.5 whitespace-pre-wrap font-mono text-[10px] text-muted-foreground border-t border-border/60 pt-1.5 max-h-48 overflow-auto">
+                    {streamingThought}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            {liveToolCalls.length > 0 && (
+              <div className="space-y-1.5">
+                {liveToolCalls.map((tc) => (
+                  <ToolCallItem key={tc.toolCallId} tc={tc} />
+                ))}
+              </div>
+            )}
+
+            {streamingText && (
+              <div className="rounded-lg border border-primary/30 bg-background/80 p-2.5">
+                <MarkdownMessage content={streamingText} />
+                {isRunning && (
+                  <span className="inline-block w-1.5 h-3.5 bg-primary animate-pulse ml-0.5 align-middle" />
+                )}
+              </div>
+            )}
+
+            {messages.length === 0 &&
+              !streamingText &&
+              !streamingThought &&
+              liveToolCalls.length === 0 && (
+                <div className="flex items-center justify-center gap-2 text-muted-foreground py-8">
+                  {isRunning ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                      <span>Waiting for worker output…</span>
+                    </>
+                  ) : (
+                    <span>No transcript recorded for this worker.</span>
+                  )}
+                </div>
+              )}
+          </>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Collapsible Console Log */}
+      {showConsole && (
+        <div className="shrink-0 h-40 border-t border-border bg-neutral-950 text-neutral-200 overflow-auto p-2.5 font-mono text-[11px] space-y-1">
+          {consoleEntries.length === 0 ? (
+            <div className="text-neutral-500">No console output yet.</div>
+          ) : (
+            consoleEntries.map((entry, idx) => (
+              <div
+                key={`${entry.timestamp}-${idx}`}
+                className="border-b border-neutral-900 pb-1 last:border-b-0"
+              >
+                <span className="text-neutral-500 mr-2">
+                  {entry.timestamp.slice(11, 19)}
+                </span>
+                {entry.title && (
+                  <span className="text-sky-400 mr-2">[{entry.title}]</span>
+                )}
+                <span className="whitespace-pre-wrap break-all">
+                  {entry.text}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -409,5 +409,40 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("revoke_embedded_paired_device", {
       id: "dev-1",
     });
+
+    await api.listTeamPresets("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_team_presets", {
+      projectId: "p1",
+    });
+
+    await api.startTeamworkRun({
+      sessionId: "s1",
+      goalPrompt: "Build teamwork",
+      autoRunPlan: false,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("start_teamwork_run", {
+      input: {
+        sessionId: "s1",
+        goalPrompt: "Build teamwork",
+        autoRunPlan: false,
+      },
+    });
+
+    await api.approveTeamworkRun("run-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("approve_teamwork_run", {
+      runId: "run-1",
+    });
+
+    await api.retryTeamworkTask("t1", "implementer", "a1");
+    expect(mockedInvoke).toHaveBeenCalledWith("retry_teamwork_task", {
+      taskId: "t1",
+      assignedRole: "implementer",
+      agentConnectionId: "a1",
+    });
+
+    await api.mergeTeamworkTaskWorktree("t1");
+    expect(mockedInvoke).toHaveBeenCalledWith("merge_teamwork_task_worktree", {
+      taskId: "t1",
+    });
   });
 });
