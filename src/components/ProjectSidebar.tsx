@@ -596,7 +596,7 @@ export default function ProjectSidebar({
   return (
     <aside
       style={width ? { width: `${width}px` } : undefined}
-      className="w-72 h-full border-r border-border bg-card/40 flex flex-col shrink-0"
+      className="w-72 h-full border-r border-border bg-card md:bg-card/40 flex flex-col shrink-0"
     >
       {/* Top Search & Action Bar */}
       <div className="px-2.5 pt-2.5 pb-2 border-b border-border/80 space-y-2">

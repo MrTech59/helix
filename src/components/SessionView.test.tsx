@@ -2461,6 +2461,8 @@ describe("SessionView", () => {
       screen.getByText("Avg time to first token (TTFT)"),
     ).toBeInTheDocument();
     expect(screen.getByText("0.3s")).toBeInTheDocument();
+    expect(screen.getByText("Cache hit")).toBeInTheDocument();
+    expect(screen.getByText("95%")).toBeInTheDocument();
   });
 
   it("uploads arbitrary files via file input and sends them to createMessage and sendPrompt", async () => {

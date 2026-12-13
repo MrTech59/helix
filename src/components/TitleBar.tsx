@@ -100,7 +100,7 @@ export default function TitleBar({
           runWindowAction("maximize");
         }
       }}
-      className="h-10 px-2 border-b border-border bg-card/85 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0 select-none"
+      className="sticky top-0 z-30 h-10 px-2 border-b border-border bg-card/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0 select-none"
     >
       <div className="flex items-center gap-2 shrink-0">
         {showWorkspaceControls && onToggleSidebar && (

@@ -324,10 +324,14 @@ describe("App", () => {
     }));
 
     try {
-      render(<App />);
+      const { container } = render(<App />);
       await waitFor(() => {
         expect(api.listProjects).toHaveBeenCalled();
       });
+
+      const rootEl = container.firstElementChild as HTMLElement;
+      expect(rootEl.className).toContain("overflow-hidden");
+      expect(rootEl.className).toContain("h-dvh");
 
       expect(
         screen.queryByRole("button", { name: "ACP Agents" }),
@@ -340,6 +344,10 @@ describe("App", () => {
       const backdrop = screen.getByRole("button", {
         name: "Close sidebar backdrop",
       });
+      const drawerWrapper = backdrop.previousElementSibling as HTMLElement;
+      expect(drawerWrapper.className).toContain("bg-background");
+      const aside = drawerWrapper.querySelector("aside");
+      expect(aside?.className).toContain("bg-card");
 
       await user.click(backdrop);
       expect(

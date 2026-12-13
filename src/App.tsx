@@ -729,7 +729,7 @@ function App() {
   );
 
   return (
-    <div className="flex flex-col h-dvh w-screen overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
+    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
       <TitleBar
         layoutMode={layoutMode}
         onChangeLayoutMode={setLayoutMode}
@@ -781,7 +781,7 @@ function App() {
         {sidebarOpen &&
           (isMobile ? (
             <div className="fixed inset-0 z-40 flex">
-              <div className="relative z-10 h-full shadow-2xl">
+              <div className="relative z-10 h-full bg-background shadow-2xl">
                 {sidebarNode}
               </div>
               <button
@@ -804,7 +804,7 @@ function App() {
             </>
           ))}
 
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
         <SessionTabBar
           openSessions={openSessions}
           focusedSessionId={focusedSessionId}

@@ -1848,8 +1848,8 @@ export default function SessionView({
   };
 
   return (
-    <div className="flex-1 h-full flex flex-col bg-background">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-card/50 gap-2">
+    <div className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background">
+      <div className="shrink-0 flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 border-b border-border bg-card/50 gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           {onBack && (
             <Button variant="ghost" size="xs" onClick={onBack}>
@@ -2013,15 +2013,17 @@ export default function SessionView({
       </div>
 
       <div className="flex-1 flex min-h-0">
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div
             ref={messagesContainerRef}
             onMouseUp={updateSelectionAction}
             onKeyUp={updateSelectionAction}
             onScroll={() => setSelectionAction(null)}
             className={cn(
-              "flex-1 overflow-auto",
-              activeSettings.compactMessages ? "p-2.5 space-y-2.5" : "p-4 space-y-4",
+              "flex-1 min-h-0 overflow-y-auto overscroll-contain",
+              activeSettings.compactMessages
+                ? "p-2.5 space-y-2.5"
+                : "p-2.5 space-y-2.5 sm:p-4 sm:space-y-4",
             )}
           >
         {messages.length === 0 && (
@@ -2580,7 +2582,7 @@ export default function SessionView({
         </div>
       )}
 
-      <div className="p-3 border-t border-border bg-card/30 relative">
+      <div className="p-2 sm:p-3 border-t border-border bg-card/30 relative shrink-0">
         {subagentRuns.length > 0 && (
           <div className="relative mb-2 flex items-center justify-between">
             <button
@@ -2988,7 +2990,7 @@ export default function SessionView({
               })}
             </div>
           )}
-          <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
+          <div className="flex items-center gap-2 px-2.5 pt-2 pb-1 sm:px-3 sm:pt-2.5 sm:pb-1.5">
             <input
               ref={fileInputRef}
               type="file"
@@ -3090,7 +3092,7 @@ export default function SessionView({
 
           <div
             ref={composerMenuRef}
-            className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2 pt-1 border-t border-border/50 text-xs"
+            className="flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
           >
             <div className="relative">
               <button
@@ -3099,13 +3101,13 @@ export default function SessionView({
                 onClick={() =>
                   setOpenMenu((prev) => (prev === "agent" ? null : "agent"))
                 }
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 sm:py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
               >
-                <Bot className="h-3 w-3" />
-                <span className="font-medium text-foreground">
+                <Bot className="h-3 w-3 shrink-0" />
+                <span className="font-medium text-foreground truncate max-w-[100px] sm:max-w-[160px]">
                   {activeAgent ? activeAgent.name : "Local only"}
                 </span>
-                <ChevronUp className="h-3 w-3 opacity-60" />
+                <ChevronUp className="h-3 w-3 opacity-60 shrink-0" />
               </button>
 
               {openMenu === "agent" && (
@@ -3175,12 +3177,12 @@ export default function SessionView({
                           prev === opt.id ? null : opt.id,
                         )
                       }
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 sm:py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
                     >
-                      <span className="font-medium text-foreground">
+                      <span className="font-medium text-foreground truncate max-w-[100px] sm:max-w-[160px]">
                         {activeChoice?.name ?? opt.currentValue}
                       </span>
-                      <ChevronUp className="h-3 w-3 opacity-60" />
+                      <ChevronUp className="h-3 w-3 opacity-60 shrink-0" />
                     </button>
 
                     {openMenu === opt.id && (() => {
@@ -3424,7 +3426,7 @@ export default function SessionView({
               const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
               const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
               return (
-                <div className="w-full flex flex-wrap items-center gap-3 pt-1.5 mt-0.5 border-t border-border/40 text-[11px] text-muted-foreground">
+                <div className="w-full flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:gap-3 pt-1 sm:pt-1.5 mt-0.5 border-t border-border/40 text-[10px] sm:text-[11px] text-muted-foreground">
                   <div className="relative">
                     <button
                       type="button"
@@ -3434,7 +3436,7 @@ export default function SessionView({
                           prev === "stats" ? null : "stats",
                         )
                       }
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-muted/60 hover:bg-accent text-foreground/90 transition-colors"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 rounded-full bg-muted/60 hover:bg-accent text-foreground/90 transition-colors"
                     >
                       <Gauge className="h-3 w-3 text-muted-foreground" />
                       <span>
@@ -3444,7 +3446,7 @@ export default function SessionView({
                     </button>
 
                     {openMenu === "stats" && (
-                      <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-border bg-card text-card-foreground shadow-xl p-3 z-50 space-y-2 text-xs">
+                      <div className="absolute bottom-full left-0 mb-2 w-64 sm:w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl p-3 z-50 space-y-2 text-xs">
                         <div className="flex items-center justify-between pb-1.5 border-b border-border/70">
                           <span className="inline-flex items-center gap-1.5 font-semibold">
                             <Gauge className="h-3.5 w-3.5 text-muted-foreground" />
@@ -3502,6 +3504,16 @@ export default function SessionView({
                               </span>
                             </div>
                           )}
+                          {derived.cacheHitPercent !== null && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-muted-foreground">
+                                Cache hit
+                              </span>
+                              <span className="font-mono">
+                                {derived.cacheHitPercent}%
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -3512,9 +3524,11 @@ export default function SessionView({
                       <Database className="h-3 w-3 opacity-70" />
                       <span>
                         {formatCompactTokens(sessionStats.totalTokens)} tok
-                        {derived.cacheHitPercent !== null
-                          ? ` · Cache hit ${derived.cacheHitPercent}%`
-                          : ""}
+                        {derived.cacheHitPercent !== null && (
+                          <span className="hidden sm:inline">
+                            {` · Cache hit ${derived.cacheHitPercent}%`}
+                          </span>
+                        )}
                       </span>
                     </span>
                   )}
