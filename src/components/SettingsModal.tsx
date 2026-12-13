@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Brain,
+  Download,
   Globe,
   Keyboard,
   MessageSquare,
@@ -9,6 +10,8 @@ import {
   Settings,
   X,
 } from "lucide-react";
+import { isTauriEnv } from "../backend";
+import { checkForAppUpdate, type UpdateInfo } from "../updater";
 import {
   detectBrowserExecutable,
   getBrowserConfig,
@@ -129,6 +132,10 @@ export default function SettingsModal({
     allowedDomains: [],
   });
   const [detectedBrowser, setDetectedBrowser] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [upToDateMessage, setUpToDateMessage] = useState<string | null>(null);
+  const [foundUpdate, setFoundUpdate] = useState<UpdateInfo | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -596,15 +603,61 @@ export default function SettingsModal({
         </div>
 
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onResetSettings}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset to defaults
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onResetSettings}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset to defaults
+            </Button>
+            {isTauriEnv() && (
+              foundUpdate ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={installingUpdate}
+                  onClick={() => {
+                    setInstallingUpdate(true);
+                    foundUpdate.install().catch(() => setInstallingUpdate(false));
+                  }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {installingUpdate
+                    ? "Updating…"
+                    : `Update to v${foundUpdate.version}`}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={checkingUpdate}
+                  onClick={() => {
+                    setCheckingUpdate(true);
+                    setUpToDateMessage(null);
+                    checkForAppUpdate()
+                      .then((info) => {
+                        if (info) {
+                          setFoundUpdate(info);
+                        } else {
+                          setUpToDateMessage("Up to date");
+                        }
+                      })
+                      .catch(() => setUpToDateMessage("Check failed"))
+                      .finally(() => setCheckingUpdate(false));
+                  }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {checkingUpdate
+                    ? "Checking…"
+                    : upToDateMessage ?? "Check for updates"}
+                </Button>
+              )
+            )}
+          </div>
           <Button type="button" size="sm" onClick={onClose}>
             Done
           </Button>

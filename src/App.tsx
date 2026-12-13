@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Download, X } from "lucide-react";
 import {
   createMessage,
   createProject,
@@ -35,6 +36,7 @@ import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
 import SettingsModal from "./components/SettingsModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
+import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
   DEFAULT_SETTINGS,
   loadSettings,
@@ -78,6 +80,12 @@ function App() {
   const [showMcpServers, setShowMcpServers] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(
+    null,
+  );
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -233,6 +241,19 @@ function App() {
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let active = true;
+    checkForAppUpdate()
+      .then((info) => {
+        if (active && info) setAvailableUpdate(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -691,6 +712,53 @@ function App() {
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenCommandPalette={() => setShowPalette(true)}
       />
+      {availableUpdate && (
+        <div
+          role="status"
+          className="px-3 py-1.5 bg-primary/10 border-b border-primary/30 text-xs flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Download className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span className="font-medium text-foreground truncate">
+              Helix v{availableUpdate.version} is available
+            </span>
+            {updateError && (
+              <span className="text-destructive truncate">{updateError}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="xs"
+              disabled={isInstallingUpdate}
+              onClick={() => {
+                setIsInstallingUpdate(true);
+                setUpdateError(null);
+                setUpdateProgress(null);
+                availableUpdate
+                  .install((pct) => setUpdateProgress(pct))
+                  .catch((err) => {
+                    setUpdateError(String(err));
+                    setIsInstallingUpdate(false);
+                  });
+              }}
+            >
+              {isInstallingUpdate
+                ? updateProgress !== null
+                  ? `Updating… ${updateProgress}%`
+                  : "Updating…"
+                : "Update & Restart"}
+            </Button>
+            <button
+              type="button"
+              aria-label="Dismiss update notification"
+              onClick={() => setAvailableUpdate(null)}
+              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {sidebarOpen &&
           (isMobile ? (

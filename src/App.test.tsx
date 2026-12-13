@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import * as api from "./api";
 import * as backend from "./backend";
+import * as updater from "./updater";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -20,6 +21,10 @@ vi.mock("./backend", async (importOriginal) => {
     pairRemoteBackend: vi.fn(),
   };
 });
+
+vi.mock("./updater", () => ({
+  checkForAppUpdate: vi.fn(),
+}));
 
 vi.mock("./api", () => ({
   createMessage: vi.fn(),
@@ -104,6 +109,7 @@ describe("App", () => {
     vi.mocked(api.deleteSession).mockResolvedValue(undefined);
     vi.mocked(api.connectAcpSession).mockResolvedValue([]);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(false);
+    vi.mocked(updater.checkForAppUpdate).mockResolvedValue(null);
   });
 
   it("renders empty state and opens ACP Agents modal from sidebar", async () => {
@@ -667,5 +673,24 @@ describe("App", () => {
     fireEvent.doubleClick(separator);
     expect(leftPane.style.width).toBe("50%");
     expect(localStorage.getItem("helix_split_col_ratio")).toBe("50");
+  });
+
+  it("shows update banner when an app update is available and installs on click", async () => {
+    const user = userEvent.setup();
+    const install = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(updater.checkForAppUpdate).mockResolvedValue({
+      version: "0.2.0",
+      currentVersion: "0.1.0",
+      install,
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByText("Helix v0.2.0 is available"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Update & Restart" }));
+    expect(install).toHaveBeenCalledTimes(1);
   });
 });
