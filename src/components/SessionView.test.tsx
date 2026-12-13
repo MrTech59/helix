@@ -52,6 +52,7 @@ vi.mock("../api", () => ({
   browserScroll: vi.fn(),
   browserSendKey: vi.fn(),
   nativeBrowserClose: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserGetUrl: vi.fn().mockResolvedValue(null),
   nativeBrowserHide: vi.fn().mockResolvedValue(undefined),
   nativeBrowserNav: vi.fn().mockResolvedValue(undefined),
   nativeBrowserOpen: vi.fn().mockResolvedValue(undefined),

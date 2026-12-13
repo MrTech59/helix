@@ -618,6 +618,11 @@ export const nativeBrowserHide = (sessionId: string): Promise<void> =>
     ? invoke("native_browser_hide", { sessionId })
     : Promise.resolve();
 
+export const nativeBrowserGetUrl = (sessionId: string): Promise<string | null> =>
+  isTauriEnv()
+    ? invoke("native_browser_get_url", { sessionId })
+    : Promise.resolve(null);
+
 export const nativeBrowserNav = (
   sessionId: string,
   action: "back" | "forward" | "reload",

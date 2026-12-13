@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import BrowserPanel, { formatDisplayUrl } from "./BrowserPanel";
+import BrowserPanel, {
+  clearNativeBrowserCacheForTest,
+  formatDisplayUrl,
+} from "./BrowserPanel";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import * as api from "../api";
 import * as backend from "../backend";
@@ -31,6 +34,7 @@ vi.mock("../api", () => ({
   browserSendKey: vi.fn(),
   nativeBrowserOpen: vi.fn(async () => {}),
   nativeBrowserSetBounds: vi.fn(async () => {}),
+  nativeBrowserGetUrl: vi.fn(async () => null),
   nativeBrowserHide: vi.fn(async () => {}),
   nativeBrowserNav: vi.fn(async () => {}),
   nativeBrowserClose: vi.fn(async () => {}),
@@ -56,6 +60,7 @@ const initialState: BrowserState = {
 describe("BrowserPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearNativeBrowserCacheForTest();
   });
 
   it("navigates, triggers toolbar controls, and pops out native Tauri window", async () => {
@@ -255,5 +260,55 @@ describe("BrowserPanel", () => {
 
     unmount();
     expect(api.nativeBrowserHide).toHaveBeenCalledWith("chat-abc");
+  });
+
+  it("preserves Native WebView mode and URL when switching chats and coming back", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue(
+      "https://partner.steamgames.com/dashboard",
+    );
+
+    const { unmount } = render(
+      <BrowserPanel
+        sessionId="chat-steam"
+        state={{
+          ...initialState,
+          url: "",
+          isOpen: false,
+          screenshotBase64: "stale-cdp-png",
+        }}
+        onStateChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.nativeBrowserGetUrl).toHaveBeenCalledWith("chat-steam");
+      expect(
+        (screen.getByLabelText("Browser URL") as HTMLInputElement).value,
+      ).toBe("partner.steamgames.com/dashboard");
+      expect(screen.getByTestId("native-browser-host")).toBeInTheDocument();
+    });
+
+    unmount();
+    expect(api.nativeBrowserHide).toHaveBeenCalledWith("chat-steam");
+
+    // Remounting for the same chat restores from cache & live webview immediately
+    render(
+      <BrowserPanel
+        sessionId="chat-steam"
+        state={{
+          ...initialState,
+          url: "",
+          isOpen: false,
+          screenshotBase64: "stale-cdp-png",
+        }}
+        onStateChange={vi.fn()}
+      />,
+    );
+
+    expect(
+      (screen.getByLabelText("Browser URL") as HTMLInputElement).value,
+    ).toBe("partner.steamgames.com/dashboard");
+    expect(screen.getByTestId("native-browser-host")).toBeInTheDocument();
   });
 });

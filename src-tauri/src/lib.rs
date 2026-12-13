@@ -248,6 +248,7 @@ pub fn run() {
             commands::native_browser_open,
             commands::native_browser_set_bounds,
             commands::native_browser_hide,
+            commands::native_browser_get_url,
             commands::native_browser_nav,
             commands::native_browser_close,
             commands::pick_executable_file,

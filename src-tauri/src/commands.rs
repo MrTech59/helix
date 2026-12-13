@@ -924,6 +924,21 @@ pub async fn native_browser_hide(
 }
 
 #[tauri::command]
+pub async fn native_browser_get_url(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+
+    let label = native_browser_webview_label(&session_id);
+    if let Some(webview) = app.get_webview(&label) {
+        let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+        return Ok(Some(url));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
 pub async fn native_browser_nav(
     app: tauri::AppHandle,
     session_id: String,

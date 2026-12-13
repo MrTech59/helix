@@ -10,13 +10,11 @@ import {
   Globe,
   LogIn,
   MousePointerClick,
-  PowerOff,
   RotateCw,
 } from "lucide-react";
 import {
   browserBack,
   browserClickAt,
-  browserClose,
   browserForward,
   browserManualLogin,
   browserOpen,
@@ -25,7 +23,7 @@ import {
   browserScreenshot,
   browserScroll,
   browserSendKey,
-  nativeBrowserClose,
+  nativeBrowserGetUrl,
   nativeBrowserHide,
   nativeBrowserNav,
   nativeBrowserOpen,
@@ -35,6 +33,12 @@ import { backendListen, isTauriEnv } from "../backend";
 import type { BrowserState, PromptAttachment } from "../types";
 import type { BrowserElementComment } from "../utils/browserComments";
 import { Button } from "./ui/button";
+
+const nativeSessionCache = new Map<string, { open: boolean; url: string }>();
+
+export function clearNativeBrowserCacheForTest() {
+  nativeSessionCache.clear();
+}
 
 export function formatDisplayUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -63,13 +67,19 @@ export default function BrowserPanel({
   onInspectElement,
 }: BrowserPanelProps) {
   const useNativeWebview = isTauriEnv() && Boolean(sessionId);
-  const [urlInput, setUrlInput] = useState(state.url || "https://");
+  const cachedSession =
+    useNativeWebview && sessionId ? nativeSessionCache.get(sessionId) : undefined;
+  const [urlInput, setUrlInput] = useState(
+    cachedSession?.url || state.url || "https://",
+  );
   const [isUrlFocused, setIsUrlFocused] = useState(false);
   const [isPickingElement, setIsPickingElement] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [nativeOpenMap, setNativeOpenMap] = useState<Record<string, boolean>>({});
+  const [nativeOpenMap, setNativeOpenMap] = useState<Record<string, boolean>>(
+    () => (sessionId && cachedSession?.open ? { [sessionId]: true } : {}),
+  );
   const nativeContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollBusyRef = useRef(false);
   const keyQueueRef = useRef<Array<{ key: string; text?: string }>>([]);
@@ -115,10 +125,49 @@ export default function BrowserPanel({
 
   useEffect(() => {
     if (!useNativeWebview || !sessionId) return;
-    if (state.isOpen && !state.screenshotBase64 && !isNativeOpen) {
-      setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+    const cached = nativeSessionCache.get(sessionId);
+    if (cached?.open) {
+      setNativeOpenMap((prev) =>
+        prev[sessionId] ? prev : { ...prev, [sessionId]: true },
+      );
+      if (cached.url) setUrlInput(cached.url);
     }
-  }, [useNativeWebview, sessionId, state.isOpen, state.screenshotBase64, isNativeOpen]);
+
+    let cancelled = false;
+    void nativeBrowserGetUrl(sessionId)
+      .then((liveUrl) => {
+        if (cancelled || liveUrl === null) return;
+        const cleanUrl =
+          liveUrl && liveUrl !== "about:blank"
+            ? liveUrl
+            : cached?.url || state.url || "";
+        nativeSessionCache.set(sessionId, { open: true, url: cleanUrl });
+        setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+        if (cleanUrl) setUrlInput(cleanUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [useNativeWebview, sessionId]);
+
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId) return;
+    if (state.isOpen && !state.screenshotBase64 && !isNativeOpen) {
+      const url = state.url || nativeSessionCache.get(sessionId)?.url || "";
+      nativeSessionCache.set(sessionId, { open: true, url });
+      setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+      if (url) setUrlInput(url);
+    }
+  }, [
+    useNativeWebview,
+    sessionId,
+    state.isOpen,
+    state.url,
+    state.screenshotBase64,
+    isNativeOpen,
+  ]);
 
   useEffect(() => {
     if (!useNativeWebview || !sessionId) return;
@@ -132,6 +181,7 @@ export default function BrowserPanel({
         const payload = event.payload;
         if (payload?.sessionId === sessionId && payload.url) {
           setUrlInput(payload.url);
+          nativeSessionCache.set(sessionId, { open: true, url: payload.url });
         }
       },
     ).then((fn) => {
@@ -145,8 +195,13 @@ export default function BrowserPanel({
         const payload = event.payload;
         if (payload?.sessionId === sessionId) {
           setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
-          if (payload.url && payload.url !== "about:blank") {
-            setUrlInput(payload.url);
+          const nextUrl =
+            payload.url && payload.url !== "about:blank"
+              ? payload.url
+              : nativeSessionCache.get(sessionId)?.url || "";
+          nativeSessionCache.set(sessionId, { open: true, url: nextUrl });
+          if (nextUrl) {
+            setUrlInput(nextUrl);
           }
         }
       },
@@ -247,6 +302,7 @@ export default function BrowserPanel({
           : { x: 0, y: 120, width: 420, height: 500 };
       void nativeBrowserOpen(sessionId, target, bounds)
         .then(() => {
+          nativeSessionCache.set(sessionId, { open: true, url: target });
           setUrlInput(target);
           setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
         })
@@ -465,35 +521,6 @@ export default function BrowserPanel({
           >
             <ExternalLink className="h-3.5 w-3.5" />
           </Button>
-
-          {(useNativeWebview ? isNativeOpen : state.isOpen) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Close browser"
-              title="Close browser session"
-              onClick={() => {
-                if (useNativeWebview && sessionId) {
-                  void nativeBrowserClose(sessionId)
-                    .then(() =>
-                      setNativeOpenMap((prev) => ({
-                        ...prev,
-                        [sessionId]: false,
-                      })),
-                    )
-                    .catch((err) => setError(String(err)));
-                } else {
-                  void browserClose(sessionId)
-                    .then(() => onStateChange({ ...state, isOpen: false }))
-                    .catch((err) => setError(String(err)));
-                }
-              }}
-              className="h-7 w-7 shrink-0 text-neutral-400 hover:text-red-400"
-            >
-              <PowerOff className="h-3.5 w-3.5" />
-            </Button>
-          )}
         </div>
 
         {!useNativeWebview && (
