@@ -216,5 +216,6 @@ describe("slashCommands", () => {
       hasResume: true,
     });
     expect(items.find((i) => i.name === "resume")?.source).toBe("helix");
+    expect(items.find((i) => i.name === "team")?.localAction).toBe("team");
   });
 });

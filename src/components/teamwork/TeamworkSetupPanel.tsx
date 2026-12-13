@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   ChevronDown,
   ChevronUp,
   Code2,
   Compass,
+  GripVertical,
   Minus,
   Plus,
   Save,
@@ -142,6 +145,17 @@ export default function TeamworkSetupPanel({
   const [presetName, setPresetName] = useState("");
   const [showPresetSave, setShowPresetSave] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
+  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [dragPointer, setDragPointer] = useState<{
+    x: number;
+    y: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+  } | null>(null);
+  const rosterRef = useRef<HTMLDivElement | null>(null);
+  const dragOverIdxRef = useRef<number | null>(null);
   const [probedByAgent, setProbedByAgent] = useState<
     Record<string, SessionConfigOption[]>
   >({});
@@ -305,6 +319,7 @@ export default function TeamworkSetupPanel({
           agentConnectionId: defaultAgentId ?? agents[0]?.id ?? null,
           configOptions: {},
           instructions: "",
+          enabled: true,
         },
       ],
     });
@@ -312,13 +327,98 @@ export default function TeamworkSetupPanel({
   };
 
   const removeRole = (idx: number) => {
-    if (config.roles.length <= 2) return;
+    if (config.roles.length <= 1) return;
     onChangeConfig({
       ...config,
       roles: config.roles.filter((_, i) => i !== idx),
     });
     setExpandedRoleIdx(null);
   };
+
+  const reorderRoles = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    const next = [...config.roles];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onChangeConfig({ ...config, roles: next });
+    if (expandedRoleIdx === fromIdx) {
+      setExpandedRoleIdx(toIdx);
+    } else if (expandedRoleIdx !== null) {
+      if (fromIdx < expandedRoleIdx && toIdx >= expandedRoleIdx) {
+        setExpandedRoleIdx(expandedRoleIdx - 1);
+      } else if (fromIdx > expandedRoleIdx && toIdx <= expandedRoleIdx) {
+        setExpandedRoleIdx(expandedRoleIdx + 1);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (draggedIdx === null) return;
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "grabbing";
+    document.body.style.userSelect = "none";
+
+    const handlePointerMove = (e: PointerEvent) => {
+      setDragPointer((prev) =>
+        prev ? { ...prev, x: e.clientX, y: e.clientY } : prev,
+      );
+      const container = rosterRef.current;
+      if (!container) return;
+      const cards = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-role-idx]"),
+      );
+      if (cards.length === 0) return;
+
+      let matchedIdx: number | null = null;
+      let closestDist = Infinity;
+      for (const el of cards) {
+        const rect = el.getBoundingClientRect();
+        const raw = el.getAttribute("data-role-idx");
+        const candidateIdx = raw !== null ? Number(raw) : NaN;
+        if (Number.isNaN(candidateIdx)) continue;
+
+        if (e.clientY >= rect.top && e.clientY <= rect.bottom) {
+          matchedIdx = candidateIdx;
+          break;
+        }
+        const mid = (rect.top + rect.bottom) / 2;
+        const dist = Math.abs(e.clientY - mid);
+        if (dist < closestDist) {
+          closestDist = dist;
+          matchedIdx = candidateIdx;
+        }
+      }
+
+      if (matchedIdx !== null) {
+        dragOverIdxRef.current = matchedIdx;
+        setDragOverIdx(matchedIdx);
+      }
+    };
+
+    const handlePointerEnd = () => {
+      const targetIdx = dragOverIdxRef.current;
+      if (targetIdx !== null && targetIdx !== draggedIdx) {
+        reorderRoles(draggedIdx, targetIdx);
+      }
+      dragOverIdxRef.current = null;
+      setDraggedIdx(null);
+      setDragOverIdx(null);
+      setDragPointer(null);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+    };
+  }, [draggedIdx, config, expandedRoleIdx]);
 
   const handleSavePreset = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -348,13 +448,14 @@ export default function TeamworkSetupPanel({
     }
   };
 
-  const minMult = config.roles.length;
-  const maxMult = config.roles.length * (1 + Math.max(0, config.maxRetries));
+  const activeRolesCount = config.roles.filter((r) => r.enabled !== false).length;
+  const minMult = activeRolesCount;
+  const maxMult = activeRolesCount * (1 + Math.max(0, config.maxRetries));
 
   return (
     <aside
       aria-label="Team Setup & Guardrails"
-      className="w-[370px] max-w-[44vw] shrink-0 border-r border-border bg-card/30 flex flex-col min-h-0"
+      className="w-[400px] max-w-[46vw] shrink-0 border-r border-border bg-card/30 flex flex-col min-h-0"
     >
       {/* Panel Header (40px height to align with workspace tab bar) */}
       <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/60">
@@ -457,7 +558,7 @@ export default function TeamworkSetupPanel({
           </button>
         </div>
 
-        <div className="relative pl-4 space-y-2.5">
+        <div ref={rosterRef} className="relative pl-4 space-y-2.5">
           {/* Vertical pipeline rail */}
           <div
             aria-hidden="true"
@@ -510,21 +611,58 @@ export default function TeamworkSetupPanel({
               updateRole(idx, { configOptions: nextOpts });
             };
 
+            const isRoleEnabled = role.enabled !== false;
+            const isDraggingThis = draggedIdx === idx;
+            const showDropBefore =
+              draggedIdx !== null && dragOverIdx === idx && draggedIdx > idx;
+            const showDropAfter =
+              draggedIdx !== null && dragOverIdx === idx && draggedIdx < idx;
+
             return (
-              <div key={`${role.role}-${idx}`} className="relative">
+              <div
+                key={`${role.role}-${idx}`}
+                data-role-idx={idx}
+                className="relative"
+              >
+                {showDropBefore && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="role-drop-indicator"
+                    className="pointer-events-none absolute -top-1.5 left-0 right-0 z-20 flex items-center"
+                  >
+                    <span className="h-2 w-2 rounded-full bg-primary shadow-sm -ml-1" />
+                    <span className="h-0.5 flex-1 rounded-full bg-primary shadow-sm" />
+                  </div>
+                )}
+
+                {showDropAfter && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="role-drop-indicator"
+                    className="pointer-events-none absolute -bottom-1.5 left-0 right-0 z-20 flex items-center"
+                  >
+                    <span className="h-2 w-2 rounded-full bg-primary shadow-sm -ml-1" />
+                    <span className="h-0.5 flex-1 rounded-full bg-primary shadow-sm" />
+                  </div>
+                )}
+
                 {/* Pipeline node dot */}
                 <span
                   aria-hidden="true"
                   className={cn(
                     "absolute -left-4 top-4 h-2.5 w-2.5 rounded-full ring-4",
-                    dotClass,
+                    isRoleEnabled ? dotClass : "bg-muted-foreground/40 ring-muted/20",
                   )}
                 />
 
                 <div
                   className={cn(
-                    "rounded-xl border border-border/80 bg-background/70 transition-colors overflow-hidden",
-                    isExpanded && activeCardClass,
+                    "rounded-xl border border-border/80 bg-background/70 transition-all overflow-hidden",
+                    isExpanded && !isDraggingThis && activeCardClass,
+                    !isRoleEnabled && "opacity-60",
+                    isDraggingThis &&
+                      "opacity-35 border-dashed border-primary/50 bg-muted/20",
+                    (showDropBefore || showDropAfter) && "border-primary/40",
                   )}
                 >
                   {/* Summary Header (click to expand/collapse editor) */}
@@ -538,7 +676,39 @@ export default function TeamworkSetupPanel({
                     className="w-full text-left p-2.5 hover:bg-muted/30 transition-colors space-y-1.5"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          role="button"
+                          tabIndex={-1}
+                          aria-label={`Drag to reorder ${role.label}`}
+                          title="Drag to reorder"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const cardEl = (
+                              e.currentTarget as HTMLElement
+                            ).closest("[data-role-idx]");
+                            const rect = cardEl?.getBoundingClientRect();
+                            const offsetX = rect ? e.clientX - rect.left : 16;
+                            const offsetY = rect ? e.clientY - rect.top : 20;
+                            const width =
+                              rect && rect.width > 0 ? rect.width : 280;
+                            setDragPointer({
+                              x: e.clientX,
+                              y: e.clientY,
+                              offsetX,
+                              offsetY,
+                              width,
+                            });
+                            dragOverIdxRef.current = idx;
+                            setDraggedIdx(idx);
+                            setDragOverIdx(idx);
+                          }}
+                          className="p-0.5 text-muted-foreground/50 hover:text-foreground cursor-grab active:cursor-grabbing shrink-0 touch-none"
+                        >
+                          <GripVertical aria-hidden="true" className="h-3.5 w-3.5" />
+                        </span>
                         <span
                           className={cn(
                             "h-7 w-7 rounded-lg border flex items-center justify-center shrink-0",
@@ -580,10 +750,20 @@ export default function TeamworkSetupPanel({
                           </p>
                         )}
                         <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                            Active
-                          </span>
+                          {isRoleEnabled ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                              Included
+                            </span>
+                          ) : (
+                            <span
+                              title="Skipped on next run"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium"
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60" />
+                              Skipped
+                            </span>
+                          )}
                           <span className="px-1.5 py-0.5 rounded-full border border-border/70 text-[10px] text-muted-foreground">
                             {agentName}
                           </span>
@@ -600,7 +780,7 @@ export default function TeamworkSetupPanel({
                   {/* Expanded Inline Editor (replaces read-only body seamlessly) */}
                   {isExpanded && (
                     <div className="px-2.5 pb-2.5 pt-2 border-t border-border/60 space-y-2 bg-card/40">
-                      <div className="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto] items-center gap-1.5">
+                      <div className="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-center gap-1.5">
                         <input
                           type="text"
                           aria-label={`Role name ${idx + 1}`}
@@ -623,7 +803,7 @@ export default function TeamworkSetupPanel({
                               agentConnectionId: e.target.value || null,
                             })
                           }
-                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-xs"
+                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-xs truncate"
                         >
                           <option value="">Session default agent</option>
                           {agents.map((a) => (
@@ -632,19 +812,9 @@ export default function TeamworkSetupPanel({
                             </option>
                           ))}
                         </select>
-                        {config.roles.length > 2 && (
-                          <button
-                            type="button"
-                            aria-label={`Remove ${role.label}`}
-                            onClick={() => removeRole(idx)}
-                            className="text-muted-foreground hover:text-destructive p-1 shrink-0"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
                       </div>
 
-                      <div className="grid grid-cols-2 items-center gap-1.5">
+                      <div className="grid grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] items-center gap-1.5">
                         {modelOpt && modelOpt.options.length > 0 ? (
                           <select
                             aria-label={`Model for ${role.label}`}
@@ -652,7 +822,7 @@ export default function TeamworkSetupPanel({
                             onChange={(e) =>
                               setConfigOpt(modelKey, e.target.value)
                             }
-                            className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-[11px]"
+                            className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-[11px] truncate"
                           >
                             <option value="">{inheritModelLabel}</option>
                             {modelOpt.options.map((choice) => (
@@ -684,7 +854,7 @@ export default function TeamworkSetupPanel({
                           onChange={(e) =>
                             setConfigOpt(thoughtKey, e.target.value)
                           }
-                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-[11px]"
+                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-[11px] truncate"
                         >
                           <option value="">{inheritThoughtLabel}</option>
                           {thinkingChoices.map((choice) => (
@@ -705,6 +875,81 @@ export default function TeamworkSetupPanel({
                         }
                         className="w-full p-2 rounded border border-border/70 bg-background text-[11px] text-foreground resize-none focus:outline-none focus:ring-1 focus:ring-ring"
                       />
+
+                      <div className="flex items-center justify-between pt-0.5 gap-2">
+                        <label
+                          title="Temporarily skip this role on the next run without deleting its instructions"
+                          className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isRoleEnabled}
+                            aria-label={`Include ${role.label} role in team`}
+                            onClick={() =>
+                              updateRole(idx, { enabled: !isRoleEnabled })
+                            }
+                            className={cn(
+                              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                              isRoleEnabled
+                                ? "bg-emerald-500"
+                                : "bg-muted-foreground/30",
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                                isRoleEnabled
+                                  ? "translate-x-3.5"
+                                  : "translate-x-0.5",
+                              )}
+                            />
+                          </button>
+                          <span
+                            className={cn(
+                              "font-medium",
+                              isRoleEnabled
+                                ? "text-emerald-400"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {isRoleEnabled ? "Include in team" : "Skipped"}
+                          </span>
+                        </label>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Move ${role.label} up`}
+                            title="Move up"
+                            disabled={idx === 0}
+                            onClick={() => reorderRoles(idx, idx - 1)}
+                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Move ${role.label} down`}
+                            title="Move down"
+                            disabled={idx === config.roles.length - 1}
+                            onClick={() => reorderRoles(idx, idx + 1)}
+                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${role.label}`}
+                            disabled={config.roles.length <= 1}
+                            onClick={() => removeRole(idx)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Remove role</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -860,6 +1105,42 @@ export default function TeamworkSetupPanel({
           </button>
         </label>
       </div>
+
+      {draggedIdx !== null &&
+        dragPointer !== null &&
+        config.roles[draggedIdx] &&
+        (() => {
+          const draggedRole = config.roles[draggedIdx];
+          const { Icon, iconBgClass } = getRoleVisualMeta(draggedRole.role);
+          return (
+            <div
+              data-testid="role-drag-ghost"
+              aria-hidden="true"
+              style={{
+                left: dragPointer.x - dragPointer.offsetX,
+                top: dragPointer.y - dragPointer.offsetY,
+                width: dragPointer.width,
+              }}
+              className="fixed pointer-events-none z-50 rounded-xl border border-primary/70 bg-card/95 backdrop-blur-sm shadow-2xl px-2.5 py-2 flex items-center gap-2 opacity-95 scale-[1.02]"
+            >
+              <GripVertical className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span
+                className={cn(
+                  "h-6 w-6 rounded-lg border flex items-center justify-center shrink-0",
+                  iconBgClass,
+                )}
+              >
+                <Icon className="h-3 w-3" />
+              </span>
+              <span className="text-xs font-semibold text-foreground truncate flex-1">
+                {draggedRole.label}
+              </span>
+              <span className="text-[10px] font-medium text-primary/80 shrink-0">
+                Reordering...
+              </span>
+            </div>
+          );
+        })()}
     </aside>
   );
 }

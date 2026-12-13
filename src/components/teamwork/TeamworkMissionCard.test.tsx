@@ -79,6 +79,7 @@ describe("TeamworkMissionCard", () => {
       <TeamworkMissionCard
         run={runningRun}
         tasks={runningTasks}
+        isBoardOpen={true}
         stats={{
           runId: "run-1",
           totalTurns: 2,
@@ -100,6 +101,7 @@ describe("TeamworkMissionCard", () => {
       />,
     );
 
+    expect(screen.getByRole("button", { name: /close board/i })).toBeInTheDocument();
     expect(screen.getByText(/13K tok/i)).toBeInTheDocument();
     expect(screen.getByText(/5\.0s/i)).toBeInTheDocument();
 

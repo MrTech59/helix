@@ -386,6 +386,7 @@ export interface TeamRoleConfig {
   agentConnectionId?: string | null;
   configOptions: Record<string, string>;
   instructions: string;
+  enabled?: boolean;
 }
 
 export interface TeamPreset {

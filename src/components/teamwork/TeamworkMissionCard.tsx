@@ -30,6 +30,7 @@ interface TeamworkMissionCardProps {
   run: TeamworkRun;
   tasks: TeamworkTask[];
   stats?: TeamworkRunStats | null;
+  isBoardOpen?: boolean;
   onOpenBoard: () => void;
   onInspectWorker?: (taskId: string) => void;
   onApprove: (runId: string) => void;
@@ -52,6 +53,7 @@ export default function TeamworkMissionCard({
   run,
   tasks,
   stats,
+  isBoardOpen = false,
   onOpenBoard,
   onInspectWorker,
   onApprove,
@@ -141,13 +143,13 @@ export default function TeamworkMissionCard({
         <div className="flex items-center gap-1.5 shrink-0">
           <Button
             type="button"
-            variant="secondary"
+            variant={isBoardOpen ? "default" : "secondary"}
             size="sm"
             className="h-7 px-2.5 text-[11px]"
             onClick={onOpenBoard}
           >
             <LayoutGrid className="h-3 w-3 mr-1" />
-            Open Board
+            {isBoardOpen ? "Close Board" : "Open Board"}
           </Button>
           {isActive && (
             <Button

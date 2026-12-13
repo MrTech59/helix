@@ -334,22 +334,27 @@ export default function TeamworkWorkerStream({
 
   return (
     <div className="flex flex-col h-full min-h-0 rounded-xl border border-border bg-card/30 overflow-hidden">
-      {/* Header */}
-      <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-border bg-card/60">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            aria-hidden="true"
-            className={cn("h-2 w-2 rounded-full shrink-0", roleMeta.dotColorClass)}
-          />
-          <span className="font-mono text-[11px] font-semibold text-primary shrink-0">
-            {task.task_key}
-          </span>
-          <span className="text-xs font-semibold text-foreground truncate">
-            {task.title}
-          </span>
-          <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] capitalize shrink-0">
-            {task.assigned_role}
-          </span>
+      {/* Header (2-row layout so badges never clip in narrow drawers) */}
+      <div className="shrink-0 px-3 py-2 border-b border-border bg-card/60 space-y-1.5">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-2 w-2 rounded-full shrink-0",
+                roleMeta.dotColorClass,
+              )}
+            />
+            <span className="font-mono text-[11px] font-semibold text-primary shrink-0">
+              {task.task_key}
+            </span>
+            <span
+              title={task.title}
+              className="text-xs font-semibold text-foreground truncate"
+            >
+              {task.title}
+            </span>
+          </div>
           {isRunning && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-primary/15 text-primary text-[10px] font-medium shrink-0 tabular-nums">
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -358,65 +363,78 @@ export default function TeamworkWorkerStream({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(task.status === "failed" || task.status === "blocked") &&
-            onRetryTask && (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                className="h-6 px-2 text-[10px]"
-                onClick={() => onRetryTask(task.id)}
-              >
-                <RotateCcw className="h-3 w-3 mr-1" />
-                Retry
-              </Button>
-            )}
-          {taskStats &&
-            (taskStats.totalTokens > 0 ||
-              taskStats.llmMs + taskStats.toolMs > 0) && (
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-muted/60 text-[10px] font-mono text-muted-foreground tabular-nums">
-                {taskStats.totalTokens > 0 && (
-                  <span className="inline-flex items-center gap-1">
-                    <Database className="h-2.5 w-2.5 opacity-70" />
-                    {formatCompactTokens(taskStats.totalTokens)} tok
-                  </span>
-                )}
-                {taskStats.llmMs + taskStats.toolMs > 0 && (
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-2.5 w-2.5 opacity-70" />
-                    {formatStatDuration(taskStats.llmMs + taskStats.toolMs)}
-                  </span>
-                )}
-              </span>
-            )}
-          <Button
-            type="button"
-            size="sm"
-            variant={showConsole ? "secondary" : "outline"}
-            className="h-6 px-2 text-[10px]"
-            onClick={() => setShowConsole((v) => !v)}
-          >
-            <Terminal className="h-3 w-3 mr-1" />
-            Console ({consoleEntries.length})
-          </Button>
-          {workerSessionId && onOpenWorkerSession && (
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded-full border text-[10px] capitalize font-medium shrink-0",
+                roleMeta.activePillClass,
+              )}
+            >
+              {task.assigned_role}
+            </span>
+            {taskStats &&
+              (taskStats.totalTokens > 0 ||
+                taskStats.llmMs + taskStats.toolMs > 0) && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-muted/60 text-[10px] font-mono text-muted-foreground tabular-nums">
+                  {taskStats.totalTokens > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <Database className="h-2.5 w-2.5 opacity-70" />
+                      {formatCompactTokens(taskStats.totalTokens)} tok
+                    </span>
+                  )}
+                  {taskStats.llmMs + taskStats.toolMs > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-2.5 w-2.5 opacity-70" />
+                      {formatStatDuration(taskStats.llmMs + taskStats.toolMs)}
+                    </span>
+                  )}
+                </span>
+              )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(task.status === "failed" || task.status === "blocked") &&
+              onRetryTask && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-6 px-2 text-[10px]"
+                  onClick={() => onRetryTask(task.id)}
+                >
+                  <RotateCcw className="h-3 w-3 mr-1" />
+                  Retry
+                </Button>
+              )}
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant={showConsole ? "secondary" : "outline"}
               className="h-6 px-2 text-[10px]"
-              onClick={() => onOpenWorkerSession(workerSessionId)}
+              onClick={() => setShowConsole((v) => !v)}
             >
-              <ExternalLink className="h-3 w-3 mr-1" />
-              Open in Chat
+              <Terminal className="h-3 w-3 mr-1" />
+              Console ({consoleEntries.length})
             </Button>
-          )}
+            {workerSessionId && onOpenWorkerSession && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[10px]"
+                onClick={() => onOpenWorkerSession(workerSessionId)}
+              >
+                <ExternalLink className="h-3 w-3 mr-1" />
+                Open in Chat
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Transcript + Live Stream */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+      <div className="flex-1 overflow-y-auto pt-3.5 px-3 pb-3 space-y-2.5 text-xs">
         {!workerSessionId ? (
           <div className="text-center text-muted-foreground py-8">
             Worker session has not started yet.

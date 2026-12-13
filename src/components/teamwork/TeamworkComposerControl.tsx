@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp, Info, Settings2, Users } from "lucide-react";
+import { ChevronDown, ChevronUp, Users } from "lucide-react";
 import type { TeamPreset, TeamRoleConfig } from "../../types";
 import { cn } from "../../lib/utils";
 
@@ -58,6 +58,7 @@ interface TeamworkComposerControlProps {
   presets: TeamPreset[];
   setupOpen?: boolean;
   onToggleSetup?: () => void;
+  hasExistingRun?: boolean;
   disabled?: boolean;
 }
 
@@ -68,6 +69,7 @@ export default function TeamworkComposerControl({
   presets,
   setupOpen = false,
   onToggleSetup,
+  hasExistingRun = false,
   disabled = false,
 }: TeamworkComposerControlProps) {
   const [showTooltip, setShowTooltip] = useState(false);
@@ -75,93 +77,82 @@ export default function TeamworkComposerControl({
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
 
   return (
-    <div className="relative flex items-center gap-2 text-xs">
-      <div className="flex items-center gap-1.5 rounded-full border border-border/80 bg-card/70 px-2.5 py-1">
-        <Users
+    <div className="relative inline-flex items-center">
+      {!enabled ? (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={false}
+          aria-label="Enable agent teamwork"
+          disabled={disabled}
+          onMouseEnter={() => setShowTooltip(true)}
+          onMouseLeave={() => setShowTooltip(false)}
+          onFocus={() => setShowTooltip(true)}
+          onBlur={() => setShowTooltip(false)}
+          onClick={() => onToggleEnabled(true)}
           className={cn(
-            "h-3.5 w-3.5",
-            enabled ? "text-primary" : "text-muted-foreground",
+            "inline-flex items-center gap-1 px-2 py-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors",
+            disabled && "opacity-50 cursor-not-allowed",
           )}
-        />
-        <label className="flex items-center gap-1.5 cursor-pointer select-none">
-          <span className="font-medium text-foreground">
-            Enable agent teamwork
-          </span>
-          <span className="relative inline-flex items-center">
-            <button
-              type="button"
-              aria-label="About agent teamwork"
-              onMouseEnter={() => setShowTooltip(true)}
-              onMouseLeave={() => setShowTooltip(false)}
-              onFocus={() => setShowTooltip(true)}
-              onBlur={() => setShowTooltip(false)}
-              onClick={(e) => {
-                e.preventDefault();
-                setShowTooltip((v) => !v);
-              }}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
-            {showTooltip && (
-              <div
-                role="tooltip"
-                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 rounded-lg bg-zinc-900 text-zinc-100 px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-zinc-700 z-50 pointer-events-none"
-              >
-                Coordinate work and progress across agents with a shared task
-                board for better results on complex tasks, with correspondingly
-                higher token costs.
-              </div>
-            )}
-          </span>
+        >
+          <Users className="h-3 w-3 shrink-0" />
+          <span>Teamwork</span>
+          {hasExistingRun && (
+            <span className="text-[10px] text-muted-foreground/80">· Off</span>
+          )}
+        </button>
+      ) : (
+        <div className="inline-flex items-center rounded-md border border-primary/40 bg-primary/15 text-primary overflow-hidden">
           <button
             type="button"
             role="switch"
-            aria-checked={enabled}
+            aria-checked={true}
             aria-label="Enable agent teamwork"
+            title="Disable agent teamwork"
             disabled={disabled}
-            onClick={() => onToggleEnabled(!enabled)}
+            onMouseEnter={() => setShowTooltip(true)}
+            onMouseLeave={() => setShowTooltip(false)}
+            onClick={() => onToggleEnabled(false)}
             className={cn(
-              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ml-1",
-              enabled ? "bg-primary" : "bg-muted-foreground/30",
+              "inline-flex items-center gap-1 px-2 py-1 hover:bg-primary/20 transition-colors font-medium",
               disabled && "opacity-50 cursor-not-allowed",
             )}
           >
-            <span
-              className={cn(
-                "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
-                enabled ? "translate-x-3.5" : "translate-x-0.5",
-              )}
-            />
+            <Users className="h-3 w-3 shrink-0" />
+            <span>Teamwork</span>
           </button>
-        </label>
-      </div>
+          {onToggleSetup && (
+            <button
+              type="button"
+              onClick={onToggleSetup}
+              aria-expanded={setupOpen}
+              aria-label="Configure team setup"
+              className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-primary/30 hover:bg-primary/20 transition-colors text-[11px]"
+            >
+              <span>
+                {activePreset
+                  ? activePreset.name
+                  : `${config.roles.length} roles`}
+              </span>
+              {setupOpen ? (
+                <ChevronUp className="h-3 w-3" />
+              ) : (
+                <ChevronDown className="h-3 w-3" />
+              )}
+            </button>
+          )}
+        </div>
+      )}
 
-      {enabled && onToggleSetup && (
-        <button
-          type="button"
-          onClick={onToggleSetup}
-          aria-expanded={setupOpen}
-          aria-label="Configure team setup"
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors font-medium",
-            setupOpen
-              ? "border-primary/60 bg-primary/15 text-primary"
-              : "border-border bg-card/70 text-foreground hover:bg-muted/60",
-          )}
+      {showTooltip && (
+        <div
+          role="tooltip"
+          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 rounded-lg bg-zinc-900 text-zinc-100 px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-zinc-700 z-50 pointer-events-none"
         >
-          <Settings2 className="h-3 w-3" />
-          <span>
-            {activePreset
-              ? activePreset.name
-              : `${config.roles.length} roles configured`}
-          </span>
-          {setupOpen ? (
-            <ChevronUp className="h-3 w-3" />
-          ) : (
-            <ChevronDown className="h-3 w-3" />
-          )}
-        </button>
+          Coordinate work and progress across agents with a shared task board
+          for better results on complex tasks, with correspondingly higher token
+          costs.
+        </div>
       )}
     </div>
   );

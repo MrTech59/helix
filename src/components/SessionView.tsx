@@ -34,6 +34,7 @@ import {
   Settings2,
   Square,
   Terminal,
+  Users,
   X,
 } from "lucide-react";
 import type {
@@ -1260,6 +1261,37 @@ export default function SessionView({
     setStreamingThought("");
     setShowThought(false);
 
+    const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
+    if (teamMatch) {
+      const goalArg = (teamMatch[2] ?? "").trim();
+      setTeamworkEnabled(true);
+      setShowTeamworkSetup(true);
+      if (!goalArg) {
+        return;
+      }
+      try {
+        const run = await startTeamworkRun({
+          sessionId: session.id,
+          goalPrompt: goalArg,
+          presetId: teamworkConfig.presetId,
+          roles: teamworkConfig.roles,
+          maxParallelWorkers: teamworkConfig.maxParallelWorkers,
+          maxRetries: teamworkConfig.maxRetries,
+          autoRunPlan: teamworkConfig.autoRunPlan,
+          autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+        });
+        setActiveTeamworkRun(run);
+        setTeamworkTasks([]);
+        setTeamworkNotes([]);
+        setTeamworkStats(null);
+        setTeamworkDrawerTab("board");
+        setShowTeamworkDrawer(true);
+      } catch (e) {
+        setError(String(e));
+      }
+      return;
+    }
+
     const configCmdMatch = text.match(/^\/([a-zA-Z0-9:_-]+)(?:\s+([\s\S]+))?$/);
     if (configCmdMatch) {
       const [, cmdName, rawArg = ""] = configCmdMatch;
@@ -1559,6 +1591,15 @@ export default function SessionView({
   }, [isSlashOpen, selectedSlashIndex]);
 
   const selectSlashCommand = (cmd: SlashCommandItem) => {
+    if (cmd.localAction === "team") {
+      setTeamworkEnabled(true);
+      setShowTeamworkSetup(true);
+      setInput("");
+      setSelectedSlashIndex(0);
+      setSlashDismissed(true);
+      composerInputRef.current?.focus();
+      return;
+    }
     setInput(`/${cmd.name} `);
     setSelectedSlashIndex(0);
     setSlashDismissed(
@@ -2293,7 +2334,18 @@ export default function SessionView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTeamworkCanvasTab("dag")}
+                  onClick={() => {
+                    setTeamworkCanvasTab("dag");
+                    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
+                      if (
+                        teamworkTasks.some((t) => Boolean(t.worker_session_id))
+                      ) {
+                        setTeamworkDrawerTab("workers");
+                      } else {
+                        setShowTeamworkDrawer(false);
+                      }
+                    }
+                  }}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
                     teamworkCanvasTab === "dag"
@@ -2390,56 +2442,78 @@ export default function SessionView({
               </div>
               <div className="space-y-1.5 max-w-md">
                 <h3 className="text-sm font-semibold text-foreground">
-                  Define your goal and let the {teamworkConfig.roles.length}-agent team orchestrate the solution.
+                  Define your goal and let the{" "}
+                  {teamworkConfig.roles.filter((r) => r.enabled !== false).length}
+                  -agent team orchestrate the solution.
                 </h3>
                 <p className="text-xs text-muted-foreground">
                   Configure roles &amp; guardrails on the left, then describe your task below.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-1.5">
-                {teamworkConfig.roles.map((r, i) => {
-                  const meta = getRoleVisualMeta(r.role);
-                  const isFocused =
-                    showTeamworkSetup && focusedTeamworkRoleIdx === i;
-                  return (
-                    <span
-                      key={`${r.role}-${i}`}
-                      className="inline-flex items-center gap-1.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowTeamworkSetup(true);
-                          setFocusedTeamworkRoleIdx(i);
-                        }}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors",
-                          isFocused
-                            ? meta.activePillClass
-                            : "border-border bg-card/70 text-foreground hover:bg-muted/60",
-                        )}
+                {(() => {
+                  const activeRoles = teamworkConfig.roles
+                    .map((r, idx) => ({ r, idx }))
+                    .filter(({ r }) => r.enabled !== false);
+                  return activeRoles.map(({ r, idx }, pos) => {
+                    const meta = getRoleVisualMeta(r.role);
+                    const isFocused =
+                      showTeamworkSetup && focusedTeamworkRoleIdx === idx;
+                    return (
+                      <span
+                        key={`${r.role}-${idx}`}
+                        className="inline-flex items-center gap-1.5"
                       >
-                        <span
-                          aria-hidden="true"
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowTeamworkSetup(true);
+                            setFocusedTeamworkRoleIdx(idx);
+                          }}
                           className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            meta.dotColorClass,
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors",
+                            isFocused
+                              ? meta.activePillClass
+                              : "border-border bg-card/70 text-foreground hover:bg-muted/60",
                           )}
-                        />
-                        {r.label}
-                      </button>
-                      {i < teamworkConfig.roles.length - 1 && (
-                        <ArrowRight className="h-3 w-3 text-muted-foreground/60" />
-                      )}
-                    </span>
-                  );
-                })}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              meta.dotColorClass,
+                            )}
+                          />
+                          {r.label}
+                        </button>
+                        {pos < activeRoles.length - 1 && (
+                          <ArrowRight className="h-3 w-3 text-muted-foreground/60" />
+                        )}
+                      </span>
+                    );
+                  });
+                })()}
               </div>
             </div>
           ) : (
-            <p className="text-center text-neutral-500 mt-8">
-              Start the conversation.
-            </p>
+            <div className="mt-8 flex flex-col items-center gap-3">
+              <p className="text-center text-neutral-500">
+                Start the conversation.
+              </p>
+              {input.trim().length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTeamworkEnabled(true);
+                    setShowTeamworkSetup(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border/70 bg-card/50 hover:bg-accent/60 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Coordinate a multi-agent team</span>
+                </button>
+              )}
+            </div>
           )
         )}
         {messages.map((msg, idx) => {
@@ -2833,6 +2907,7 @@ export default function SessionView({
             run={activeTeamworkRun}
             tasks={teamworkTasks}
             stats={teamworkStats}
+            isBoardOpen={showTeamworkDrawer}
             onOpenBoard={() => {
               setTeamworkDrawerTab("board");
               setShowTeamworkDrawer((v) => !v);
@@ -3619,10 +3694,7 @@ export default function SessionView({
 
           <div
             ref={composerMenuRef}
-            className={cn(
-              "flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs transition-opacity",
-              teamworkEnabled && "opacity-65 hover:opacity-100",
-            )}
+            className="flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
           >
             {teamworkEnabled && (
               <span
@@ -3632,7 +3704,7 @@ export default function SessionView({
                 Fallback
               </span>
             )}
-            <div className="relative">
+            <div className={cn("relative", teamworkEnabled && "opacity-65 hover:opacity-100 transition-opacity")}>
               <button
                 type="button"
                 aria-label="Select agent"
@@ -3957,6 +4029,20 @@ export default function SessionView({
               );
             })()}
 
+            <TeamworkComposerControl
+              enabled={teamworkEnabled}
+              onToggleEnabled={(next) => {
+                setTeamworkEnabled(next);
+                setShowTeamworkSetup(next);
+                if (!next) setTeamworkCanvasTab("chat");
+              }}
+              config={teamworkConfig}
+              presets={teamPresets}
+              setupOpen={showTeamworkSetup}
+              hasExistingRun={Boolean(activeTeamworkRun)}
+              onToggleSetup={() => setShowTeamworkSetup((v) => !v)}
+            />
+
             {(() => {
               const hasStats =
                 sessionStats.turns > 0 ||
@@ -4065,7 +4151,9 @@ export default function SessionView({
                     <span className="inline-flex items-center gap-1 font-mono">
                       <Database className="h-3 w-3 opacity-70" />
                       <span>
-                        {formatCompactTokens(sessionStats.totalTokens)} tok
+                        {teamworkStats && teamworkStats.totalTokens > 0
+                          ? `Orchestrator ${formatCompactTokens(sessionStats.totalTokens)} tok · Team ${formatCompactTokens(teamworkStats.totalTokens)} tok`
+                          : `${formatCompactTokens(sessionStats.totalTokens)} tok`}
                         {derived.cacheHitPercent !== null && (
                           <span className="hidden sm:inline">
                             {` · Cache hit ${derived.cacheHitPercent}%`}
@@ -4114,20 +4202,6 @@ export default function SessionView({
                 </div>
               );
             })()}
-          </div>
-          <div className="px-3 pb-2 pt-0.5 flex items-center justify-between gap-2">
-            <TeamworkComposerControl
-              enabled={teamworkEnabled}
-              onToggleEnabled={(next) => {
-                setTeamworkEnabled(next);
-                setShowTeamworkSetup(next);
-                if (!next) setTeamworkCanvasTab("chat");
-              }}
-              config={teamworkConfig}
-              presets={teamPresets}
-              setupOpen={showTeamworkSetup}
-              onToggleSetup={() => setShowTeamworkSetup((v) => !v)}
-            />
           </div>
         </form>
       </div>

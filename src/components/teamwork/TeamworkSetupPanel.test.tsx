@@ -128,5 +128,51 @@ describe("TeamworkSetupPanel", () => {
     expect(onChangeConfig).toHaveBeenCalledWith(
       expect.objectContaining({ maxParallelWorkers: 4 }),
     );
+
+    // Skip Planner role via Include in team / Skipped toggle
+    expect(screen.getByText("Include in team")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("switch", { name: /include planner role in team/i }),
+    );
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roles: expect.arrayContaining([
+          expect.objectContaining({ role: "planner", enabled: false }),
+        ]),
+      }),
+    );
+
+    // Reorder Planner down via Move Planner down button
+    fireEvent.click(
+      screen.getByRole("button", { name: /move planner down/i }),
+    );
+    const lastCall =
+      onChangeConfig.mock.calls[onChangeConfig.mock.calls.length - 1][0];
+    expect(lastCall.roles[0].role).toBe("implementer");
+    expect(lastCall.roles[1].role).toBe("planner");
+
+    // Pointer-drag Planner grip handle onto Implementer card with ghost + drop indicator
+    const roleCards = document.querySelectorAll<HTMLElement>("[data-role-idx]");
+    expect(roleCards.length).toBeGreaterThanOrEqual(2);
+    roleCards[0].getBoundingClientRect = () =>
+      ({ top: 0, bottom: 50, left: 0, right: 280, width: 280, height: 50 }) as DOMRect;
+    roleCards[1].getBoundingClientRect = () =>
+      ({ top: 60, bottom: 110, left: 0, right: 280, width: 280, height: 50 }) as DOMRect;
+
+    const dragHandle = screen.getByRole("button", {
+      name: /drag to reorder planner/i,
+    });
+    fireEvent.pointerDown(dragHandle, { clientX: 20, clientY: 20 });
+    expect(screen.getByTestId("role-drag-ghost")).toBeTruthy();
+
+    fireEvent.pointerMove(window, { clientX: 40, clientY: 85 });
+    expect(screen.getByTestId("role-drop-indicator")).toBeTruthy();
+
+    fireEvent.pointerUp(window);
+    expect(screen.queryByTestId("role-drag-ghost")).toBeNull();
+    const dragReorderCall =
+      onChangeConfig.mock.calls[onChangeConfig.mock.calls.length - 1][0];
+    expect(dragReorderCall.roles[0].role).toBe("implementer");
+    expect(dragReorderCall.roles[1].role).toBe("planner");
   });
 });

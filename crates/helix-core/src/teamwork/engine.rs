@@ -356,7 +356,7 @@ fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
     let roles_desc = cfg
         .roles
         .iter()
-        .filter(|r| r.role != "planner")
+        .filter(|r| r.enabled && r.role != "planner")
         .map(|r| {
             let instr = if r.instructions.trim().is_empty() {
                 String::new()

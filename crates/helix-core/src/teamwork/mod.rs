@@ -24,6 +24,12 @@ pub struct TeamRoleConfig {
     pub config_options: HashMap<String, String>,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default = "default_role_enabled")]
+    pub enabled: bool,
+}
+
+fn default_role_enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -264,6 +270,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             agent_connection_id: default_agent_id.clone(),
             config_options: HashMap::new(),
             instructions: "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments. Set use_worktree=true only for parallel tasks that would otherwise edit overlapping files.".to_string(),
+            enabled: true,
         },
         TeamRoleConfig {
             role: "implementer".to_string(),
@@ -271,6 +278,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             agent_connection_id: default_agent_id.clone(),
             config_options: HashMap::new(),
             instructions: "Implement the assigned task cleanly, following existing codebase patterns and adding tests for new behavior.".to_string(),
+            enabled: true,
         },
         TeamRoleConfig {
             role: "tester".to_string(),
@@ -278,6 +286,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             agent_connection_id: default_agent_id.clone(),
             config_options: HashMap::new(),
             instructions: "Run tests, typechecks, and verification commands against the implementation. Report needs_rework with concrete failure details if anything fails.".to_string(),
+            enabled: true,
         },
         TeamRoleConfig {
             role: "reviewer".to_string(),
@@ -285,6 +294,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             agent_connection_id: default_agent_id,
             config_options: HashMap::new(),
             instructions: "Review the code changes for correctness, edge cases, and adherence to acceptance criteria. Report needs_rework if fixes are needed.".to_string(),
+            enabled: true,
         },
     ]
 }

@@ -11,7 +11,7 @@ export type SlashCommandSource = "config" | "helix" | "agent";
 export interface SlashCommandItem extends AvailableCommand {
   source: SlashCommandSource;
   configOptionId?: string;
-  localAction?: "browse" | "btw" | "rename" | "new" | "copy" | "resume";
+  localAction?: "browse" | "btw" | "rename" | "new" | "copy" | "resume" | "team";
 }
 
 export interface SlashArgMatch {
@@ -227,6 +227,16 @@ export function buildSlashCommands(params: {
       localAction: "resume",
     });
   }
+
+  const teamName = agentNames.has("team") ? "helix:team" : "team";
+  claimed.add(teamName.toLowerCase());
+  helixItems.push({
+    name: teamName,
+    description: "Enable agent teamwork & open role roster",
+    inputHint: "[goal]",
+    source: "helix",
+    localAction: "team",
+  });
 
   const agentItems: SlashCommandItem[] = [];
   for (const cmd of availableCommands) {

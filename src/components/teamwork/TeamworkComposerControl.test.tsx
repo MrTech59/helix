@@ -5,7 +5,7 @@ import TeamworkComposerControl, {
 } from "./TeamworkComposerControl";
 
 describe("TeamworkComposerControl", () => {
-  it("toggles agent teamwork and triggers Team Setup panel toggle", () => {
+  it("renders compact inline Teamwork pill and toggles setup drawer trigger", () => {
     const onToggleEnabled = vi.fn();
     const onToggleSetup = vi.fn();
 
@@ -31,6 +31,7 @@ describe("TeamworkComposerControl", () => {
       name: /enable agent teamwork/i,
     });
     expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toHaveTextContent("Teamwork");
     fireEvent.click(toggle);
     expect(onToggleEnabled).toHaveBeenCalledWith(true);
 
@@ -53,7 +54,7 @@ describe("TeamworkComposerControl", () => {
     );
 
     const btn = screen.getByRole("button", { name: /configure team setup/i });
-    expect(btn).toHaveTextContent("4 roles configured");
+    expect(btn).toHaveTextContent("4 roles");
     fireEvent.click(btn);
     expect(onToggleSetup).toHaveBeenCalled();
   });
