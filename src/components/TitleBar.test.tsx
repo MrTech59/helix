@@ -1,10 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TitleBar from "./TitleBar";
 
+const snapListeners: Record<string, () => void> = {};
+
 vi.mock("../backend", () => ({
   isTauriEnv: () => true,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((event: string, cb: () => void) => {
+    snapListeners[event] = cb;
+    return Promise.resolve(() => {
+      delete snapListeners[event];
+    });
+  }),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -47,5 +58,20 @@ describe("TitleBar", () => {
     expect(minBtn).toHaveClass("cursor-pointer");
     expect(maxBtn).toHaveClass("cursor-pointer");
     expect(closeBtn).toHaveClass("cursor-pointer");
+
+    await waitFor(() => {
+      expect(snapListeners["tauri-snap://snap/mouseenter"]).toBeDefined();
+      expect(snapListeners["tauri-snap://snap/mouseleave"]).toBeDefined();
+    });
+
+    act(() => {
+      snapListeners["tauri-snap://snap/mouseenter"]();
+    });
+    expect(maxBtn).toHaveClass("bg-accent", "text-foreground");
+
+    act(() => {
+      snapListeners["tauri-snap://snap/mouseleave"]();
+    });
+    expect(maxBtn).not.toHaveClass("bg-accent");
   });
 });

@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   Columns2,
   LayoutGrid,
@@ -29,6 +31,38 @@ export default function TitleBar({
   onOpenCommandPalette,
 }: TitleBarProps) {
   const isTauri = isTauriEnv();
+  const [isMaximizeHovered, setIsMaximizeHovered] = useState(false);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const register = async () => {
+      try {
+        const uEnter = await listen("tauri-snap://snap/mouseenter", () => {
+          if (!disposed) setIsMaximizeHovered(true);
+        });
+        const uLeave = await listen("tauri-snap://snap/mouseleave", () => {
+          if (!disposed) setIsMaximizeHovered(false);
+        });
+        if (disposed) {
+          uEnter();
+          uLeave();
+        } else {
+          unlisteners.push(uEnter, uLeave);
+        }
+      } catch {
+        // ignore in non-Tauri / test environments
+      }
+    };
+    void register();
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [isTauri]);
 
   const runWindowAction = (action: "minimize" | "maximize" | "close") => {
     try {
@@ -159,7 +193,11 @@ export default function TitleBar({
               aria-label="Maximize window"
               title="Maximize / Restore"
               onClick={() => runWindowAction("maximize")}
-              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              className={`h-7 w-8 inline-flex items-center justify-center rounded transition-colors cursor-pointer ${
+                isMaximizeHovered
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
             >
               <Square className="h-3 w-3" />
             </button>
