@@ -317,6 +317,28 @@ describe("api Tauri invoke wrappers", () => {
     await api.getBrowserConfig();
     expect(mockedInvoke).toHaveBeenCalledWith("get_browser_config");
 
+    await api.getQuickChatPermissionPolicy();
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "get_quick_chat_permission_policy",
+    );
+
+    await api.updateQuickChatPermissionPolicy("allow_all");
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_quick_chat_permission_policy",
+      { policy: "allow_all" },
+    );
+
+    await api.getTerminalConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_terminal_config");
+
+    await api.updateTerminalConfig({ preferredShell: "cmd" });
+    expect(mockedInvoke).toHaveBeenCalledWith("update_terminal_config", {
+      config: { preferredShell: "cmd" },
+    });
+
+    await api.listAvailableShells();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_available_shells");
+
     await api.browserOpen("https://example.com");
     expect(mockedInvoke).toHaveBeenCalledWith("browser_open", {
       url: "https://example.com",

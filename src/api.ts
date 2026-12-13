@@ -5,6 +5,7 @@ import type {
   AvailableCommand,
   BrowserConfig,
   BrowserState,
+  DetectedShell,
   McpServer,
   MemoryConfig,
   MemoryHealth,
@@ -21,6 +22,7 @@ import type {
   SessionConfigOption,
   Skill,
   SubagentActivitySnapshot,
+  TerminalConfig,
   Transport,
 } from "./types";
 
@@ -400,6 +402,26 @@ export const updateSessionMcpServers = (
   serverIds: string[] | null,
 ): Promise<Session> =>
   invoke("update_session_mcp_servers", { sessionId, serverIds });
+
+// Quick Chat Tool Permissions
+export const getQuickChatPermissionPolicy = (): Promise<PermissionPolicy> =>
+  invoke("get_quick_chat_permission_policy");
+
+export const updateQuickChatPermissionPolicy = (
+  policy: PermissionPolicy,
+): Promise<PermissionPolicy> =>
+  invoke("update_quick_chat_permission_policy", { policy });
+
+// Terminal / Shell
+export const getTerminalConfig = (): Promise<TerminalConfig> =>
+  invoke("get_terminal_config");
+
+export const updateTerminalConfig = (
+  config: TerminalConfig,
+): Promise<TerminalConfig> => invoke("update_terminal_config", { config });
+
+export const listAvailableShells = (): Promise<DetectedShell[]> =>
+  invoke("list_available_shells");
 
 // Browser
 export const getBrowserConfig = (): Promise<BrowserConfig> =>

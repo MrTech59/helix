@@ -10,6 +10,7 @@ fn serializes_initialize_params_with_numeric_protocol_version() {
     let json = serde_json::to_value(&params).unwrap();
     assert_eq!(json["protocolVersion"], 1);
     assert_eq!(json["clientInfo"]["name"], "helix");
+    assert_eq!(json["clientCapabilities"]["terminal"], true);
 }
 
 #[test]

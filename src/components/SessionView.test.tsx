@@ -1867,4 +1867,94 @@ describe("SessionView", () => {
       context: "Assistant: C: drive has 22.04 GB free.",
     });
   });
+
+  it("shows live elapsed time while working and response time once completed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-u1",
+        session_id: "s1",
+        role: "user",
+        content: "Hello",
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "m-a1",
+        session_id: "s1",
+        role: "assistant",
+        content: "Historical reply",
+        created_at: "2026-01-01T00:00:02.500Z",
+      },
+    ]);
+
+    let resolvePrompt!: () => void;
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("Historical reply");
+    expect(screen.getByLabelText("Response time: 2.5s")).toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "Next question");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const workingPill = await screen.findByRole("status", {
+      name: "Agent is working",
+    });
+    expect(workingPill).toHaveTextContent("0s");
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-u1",
+        session_id: "s1",
+        role: "user",
+        content: "Hello",
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "m-a1",
+        session_id: "s1",
+        role: "assistant",
+        content: "Historical reply",
+        created_at: "2026-01-01T00:00:02.500Z",
+      },
+      {
+        id: "m-u2",
+        session_id: "s1",
+        role: "user",
+        content: "Next question",
+        created_at: "2026-01-01T00:01:00.000Z",
+      },
+      {
+        id: "m-a2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Fresh reply",
+        created_at: "2026-01-01T00:01:01.200Z",
+      },
+    ]);
+
+    resolvePrompt();
+
+    await screen.findByText("Fresh reply");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("status", { name: "Agent is working" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getAllByLabelText(/^Response time:/).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
 });

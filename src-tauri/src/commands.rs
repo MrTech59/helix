@@ -505,6 +505,40 @@ pub async fn update_session_mcp_servers(
     service::update_session_mcp_servers(&db, session_id, server_ids).await
 }
 
+#[tauri::command]
+pub async fn get_quick_chat_permission_policy(db: State<'_, Db>) -> Result<String, String> {
+    Ok(service::get_quick_chat_permission_policy(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_quick_chat_permission_policy(
+    db: State<'_, Db>,
+    policy: String,
+) -> Result<String, String> {
+    service::update_quick_chat_permission_policy(&db, policy).await
+}
+
+// Terminal / Shell
+#[tauri::command]
+pub async fn get_terminal_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::terminal::TerminalConfig, String> {
+    Ok(service::get_terminal_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_terminal_config(
+    db: State<'_, Db>,
+    config: helix_core::terminal::TerminalConfig,
+) -> Result<helix_core::terminal::TerminalConfig, String> {
+    service::update_terminal_config(&db, config).await
+}
+
+#[tauri::command]
+pub fn list_available_shells() -> Vec<helix_core::terminal::DetectedShell> {
+    service::list_available_shells()
+}
+
 // Browser
 #[tauri::command]
 pub async fn get_browser_config(

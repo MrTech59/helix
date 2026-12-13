@@ -814,6 +814,29 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        // Quick Chat Tool Permissions
+        "get_quick_chat_permission_policy" => {
+            let res = service::get_quick_chat_permission_policy(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_quick_chat_permission_policy" => {
+            let res =
+                service::update_quick_chat_permission_policy(db, str_arg(args, "policy")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Terminal / Shell
+        "get_terminal_config" => {
+            let res = service::get_terminal_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_terminal_config" => {
+            let res = service::update_terminal_config(db, json_arg(args, "config")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_available_shells" => {
+            let res = service::list_available_shells();
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         // Browser
         "get_browser_config" => {
             let res = service::get_browser_config(db).await;

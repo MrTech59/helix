@@ -74,4 +74,43 @@ describe("TitleBar", () => {
     });
     expect(maxBtn).not.toHaveClass("bg-accent");
   });
+
+  it("renders update notification button in chrome when an update is available", async () => {
+    const user = userEvent.setup();
+    const onInstallUpdate = vi.fn();
+    const updateInfo = {
+      version: "0.2.0",
+      currentVersion: "0.1.1",
+      install: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <TitleBar
+        availableUpdate={updateInfo}
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+
+    const updateBtn = screen.getByRole("button", {
+      name: "Install update v0.2.0",
+    });
+    expect(updateBtn).toHaveTextContent("Update v0.2.0");
+    await user.click(updateBtn);
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TitleBar
+        availableUpdate={updateInfo}
+        isInstallingUpdate={true}
+        updateProgress={45}
+        onInstallUpdate={onInstallUpdate}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Install update v0.2.0" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Install update v0.2.0" }),
+    ).toHaveTextContent("Updating… 45%");
+  });
 });

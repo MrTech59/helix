@@ -23,6 +23,8 @@ vi.mock("./backend", async (importOriginal) => {
 });
 
 vi.mock("./updater", () => ({
+  FALLBACK_APP_VERSION: "0.1.1",
+  getAppVersion: vi.fn().mockResolvedValue("0.1.1"),
   checkForAppUpdate: vi.fn(),
 }));
 
@@ -39,6 +41,11 @@ vi.mock("./api", () => ({
   getMemoryConfig: vi.fn().mockResolvedValue(null),
   updateMemoryConfig: vi.fn(),
   testMemoryConnection: vi.fn(),
+  getQuickChatPermissionPolicy: vi.fn().mockResolvedValue("ask"),
+  updateQuickChatPermissionPolicy: vi.fn().mockResolvedValue("ask"),
+  getTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
+  updateTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
+  listAvailableShells: vi.fn().mockResolvedValue([]),
   listMessagesForSession: vi.fn(),
   listMcpServers: vi.fn().mockResolvedValue([]),
   getProject: vi.fn().mockResolvedValue(null),
@@ -675,12 +682,12 @@ describe("App", () => {
     expect(localStorage.getItem("helix_split_col_ratio")).toBe("50");
   });
 
-  it("shows update banner when an app update is available and installs on click", async () => {
+  it("shows update banner and title bar button when an app update is available, keeping button after banner dismiss", async () => {
     const user = userEvent.setup();
     const install = vi.fn().mockResolvedValue(undefined);
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue({
       version: "0.2.0",
-      currentVersion: "0.1.0",
+      currentVersion: "0.1.1",
       install,
     });
 
@@ -689,8 +696,22 @@ describe("App", () => {
     expect(
       await screen.findByText("Helix v0.2.0 is available"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Install update v0.2.0" }),
+    ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Update & Restart" }));
+    await user.click(
+      screen.getByRole("button", { name: "Dismiss update notification" }),
+    );
+    expect(
+      screen.queryByText("Helix v0.2.0 is available"),
+    ).not.toBeInTheDocument();
+
+    const chromeBtn = screen.getByRole("button", {
+      name: "Install update v0.2.0",
+    });
+    expect(chromeBtn).toBeInTheDocument();
+    await user.click(chromeBtn);
     expect(install).toHaveBeenCalledTimes(1);
   });
 });

@@ -11,6 +11,7 @@ import {
   GitBranch,
   Layers,
   ListFilter,
+  MessageSquarePlus,
   Moon,
   Pencil,
   Pin,
@@ -20,7 +21,6 @@ import {
   Server,
   Settings,
   Sparkles,
-  SquarePen,
   Sun,
   Trash2,
   X,
@@ -654,7 +654,7 @@ export default function ProjectSidebar({
             onClick={onCreateStandaloneSession}
             className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0"
           >
-            <SquarePen className="h-3.5 w-3.5" />
+            <MessageSquarePlus className="h-3.5 w-3.5" />
           </button>
         </div>
 

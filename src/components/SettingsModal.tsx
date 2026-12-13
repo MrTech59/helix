@@ -3,6 +3,7 @@ import {
   Brain,
   Download,
   Globe,
+  Info,
   Keyboard,
   MessageSquare,
   Palette,
@@ -11,23 +12,46 @@ import {
   X,
 } from "lucide-react";
 import { isTauriEnv } from "../backend";
-import { checkForAppUpdate, type UpdateInfo } from "../updater";
+import {
+  checkForAppUpdate,
+  FALLBACK_APP_VERSION,
+  getAppVersion,
+  type UpdateInfo,
+} from "../updater";
 import {
   detectBrowserExecutable,
   getBrowserConfig,
   getMemoryConfig,
+  getQuickChatPermissionPolicy,
+  getTerminalConfig,
+  listAvailableShells,
   pickExecutableFile,
   testMemoryConnection,
   updateBrowserConfig,
   updateMemoryConfig,
+  updateQuickChatPermissionPolicy,
+  updateTerminalConfig,
 } from "../api";
 import type { AppSettings } from "../settings";
-import type { BrowserConfig, MemoryConfig, MemoryHealth } from "../types";
+import type {
+  BrowserConfig,
+  DetectedShell,
+  MemoryConfig,
+  MemoryHealth,
+  PermissionPolicy,
+  TerminalConfig,
+} from "../types";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
-type SettingsTab = "chat" | "memory" | "browser" | "appearance" | "shortcuts";
+type SettingsTab =
+  | "chat"
+  | "memory"
+  | "browser"
+  | "appearance"
+  | "shortcuts"
+  | "about";
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -36,6 +60,12 @@ interface SettingsModalProps {
   onResetSettings: () => void;
   onToggleDarkMode: () => void;
   onOpenMemoryExplorer?: () => void;
+  availableUpdate?: UpdateInfo | null;
+  isInstallingUpdate?: boolean;
+  updateProgress?: number | null;
+  updateError?: string | null;
+  onInstallUpdate?: () => void;
+  onUpdateFound?: (info: UpdateInfo) => void;
   onClose: () => void;
 }
 
@@ -111,6 +141,12 @@ export default function SettingsModal({
   onResetSettings,
   onToggleDarkMode,
   onOpenMemoryExplorer,
+  availableUpdate = null,
+  isInstallingUpdate = false,
+  updateProgress = null,
+  updateError = null,
+  onInstallUpdate,
+  onUpdateFound,
   onClose,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("chat");
@@ -132,13 +168,36 @@ export default function SettingsModal({
     allowedDomains: [],
   });
   const [detectedBrowser, setDetectedBrowser] = useState<string | null>(null);
+  const [quickChatPermissionPolicy, setQuickChatPermissionPolicy] =
+    useState<PermissionPolicy>("ask");
+  const [terminalConfig, setTerminalConfig] = useState<TerminalConfig>({
+    preferredShell: "auto",
+  });
+  const [availableShells, setAvailableShells] = useState<DetectedShell[]>([]);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [upToDateMessage, setUpToDateMessage] = useState<string | null>(null);
   const [foundUpdate, setFoundUpdate] = useState<UpdateInfo | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [localUpdateProgress, setLocalUpdateProgress] = useState<number | null>(
+    null,
+  );
+  const [localUpdateError, setLocalUpdateError] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
+
+  const effectiveUpdate = foundUpdate ?? availableUpdate ?? null;
+  const effectiveInstalling = installingUpdate || Boolean(isInstallingUpdate);
+  const effectiveProgress = isInstallingUpdate
+    ? updateProgress
+    : localUpdateProgress;
+  const effectiveUpdateError = updateError ?? localUpdateError;
 
   useEffect(() => {
     let cancelled = false;
+    getAppVersion()
+      .then((ver) => {
+        if (!cancelled && ver) setAppVersion(ver);
+      })
+      .catch(() => {});
     getMemoryConfig()
       .then((cfg) => {
         if (!cancelled && cfg) setMemConfig(cfg);
@@ -154,6 +213,23 @@ export default function SettingsModal({
         if (!cancelled) setDetectedBrowser(exe);
       })
       .catch(() => {});
+    getQuickChatPermissionPolicy()
+      .then((policy) => {
+        if (!cancelled && (policy === "ask" || policy === "allow_all")) {
+          setQuickChatPermissionPolicy(policy);
+        }
+      })
+      .catch(() => {});
+    getTerminalConfig()
+      .then((cfg) => {
+        if (!cancelled && cfg) setTerminalConfig(cfg);
+      })
+      .catch(() => {});
+    listAvailableShells()
+      .then((shells) => {
+        if (!cancelled && Array.isArray(shells)) setAvailableShells(shells);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -164,6 +240,25 @@ export default function SettingsModal({
     setBrowserConfig(next);
     try {
       await updateBrowserConfig(next);
+    } catch {
+      // ignore in mocked/test environments
+    }
+  };
+
+  const patchQuickChatPermissionPolicy = async (policy: PermissionPolicy) => {
+    setQuickChatPermissionPolicy(policy);
+    try {
+      await updateQuickChatPermissionPolicy(policy);
+    } catch {
+      // ignore in mocked/test environments
+    }
+  };
+
+  const patchTerminalConfig = async (preferredShell: string) => {
+    const next = { ...terminalConfig, preferredShell };
+    setTerminalConfig(next);
+    try {
+      await updateTerminalConfig(next);
     } catch {
       // ignore in mocked/test environments
     }
@@ -186,6 +281,7 @@ export default function SettingsModal({
     { id: "browser", label: "Browser", icon: Globe },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+    { id: "about", label: "About", icon: Info },
   ];
 
   return (
@@ -298,6 +394,88 @@ export default function SettingsModal({
                   checked={settings.compactMessages}
                   onChange={(v) => onUpdateSettings({ compactMessages: v })}
                 />
+
+                <div className="pt-2 space-y-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">Quick Chats</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Default tool approval policy for Quick Chats (chats not linked to a project).
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-card/50 px-3.5 py-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <label
+                        htmlFor="setting-quick-chat-permissions"
+                        className="block text-sm font-medium text-foreground"
+                      >
+                        Quick chat tool permissions
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        Applies to standalone Quick Chats without a project.
+                      </p>
+                    </div>
+                    <select
+                      id="setting-quick-chat-permissions"
+                      aria-label="Quick chat tool permissions"
+                      value={quickChatPermissionPolicy}
+                      onChange={(e) =>
+                        patchQuickChatPermissionPolicy(
+                          e.target.value as PermissionPolicy,
+                        )
+                      }
+                      className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground shrink-0"
+                    >
+                      <option value="ask">Ask every time</option>
+                      <option value="allow_all">Allow all tool calls</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="pt-2 space-y-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">Terminal</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Choose which shell Helix uses for ACP terminal commands and advertises to agents.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border/70 bg-card/50 px-3.5 py-3 space-y-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-preferred-shell"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          Preferred shell
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Advertised to ACP agents as your preferred host shell.
+                        </p>
+                      </div>
+                      <select
+                        id="setting-preferred-shell"
+                        aria-label="Preferred shell"
+                        value={terminalConfig.preferredShell}
+                        onChange={(e) => patchTerminalConfig(e.target.value)}
+                        className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground shrink-0"
+                      >
+                        <option value="auto">Auto (first detected)</option>
+                        {availableShells.map((shell) => (
+                          <option key={shell.id} value={shell.id}>
+                            {shell.name} ({shell.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {availableShells.length > 0 && (
+                      <p className="text-[11px] text-muted-foreground">
+                        Detected:{" "}
+                        {availableShells
+                          .map((s) => `${s.name} (${s.id})`)
+                          .join(", ")}
+                      </p>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -599,6 +777,127 @@ export default function SettingsModal({
                 </div>
               </div>
             )}
+
+            {activeTab === "about" && (
+              <div className="space-y-3">
+                <div className="mb-1">
+                  <h3 className="text-sm font-semibold">About</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Application version, environment, and software updates.
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-card/50 divide-y divide-border/60">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                    <span className="text-muted-foreground">Application</span>
+                    <span className="font-medium text-foreground">Helix</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                    <span className="text-muted-foreground">Version</span>
+                    <span className="font-mono font-medium text-foreground">
+                      v{appVersion}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                    <span className="text-muted-foreground">Environment</span>
+                    <span className="text-foreground">
+                      {isTauriEnv() ? "Desktop (Tauri)" : "Web"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-card/50 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">
+                        Updates
+                      </p>
+                      {isTauriEnv() ? (
+                        <p className="text-xs text-muted-foreground">
+                          {effectiveUpdate
+                            ? `Helix v${effectiveUpdate.version} is available.`
+                            : upToDateMessage ??
+                              "Helix checks for updates automatically on startup and asks before installing."}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          Automatic updates are available in the desktop app.
+                        </p>
+                      )}
+                    </div>
+                    {isTauriEnv() && (
+                      effectiveUpdate ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={effectiveInstalling}
+                          onClick={() => {
+                            if (onInstallUpdate && availableUpdate) {
+                              onInstallUpdate();
+                              return;
+                            }
+                            setInstallingUpdate(true);
+                            setLocalUpdateError(null);
+                            setLocalUpdateProgress(null);
+                            effectiveUpdate
+                              .install((pct) => setLocalUpdateProgress(pct))
+                              .catch((err) => {
+                                setLocalUpdateError(String(err));
+                                setInstallingUpdate(false);
+                              });
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {effectiveInstalling
+                            ? effectiveProgress != null
+                              ? `Updating… ${effectiveProgress}%`
+                              : "Updating…"
+                            : "Update & Restart"}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={checkingUpdate}
+                          onClick={() => {
+                            setCheckingUpdate(true);
+                            setUpToDateMessage(null);
+                            setLocalUpdateError(null);
+                            checkForAppUpdate()
+                              .then((info) => {
+                                if (info) {
+                                  setFoundUpdate(info);
+                                  onUpdateFound?.(info);
+                                } else {
+                                  setUpToDateMessage("You're up to date");
+                                }
+                              })
+                              .catch(() => setLocalUpdateError("Update check failed"))
+                              .finally(() => setCheckingUpdate(false));
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {checkingUpdate ? "Checking…" : "Check for updates"}
+                        </Button>
+                      )
+                    )}
+                  </div>
+
+                  {effectiveUpdate?.notes && (
+                    <div className="rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs text-muted-foreground whitespace-pre-wrap max-h-32 overflow-auto">
+                      {effectiveUpdate.notes}
+                    </div>
+                  )}
+
+                  {effectiveUpdateError && (
+                    <p className="text-xs text-destructive">
+                      {effectiveUpdateError}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -613,50 +912,6 @@ export default function SettingsModal({
               <RotateCcw className="h-3.5 w-3.5" />
               Reset to defaults
             </Button>
-            {isTauriEnv() && (
-              foundUpdate ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={installingUpdate}
-                  onClick={() => {
-                    setInstallingUpdate(true);
-                    foundUpdate.install().catch(() => setInstallingUpdate(false));
-                  }}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {installingUpdate
-                    ? "Updating…"
-                    : `Update to v${foundUpdate.version}`}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={checkingUpdate}
-                  onClick={() => {
-                    setCheckingUpdate(true);
-                    setUpToDateMessage(null);
-                    checkForAppUpdate()
-                      .then((info) => {
-                        if (info) {
-                          setFoundUpdate(info);
-                        } else {
-                          setUpToDateMessage("Up to date");
-                        }
-                      })
-                      .catch(() => setUpToDateMessage("Check failed"))
-                      .finally(() => setCheckingUpdate(false));
-                  }}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {checkingUpdate
-                    ? "Checking…"
-                    : upToDateMessage ?? "Check for updates"}
-                </Button>
-              )
-            )}
           </div>
           <Button type="button" size="sm" onClick={onClose}>
             Done

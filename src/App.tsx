@@ -83,6 +83,7 @@ function App() {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(
     null,
   );
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -254,6 +255,19 @@ function App() {
       active = false;
     };
   }, []);
+
+  const handleInstallUpdate = () => {
+    if (!availableUpdate || isInstallingUpdate) return;
+    setIsInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress(null);
+    availableUpdate
+      .install((pct) => setUpdateProgress(pct))
+      .catch((err) => {
+        setUpdateError(String(err));
+        setIsInstallingUpdate(false);
+      });
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -711,8 +725,12 @@ function App() {
         onChangeLayoutMode={setLayoutMode}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenCommandPalette={() => setShowPalette(true)}
+        availableUpdate={availableUpdate}
+        isInstallingUpdate={isInstallingUpdate}
+        updateProgress={updateProgress}
+        onInstallUpdate={handleInstallUpdate}
       />
-      {availableUpdate && (
+      {availableUpdate && !updateBannerDismissed && (
         <div
           role="status"
           className="px-3 py-1.5 bg-primary/10 border-b border-primary/30 text-xs flex items-center justify-between gap-3 shrink-0"
@@ -730,17 +748,7 @@ function App() {
             <Button
               size="xs"
               disabled={isInstallingUpdate}
-              onClick={() => {
-                setIsInstallingUpdate(true);
-                setUpdateError(null);
-                setUpdateProgress(null);
-                availableUpdate
-                  .install((pct) => setUpdateProgress(pct))
-                  .catch((err) => {
-                    setUpdateError(String(err));
-                    setIsInstallingUpdate(false);
-                  });
-              }}
+              onClick={handleInstallUpdate}
             >
               {isInstallingUpdate
                 ? updateProgress !== null
@@ -751,7 +759,7 @@ function App() {
             <button
               type="button"
               aria-label="Dismiss update notification"
-              onClick={() => setAvailableUpdate(null)}
+              onClick={() => setUpdateBannerDismissed(true)}
               className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
             >
               <X className="h-3.5 w-3.5" />
@@ -1035,6 +1043,15 @@ function App() {
           onOpenMemoryExplorer={() => {
             setShowSettings(false);
             setShowMemory(true);
+          }}
+          availableUpdate={availableUpdate}
+          isInstallingUpdate={isInstallingUpdate}
+          updateProgress={updateProgress}
+          updateError={updateError}
+          onInstallUpdate={handleInstallUpdate}
+          onUpdateFound={(info) => {
+            setAvailableUpdate(info);
+            setUpdateBannerDismissed(false);
           }}
           onClose={() => setShowSettings(false)}
         />

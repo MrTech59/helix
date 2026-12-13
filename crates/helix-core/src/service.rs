@@ -47,6 +47,7 @@ pub struct AcpSessionManager {
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
+    pub terminal_manager: Arc<crate::terminal::TerminalManager>,
 }
 
 pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> Vec<Value> {
@@ -1663,6 +1664,10 @@ pub async fn send_prompt(
     }
 
     let full_content = if !cached.context_sent {
+        let terminal_cfg = crate::terminal::load_terminal_config(db).await;
+        let detected_shells = crate::terminal::detect_available_shells();
+        let terminal_context =
+            crate::terminal::build_terminal_context(&terminal_cfg, &detected_shells);
         let proj_context = if let Some(ref pid) = session.project_id {
             let project = fetch_project(db, pid).await?;
             let skills = fetch_skills(db, pid).await?;
@@ -1674,7 +1679,10 @@ pub async fn send_prompt(
             .await
             .unwrap_or_default();
         let history_context = build_history_context(&prior_msgs, &original_content);
-        format!("{}{}{}{}", proj_context, memory_prefix, history_context, content)
+        format!(
+            "{}{}{}{}{}",
+            terminal_context, proj_context, memory_prefix, history_context, content
+        )
     } else if !memory_prefix.is_empty() {
         format!("{}{}", memory_prefix, content)
     } else {
@@ -1707,6 +1715,8 @@ pub async fn send_prompt(
     let pending_perms = acp_manager.pending_permissions.clone();
     let session_allow_all = acp_manager.session_allow_all.clone();
     let session_allowed_tools = acp_manager.session_allowed_tools.clone();
+    let terminal_manager = acp_manager.terminal_manager.clone();
+    let default_cwd = cached.working_dir.clone();
     let db_pool = db.clone();
     let project_id_perm = session.project_id.clone();
     let sink_perm = sink.clone();
@@ -1715,6 +1725,8 @@ pub async fn send_prompt(
         let pending_perms = pending_perms.clone();
         let session_allow_all = session_allow_all.clone();
         let session_allowed_tools = session_allowed_tools.clone();
+        let terminal_manager = terminal_manager.clone();
+        let default_cwd = default_cwd.clone();
         let db_pool = db_pool.clone();
         let project_id_perm = project_id_perm.clone();
         let sink_perm = sink_perm.clone();
@@ -1769,6 +1781,8 @@ pub async fn send_prompt(
                             auto_reason = Some("project policy (allow_all)");
                         }
                     }
+                } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
+                    auto_reason = Some("quick chat policy (allow_all)");
                 }
                 if auto_reason.is_none()
                     && session_allow_all.lock().await.contains(&session_id_perm)
@@ -1896,6 +1910,88 @@ pub async fn send_prompt(
 
                 pending_perms.lock().await.remove(&request_id);
                 Ok(outcome)
+            } else if method == "terminal/create" {
+                let command = params
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or((-32602, "Missing command for terminal/create".to_string()))?
+                    .to_string();
+                let args: Vec<String> = params
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let env: Vec<(String, String)> = params
+                    .get("env")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                let name = item.get("name")?.as_str()?.to_string();
+                                let value = item.get("value")?.as_str()?.to_string();
+                                Some((name, value))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let cwd = params
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or(Some(default_cwd));
+                let output_byte_limit = params
+                    .get("outputByteLimit")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize);
+
+                let term_cfg = crate::terminal::load_terminal_config(&db_pool).await;
+                let shells = crate::terminal::detect_available_shells();
+                let preferred = crate::terminal::resolve_preferred_shell(&term_cfg, &shells);
+
+                let tid = terminal_manager
+                    .create(command, args, env, cwd, output_byte_limit, preferred)
+                    .map_err(|e| (-32000, e))?;
+                Ok(serde_json::json!({ "terminalId": tid }))
+            } else if method == "terminal/output" {
+                let tid = params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .ok_or((-32602, "Missing terminalId".to_string()))?;
+                let out = terminal_manager.output(tid).map_err(|e| (-32602, e))?;
+                serde_json::to_value(out).map_err(|e| (-32603, e.to_string()))
+            } else if method == "terminal/wait_for_exit" {
+                let tid = params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .ok_or((-32602, "Missing terminalId".to_string()))?;
+                let status = terminal_manager
+                    .wait_for_exit(tid)
+                    .await
+                    .map_err(|e| (-32602, e))?;
+                serde_json::to_value(status).map_err(|e| (-32603, e.to_string()))
+            } else if method == "terminal/kill" {
+                let tid = params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .ok_or((-32602, "Missing terminalId".to_string()))?;
+                terminal_manager.kill(tid).await.map_err(|e| (-32602, e))?;
+                Ok(serde_json::json!({}))
+            } else if method == "terminal/release" {
+                let tid = params
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .ok_or((-32602, "Missing terminalId".to_string()))?;
+                terminal_manager
+                    .release(tid)
+                    .await
+                    .map_err(|e| (-32602, e))?;
+                Ok(serde_json::json!({}))
             } else {
                 emit_event(
                     sink_perm.as_ref(),
@@ -3998,6 +4094,66 @@ pub async fn update_session_mcp_servers(
         .await
         .map_err(|e| e.to_string())?;
     get_session(db, session_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Quick Chat Tool Permissions
+// ---------------------------------------------------------------------------
+
+const QUICK_CHAT_PERMISSION_POLICY_KEY: &str = "quick_chat_permission_policy";
+
+pub async fn get_quick_chat_permission_policy(db: &Db) -> String {
+    let row: Option<(String,)> = query_as("SELECT value FROM app_settings WHERE key = ?")
+        .bind(QUICK_CHAT_PERMISSION_POLICY_KEY)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    match row {
+        Some((val,)) if val == "allow_all" => "allow_all".to_string(),
+        _ => "ask".to_string(),
+    }
+}
+
+pub async fn update_quick_chat_permission_policy(
+    db: &Db,
+    policy: String,
+) -> Result<String, String> {
+    let normalized = if policy == "allow_all" {
+        "allow_all"
+    } else {
+        "ask"
+    };
+    let now = Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(QUICK_CHAT_PERMISSION_POLICY_KEY)
+    .bind(normalized)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(normalized.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Terminal / Shell Configuration
+// ---------------------------------------------------------------------------
+
+pub async fn get_terminal_config(db: &Db) -> crate::terminal::TerminalConfig {
+    crate::terminal::load_terminal_config(db).await
+}
+
+pub async fn update_terminal_config(
+    db: &Db,
+    config: crate::terminal::TerminalConfig,
+) -> Result<crate::terminal::TerminalConfig, String> {
+    crate::terminal::save_terminal_config(db, config).await
+}
+
+pub fn list_available_shells() -> Vec<crate::terminal::DetectedShell> {
+    crate::terminal::detect_available_shells()
 }
 
 // ---------------------------------------------------------------------------

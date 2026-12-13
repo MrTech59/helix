@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   Copy,
   FileCode2,
   FileDiff,
@@ -55,6 +56,11 @@ import {
 } from "./QuestionChoiceCard";
 import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
 import { cn } from "../lib/utils";
+import {
+  computeMessageDurationMs,
+  formatElapsedDuration,
+  formatResponseDuration,
+} from "../lib/duration";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -226,6 +232,11 @@ export default function SessionView({
     session.agent_connection_id,
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const turnStartedAtRef = useRef<number | null>(null);
+  const [responseDurations, setResponseDurations] = useState<
+    Record<string, number>
+  >({});
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -312,6 +323,7 @@ export default function SessionView({
   } | null>(null);
 
   useEffect(() => {
+    setResponseDurations({});
     loadMessages();
     loadAgents();
     setSessionMcpOverride(parseMcpIdList(session.enabled_mcp_server_ids));
@@ -470,6 +482,21 @@ export default function SessionView({
   }, [session.id]);
 
   useEffect(() => {
+    if (!isLoading) {
+      return;
+    }
+    const startedAt = Date.now();
+    turnStartedAtRef.current = startedAt;
+    setElapsedMs(0);
+    const id = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAt);
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [isLoading]);
+
+  useEffect(() => {
     if (activeSettings.autoScrollChat) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
@@ -535,7 +562,19 @@ export default function SessionView({
               setIsLoading(true);
               try {
                 await sendPrompt(session.id, "/login");
-                await loadMessages();
+                const refreshed = await loadMessages();
+                if (!cancelled && turnStartedAtRef.current !== null) {
+                  const duration = Date.now() - turnStartedAtRef.current;
+                  const lastAssistant = [...refreshed]
+                    .reverse()
+                    .find((m) => m.role === "assistant");
+                  if (lastAssistant) {
+                    setResponseDurations((prev) => ({
+                      ...prev,
+                      [lastAssistant.id]: duration,
+                    }));
+                  }
+                }
               } catch (err) {
                 if (!cancelled) setError(String(err));
               } finally {
@@ -560,9 +599,10 @@ export default function SessionView({
     };
   }, [session.id, selectedAgentId]);
 
-  const loadMessages = async () => {
+  const loadMessages = async (): Promise<Message[]> => {
     const data = await listMessagesForSession(session.id);
     setMessages(data);
+    return data;
   };
 
   const loadAgents = async () => {
@@ -753,7 +793,19 @@ export default function SessionView({
         pendingAttachments.length > 0 ? pendingAttachments : undefined,
       );
       // Streaming updates append live; once stopped we persist happened on the backend.
-      await loadMessages();
+      const refreshed = await loadMessages();
+      if (turnStartedAtRef.current !== null) {
+        const duration = Date.now() - turnStartedAtRef.current;
+        const lastAssistant = [...refreshed]
+          .reverse()
+          .find((m) => m.role === "assistant");
+        if (lastAssistant) {
+          setResponseDurations((prev) => ({
+            ...prev,
+            [lastAssistant.id]: duration,
+          }));
+        }
+      }
       setToolCalls([]);
     } catch (e) {
       try {
@@ -1477,7 +1529,7 @@ export default function SessionView({
             Start the conversation.
           </p>
         )}
-        {messages.map((msg) => {
+        {messages.map((msg, idx) => {
           if (msg.role === "tool") {
             if (!activeSettings.showToolCalls) return null;
             const parsedTc = parsePersistedToolCall(msg.content);
@@ -1647,10 +1699,29 @@ export default function SessionView({
                     </div>
                   );
                 })()
-              ) : (
+              ) : (() => {
+                const durationMs = computeMessageDurationMs(
+                  messages,
+                  idx,
+                  responseDurations,
+                );
+                return (
                 <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
                   <MarkdownMessage content={msg.content} />
-                  <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-end gap-1 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
+                    {durationMs !== null ? (
+                      <span
+                        aria-label={`Response time: ${formatResponseDuration(durationMs)}`}
+                        title={`Response time: ${formatResponseDuration(durationMs)}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-muted-foreground"
+                      >
+                        <Clock className="h-3 w-3 shrink-0" />
+                        <span>{formatResponseDuration(durationMs)}</span>
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                     <button
                       type="button"
                       aria-label="Remember message"
@@ -1713,9 +1784,11 @@ export default function SessionView({
                         <Copy className="h-3.5 w-3.5" />
                       )}
                     </button>
+                    </div>
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           );
         })}
@@ -1923,6 +1996,9 @@ export default function SessionView({
                 : streamingThought
                   ? "Thinking…"
                   : "Agent is working…"}
+            </span>
+            <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+              {formatElapsedDuration(elapsedMs)}
             </span>
           </div>
         )}

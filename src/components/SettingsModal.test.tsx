@@ -27,6 +27,14 @@ vi.mock("../api", () => ({
     executablePath: "",
     allowedDomains: [],
   }),
+  getQuickChatPermissionPolicy: vi.fn().mockResolvedValue("ask"),
+  updateQuickChatPermissionPolicy: vi.fn().mockImplementation(async (policy) => policy),
+  getTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
+  updateTerminalConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  listAvailableShells: vi.fn().mockResolvedValue([
+    { id: "powershell", name: "Windows PowerShell", executable: "powershell.exe" },
+    { id: "cmd", name: "Command Prompt", executable: "cmd.exe" },
+  ]),
   updateBrowserConfig: vi.fn().mockImplementation(async (cfg) => cfg),
   detectBrowserExecutable: vi.fn().mockResolvedValue("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"),
   pickExecutableFile: vi.fn().mockResolvedValue(null),
@@ -84,6 +92,27 @@ describe("SettingsModal", () => {
       screen.getByRole("switch", { name: "Expand file diffs by default" }),
     ).toBeDisabled();
 
+    await user.selectOptions(
+      screen.getByLabelText("Quick chat tool permissions"),
+      "allow_all",
+    );
+    expect(api.updateQuickChatPermissionPolicy).toHaveBeenCalledWith(
+      "allow_all",
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("option", { name: "Command Prompt (cmd)" }),
+      ).toBeInTheDocument();
+    });
+    await user.selectOptions(
+      screen.getByLabelText("Preferred shell"),
+      "cmd",
+    );
+    expect(api.updateTerminalConfig).toHaveBeenCalledWith({
+      preferredShell: "cmd",
+    });
+
     await user.click(screen.getByRole("tab", { name: "Memory" }));
     await user.selectOptions(
       screen.getByLabelText("Active Provider"),
@@ -118,6 +147,11 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
     expect(screen.getByText("Ctrl+,")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "About" }));
+    expect(screen.getByText("Application")).toBeInTheDocument();
+    expect(screen.getByText("Version")).toBeInTheDocument();
+    expect(screen.getByText("Updates")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
     expect(onResetSettings).toHaveBeenCalledTimes(1);

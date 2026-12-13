@@ -260,6 +260,52 @@ async fn server_supports_extended_rpc_commands_and_qr_pairing_url() {
     let browser_cfg = rpc("get_browser_config", json!({})).await.unwrap();
     assert_eq!(browser_cfg.status(), reqwest::StatusCode::OK);
 
+    let qc_policy: Value = rpc("get_quick_chat_permission_policy", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(qc_policy, json!("ask"));
+
+    let qc_updated: Value = rpc(
+        "update_quick_chat_permission_policy",
+        json!({ "policy": "allow_all" }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(qc_updated, json!("allow_all"));
+
+    let shells: Value = rpc("list_available_shells", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!shells.as_array().unwrap().is_empty());
+
+    let term_cfg: Value = rpc("get_terminal_config", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(term_cfg["preferredShell"], json!("auto"));
+
+    let term_updated: Value = rpc(
+        "update_terminal_config",
+        json!({ "config": { "preferredShell": "cmd" } }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(term_updated["preferredShell"], json!("cmd"));
+
     let browser_state = rpc("browser_get_state", json!({})).await.unwrap();
     assert_eq!(browser_state.status(), reqwest::StatusCode::OK);
 

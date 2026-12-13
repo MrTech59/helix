@@ -1,4 +1,20 @@
+import pkg from "../package.json";
 import { isTauriEnv } from "./backend";
+
+export const FALLBACK_APP_VERSION = pkg.version;
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriEnv()) {
+    return FALLBACK_APP_VERSION;
+  }
+
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    return await getVersion();
+  } catch {
+    return FALLBACK_APP_VERSION;
+  }
+}
 
 export interface UpdateInfo {
   version: string;

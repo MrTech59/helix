@@ -19,7 +19,10 @@ impl InitializeParams {
                 name: client_name.into(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
-            client_capabilities: ClientCapabilities::default(),
+            client_capabilities: ClientCapabilities {
+                terminal: Some(true),
+                ..Default::default()
+            },
         }
     }
 }
@@ -34,6 +37,8 @@ pub struct ClientInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub experimental: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

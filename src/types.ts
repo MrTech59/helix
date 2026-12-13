@@ -73,6 +73,16 @@ export interface BrowserConfig {
   allowedDomains: string[];
 }
 
+export interface DetectedShell {
+  id: string;
+  name: string;
+  executable: string;
+}
+
+export interface TerminalConfig {
+  preferredShell: string;
+}
+
 export interface BrowserElementRef {
   refId: string;
   tag: string;

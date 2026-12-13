@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   Columns2,
+  Download,
   LayoutGrid,
   Menu,
   Minus,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriEnv } from "../backend";
+import type { UpdateInfo } from "../updater";
 import { Button } from "./ui/button";
 
 export type LayoutMode = "single" | "split" | "grid";
@@ -21,6 +23,10 @@ interface TitleBarProps {
   onChangeLayoutMode?: (mode: LayoutMode) => void;
   onToggleSidebar?: () => void;
   onOpenCommandPalette?: () => void;
+  availableUpdate?: UpdateInfo | null;
+  isInstallingUpdate?: boolean;
+  updateProgress?: number | null;
+  onInstallUpdate?: () => void;
 }
 
 export default function TitleBar({
@@ -29,6 +35,10 @@ export default function TitleBar({
   onChangeLayoutMode,
   onToggleSidebar,
   onOpenCommandPalette,
+  availableUpdate = null,
+  isInstallingUpdate = false,
+  updateProgress = null,
+  onInstallUpdate,
 }: TitleBarProps) {
   const isTauri = isTauriEnv();
   const [isMaximizeHovered, setIsMaximizeHovered] = useState(false);
@@ -141,6 +151,28 @@ export default function TitleBar({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
+        {availableUpdate && onInstallUpdate && (
+          <button
+            type="button"
+            aria-label={`Install update v${availableUpdate.version}`}
+            title={`Helix v${availableUpdate.version} is available — click to install and restart`}
+            disabled={isInstallingUpdate}
+            onClick={onInstallUpdate}
+            className="h-7 px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {!isInstallingUpdate && (
+              <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse shrink-0" />
+            )}
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isInstallingUpdate
+                ? updateProgress != null
+                  ? `Updating… ${updateProgress}%`
+                  : "Updating…"
+                : `Update v${availableUpdate.version}`}
+            </span>
+          </button>
+        )}
         {showWorkspaceControls && onChangeLayoutMode && (
           <div className="hidden md:flex items-center gap-0.5">
             <Button
