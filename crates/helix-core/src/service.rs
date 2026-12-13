@@ -3983,6 +3983,74 @@ pub async fn browser_screenshot(
     Ok(acp_manager.browser_manager.get_state().await)
 }
 
+pub async fn browser_scroll(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+    direction: String,
+    amount: i64,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    let _ = acp_manager
+        .browser_manager
+        .scroll(db, &direction, amount)
+        .await?;
+    Ok(acp_manager.browser_manager.get_state().await)
+}
+
+pub async fn browser_click_at(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+    x_ratio: f64,
+    y_ratio: f64,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager
+        .browser_manager
+        .click_at(db, x_ratio, y_ratio)
+        .await
+}
+
+pub async fn browser_send_key(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+    key: String,
+    text: Option<String>,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager
+        .browser_manager
+        .send_key(db, &key, text.as_deref())
+        .await
+}
+
+pub async fn browser_manual_login(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+    url: Option<String>,
+) -> Result<String, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager
+        .browser_manager
+        .open_manual_login(db, url.as_deref())
+        .await
+}
+
 pub async fn browser_close(
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,

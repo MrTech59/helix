@@ -5,6 +5,7 @@ export interface AppSettings {
   expandFileDiffsByDefault: boolean;
   autoScrollChat: boolean;
   compactMessages: boolean;
+  autoOpenBrowserPanel: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -16,6 +17,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   expandFileDiffsByDefault: false,
   autoScrollChat: true,
   compactMessages: false,
+  autoOpenBrowserPanel: true,
 };
 
 export function loadSettings(): AppSettings {
@@ -54,6 +56,10 @@ export function loadSettings(): AppSettings {
         typeof parsed.compactMessages === "boolean"
           ? parsed.compactMessages
           : DEFAULT_SETTINGS.compactMessages,
+      autoOpenBrowserPanel:
+        typeof parsed.autoOpenBrowserPanel === "boolean"
+          ? parsed.autoOpenBrowserPanel
+          : DEFAULT_SETTINGS.autoOpenBrowserPanel,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

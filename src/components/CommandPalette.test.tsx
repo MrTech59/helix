@@ -36,7 +36,6 @@ describe("CommandPalette", () => {
     const onOpenMemory = vi.fn();
     const onOpenMcpServers = vi.fn();
     const onOpenSettings = vi.fn();
-    const onOpenBrowser = vi.fn();
     const onClose = vi.fn();
 
     render(
@@ -52,7 +51,6 @@ describe("CommandPalette", () => {
         onOpenMemory={onOpenMemory}
         onOpenMcpServers={onOpenMcpServers}
         onOpenSettings={onOpenSettings}
-        onOpenBrowser={onOpenBrowser}
         onClose={onClose}
       />,
     );
@@ -82,10 +80,5 @@ describe("CommandPalette", () => {
     await user.type(search, "Open Settings");
     await user.click(screen.getByText("Open Settings"));
     expect(onOpenSettings).toHaveBeenCalled();
-
-    await user.clear(search);
-    await user.type(search, "Open Browser");
-    await user.click(screen.getByText("Open Browser"));
-    expect(onOpenBrowser).toHaveBeenCalled();
   });
 });

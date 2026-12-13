@@ -326,5 +326,28 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("browser_popout_window", {
       url: "https://example.com",
     });
+
+    await api.browserScroll("down", 300);
+    expect(mockedInvoke).toHaveBeenCalledWith("browser_scroll", {
+      direction: "down",
+      amount: 300,
+    });
+
+    await api.browserClickAt(0.25, 0.75);
+    expect(mockedInvoke).toHaveBeenCalledWith("browser_click_at", {
+      xRatio: 0.25,
+      yRatio: 0.75,
+    });
+
+    await api.browserSendKey("Enter");
+    expect(mockedInvoke).toHaveBeenCalledWith("browser_send_key", {
+      key: "Enter",
+      text: null,
+    });
+
+    await api.browserManualLogin("https://github.com/login");
+    expect(mockedInvoke).toHaveBeenCalledWith("browser_manual_login", {
+      url: "https://github.com/login",
+    });
   });
 });

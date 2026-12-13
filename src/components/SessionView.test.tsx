@@ -23,13 +23,17 @@ vi.mock("../backend", async (importOriginal) => {
 
 vi.mock("../api", () => ({
   browserBack: vi.fn(),
+  browserClickAt: vi.fn(),
   browserClose: vi.fn(),
   browserForward: vi.fn(),
   browserGetState: vi.fn(),
+  browserManualLogin: vi.fn(),
   browserOpen: vi.fn(),
   browserPopoutWindow: vi.fn(),
   browserReload: vi.fn(),
   browserScreenshot: vi.fn(),
+  browserScroll: vi.fn(),
+  browserSendKey: vi.fn(),
   cancelPrompt: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
   commitSessionChanges: vi.fn(),
@@ -1290,5 +1294,159 @@ describe("SessionView", () => {
 
     expect(aside.style.getPropertyValue("--side-panel-width")).toBe("540px");
     expect(localStorage.getItem("helix_side_panel_width")).toBe("540");
+  });
+
+  it("does not auto-open Browser panel on browser-update when autoOpenBrowserPanel is false", async () => {
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        settings={{ ...DEFAULT_SETTINGS, autoOpenBrowserPanel: false }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Browser" });
+
+    act(() => {
+      listeners.get("browser-update")?.({
+        payload: {
+          url: "https://helix.dev",
+          title: "Helix Silent",
+          screenshotBase64: "iVBORw0KGgoAAAANSUhEUg==",
+          elements: [],
+          logs: [],
+          isOpen: true,
+          headless: true,
+        },
+      });
+    });
+
+    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+  });
+
+  it("handles /browse locally without sending to ACP", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserOpen).mockResolvedValue({
+      url: "https://google.com",
+      title: "Google",
+      screenshotBase64: null,
+      elements: [],
+      logs: [],
+      isOpen: true,
+      headless: true,
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "/browse google.com");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.browserOpen).toHaveBeenCalledWith("https://google.com");
+    });
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+    expect(api.createMessage).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+  });
+
+  it("yields /browse to ACP agent when agent advertises browse, keeping /helix:browse local", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserOpen).mockResolvedValue({
+      url: "https://example.com",
+      title: "Example",
+      screenshotBase64: null,
+      elements: [],
+      logs: [],
+      isOpen: true,
+      headless: true,
+    });
+    vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([
+      { name: "browse", description: "Agent browse" },
+    ]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-cmd",
+      session_id: "s2",
+      role: "user",
+      content: "/browse something",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, id: "s2" }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await waitFor(() => {
+      expect(api.listSessionAvailableCommands).toHaveBeenCalledWith("s2");
+    });
+    // Wait a tick for availableCommands state to flush
+    await user.type(input, "/");
+    expect(await screen.findByText("Agent browse")).toBeInTheDocument();
+    await user.clear(input);
+
+    await user.type(input, "/browse something");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s2",
+        "/browse something",
+        undefined,
+      );
+    });
+    expect(api.browserOpen).not.toHaveBeenCalled();
+
+    await user.type(input, "/helix:browse example.com");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(api.browserOpen).toHaveBeenCalledWith("https://example.com");
+    });
+  });
+
+  it("supports /browse <url> <follow-up prompt> by opening the URL and forwarding the prompt to the agent", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserOpen).mockResolvedValue({
+      url: "https://example.com",
+      title: "Example Domain",
+      screenshotBase64: null,
+      elements: [],
+      logs: [],
+      isOpen: true,
+      headless: true,
+    });
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-browse-prompt",
+      session_id: "s1",
+      role: "user",
+      content: "/browse example.com list all the links on the page",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "/browse example.com list all the links on the page");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.browserOpen).toHaveBeenCalledWith("https://example.com");
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "I have opened https://example.com in the integrated browser. list all the links on the page",
+        undefined,
+      );
+    });
   });
 });

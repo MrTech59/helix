@@ -9,7 +9,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use helix_core::browser::mcp::BrowserMcpServer;
 use helix_core::browser::{
-    detect_browser_from_candidates, is_url_allowed, BrowserManager,
+    detect_browser_from_candidates, is_url_allowed, persistent_browser_profile_dir,
+    BrowserManager,
 };
 use helix_core::db::init_db_at;
 use helix_core::events::EventSink;
@@ -47,6 +48,7 @@ fn detect_browser_from_candidates_finds_existing_file() {
 
     let res = detect_browser_from_candidates(&[missing, found.clone()]);
     assert_eq!(res, Some(found.to_string_lossy().to_string()));
+    assert!(persistent_browser_profile_dir().ends_with("browser-profile"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -117,7 +119,10 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
                 | "DOM.enable"
                 | "Page.reload"
                 | "Page.navigateToHistoryEntry"
-                | "DOM.setFileInputFiles" => {
+                | "DOM.setFileInputFiles"
+                | "Input.dispatchMouseEvent"
+                | "Input.insertText"
+                | "Input.dispatchKeyEvent" => {
                     json!({})
                 }
                 "DOM.getDocument" => json!({ "root": { "nodeId": 1 } }),
@@ -198,7 +203,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     manager.set_event_sink(sink.clone()).await;
     manager.connect_cdp_ws(&ws_url, true).await.unwrap();
 
-    let mcp = BrowserMcpServer::start(db, manager.clone()).await.unwrap();
+    let mcp = BrowserMcpServer::start(db.clone(), manager.clone()).await.unwrap();
 
     // 3. Test MCP initialize + tools/list + tool calls
     let init = post_jsonrpc(mcp.port, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
@@ -208,6 +213,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     let tools = list["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "browser_open"));
     assert!(tools.iter().any(|t| t["name"] == "browser_click"));
+    assert!(tools.iter().any(|t| t["name"] == "browser_manual_login"));
 
     let open_res = post_jsonrpc(
         mcp.port,
@@ -294,6 +300,26 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     assert_eq!(state.url, "https://example.com");
     assert_eq!(state.screenshot_base64.as_deref(), Some("iVBORw0KGgoAAAANSUhEUg=="));
     assert!(state.cursor.is_some());
+
+    // 4. Test direct interactive click_at and send_key
+    let clicked_state = manager.click_at(&db, 0.5, 0.5).await.unwrap();
+    assert!(clicked_state.cursor.is_some());
+    let typed_state = manager.send_key(&db, "a", Some("a")).await.unwrap();
+    assert!(typed_state.logs.iter().any(|l| l.action == "key"));
+    let enter_state = manager.send_key(&db, "Enter", None).await.unwrap();
+    assert!(enter_state.logs.iter().any(|l| l.action == "key" && l.detail == "Enter"));
+
+    // 5. Regression test: concurrent send_key calls must never deadlock on CDP frames
+    let concurrent = futures::future::join_all([
+        manager.send_key(&db, "a", Some("a")),
+        manager.send_key(&db, "b", Some("b")),
+        manager.send_key(&db, "c", Some("c")),
+        manager.send_key(&db, "d", Some("d")),
+        manager.send_key(&db, "e", Some("e")),
+    ])
+    .await;
+    assert!(concurrent.into_iter().all(|r| r.is_ok()));
+
     assert!(sink
         .events
         .lock()

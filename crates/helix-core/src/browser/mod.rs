@@ -114,6 +114,40 @@ pub async fn save_browser_config(
     Ok(config)
 }
 
+pub fn persistent_browser_profile_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            return PathBuf::from(local)
+                .join("helix-acp-harness")
+                .join("browser-profile");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home)
+                .join("Library/Application Support/helix-acp-harness/browser-profile");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg)
+                    .join("helix-acp-harness")
+                    .join("browser-profile");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join(".local/share/helix-acp-harness/browser-profile");
+            }
+        }
+    }
+    std::env::temp_dir().join("helix-browser-profile")
+}
+
 pub fn detect_browser_from_candidates(candidates: &[PathBuf]) -> Option<String> {
     candidates
         .iter()
@@ -292,18 +326,66 @@ impl BrowserManager {
             })?
         };
 
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        let profile_dir = persistent_browser_profile_dir();
+        let _ = std::fs::create_dir_all(&profile_dir);
+
+        // Re-attach to an already-running Helix browser sharing this profile if reachable
+        let active_port_file = profile_dir.join("DevToolsActivePort");
+        if let Ok(contents) = std::fs::read_to_string(&active_port_file) {
+            if let Some(existing_port) = contents
+                .lines()
+                .next()
+                .and_then(|l| l.trim().parse::<u16>().ok())
+            {
+                let list_url = format!("http://127.0.0.1:{}/json/list", existing_port);
+                if let Ok(resp) = http.get(&list_url).send().await {
+                    if let Ok(targets) = resp.json::<Vec<Value>>().await {
+                        if let Some(ws) = targets
+                            .iter()
+                            .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+                            .or_else(|| targets.first())
+                            .and_then(|t| t.get("webSocketDebuggerUrl"))
+                            .and_then(|v| v.as_str())
+                        {
+                            if let Ok(client) = CdpClient::connect(ws).await {
+                                if client.enable().await.is_ok() {
+                                    let client = Arc::new(client);
+                                    let mut guard = self.inner.lock().await;
+                                    guard.cdp = Some(client.clone());
+                                    guard.state.is_open = true;
+                                    guard.state.headless = cfg.headless;
+                                    Self::push_log(&mut guard, "attach", ws);
+                                    Self::emit_state(&guard);
+                                    return Ok(client);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Remove stale lock files so a dead browser process cannot block launching with CDP
+        for lock_name in [
+            "SingletonLock",
+            "SingletonCookie",
+            "SingletonSocket",
+            "DevToolsActivePort",
+        ] {
+            let _ = std::fs::remove_file(profile_dir.join(lock_name));
+        }
+
         let port = {
             let listener = TcpListener::bind("127.0.0.1:0")
                 .map_err(|e| format!("Failed to allocate debugging port: {}", e))?;
             listener.local_addr().map_err(|e| e.to_string())?.port()
         };
-
-        let profile_dir = std::env::temp_dir().join(format!(
-            "helix-browser-profile-{}-{}",
-            std::process::id(),
-            port
-        ));
-        let _ = std::fs::create_dir_all(&profile_dir);
 
         let mut cmd = Command::new(&exe);
         cmd.arg(format!("--remote-debugging-port={}", port))
@@ -325,11 +407,6 @@ impl BrowserManager {
             .spawn()
             .map_err(|e| format!("Failed to launch browser '{}': {}", exe, e))?;
 
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         let list_url = format!("http://127.0.0.1:{}/json/list", port);
         let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
         let mut ws_url: Option<String> = None;
@@ -432,6 +509,45 @@ impl BrowserManager {
             .refresh_snapshot_and_screenshot(&cdp, "click", target)
             .await?;
         Ok(serde_json::json!({ "click": res, "state": snap }))
+    }
+
+    pub async fn click_at(
+        &self,
+        db: &Db,
+        x_ratio: f64,
+        y_ratio: f64,
+    ) -> Result<BrowserState, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let res = cdp.click_at_ratio(x_ratio, y_ratio).await?;
+        self.store_cursor_from_value(&res).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = self
+            .refresh_snapshot_and_screenshot(
+                &cdp,
+                "click",
+                &format!("({:.0}%, {:.0}%)", x_ratio * 100.0, y_ratio * 100.0),
+            )
+            .await?;
+        Ok(self.get_state().await)
+    }
+
+    pub async fn send_key(
+        &self,
+        db: &Db,
+        key: &str,
+        text: Option<&str>,
+    ) -> Result<BrowserState, String> {
+        let cdp = self.ensure_connected(db).await?;
+        cdp.send_key(key, text).await?;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let shot = cdp.capture_screenshot().await.ok();
+        let mut guard = self.inner.lock().await;
+        if let Some(s) = shot {
+            guard.state.screenshot_base64 = Some(s);
+        }
+        Self::push_log(&mut guard, "key", text.unwrap_or(key));
+        Self::emit_state(&guard);
+        Ok(guard.state.clone())
     }
 
     pub async fn type_text(
@@ -568,6 +684,78 @@ impl BrowserManager {
         Self::push_log(&mut guard, "close", "Browser closed");
         Self::emit_state(&guard);
         Ok(())
+    }
+
+    pub async fn open_manual_login(
+        &self,
+        db: &Db,
+        url: Option<&str>,
+    ) -> Result<String, String> {
+        let cfg = load_browser_config(db).await;
+        if !cfg.enabled {
+            return Err("Browser integration is disabled in Settings → Browser".to_string());
+        }
+        let target = {
+            let requested = url.map(str::trim).filter(|s| !s.is_empty());
+            match requested {
+                Some(u) => u.to_string(),
+                None => {
+                    let current = self.inner.lock().await.state.url.clone();
+                    if current.trim().is_empty() {
+                        "about:blank".to_string()
+                    } else {
+                        current
+                    }
+                }
+            }
+        };
+        if target != "about:blank" {
+            is_url_allowed(&target, &cfg.allowed_domains)?;
+        }
+
+        self.close().await?;
+
+        let exe = if !cfg.executable_path.trim().is_empty() {
+            cfg.executable_path.trim().to_string()
+        } else {
+            detect_system_browser_executable().ok_or_else(|| {
+                "No system Edge/Chrome/Chromium executable found. Configure one in Settings → Browser.".to_string()
+            })?
+        };
+
+        let profile_dir = persistent_browser_profile_dir();
+        let _ = std::fs::create_dir_all(&profile_dir);
+        for lock_name in [
+            "SingletonLock",
+            "SingletonCookie",
+            "SingletonSocket",
+            "DevToolsActivePort",
+        ] {
+            let _ = std::fs::remove_file(profile_dir.join(lock_name));
+        }
+
+        Command::new(&exe)
+            .arg(format!("--user-data-dir={}", profile_dir.to_string_lossy()))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg(&target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to launch browser '{}': {}", exe, e))?;
+
+        {
+            let mut guard = self.inner.lock().await;
+            Self::push_log(&mut guard, "manual-login", &target);
+            Self::emit_state(&guard);
+        }
+
+        Ok(format!(
+            "Opened a real browser window at {} using Helix's persistent profile ({}). Please complete your sign-in in that window and close it when finished so Helix can reuse the saved cookies and session.",
+            target,
+            profile_dir.to_string_lossy()
+        ))
     }
 
     async fn resolve_selector(&self, target: &str) -> String {

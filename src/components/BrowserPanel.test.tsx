@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BrowserPanel from "./BrowserPanel";
 import * as api from "../api";
@@ -7,12 +7,16 @@ import type { BrowserState } from "../types";
 
 vi.mock("../api", () => ({
   browserBack: vi.fn(),
+  browserClickAt: vi.fn(),
   browserClose: vi.fn(),
   browserForward: vi.fn(),
+  browserManualLogin: vi.fn(),
   browserOpen: vi.fn(),
   browserPopoutWindow: vi.fn(),
   browserReload: vi.fn(),
   browserScreenshot: vi.fn(),
+  browserScroll: vi.fn(),
+  browserSendKey: vi.fn(),
 }));
 
 const initialState: BrowserState = {
@@ -47,6 +51,12 @@ describe("BrowserPanel", () => {
     });
     vi.mocked(api.browserBack).mockResolvedValue(initialState);
     vi.mocked(api.browserReload).mockResolvedValue(initialState);
+    vi.mocked(api.browserScroll).mockResolvedValue(initialState);
+    vi.mocked(api.browserClickAt).mockResolvedValue(initialState);
+    vi.mocked(api.browserSendKey).mockResolvedValue(initialState);
+    vi.mocked(api.browserManualLogin).mockResolvedValue(
+      "Opened a real browser window. Close it when finished.",
+    );
     vi.mocked(api.browserPopoutWindow).mockResolvedValue(undefined);
 
     render(<BrowserPanel state={initialState} onStateChange={onStateChange} />);
@@ -71,7 +81,51 @@ describe("BrowserPanel", () => {
     await user.click(screen.getByRole("button", { name: "Browser reload" }));
     expect(api.browserReload).toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "Pop out browser" }));
-    expect(api.browserPopoutWindow).toHaveBeenCalledWith("https://example.com");
+    expect(
+      screen.queryByRole("button", { name: "Pop out browser" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Browser scroll down" }));
+    expect(api.browserScroll).toHaveBeenCalledWith("down", 350);
+
+    await user.click(screen.getByRole("button", { name: "Browser scroll up" }));
+    expect(api.browserScroll).toHaveBeenCalledWith("up", 350);
+
+    fireEvent.wheel(screen.getByTestId("browser-viewport"), { deltaY: 120 });
+    await waitFor(() => {
+      expect(api.browserScroll).toHaveBeenCalledWith("down", 240);
+    });
+
+    const viewport = screen.getByTestId("browser-viewport");
+    const img = screen.getByAltText("Example Domain");
+    Object.defineProperty(img, "getBoundingClientRect", {
+      value: () => ({ left: 0, top: 0, width: 400, height: 200 }),
+    });
+    fireEvent.click(viewport, { clientX: 100, clientY: 100 });
+    await waitFor(() => {
+      expect(api.browserClickAt).toHaveBeenCalledWith(0.25, 0.5);
+    });
+
+    fireEvent.keyDown(viewport, { key: "a" });
+    await waitFor(() => {
+      expect(api.browserSendKey).toHaveBeenCalledWith("a", "a");
+    });
+
+    fireEvent.keyDown(viewport, { key: "Enter" });
+    await waitFor(() => {
+      expect(api.browserSendKey).toHaveBeenCalledWith("Enter");
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Manual browser sign in" }),
+    );
+    await waitFor(() => {
+      expect(api.browserManualLogin).toHaveBeenCalledWith("https://example.com");
+      expect(
+        screen.getByText(
+          "Opened a real browser window. Close it when finished.",
+        ),
+      ).toBeInTheDocument();
+    });
   });
 });

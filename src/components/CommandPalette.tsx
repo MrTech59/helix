@@ -23,7 +23,6 @@ interface CommandPaletteProps {
   onOpenMemory?: () => void;
   onOpenSettings?: () => void;
   onOpenMcpServers?: () => void;
-  onOpenBrowser?: () => void;
   onClose: () => void;
 }
 
@@ -48,7 +47,6 @@ export default function CommandPalette({
   onOpenMemory,
   onOpenSettings,
   onOpenMcpServers,
-  onOpenBrowser,
   onClose,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -129,21 +127,6 @@ export default function CommandPalette({
               icon: "action" as const,
               onSelect: () => {
                 onOpenSettings();
-                onClose();
-              },
-            },
-          ]
-        : []),
-      ...(onOpenBrowser
-        ? [
-            {
-              id: "action-browser",
-              group: "Actions" as const,
-              label: "Open Browser",
-              subtitle: "Open integrated Tauri browser window",
-              icon: "action" as const,
-              onSelect: () => {
-                onOpenBrowser();
                 onClose();
               },
             },

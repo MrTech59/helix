@@ -429,6 +429,26 @@ export const browserReload = (): Promise<BrowserState> =>
 export const browserScreenshot = (): Promise<BrowserState> =>
   invoke("browser_screenshot");
 
+export const browserScroll = (
+  direction: "up" | "down" | "left" | "right",
+  amount = 300,
+): Promise<BrowserState> => invoke("browser_scroll", { direction, amount });
+
+export const browserClickAt = (
+  xRatio: number,
+  yRatio: number,
+): Promise<BrowserState> =>
+  invoke("browser_click_at", { xRatio, yRatio });
+
+export const browserSendKey = (
+  key: string,
+  text?: string,
+): Promise<BrowserState> =>
+  invoke("browser_send_key", { key, text: text ?? null });
+
+export const browserManualLogin = (url?: string): Promise<string> =>
+  invoke("browser_manual_login", { url: url ?? null });
+
 export const browserClose = (): Promise<void> => invoke("browser_close");
 
 export const browserPopoutWindow = (url: string): Promise<void> =>

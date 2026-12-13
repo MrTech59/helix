@@ -226,6 +226,16 @@ async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> Strin
                             },
                             "required": ["target", "files"]
                         }
+                    },
+                    {
+                        "name": "browser_manual_login",
+                        "description": "Open a real, non-automated Chrome/Edge window using Helix's persistent browser profile so the user can manually sign in to Google/OAuth/2FA sites that block headless browsers. Ask the user to complete login and close that window before resuming browser_open.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "url": { "type": "string", "description": "Optional login URL to open" }
+                            }
+                        }
                     }
                 ]
             }
@@ -354,6 +364,10 @@ async fn call_tool(
                 .unwrap_or_default();
             let res = manager.upload_files(db, target, files).await?;
             Ok(serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string()))
+        }
+        "browser_manual_login" => {
+            let url = args.get("url").and_then(|v| v.as_str());
+            manager.open_manual_login(db, url).await
         }
         _ => Err(format!("Unknown browser tool: {}", name)),
     }

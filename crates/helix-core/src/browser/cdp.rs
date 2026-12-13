@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -11,8 +11,7 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub struct CdpClient {
-    write: TokioMutex<SplitSink<WsStream, Message>>,
-    read: TokioMutex<SplitStream<WsStream>>,
+    stream: TokioMutex<WsStream>,
     next_id: AtomicU64,
 }
 
@@ -21,10 +20,8 @@ impl CdpClient {
         let (ws_stream, _) = connect_async(ws_url)
             .await
             .map_err(|e| format!("Failed to connect CDP WebSocket ({}): {}", ws_url, e))?;
-        let (write, read) = ws_stream.split();
         Ok(Self {
-            write: TokioMutex::new(write),
-            read: TokioMutex::new(read),
+            stream: TokioMutex::new(ws_stream),
             next_id: AtomicU64::new(1),
         })
     }
@@ -36,38 +33,41 @@ impl CdpClient {
             "method": method,
             "params": params,
         });
-        {
-            let mut w = self.write.lock().await;
-            w.send(Message::Text(payload.to_string().into()))
-                .await
-                .map_err(|e| format!("CDP send error ({}): {}", method, e))?;
-        }
+        let mut ws = self.stream.lock().await;
+        ws.send(Message::Text(payload.to_string().into()))
+            .await
+            .map_err(|e| format!("CDP send error ({}): {}", method, e))?;
 
-        let mut r = self.read.lock().await;
-        while let Some(frame) = r.next().await {
-            let msg = frame.map_err(|e| format!("CDP read error ({}): {}", method, e))?;
-            match msg {
-                Message::Text(txt) => {
-                    let parsed: Value = serde_json::from_str(&txt)
-                        .map_err(|e| format!("CDP JSON parse error: {}", e))?;
-                    if parsed.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                        if let Some(err) = parsed.get("error") {
-                            let err_msg = err
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Unknown CDP error");
-                            return Err(format!("CDP {} failed: {}", method, err_msg));
+        let read_fut = async {
+            while let Some(frame) = ws.next().await {
+                let msg = frame.map_err(|e| format!("CDP read error ({}): {}", method, e))?;
+                match msg {
+                    Message::Text(txt) => {
+                        let parsed: Value = serde_json::from_str(&txt)
+                            .map_err(|e| format!("CDP JSON parse error: {}", e))?;
+                        if parsed.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                            if let Some(err) = parsed.get("error") {
+                                let err_msg = err
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Unknown CDP error");
+                                return Err(format!("CDP {} failed: {}", method, err_msg));
+                            }
+                            return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
                         }
-                        return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
                     }
+                    Message::Close(_) => {
+                        return Err(format!("CDP WebSocket closed while waiting for {}", method));
+                    }
+                    _ => {}
                 }
-                Message::Close(_) => {
-                    return Err(format!("CDP WebSocket closed while waiting for {}", method));
-                }
-                _ => {}
             }
-        }
-        Err(format!("CDP stream ended while waiting for {}", method))
+            Err(format!("CDP stream ended while waiting for {}", method))
+        };
+
+        tokio::time::timeout(Duration::from_secs(15), read_fut)
+            .await
+            .map_err(|_| format!("CDP request timed out waiting for {}", method))?
     }
 
     pub async fn enable(&self) -> Result<(), String> {
@@ -353,5 +353,95 @@ impl CdpClient {
         };
         let script = format!("window.scrollBy({}, {}); ({{ x: window.scrollX, y: window.scrollY }})", dx, dy);
         self.evaluate(&script).await
+    }
+
+    pub async fn click_at_ratio(&self, x_ratio: f64, y_ratio: f64) -> Result<Value, String> {
+        let dims = self
+            .evaluate("({ w: window.innerWidth || 1280, h: window.innerHeight || 720 })")
+            .await?;
+        let vw = dims.get("w").and_then(|v| v.as_f64()).unwrap_or(1280.0);
+        let vh = dims.get("h").and_then(|v| v.as_f64()).unwrap_or(720.0);
+        let x = (x_ratio.clamp(0.0, 1.0) * vw).round();
+        let y = (y_ratio.clamp(0.0, 1.0) * vh).round();
+
+        let _ = self
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mousePressed",
+                    "button": "left",
+                    "clickCount": 1,
+                    "x": x,
+                    "y": y,
+                }),
+            )
+            .await?;
+        let _ = self
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mouseReleased",
+                    "button": "left",
+                    "clickCount": 1,
+                    "x": x,
+                    "y": y,
+                }),
+            )
+            .await?;
+
+        Ok(json!({
+            "ok": true,
+            "cursor": {
+                "x": x,
+                "y": y,
+                "viewportWidth": vw,
+                "viewportHeight": vh,
+                "label": "Click"
+            }
+        }))
+    }
+
+    pub async fn send_key(&self, key: &str, text: Option<&str>) -> Result<(), String> {
+        if let Some(txt) = text.filter(|s| !s.is_empty()) {
+            let _ = self
+                .send("Input.insertText", json!({ "text": txt }))
+                .await?;
+            return Ok(());
+        }
+        let (code, vk) = match key {
+            "Enter" => ("Enter", 13),
+            "Backspace" => ("Backspace", 8),
+            "Tab" => ("Tab", 9),
+            "Escape" => ("Escape", 27),
+            "Delete" => ("Delete", 46),
+            "ArrowLeft" => ("ArrowLeft", 37),
+            "ArrowUp" => ("ArrowUp", 38),
+            "ArrowRight" => ("ArrowRight", 39),
+            "ArrowDown" => ("ArrowDown", 40),
+            other => (other, 0),
+        };
+        let _ = self
+            .send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyDown",
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                }),
+            )
+            .await?;
+        let _ = self
+            .send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                }),
+            )
+            .await?;
+        Ok(())
     }
 }

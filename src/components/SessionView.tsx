@@ -58,6 +58,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
   browserGetState,
+  browserOpen,
   cancelPrompt,
   checkSessionAgentAuth,
   commitSessionChanges,
@@ -194,6 +195,8 @@ export default function SessionView({
   onDelegateToAgent,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
+  const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
+  autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [title, setTitle] = useState(session.title);
@@ -412,6 +415,7 @@ export default function SessionView({
       if (event.payload) {
         setBrowserState(event.payload);
         if (
+          autoOpenBrowserRef.current &&
           event.payload.isOpen &&
           (event.payload.url || event.payload.screenshotBase64)
         ) {
@@ -563,6 +567,40 @@ export default function SessionView({
     setStreamingThought("");
     setShowThought(false);
 
+    let promptTextForAgent = text;
+    const browseMatch = text.match(/^\/(helix:browse|browse)(?:\s+(.+))?$/i);
+    if (browseMatch) {
+      const cmdName = browseMatch[1].toLowerCase();
+      const agentHasBrowse = availableCommands.some(
+        (c) => c.name.toLowerCase() === "browse",
+      );
+      if (cmdName === "helix:browse" || !agentHasBrowse) {
+        setSidePanelTab("browser");
+        setShowSidePanel(true);
+        const rawArgs = (browseMatch[2] ?? "").trim();
+        const [rawUrl = "", ...restParts] = rawArgs
+          ? rawArgs.split(/\s+/)
+          : [""];
+        const followUp = restParts.join(" ").trim();
+        if (rawUrl) {
+          const target = /^https?:\/\//i.test(rawUrl)
+            ? rawUrl
+            : `https://${rawUrl}`;
+          try {
+            const next = await browserOpen(target);
+            setBrowserState(next);
+          } catch (err) {
+            setError(String(err));
+            return;
+          }
+          if (!followUp) return;
+          promptTextForAgent = `I have opened ${target} in the integrated browser. ${followUp}`;
+        } else {
+          return;
+        }
+      }
+    }
+
     const displayText =
       text ||
       pendingAttachments
@@ -592,7 +630,7 @@ export default function SessionView({
     try {
       await sendPrompt(
         session.id,
-        text,
+        promptTextForAgent,
         pendingAttachments.length > 0 ? pendingAttachments : undefined,
       );
       // Streaming updates append live; once stopped we persist happened on the backend.
@@ -641,8 +679,19 @@ export default function SessionView({
   };
 
   const slashMatch = input.match(/^\/([^\s]*)$/);
+  const agentHasBrowse = availableCommands.some(
+    (cmd) => cmd.name.toLowerCase() === "browse",
+  );
+  const allSlashCommands: Array<AvailableCommand & { isBuiltin?: boolean }> = [
+    ...availableCommands,
+    {
+      name: agentHasBrowse ? "helix:browse" : "browse",
+      description: "Open URL in integrated browser (<url>)",
+      isBuiltin: true,
+    },
+  ];
   const matchingSlashCommands = slashMatch
-    ? availableCommands.filter((cmd) =>
+    ? allSlashCommands.filter((cmd) =>
         cmd.name.toLowerCase().includes(slashMatch[1].toLowerCase()),
       )
     : [];
@@ -1660,7 +1709,14 @@ export default function SessionView({
                         : "hover:bg-accent/60",
                     )}
                   >
-                    <span className="font-mono font-medium">/{cmd.name}</span>
+                    <span className="font-mono font-medium flex items-center gap-1.5">
+                      /{cmd.name}
+                      {cmd.isBuiltin && (
+                        <span className="px-1 py-0.5 rounded bg-primary/15 text-primary text-[9px] font-sans font-semibold">
+                          Helix
+                        </span>
+                      )}
+                    </span>
                     {cmd.description && (
                       <span className="text-[11px] text-muted-foreground truncate">
                         {cmd.description}

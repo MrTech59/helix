@@ -101,6 +101,12 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Browser" }));
     expect(screen.getByText("Integrated Browser")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("switch", { name: "Auto-open Browser panel" }),
+    );
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      autoOpenBrowserPanel: false,
+    });
     await user.click(screen.getByRole("switch", { name: "Headless mode" }));
     expect(api.updateBrowserConfig).toHaveBeenCalledWith(
       expect.objectContaining({ headless: false }),

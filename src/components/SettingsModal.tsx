@@ -467,6 +467,13 @@ export default function SettingsModal({
                   </p>
                 </div>
                 <ToggleRow
+                  id="setting-browser-auto-open"
+                  label="Auto-open Browser panel"
+                  description="Automatically open the right-hand Browser panel when an agent browses."
+                  checked={settings.autoOpenBrowserPanel}
+                  onChange={(v) => onUpdateSettings({ autoOpenBrowserPanel: v })}
+                />
+                <ToggleRow
                   id="setting-browser-enabled"
                   label="Enable Browser MCP tools"
                   description="Expose helix-browser tools to ACP agents in new sessions."

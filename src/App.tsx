@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import {
-  browserPopoutWindow,
   createMessage,
   createProject,
   createSession,
@@ -720,9 +719,6 @@ function App() {
           onOpenMemory={() => setShowMemory(true)}
           onOpenMcpServers={() => setShowMcpServers(true)}
           onOpenSettings={() => setShowSettings(true)}
-          onOpenBrowser={() => {
-            void browserPopoutWindow("about:blank");
-          }}
           onClose={() => setShowPalette(false)}
         />
       )}

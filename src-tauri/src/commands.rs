@@ -590,6 +590,57 @@ pub async fn browser_screenshot(
 }
 
 #[tauri::command]
+pub async fn browser_scroll(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+    direction: String,
+    amount: i64,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_scroll(&db, &acp, &sink, direction, amount).await
+}
+
+#[tauri::command]
+pub async fn browser_click_at(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+    x_ratio: f64,
+    y_ratio: f64,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_click_at(&db, &acp, &sink, x_ratio, y_ratio).await
+}
+
+#[tauri::command]
+pub async fn browser_send_key(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+    key: String,
+    text: Option<String>,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_send_key(&db, &acp, &sink, key, text).await
+}
+
+#[tauri::command]
+pub async fn browser_manual_login(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+    url: Option<String>,
+) -> Result<String, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_manual_login(&db, &acp, &sink, url).await
+}
+
+#[tauri::command]
 pub async fn browser_close(
     app: tauri::AppHandle,
     acp: State<'_, AcpSessionManager>,
