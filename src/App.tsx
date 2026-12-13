@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import {
+  browserPopoutWindow,
   createMessage,
   createProject,
   createSession,
@@ -534,6 +535,10 @@ function App() {
                 }
                 refreshProjectSessions(selectedProject.id);
               }}
+              onOpenMemory={(pid) => {
+                setSelectedProjectId(pid);
+                setShowMemory(true);
+              }}
             />
           ) : visibleSessions.length > 0 ? (
             <div
@@ -600,7 +605,10 @@ function App() {
                 Select or create a project in the sidebar to start chatting with
                 an ACP agent, or tile multiple sessions side-by-side.
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button onClick={handleCreateStandaloneSession}>
+                  Start a quick chat
+                </Button>
                 <Button variant="outline" onClick={() => setShowAgents(true)}>
                   Configure ACP agents
                 </Button>
@@ -674,6 +682,12 @@ function App() {
           onNewQuickChat={handleCreateStandaloneSession}
           onOpenAgents={() => setShowAgents(true)}
           onOpenBackends={() => setShowBackends(true)}
+          onOpenMemory={() => setShowMemory(true)}
+          onOpenMcpServers={() => setShowMcpServers(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onOpenBrowser={() => {
+            void browserPopoutWindow("about:blank");
+          }}
           onClose={() => setShowPalette(false)}
         />
       )}

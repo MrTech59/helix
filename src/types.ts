@@ -66,6 +66,46 @@ export interface McpServer {
   updated_at: string;
 }
 
+export interface BrowserConfig {
+  enabled: boolean;
+  headless: boolean;
+  executablePath: string;
+  allowedDomains: string[];
+}
+
+export interface BrowserElementRef {
+  refId: string;
+  tag: string;
+  role: string;
+  text: string;
+  selector: string;
+}
+
+export interface BrowserActionLog {
+  timestamp: string;
+  action: string;
+  detail: string;
+}
+
+export interface BrowserCursor {
+  x: number;
+  y: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  label: string;
+}
+
+export interface BrowserState {
+  url: string;
+  title: string;
+  screenshotBase64: string | null;
+  elements: BrowserElementRef[];
+  logs: BrowserActionLog[];
+  cursor?: BrowserCursor | null;
+  isOpen: boolean;
+  headless: boolean;
+}
+
 export interface Message {
   id: string;
   session_id: string;

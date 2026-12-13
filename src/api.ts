@@ -3,6 +3,8 @@ import type {
   AgentConnection,
   AgentTestResult,
   AvailableCommand,
+  BrowserConfig,
+  BrowserState,
   McpServer,
   MemoryConfig,
   MemoryHealth,
@@ -386,11 +388,51 @@ export const updateProjectMcpServers = (
 ): Promise<Project> =>
   invoke("update_project_mcp_servers", { projectId, serverIds });
 
+export const updateProjectMemory = (
+  projectId: string,
+  memoryProvider: string | null,
+  memoryBankId: string | null,
+): Promise<Project> =>
+  invoke("update_project_memory", { projectId, memoryProvider, memoryBankId });
+
 export const updateSessionMcpServers = (
   sessionId: string,
   serverIds: string[] | null,
 ): Promise<Session> =>
   invoke("update_session_mcp_servers", { sessionId, serverIds });
+
+// Browser
+export const getBrowserConfig = (): Promise<BrowserConfig> =>
+  invoke("get_browser_config");
+
+export const updateBrowserConfig = (
+  config: BrowserConfig,
+): Promise<BrowserConfig> => invoke("update_browser_config", { config });
+
+export const detectBrowserExecutable = (): Promise<string | null> =>
+  invoke("detect_browser_executable");
+
+export const browserGetState = (): Promise<BrowserState> =>
+  invoke("browser_get_state");
+
+export const browserOpen = (url: string): Promise<BrowserState> =>
+  invoke("browser_open", { url });
+
+export const browserBack = (): Promise<BrowserState> => invoke("browser_back");
+
+export const browserForward = (): Promise<BrowserState> =>
+  invoke("browser_forward");
+
+export const browserReload = (): Promise<BrowserState> =>
+  invoke("browser_reload");
+
+export const browserScreenshot = (): Promise<BrowserState> =>
+  invoke("browser_screenshot");
+
+export const browserClose = (): Promise<void> => invoke("browser_close");
+
+export const browserPopoutWindow = (url: string): Promise<void> =>
+  invoke("browser_popout_window", { url });
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

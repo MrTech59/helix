@@ -20,6 +20,10 @@ interface CommandPaletteProps {
   onNewQuickChat: () => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
+  onOpenMemory?: () => void;
+  onOpenSettings?: () => void;
+  onOpenMcpServers?: () => void;
+  onOpenBrowser?: () => void;
   onClose: () => void;
 }
 
@@ -41,6 +45,10 @@ export default function CommandPalette({
   onNewQuickChat,
   onOpenAgents,
   onOpenBackends,
+  onOpenMemory,
+  onOpenSettings,
+  onOpenMcpServers,
+  onOpenBrowser,
   onClose,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -81,6 +89,66 @@ export default function CommandPalette({
           onClose();
         },
       },
+      ...(onOpenMemory
+        ? [
+            {
+              id: "action-memory",
+              group: "Actions" as const,
+              label: "Open Memory Explorer",
+              subtitle: "Browse, search, pin, or reflect on memories",
+              icon: "action" as const,
+              onSelect: () => {
+                onOpenMemory();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenMcpServers
+        ? [
+            {
+              id: "action-mcp",
+              group: "Actions" as const,
+              label: "Configure MCP Servers",
+              subtitle: "Manage global MCP servers and defaults",
+              icon: "action" as const,
+              onSelect: () => {
+                onOpenMcpServers();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenSettings
+        ? [
+            {
+              id: "action-settings",
+              group: "Actions" as const,
+              label: "Open Settings",
+              subtitle: "Chat display, memory, browser, and shortcuts",
+              icon: "action" as const,
+              onSelect: () => {
+                onOpenSettings();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenBrowser
+        ? [
+            {
+              id: "action-browser",
+              group: "Actions" as const,
+              label: "Open Browser",
+              subtitle: "Open integrated Tauri browser window",
+              icon: "action" as const,
+              onSelect: () => {
+                onOpenBrowser();
+                onClose();
+              },
+            },
+          ]
+        : []),
     ];
 
     for (const project of projects) {

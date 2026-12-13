@@ -45,6 +45,8 @@ pub struct AcpSessionManager {
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
+    pub browser_manager: Arc<crate::browser::BrowserManager>,
+    pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
 }
 
 pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> Vec<Value> {
@@ -971,6 +973,35 @@ async fn ensure_acp_session(
                 "type": "http",
                 "name": "helix-memory",
                 "url": url,
+                "headers": []
+            }));
+        }
+    }
+
+    if let Some(s) = sink {
+        acp_manager
+            .browser_manager
+            .set_event_sink(Arc::clone(s))
+            .await;
+    }
+    let browser_cfg = crate::browser::load_browser_config(db).await;
+    if browser_cfg.enabled {
+        let mut bmcp_guard = acp_manager.browser_mcp.lock().await;
+        if bmcp_guard.is_none() {
+            if let Ok(srv) = crate::browser::mcp::BrowserMcpServer::start(
+                db.clone(),
+                acp_manager.browser_manager.clone(),
+            )
+            .await
+            {
+                *bmcp_guard = Some(srv);
+            }
+        }
+        if let Some(ref srv) = *bmcp_guard {
+            mcp_servers.push(serde_json::json!({
+                "type": "http",
+                "name": "helix-browser",
+                "url": srv.url(),
                 "headers": []
             }));
         }
@@ -3818,6 +3849,32 @@ pub async fn update_project_mcp_servers(
     get_project(db, project_id).await
 }
 
+pub async fn update_project_memory(
+    db: &Db,
+    project_id: String,
+    memory_provider: Option<String>,
+    memory_bank_id: Option<String>,
+) -> Result<crate::models::Project, String> {
+    let norm_provider = memory_provider
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let norm_bank = memory_bank_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "UPDATE projects SET memory_provider = ?, memory_bank_id = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(norm_provider)
+    .bind(norm_bank)
+    .bind(now)
+    .bind(&project_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    get_project(db, project_id).await
+}
+
 pub async fn update_session_mcp_servers(
     db: &Db,
     session_id: String,
@@ -3836,4 +3893,103 @@ pub async fn update_session_mcp_servers(
         .await
         .map_err(|e| e.to_string())?;
     get_session(db, session_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Browser Engine
+// ---------------------------------------------------------------------------
+
+pub async fn get_browser_config(db: &Db) -> crate::browser::BrowserConfig {
+    crate::browser::load_browser_config(db).await
+}
+
+pub async fn update_browser_config(
+    db: &Db,
+    config: crate::browser::BrowserConfig,
+) -> Result<crate::browser::BrowserConfig, String> {
+    crate::browser::save_browser_config(db, config).await
+}
+
+pub fn detect_browser_executable() -> Option<String> {
+    crate::browser::detect_system_browser_executable()
+}
+
+pub async fn browser_get_state(
+    acp_manager: &AcpSessionManager,
+) -> crate::browser::BrowserState {
+    acp_manager.browser_manager.get_state().await
+}
+
+pub async fn browser_open(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+    url: String,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    let _ = acp_manager.browser_manager.open_url(db, &url).await?;
+    Ok(acp_manager.browser_manager.get_state().await)
+}
+
+pub async fn browser_back(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager.browser_manager.back(db).await
+}
+
+pub async fn browser_forward(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager.browser_manager.forward(db).await
+}
+
+pub async fn browser_reload(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager.browser_manager.reload(db).await
+}
+
+pub async fn browser_screenshot(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+) -> Result<crate::browser::BrowserState, String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    let _ = acp_manager.browser_manager.screenshot(db).await?;
+    Ok(acp_manager.browser_manager.get_state().await)
+}
+
+pub async fn browser_close(
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+    acp_manager
+        .browser_manager
+        .set_event_sink(sink.clone())
+        .await;
+    acp_manager.browser_manager.close().await
 }

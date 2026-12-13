@@ -21,6 +21,7 @@ vi.mock("../api", () => ({
   probeAgentConfigOptions: vi.fn(),
   updateProject: vi.fn(),
   updateProjectMcpServers: vi.fn(),
+  updateProjectMemory: vi.fn(),
   updateSkill: vi.fn(),
 }));
 
@@ -194,6 +195,52 @@ describe("ProjectDetail", () => {
     expect(api.createSession).toHaveBeenCalledWith("p1", "New chat", "a1");
     await waitFor(() => {
       expect(onSessionSelected).toHaveBeenCalledWith("s1");
+    });
+  });
+
+  it("supports per-project memory overrides and View Project Memory", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    const onOpenMemory = vi.fn();
+    const updated = {
+      ...project,
+      memory_provider: "hindsight",
+      memory_bank_id: "proj-bank",
+    };
+    vi.mocked(api.updateProject).mockResolvedValue(project);
+    vi.mocked(api.updateProjectMemory).mockResolvedValue(updated);
+
+    render(
+      <ProjectDetail
+        project={project}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+        onOpenMemory={onOpenMemory}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "View Project Memory" }));
+    expect(onOpenMemory).toHaveBeenCalledWith("p1");
+
+    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await user.selectOptions(
+      screen.getByLabelText("Project memory provider"),
+      "hindsight",
+    );
+    await user.type(
+      screen.getByLabelText("Project memory bank ID"),
+      "proj-bank",
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(api.updateProjectMemory).toHaveBeenCalledWith(
+        "p1",
+        "hindsight",
+        "proj-bank",
+      );
+      expect(onProjectUpdated).toHaveBeenCalledWith(updated);
     });
   });
 });

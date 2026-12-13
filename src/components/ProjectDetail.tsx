@@ -29,6 +29,7 @@ import {
   probeAgentConfigOptions,
   updateProject,
   updateProjectMcpServers,
+  updateProjectMemory,
   updateSkill,
 } from "../api";
 
@@ -87,6 +88,7 @@ interface ProjectDetailProps {
   onSessionSelected: (id: string) => void;
   onSessionTiled?: (session: Session) => void;
   onSessionDeleted?: (id: string) => void;
+  onOpenMemory?: (projectId: string) => void;
 }
 
 export default function ProjectDetail({
@@ -96,6 +98,7 @@ export default function ProjectDetail({
   onSessionSelected,
   onSessionTiled,
   onSessionDeleted,
+  onOpenMemory,
 }: ProjectDetailProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -116,6 +119,12 @@ export default function ProjectDetail({
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [enabledMcpIds, setEnabledMcpIds] = useState<string[]>(() =>
     parseMcpServerIds(project.enabled_mcp_server_ids),
+  );
+  const [memoryProvider, setMemoryProvider] = useState<string>(
+    project.memory_provider ?? "",
+  );
+  const [memoryBankId, setMemoryBankId] = useState<string>(
+    project.memory_bank_id ?? "",
   );
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [agentConfigOptions, setAgentConfigOptions] = useState<
@@ -142,6 +151,8 @@ export default function ProjectDetail({
     );
     setPermissionPolicy(project.permission_policy);
     setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
+    setMemoryProvider(project.memory_provider ?? "");
+    setMemoryBankId(project.memory_bank_id ?? "");
     setIsEditingProject(false);
     setProjectError(null);
     loadSkills();
@@ -232,6 +243,18 @@ export default function ProjectDetail({
       ) {
         updated = await updateProjectMcpServers(project.id, enabledMcpIds);
       }
+      const prevProvider = project.memory_provider ?? "";
+      const prevBank = project.memory_bank_id ?? "";
+      if (
+        memoryProvider.trim() !== prevProvider ||
+        memoryBankId.trim() !== prevBank
+      ) {
+        updated = await updateProjectMemory(
+          project.id,
+          memoryProvider.trim() || null,
+          memoryBankId.trim() || null,
+        );
+      }
       onProjectUpdated(updated);
       setIsEditingProject(false);
     } catch (err) {
@@ -250,6 +273,8 @@ export default function ProjectDetail({
     );
     setPermissionPolicy(project.permission_policy);
     setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
+    setMemoryProvider(project.memory_provider ?? "");
+    setMemoryBankId(project.memory_bank_id ?? "");
     setProjectError(null);
     setIsEditingProject(false);
   };
@@ -519,6 +544,32 @@ export default function ProjectDetail({
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">
+                Project Memory Override
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <select
+                  aria-label="Project memory provider"
+                  className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
+                  value={memoryProvider}
+                  onChange={(e) => setMemoryProvider(e.target.value)}
+                >
+                  <option value="">Global default</option>
+                  <option value="local">Local SQLite</option>
+                  <option value="hindsight">Hindsight</option>
+                  <option value="disabled">Disabled</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="Project memory bank ID"
+                  className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
+                  value={memoryBankId}
+                  onChange={(e) => setMemoryBankId(e.target.value)}
+                  placeholder="Optional Hindsight bank ID"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
                 Instructions
               </label>
               <textarea
@@ -642,8 +693,28 @@ export default function ProjectDetail({
                     </div>
                   );
                 })()}
+                {(project.memory_provider || project.memory_bank_id) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-xs text-neutral-500">Memory:</span>
+                    <Badge variant="outline" className="text-xs">
+                      {project.memory_provider || "global"}
+                      {project.memory_bank_id
+                        ? ` (${project.memory_bank_id})`
+                        : ""}
+                    </Badge>
+                  </div>
+                )}
               </div>
               <div className="flex gap-2">
+                {onOpenMemory && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenMemory(project.id)}
+                    className="px-3 py-1 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    View Project Memory
+                  </button>
+                )}
                 <button
                   onClick={() => setIsEditingProject(true)}
                   className="px-3 py-1 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"

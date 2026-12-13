@@ -487,12 +487,143 @@ pub async fn update_project_mcp_servers(
 }
 
 #[tauri::command]
+pub async fn update_project_memory(
+    db: State<'_, Db>,
+    project_id: String,
+    memory_provider: Option<String>,
+    memory_bank_id: Option<String>,
+) -> Result<helix_core::models::Project, String> {
+    service::update_project_memory(&db, project_id, memory_provider, memory_bank_id).await
+}
+
+#[tauri::command]
 pub async fn update_session_mcp_servers(
     db: State<'_, Db>,
     session_id: String,
     server_ids: Option<Vec<String>>,
 ) -> Result<helix_core::models::Session, String> {
     service::update_session_mcp_servers(&db, session_id, server_ids).await
+}
+
+// Browser
+#[tauri::command]
+pub async fn get_browser_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::browser::BrowserConfig, String> {
+    Ok(service::get_browser_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_browser_config(
+    db: State<'_, Db>,
+    config: helix_core::browser::BrowserConfig,
+) -> Result<helix_core::browser::BrowserConfig, String> {
+    service::update_browser_config(&db, config).await
+}
+
+#[tauri::command]
+pub fn detect_browser_executable() -> Option<String> {
+    service::detect_browser_executable()
+}
+
+#[tauri::command]
+pub async fn browser_get_state(
+    acp: State<'_, AcpSessionManager>,
+) -> Result<helix_core::browser::BrowserState, String> {
+    Ok(service::browser_get_state(&acp).await)
+}
+
+#[tauri::command]
+pub async fn browser_open(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+    url: String,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_open(&db, &acp, &sink, url).await
+}
+
+#[tauri::command]
+pub async fn browser_back(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_back(&db, &acp, &sink).await
+}
+
+#[tauri::command]
+pub async fn browser_forward(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_forward(&db, &acp, &sink).await
+}
+
+#[tauri::command]
+pub async fn browser_reload(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_reload(&db, &acp, &sink).await
+}
+
+#[tauri::command]
+pub async fn browser_screenshot(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, AcpSessionManager>,
+) -> Result<helix_core::browser::BrowserState, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_screenshot(&db, &acp, &sink).await
+}
+
+#[tauri::command]
+pub async fn browser_close(
+    app: tauri::AppHandle,
+    acp: State<'_, AcpSessionManager>,
+) -> Result<(), String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_close(&acp, &sink).await
+}
+
+#[tauri::command]
+pub async fn browser_popout_window(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri::Manager;
+    let trimmed = url.trim();
+    let target = if trimmed.is_empty() {
+        "about:blank"
+    } else {
+        trimmed
+    };
+    let parsed = tauri::Url::parse(target).map_err(|e| format!("Invalid URL: {}", e))?;
+    if let Some(win) = app.get_webview_window("helix-browser-popout") {
+        let _ = win.navigate(parsed);
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "helix-browser-popout",
+        tauri::WebviewUrl::External(parsed),
+    )
+    .title("Helix Browser")
+    .inner_size(1100.0, 760.0)
+    .build()
+    .map_err(|e| format!("Failed to open browser window: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]

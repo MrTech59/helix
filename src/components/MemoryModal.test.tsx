@@ -7,6 +7,7 @@ import * as api from "../api";
 vi.mock("../api", () => ({
   clearMemories: vi.fn(),
   forgetMemory: vi.fn(),
+  getMemoryConfig: vi.fn(),
   listMemories: vi.fn(),
   reflectMemories: vi.fn(),
   retainMemory: vi.fn(),
@@ -16,6 +17,15 @@ vi.mock("../api", () => ({
 describe("MemoryModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.getMemoryConfig).mockResolvedValue({
+      provider: "local",
+      retrievalMode: "mcp",
+      autoRetain: false,
+      maxRecallItems: 5,
+      hindsightBaseUrl: "http://localhost:8888",
+      hindsightApiKey: "",
+      hindsightDefaultBank: "helix-global",
+    });
     vi.mocked(api.listMemories).mockResolvedValue([
       {
         id: "mem-1",
@@ -91,10 +101,35 @@ describe("MemoryModal", () => {
       expect(screen.getByText("Tests go under tests/.")).toBeInTheDocument();
     });
 
+    expect(screen.getByText("Local SQLite")).toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "Forget memory" }));
     expect(api.forgetMemory).toHaveBeenCalledWith(
       { scope: "global", projectId: null, bankId: null },
       "mem-1",
     );
+  });
+
+  it("requires two-step confirmation before clearing memories", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.clearMemories).mockResolvedValue(1);
+
+    render(<MemoryModal projects={[]} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Always write Rust tests under tests/"),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Clear all" }));
+    expect(api.clearMemories).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Confirm clear?" }));
+    expect(api.clearMemories).toHaveBeenCalledWith({
+      scope: "global",
+      projectId: null,
+      bankId: null,
+    });
   });
 });

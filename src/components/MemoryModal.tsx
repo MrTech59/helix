@@ -12,13 +12,21 @@ import {
 import {
   clearMemories,
   forgetMemory,
+  getMemoryConfig,
   listMemories,
   reflectMemories,
   retainMemory,
   setMemoryPinned,
 } from "../api";
-import type { MemoryItem, MemoryReflectResult, MemoryScope, Project } from "../types";
+import type {
+  MemoryConfig,
+  MemoryItem,
+  MemoryReflectResult,
+  MemoryScope,
+  Project,
+} from "../types";
 import { cn } from "../lib/utils";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -50,6 +58,8 @@ export default function MemoryModal({
   const [reflectResult, setReflectResult] =
     useState<MemoryReflectResult | null>(null);
   const [isReflecting, setIsReflecting] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [memoryConfig, setMemoryConfig] = useState<MemoryConfig | null>(null);
 
   const activeScope: MemoryScope = selectedProjectId
     ? {
@@ -76,8 +86,15 @@ export default function MemoryModal({
   };
 
   useEffect(() => {
+    setConfirmClear(false);
     void load();
   }, [selectedProjectId]);
+
+  useEffect(() => {
+    getMemoryConfig()
+      .then(setMemoryConfig)
+      .catch(() => setMemoryConfig(null));
+  }, []);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,6 +179,24 @@ export default function MemoryModal({
           <div className="flex items-center gap-2">
             <Brain className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold">Memory Explorer</h2>
+            {(() => {
+              const proj = selectedProjectId
+                ? projects.find((p) => p.id === selectedProjectId)
+                : undefined;
+              const effProvider =
+                proj?.memory_provider || memoryConfig?.provider || "local";
+              const label =
+                effProvider === "hindsight"
+                  ? "Hindsight"
+                  : effProvider === "disabled"
+                    ? "Disabled"
+                    : "Local SQLite";
+              return (
+                <Badge variant="outline" className="text-[10px]">
+                  {label}
+                </Badge>
+              );
+            })()}
           </div>
           <Button
             type="button"
@@ -211,16 +246,40 @@ export default function MemoryModal({
             </Button>
           </form>
 
-          <Button
-            type="button"
-            size="xs"
-            variant="destructive"
-            onClick={handleClear}
-            disabled={items.length === 0}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Clear all
-          </Button>
+          {confirmClear ? (
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                onClick={() => {
+                  setConfirmClear(false);
+                  void handleClear();
+                }}
+              >
+                Confirm clear?
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setConfirmClear(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive"
+              onClick={() => setConfirmClear(true)}
+              disabled={items.length === 0}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear all
+            </Button>
+          )}
         </div>
 
         <div className="flex-1 overflow-auto p-4 space-y-4">

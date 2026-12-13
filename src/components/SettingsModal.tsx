@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Brain,
+  Globe,
   Keyboard,
   MessageSquare,
   Palette,
@@ -9,17 +10,21 @@ import {
   X,
 } from "lucide-react";
 import {
+  detectBrowserExecutable,
+  getBrowserConfig,
   getMemoryConfig,
+  pickExecutableFile,
   testMemoryConnection,
+  updateBrowserConfig,
   updateMemoryConfig,
 } from "../api";
 import type { AppSettings } from "../settings";
-import type { MemoryConfig, MemoryHealth } from "../types";
+import type { BrowserConfig, MemoryConfig, MemoryHealth } from "../types";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
-type SettingsTab = "chat" | "memory" | "appearance" | "shortcuts";
+type SettingsTab = "chat" | "memory" | "browser" | "appearance" | "shortcuts";
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -117,6 +122,13 @@ export default function SettingsModal({
   });
   const [memHealth, setMemHealth] = useState<MemoryHealth | null>(null);
   const [isTestingMem, setIsTestingMem] = useState(false);
+  const [browserConfig, setBrowserConfig] = useState<BrowserConfig>({
+    enabled: true,
+    headless: true,
+    executablePath: "",
+    allowedDomains: [],
+  });
+  const [detectedBrowser, setDetectedBrowser] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,10 +137,30 @@ export default function SettingsModal({
         if (!cancelled && cfg) setMemConfig(cfg);
       })
       .catch(() => {});
+    getBrowserConfig()
+      .then((cfg) => {
+        if (!cancelled && cfg) setBrowserConfig(cfg);
+      })
+      .catch(() => {});
+    detectBrowserExecutable()
+      .then((exe) => {
+        if (!cancelled) setDetectedBrowser(exe);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const patchBrowser = async (patch: Partial<BrowserConfig>) => {
+    const next = { ...browserConfig, ...patch };
+    setBrowserConfig(next);
+    try {
+      await updateBrowserConfig(next);
+    } catch {
+      // ignore in mocked/test environments
+    }
+  };
 
   const patchMemory = async (patch: Partial<MemoryConfig>) => {
     const next = { ...memConfig, ...patch };
@@ -144,6 +176,7 @@ export default function SettingsModal({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "memory", label: "Memory", icon: Brain },
+    { id: "browser", label: "Browser", icon: Globe },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
   ];
@@ -421,6 +454,92 @@ export default function SettingsModal({
                       {memHealth.message}
                     </span>
                   )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "browser" && (
+              <div className="space-y-3">
+                <div className="mb-1">
+                  <h3 className="text-sm font-semibold">Integrated Browser</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Uses your installed Edge/Chrome/Chromium via CDP (no bundled browser binary).
+                  </p>
+                </div>
+                <ToggleRow
+                  id="setting-browser-enabled"
+                  label="Enable Browser MCP tools"
+                  description="Expose helix-browser tools to ACP agents in new sessions."
+                  checked={browserConfig.enabled}
+                  onChange={(v) => void patchBrowser({ enabled: v })}
+                />
+                <ToggleRow
+                  id="setting-browser-headless"
+                  label="Headless mode"
+                  description="Run browser in the background and stream viewport screenshots into the Browser tab."
+                  checked={browserConfig.headless}
+                  onChange={(v) => void patchBrowser({ headless: v })}
+                />
+                <div className="space-y-1.5 rounded-lg border border-border/70 bg-card/50 p-3">
+                  <label
+                    htmlFor="browser-exe-path"
+                    className="block text-xs font-medium text-foreground"
+                  >
+                    Browser executable path (optional)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <Input
+                      id="browser-exe-path"
+                      aria-label="Browser executable path"
+                      value={browserConfig.executablePath}
+                      onChange={(e) =>
+                        void patchBrowser({ executablePath: e.target.value })
+                      }
+                      placeholder={detectedBrowser || "Auto-detect Edge/Chrome"}
+                      className="h-8 text-xs flex-1 font-mono"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={async () => {
+                        const picked = await pickExecutableFile();
+                        if (picked) {
+                          void patchBrowser({ executablePath: picked });
+                        }
+                      }}
+                    >
+                      Browse
+                    </Button>
+                  </div>
+                  {detectedBrowser && (
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      Auto-detected: {detectedBrowser}
+                    </p>
+                  )}
+                </div>
+                <div className="space-y-1.5 rounded-lg border border-border/70 bg-card/50 p-3">
+                  <label
+                    htmlFor="browser-allowed-domains"
+                    className="block text-xs font-medium text-foreground"
+                  >
+                    Allowed domains (optional, comma-separated)
+                  </label>
+                  <Input
+                    id="browser-allowed-domains"
+                    aria-label="Allowed domains"
+                    value={browserConfig.allowedDomains.join(", ")}
+                    onChange={(e) =>
+                      void patchBrowser({
+                        allowedDomains: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder="Leave empty to allow all http/https sites"
+                    className="h-8 text-xs"
+                  />
                 </div>
               </div>
             )}

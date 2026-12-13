@@ -15,6 +15,7 @@ import {
   FolderKanban,
   GitBranch,
   GitFork,
+  Globe,
   ImagePlus,
   Pencil,
   Plug,
@@ -30,6 +31,7 @@ import type {
   AcpLogEntry,
   AgentConnection,
   AvailableCommand,
+  BrowserState,
   FileChangeEntry,
   McpServer,
   Message,
@@ -41,6 +43,7 @@ import type {
   ToolCallState,
 } from "../types";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
@@ -54,6 +57,7 @@ import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
+  browserGetState,
   cancelPrompt,
   checkSessionAgentAuth,
   commitSessionChanges,
@@ -185,6 +189,7 @@ export default function SessionView({
   onBack,
   onClose,
   onActivityChange,
+  compact = false,
   settings,
   onDelegateToAgent,
 }: SessionViewProps) {
@@ -247,8 +252,17 @@ export default function SessionView({
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
   const [sidePanelTab, setSidePanelTab] = useState<
-    "console" | "log" | "changes" | "subagents"
+    "console" | "log" | "changes" | "subagents" | "browser"
   >("console");
+  const [browserState, setBrowserState] = useState<BrowserState>({
+    url: "",
+    title: "",
+    screenshotBase64: null,
+    elements: [],
+    logs: [],
+    isOpen: false,
+    headless: true,
+  });
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(
     null,
   );
@@ -268,6 +282,9 @@ export default function SessionView({
     listMcpServers()
       .then(setMcpServers)
       .catch(() => setMcpServers([]));
+    browserGetState()
+      .then(setBrowserState)
+      .catch(() => {});
     if (session.project_id) {
       getProject(session.project_id)
         .then((proj) =>
@@ -283,6 +300,7 @@ export default function SessionView({
     let unlistenPerm: UnlistenFn | undefined;
     let unlistenLog: UnlistenFn | undefined;
     let unlistenConsole: UnlistenFn | undefined;
+    let unlistenBrowser: UnlistenFn | undefined;
 
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
@@ -385,12 +403,32 @@ export default function SessionView({
       }
     });
 
+    listen<BrowserState>("browser-update", (event) => {
+      if (event.payload) {
+        setBrowserState(event.payload);
+        if (
+          event.payload.isOpen &&
+          (event.payload.url || event.payload.screenshotBase64)
+        ) {
+          setShowSidePanel(true);
+          setSidePanelTab("browser");
+        }
+      }
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenBrowser = fn;
+      }
+    });
+
     return () => {
       active = false;
       if (unlistenPrompt) unlistenPrompt();
       if (unlistenPerm) unlistenPerm();
       if (unlistenLog) unlistenLog();
       if (unlistenConsole) unlistenConsole();
+      if (unlistenBrowser) unlistenBrowser();
     };
   }, [session.id]);
 
@@ -1004,7 +1042,9 @@ export default function SessionView({
                 }}
               >
                 <GitBranch className="h-3.5 w-3.5" />
-                {isCreatingWorktree ? "Creating…" : "Worktree"}
+                <span className={compact ? "sr-only" : ""}>
+                  {isCreatingWorktree ? "Creating…" : "Worktree"}
+                </span>
               </Button>
             )
           )}
@@ -1018,16 +1058,44 @@ export default function SessionView({
               onClick={() => setShowDelegateModal(true)}
             >
               <GitFork className="h-3.5 w-3.5" />
-              Delegate
+              <span className={compact ? "sr-only" : ""}>Delegate</span>
             </Button>
           )}
           <Button
+            variant={
+              showSidePanel && sidePanelTab === "browser"
+                ? "secondary"
+                : "outline"
+            }
+            size="xs"
+            aria-label="Browser"
+            title="Toggle Browser panel"
+            onClick={() => {
+              if (showSidePanel && sidePanelTab === "browser") {
+                setShowSidePanel(false);
+              } else {
+                setSidePanelTab("browser");
+                setShowSidePanel(true);
+              }
+            }}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span className={compact ? "sr-only" : ""}>Browser</span>
+            {browserState.isOpen && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            )}
+          </Button>
+          <Button
             variant={showSidePanel ? "secondary" : "outline"}
             size="xs"
+            aria-label={`Console (${consoleEntries.length})`}
+            title={`Console (${consoleEntries.length})`}
             onClick={() => setShowSidePanel((v) => !v)}
           >
             <Terminal className="h-3.5 w-3.5" />
-            Console ({consoleEntries.length})
+            <span className={compact ? "sr-only" : ""}>
+              Console ({consoleEntries.length})
+            </span>
           </Button>
           {onClose && (
             <Button
@@ -2051,8 +2119,8 @@ export default function SessionView({
 
         {showSidePanel && (
           <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-96 md:static md:w-96 md:max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-neutral-800 text-xs">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-neutral-800 text-xs">
+              <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap min-w-0">
                 <button
                   onClick={() => setSidePanelTab("console")}
                   className={`px-2 py-1 rounded ${
@@ -2093,9 +2161,21 @@ export default function SessionView({
                 >
                   Subagents ({subagentRuns.length})
                 </button>
+                <button
+                  onClick={() => setSidePanelTab("browser")}
+                  className={`px-2 py-1 rounded ${
+                    sidePanelTab === "browser"
+                      ? "bg-neutral-800 text-white font-semibold"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Browser
+                </button>
               </div>
               <div className="flex items-center gap-2">
-                {sidePanelTab !== "changes" && sidePanelTab !== "subagents" && (
+                {sidePanelTab !== "changes" &&
+                  sidePanelTab !== "subagents" &&
+                  sidePanelTab !== "browser" && (
                   <button
                     onClick={() =>
                       sidePanelTab === "console"
@@ -2189,6 +2269,11 @@ export default function SessionView({
                   onSelect={(id) => setSelectedSubagentId(id)}
                 />
               </div>
+            ) : sidePanelTab === "browser" ? (
+              <BrowserPanel
+                state={browserState}
+                onStateChange={setBrowserState}
+              />
             ) : (
               <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
                 {acpLogs.length === 0 ? (

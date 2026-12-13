@@ -1,0 +1,306 @@
+use std::sync::{Arc, Mutex};
+
+use futures::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
+
+use helix_core::browser::mcp::BrowserMcpServer;
+use helix_core::browser::{
+    detect_browser_from_candidates, is_url_allowed, BrowserManager,
+};
+use helix_core::db::init_db_at;
+use helix_core::events::EventSink;
+
+struct RecordingSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingSink {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
+#[test]
+fn detect_browser_from_candidates_finds_existing_file() {
+    let tmp = std::env::temp_dir().join(format!("helix-browser-detect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let missing = tmp.join("missing.exe");
+    let found = tmp.join("msedge.exe");
+    std::fs::write(&found, b"stub").unwrap();
+
+    let res = detect_browser_from_candidates(&[missing, found.clone()]);
+    assert_eq!(res, Some(found.to_string_lossy().to_string()));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn is_url_allowed_enforces_scheme_and_domain_allowlist() {
+    assert!(is_url_allowed("https://example.com/path", &[]).is_ok());
+    assert!(is_url_allowed("http://localhost:3000", &[]).is_ok());
+    assert!(is_url_allowed("file:///etc/passwd", &[]).is_err());
+
+    let allow = vec!["github.com".to_string(), "example.org".to_string()];
+    assert!(is_url_allowed("https://github.com/openai", &allow).is_ok());
+    assert!(is_url_allowed("https://docs.github.com/en", &allow).is_ok());
+    assert!(is_url_allowed("https://evil.com", &allow).is_err());
+}
+
+async fn post_jsonrpc(port: u16, body: Value) -> Value {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let payload = body.to_string();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        port,
+        payload.len(),
+        payload
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let mut header_line = String::new();
+    let mut content_len = 0usize;
+    loop {
+        header_line.clear();
+        let n = reader.read_line(&mut header_line).await.unwrap();
+        if n == 0 || header_line.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = header_line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut resp_buf = vec![0u8; content_len];
+    reader.read_exact(&mut resp_buf).await.unwrap();
+    serde_json::from_slice(&resp_buf).unwrap()
+}
+
+#[tokio::test]
+async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
+    // 1. Start local mock CDP WebSocket server
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+    let ws_url = format!("ws://127.0.0.1:{}", ws_port);
+
+    tokio::spawn(async move {
+        let (tcp, _) = ws_listener.accept().await.unwrap();
+        let mut ws = accept_async(tcp).await.unwrap();
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            let req: Value = serde_json::from_str(&txt).unwrap();
+            let id = req.get("id").cloned().unwrap_or(json!(1));
+            let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+            let result = match method {
+                "Page.enable"
+                | "Runtime.enable"
+                | "DOM.enable"
+                | "Page.reload"
+                | "Page.navigateToHistoryEntry"
+                | "DOM.setFileInputFiles" => {
+                    json!({})
+                }
+                "DOM.getDocument" => json!({ "root": { "nodeId": 1 } }),
+                "DOM.querySelector" => json!({ "nodeId": 42 }),
+                "Page.navigate" => json!({ "frameId": "F1" }),
+                "Page.captureScreenshot" => json!({ "data": "iVBORw0KGgoAAAANSUhEUg==" }),
+                "Page.getNavigationHistory" => json!({
+                    "currentIndex": 1,
+                    "entries": [
+                        { "id": 10, "url": "https://first.test", "title": "First" },
+                        { "id": 11, "url": "https://example.com", "title": "Example Domain" }
+                    ]
+                }),
+                "Runtime.evaluate" => {
+                    let expr = req
+                        .pointer("/params/expression")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if expr.contains("selectorFor") {
+                        json!({
+                            "result": {
+                                "value": {
+                                    "url": "https://example.com",
+                                    "title": "Example Domain",
+                                    "textExcerpt": "Example Domain",
+                                    "elements": [
+                                        {
+                                            "refId": "@e1",
+                                            "tag": "a",
+                                            "role": "",
+                                            "text": "More information...",
+                                            "selector": "a"
+                                        }
+                                    ]
+                                }
+                            }
+                        })
+                    } else if expr.contains("scrollBy") {
+                        json!({ "result": { "value": { "x": 0, "y": 400 } } })
+                    } else if expr.contains("helix-agent-cursor") {
+                        json!({
+                            "result": {
+                                "value": {
+                                    "ok": true,
+                                    "cursor": {
+                                        "x": 120,
+                                        "y": 240,
+                                        "viewportWidth": 1280,
+                                        "viewportHeight": 720,
+                                        "label": "Click"
+                                    }
+                                }
+                            }
+                        })
+                    } else if expr.contains("document.title") {
+                        json!({ "result": { "value": "Example Domain" } })
+                    } else {
+                        json!({ "result": { "value": { "ok": true } } })
+                    }
+                }
+                _ => json!({}),
+            };
+            let reply = json!({ "id": id, "result": result });
+            ws.send(Message::Text(reply.to_string().into()))
+                .await
+                .unwrap();
+        }
+    });
+
+    // 2. Init temp SQLite DB, BrowserManager, RecordingSink, and BrowserMcpServer
+    let tmp_dir = std::env::temp_dir().join(format!("helix-browser-mcp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
+
+    let sink = Arc::new(RecordingSink::new());
+    let manager = Arc::new(BrowserManager::new());
+    manager.set_event_sink(sink.clone()).await;
+    manager.connect_cdp_ws(&ws_url, true).await.unwrap();
+
+    let mcp = BrowserMcpServer::start(db, manager.clone()).await.unwrap();
+
+    // 3. Test MCP initialize + tools/list + tool calls
+    let init = post_jsonrpc(mcp.port, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "helix-browser");
+
+    let list = post_jsonrpc(mcp.port, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "browser_open"));
+    assert!(tools.iter().any(|t| t["name"] == "browser_click"));
+
+    let open_res = post_jsonrpc(
+        mcp.port,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } }
+        }),
+    )
+    .await;
+    let open_text = open_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(open_text.contains("Example Domain"));
+    assert!(open_text.contains("@e1"));
+
+    let click_res = post_jsonrpc(
+        mcp.port,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "browser_click", "arguments": { "target": "@e1" } }
+        }),
+    )
+    .await;
+    assert!(click_res["result"]["isError"].is_null());
+
+    // Create a temp file to test browser_upload
+    let upload_file = tmp_dir.join("sample.txt");
+    std::fs::write(&upload_file, b"hello upload").unwrap();
+    let upload_res = post_jsonrpc(
+        mcp.port,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_upload",
+                "arguments": {
+                    "target": "input[type=file]",
+                    "files": [upload_file.to_string_lossy().to_string()]
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(upload_res["result"]["isError"].is_null());
+    assert!(upload_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("sample.txt"));
+
+    let eval_res = post_jsonrpc(
+        mcp.port,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "browser_eval", "arguments": { "script": "document.title" } }
+        }),
+    )
+    .await;
+    assert!(eval_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Example Domain"));
+
+    let back_res = post_jsonrpc(
+        mcp.port,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": "browser_back", "arguments": {} }
+        }),
+    )
+    .await;
+    assert!(back_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("https://example.com"));
+
+    let state = manager.get_state().await;
+    assert_eq!(state.url, "https://example.com");
+    assert_eq!(state.screenshot_base64.as_deref(), Some("iVBORw0KGgoAAAANSUhEUg=="));
+    assert!(state.cursor.is_some());
+    assert!(sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(evt, _)| evt == "browser-update"));
+
+    manager.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

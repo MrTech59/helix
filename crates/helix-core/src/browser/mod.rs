@@ -1,0 +1,641 @@
+pub mod cdp;
+pub mod mcp;
+
+use std::collections::HashMap;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{query, query_as};
+use tokio::sync::Mutex as TokioMutex;
+
+use crate::db::Db;
+use crate::events::EventSink;
+
+use self::cdp::CdpClient;
+
+const BROWSER_CONFIG_KEY: &str = "browser_config";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserConfig {
+    pub enabled: bool,
+    pub headless: bool,
+    pub executable_path: String,
+    pub allowed_domains: Vec<String>,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            headless: true,
+            executable_path: String::new(),
+            allowed_domains: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserElementRef {
+    pub ref_id: String,
+    pub tag: String,
+    pub role: String,
+    pub text: String,
+    pub selector: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserActionLog {
+    pub timestamp: String,
+    pub action: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserCursor {
+    pub x: f64,
+    pub y: f64,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserState {
+    pub url: String,
+    pub title: String,
+    pub screenshot_base64: Option<String>,
+    pub elements: Vec<BrowserElementRef>,
+    pub logs: Vec<BrowserActionLog>,
+    pub cursor: Option<BrowserCursor>,
+    pub is_open: bool,
+    pub headless: bool,
+}
+
+pub async fn load_browser_config(db: &Db) -> BrowserConfig {
+    let row: Option<(String,)> = query_as("SELECT value FROM app_settings WHERE key = ?")
+        .bind(BROWSER_CONFIG_KEY)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    match row {
+        Some((json,)) => serde_json::from_str::<BrowserConfig>(&json).unwrap_or_default(),
+        None => BrowserConfig::default(),
+    }
+}
+
+pub async fn save_browser_config(
+    db: &Db,
+    config: BrowserConfig,
+) -> Result<BrowserConfig, String> {
+    let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(BROWSER_CONFIG_KEY)
+    .bind(json)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+pub fn detect_browser_from_candidates(candidates: &[PathBuf]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+pub fn detect_system_browser_executable() -> Option<String> {
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        for env_var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_var) {
+                let p = PathBuf::from(base);
+                candidates.push(p.join("Microsoft/Edge/Application/msedge.exe"));
+                candidates.push(p.join("Google/Chrome/Application/chrome.exe"));
+                candidates.push(p.join("BraveSoftware/Brave-Browser/Application/brave.exe"));
+                candidates.push(p.join("Chromium/Application/chrome.exe"));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ));
+        candidates.push(PathBuf::from(
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ));
+        candidates.push(PathBuf::from(
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ));
+        candidates.push(PathBuf::from(
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for bin in [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/brave-browser",
+        ] {
+            candidates.push(PathBuf::from(bin));
+        }
+    }
+    detect_browser_from_candidates(&candidates)
+}
+
+pub fn is_url_allowed(url: &str, allowed_domains: &[String]) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("Only http:// and https:// URLs are allowed".to_string());
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("").trim();
+    if host.is_empty() {
+        return Err("URL is missing a host".to_string());
+    }
+    let clean_allowed: Vec<String> = allowed_domains
+        .iter()
+        .map(|d| d.trim().to_ascii_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
+    if clean_allowed.is_empty() {
+        return Ok(());
+    }
+    let matched = clean_allowed.iter().any(|domain| {
+        host == domain.as_str() || host.ends_with(&format!(".{}", domain))
+    });
+    if !matched {
+        return Err(format!(
+            "Domain '{}' is not in the configured allowed_domains list",
+            host
+        ));
+    }
+    Ok(())
+}
+
+struct BrowserInner {
+    child: Option<Child>,
+    cdp: Option<Arc<CdpClient>>,
+    state: BrowserState,
+    ref_map: HashMap<String, String>,
+    event_sink: Option<Arc<dyn EventSink>>,
+}
+
+impl Default for BrowserInner {
+    fn default() -> Self {
+        Self {
+            child: None,
+            cdp: None,
+            state: BrowserState::default(),
+            ref_map: HashMap::new(),
+            event_sink: None,
+        }
+    }
+}
+
+impl Drop for BrowserInner {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct BrowserManager {
+    inner: TokioMutex<BrowserInner>,
+}
+
+impl BrowserManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
+        let mut guard = self.inner.lock().await;
+        guard.event_sink = Some(sink);
+    }
+
+    pub async fn get_state(&self) -> BrowserState {
+        self.inner.lock().await.state.clone()
+    }
+
+    pub async fn connect_cdp_ws(&self, ws_url: &str, headless: bool) -> Result<(), String> {
+        let client = CdpClient::connect(ws_url).await?;
+        client.enable().await?;
+        let mut guard = self.inner.lock().await;
+        guard.cdp = Some(Arc::new(client));
+        guard.state.is_open = true;
+        guard.state.headless = headless;
+        Self::push_log(&mut guard, "connect", ws_url);
+        Self::emit_state(&guard);
+        Ok(())
+    }
+
+    async fn ensure_connected(&self, db: &Db) -> Result<Arc<CdpClient>, String> {
+        {
+            let mut guard = self.inner.lock().await;
+            let child_exited = match guard.child.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                None => false,
+            };
+            if child_exited {
+                guard.child = None;
+                guard.cdp = None;
+                guard.state.is_open = false;
+            }
+            if let Some(ref cdp) = guard.cdp {
+                return Ok(cdp.clone());
+            }
+        }
+
+        let cfg = load_browser_config(db).await;
+        if !cfg.enabled {
+            return Err("Browser integration is disabled in Settings → Browser".to_string());
+        }
+        let exe = if !cfg.executable_path.trim().is_empty() {
+            cfg.executable_path.trim().to_string()
+        } else {
+            detect_system_browser_executable().ok_or_else(|| {
+                "No system Edge/Chrome/Chromium executable found. Configure one in Settings → Browser.".to_string()
+            })?
+        };
+
+        let port = {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .map_err(|e| format!("Failed to allocate debugging port: {}", e))?;
+            listener.local_addr().map_err(|e| e.to_string())?.port()
+        };
+
+        let profile_dir = std::env::temp_dir().join(format!(
+            "helix-browser-profile-{}-{}",
+            std::process::id(),
+            port
+        ));
+        let _ = std::fs::create_dir_all(&profile_dir);
+
+        let mut cmd = Command::new(&exe);
+        cmd.arg(format!("--remote-debugging-port={}", port))
+            .arg("--remote-debugging-address=127.0.0.1")
+            .arg("--remote-allow-origins=*")
+            .arg(format!("--user-data-dir={}", profile_dir.to_string_lossy()))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-extensions")
+            .arg("--disable-background-networking")
+            .arg("about:blank")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if cfg.headless {
+            cmd.arg("--headless=new");
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch browser '{}': {}", exe, e))?;
+
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let list_url = format!("http://127.0.0.1:{}/json/list", port);
+        let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
+        let mut ws_url: Option<String> = None;
+        for _ in 0..60 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!(
+                    "Browser '{}' exited early with status {} before opening CDP endpoint",
+                    exe, status
+                ));
+            }
+            if let Ok(resp) = http.get(&list_url).send().await {
+                if let Ok(targets) = resp.json::<Vec<Value>>().await {
+                    if let Some(ws) = targets
+                        .iter()
+                        .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+                        .or_else(|| targets.first())
+                        .and_then(|t| t.get("webSocketDebuggerUrl"))
+                        .and_then(|v| v.as_str())
+                    {
+                        ws_url = Some(ws.to_string());
+                        break;
+                    }
+                    // Cold start with no page targets yet: request a new tab
+                    if targets.is_empty() {
+                        if let Ok(new_resp) = http.put(&new_url).send().await {
+                            if let Ok(target) = new_resp.json::<Value>().await {
+                                if let Some(ws) = target
+                                    .get("webSocketDebuggerUrl")
+                                    .and_then(|v| v.as_str())
+                                {
+                                    ws_url = Some(ws.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        let ws = match ws_url {
+            Some(ws) => ws,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "Timed out waiting for browser CDP debugging endpoint on port {}",
+                    port
+                ));
+            }
+        };
+        let client = Arc::new(CdpClient::connect(&ws).await?);
+        client.enable().await?;
+
+        let mut guard = self.inner.lock().await;
+        guard.child = Some(child);
+        guard.cdp = Some(client.clone());
+        guard.state.is_open = true;
+        guard.state.headless = cfg.headless;
+        Self::push_log(&mut guard, "launch", &exe);
+        Self::emit_state(&guard);
+        Ok(client)
+    }
+
+    pub async fn open_url(&self, db: &Db, url: &str) -> Result<Value, String> {
+        let cfg = load_browser_config(db).await;
+        is_url_allowed(url, &cfg.allowed_domains)?;
+        let cdp = self.ensure_connected(db).await?;
+        if let Err(err) = cdp.navigate(url).await {
+            let mut guard = self.inner.lock().await;
+            guard.cdp = None;
+            if let Some(mut child) = guard.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            guard.state.is_open = false;
+            return Err(err);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        {
+            let mut guard = self.inner.lock().await;
+            guard.state.cursor = None;
+        }
+        self.refresh_snapshot_and_screenshot(&cdp, "open", url).await
+    }
+
+    pub async fn snapshot(&self, db: &Db) -> Result<Value, String> {
+        let cdp = self.ensure_connected(db).await?;
+        self.refresh_snapshot_and_screenshot(&cdp, "snapshot", "DOM snapshot")
+            .await
+    }
+
+    pub async fn click(&self, db: &Db, target: &str) -> Result<Value, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let selector = self.resolve_selector(target).await;
+        let res = cdp.click_selector(&selector).await?;
+        self.store_cursor_from_value(&res).await;
+        let snap = self
+            .refresh_snapshot_and_screenshot(&cdp, "click", target)
+            .await?;
+        Ok(serde_json::json!({ "click": res, "state": snap }))
+    }
+
+    pub async fn type_text(
+        &self,
+        db: &Db,
+        target: &str,
+        text: &str,
+        submit: bool,
+    ) -> Result<Value, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let selector = self.resolve_selector(target).await;
+        let res = cdp.type_selector(&selector, text, submit).await?;
+        self.store_cursor_from_value(&res).await;
+        let snap = self
+            .refresh_snapshot_and_screenshot(&cdp, "type", target)
+            .await?;
+        Ok(serde_json::json!({ "type": res, "state": snap }))
+    }
+
+    pub async fn upload_files(
+        &self,
+        db: &Db,
+        target: &str,
+        files: Vec<String>,
+    ) -> Result<Value, String> {
+        if files.is_empty() {
+            return Err("No files specified for upload".to_string());
+        }
+        for f in &files {
+            if !std::path::Path::new(f).is_file() {
+                return Err(format!("Upload file not found: {}", f));
+            }
+        }
+        let cdp = self.ensure_connected(db).await?;
+        let selector = self.resolve_selector(target).await;
+        let res = cdp.set_file_input_files(&selector, &files).await?;
+        self.store_cursor_from_value(&res).await;
+        let snap = self
+            .refresh_snapshot_and_screenshot(&cdp, "upload", target)
+            .await?;
+        Ok(serde_json::json!({ "upload": res, "state": snap }))
+    }
+
+    async fn store_cursor_from_value(&self, val: &Value) {
+        if let Some(c) = val.get("cursor") {
+            if let Ok(cursor) = serde_json::from_value::<BrowserCursor>(c.clone()) {
+                let mut guard = self.inner.lock().await;
+                guard.state.cursor = Some(cursor);
+            }
+        }
+    }
+
+    pub async fn scroll(
+        &self,
+        db: &Db,
+        direction: &str,
+        amount: i64,
+    ) -> Result<Value, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let pos = cdp.scroll(direction, amount).await?;
+        let shot = cdp.capture_screenshot().await.ok();
+        let mut guard = self.inner.lock().await;
+        if let Some(s) = shot {
+            guard.state.screenshot_base64 = Some(s);
+        }
+        Self::push_log(&mut guard, "scroll", &format!("{} {}", direction, amount));
+        Self::emit_state(&guard);
+        Ok(pos)
+    }
+
+    pub async fn screenshot(&self, db: &Db) -> Result<String, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let shot = cdp.capture_screenshot().await?;
+        let mut guard = self.inner.lock().await;
+        guard.state.screenshot_base64 = Some(shot.clone());
+        Self::push_log(&mut guard, "screenshot", "Captured viewport PNG");
+        Self::emit_state(&guard);
+        Ok(shot)
+    }
+
+    pub async fn back(&self, db: &Db) -> Result<BrowserState, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let _ = cdp.go_back().await?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = self
+            .refresh_snapshot_and_screenshot(&cdp, "back", "History back")
+            .await?;
+        Ok(self.get_state().await)
+    }
+
+    pub async fn forward(&self, db: &Db) -> Result<BrowserState, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let _ = cdp.go_forward().await?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = self
+            .refresh_snapshot_and_screenshot(&cdp, "forward", "History forward")
+            .await?;
+        Ok(self.get_state().await)
+    }
+
+    pub async fn reload(&self, db: &Db) -> Result<BrowserState, String> {
+        let cdp = self.ensure_connected(db).await?;
+        cdp.reload().await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = self
+            .refresh_snapshot_and_screenshot(&cdp, "reload", "Reloaded page")
+            .await?;
+        Ok(self.get_state().await)
+    }
+
+    pub async fn wait(&self, db: &Db, ms: u64) -> Result<(), String> {
+        let _ = self.ensure_connected(db).await?;
+        tokio::time::sleep(Duration::from_millis(ms.min(10_000))).await;
+        Ok(())
+    }
+
+    pub async fn eval(&self, db: &Db, script: &str) -> Result<Value, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let val = cdp.evaluate(script).await?;
+        let mut guard = self.inner.lock().await;
+        Self::push_log(&mut guard, "eval", "Executed JavaScript");
+        Self::emit_state(&guard);
+        Ok(val)
+    }
+
+    pub async fn close(&self) -> Result<(), String> {
+        let mut guard = self.inner.lock().await;
+        guard.cdp = None;
+        if let Some(mut child) = guard.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        guard.state.is_open = false;
+        Self::push_log(&mut guard, "close", "Browser closed");
+        Self::emit_state(&guard);
+        Ok(())
+    }
+
+    async fn resolve_selector(&self, target: &str) -> String {
+        let guard = self.inner.lock().await;
+        guard
+            .ref_map
+            .get(target.trim())
+            .cloned()
+            .unwrap_or_else(|| target.to_string())
+    }
+
+    async fn refresh_snapshot_and_screenshot(
+        &self,
+        cdp: &CdpClient,
+        action: &str,
+        detail: &str,
+    ) -> Result<Value, String> {
+        let snap = cdp.snapshot_dom().await?;
+        let shot = cdp.capture_screenshot().await.ok();
+
+        let url = snap
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let title = snap
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let elements: Vec<BrowserElementRef> = snap
+            .get("elements")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+
+        let mut guard = self.inner.lock().await;
+        guard.ref_map.clear();
+        for el in &elements {
+            guard.ref_map.insert(el.ref_id.clone(), el.selector.clone());
+        }
+        guard.state.url = url;
+        guard.state.title = title;
+        guard.state.elements = elements;
+        if let Some(s) = shot {
+            guard.state.screenshot_base64 = Some(s);
+        }
+        Self::push_log(&mut guard, action, detail);
+        Self::emit_state(&guard);
+        Ok(snap)
+    }
+
+    fn push_log(guard: &mut BrowserInner, action: &str, detail: &str) {
+        guard.state.logs.push(BrowserActionLog {
+            timestamp: Utc::now().format("%H:%M:%S").to_string(),
+            action: action.to_string(),
+            detail: detail.to_string(),
+        });
+        if guard.state.logs.len() > 100 {
+            let excess = guard.state.logs.len() - 100;
+            guard.state.logs.drain(0..excess);
+        }
+    }
+
+    fn emit_state(guard: &BrowserInner) {
+        if let Some(ref sink) = guard.event_sink {
+            if let Ok(payload) = serde_json::to_value(&guard.state) {
+                sink.emit("browser-update", payload);
+            }
+        }
+    }
+}

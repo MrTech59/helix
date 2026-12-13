@@ -33,6 +33,10 @@ describe("CommandPalette", () => {
     const onSelectProject = vi.fn();
     const onSelectSession = vi.fn();
     const onNewQuickChat = vi.fn();
+    const onOpenMemory = vi.fn();
+    const onOpenMcpServers = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onOpenBrowser = vi.fn();
     const onClose = vi.fn();
 
     render(
@@ -45,6 +49,10 @@ describe("CommandPalette", () => {
         onNewQuickChat={onNewQuickChat}
         onOpenAgents={vi.fn()}
         onOpenBackends={vi.fn()}
+        onOpenMemory={onOpenMemory}
+        onOpenMcpServers={onOpenMcpServers}
+        onOpenSettings={onOpenSettings}
+        onOpenBrowser={onOpenBrowser}
         onClose={onClose}
       />,
     );
@@ -59,5 +67,25 @@ describe("CommandPalette", () => {
     await user.type(search, "Helix Core");
     await user.click(screen.getByText("Helix Core"));
     expect(onSelectProject).toHaveBeenCalledWith("p1");
+
+    await user.clear(search);
+    await user.type(search, "Open Memory Explorer");
+    await user.click(screen.getByText("Open Memory Explorer"));
+    expect(onOpenMemory).toHaveBeenCalled();
+
+    await user.clear(search);
+    await user.type(search, "Configure MCP Servers");
+    await user.click(screen.getByText("Configure MCP Servers"));
+    expect(onOpenMcpServers).toHaveBeenCalled();
+
+    await user.clear(search);
+    await user.type(search, "Open Settings");
+    await user.click(screen.getByText("Open Settings"));
+    expect(onOpenSettings).toHaveBeenCalled();
+
+    await user.clear(search);
+    await user.type(search, "Open Browser");
+    await user.click(screen.getByText("Open Browser"));
+    expect(onOpenBrowser).toHaveBeenCalled();
   });
 });

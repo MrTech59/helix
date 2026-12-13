@@ -21,6 +21,15 @@ vi.mock("../api", () => ({
     provider: "hindsight",
     message: "Connected to Hindsight at http://localhost:8888",
   }),
+  getBrowserConfig: vi.fn().mockResolvedValue({
+    enabled: true,
+    headless: true,
+    executablePath: "",
+    allowedDomains: [],
+  }),
+  updateBrowserConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  detectBrowserExecutable: vi.fn().mockResolvedValue("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"),
+  pickExecutableFile: vi.fn().mockResolvedValue(null),
 }));
 
 describe("SettingsModal", () => {
@@ -89,6 +98,13 @@ describe("SettingsModal", () => {
         screen.getByText("Connected to Hindsight at http://localhost:8888"),
       ).toBeInTheDocument();
     });
+
+    await user.click(screen.getByRole("tab", { name: "Browser" }));
+    expect(screen.getByText("Integrated Browser")).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Headless mode" }));
+    expect(api.updateBrowserConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
 
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
     await user.click(screen.getByRole("switch", { name: "Dark theme" }));

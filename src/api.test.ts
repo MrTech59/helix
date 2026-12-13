@@ -306,5 +306,25 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
       serverIds: null,
     });
+
+    await api.updateProjectMemory("p1", "hindsight", "bank-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_memory", {
+      projectId: "p1",
+      memoryProvider: "hindsight",
+      memoryBankId: "bank-1",
+    });
+
+    await api.getBrowserConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_browser_config");
+
+    await api.browserOpen("https://example.com");
+    expect(mockedInvoke).toHaveBeenCalledWith("browser_open", {
+      url: "https://example.com",
+    });
+
+    await api.browserPopoutWindow("https://example.com");
+    expect(mockedInvoke).toHaveBeenCalledWith("browser_popout_window", {
+      url: "https://example.com",
+    });
   });
 });

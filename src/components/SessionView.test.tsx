@@ -22,6 +22,14 @@ vi.mock("../backend", async (importOriginal) => {
 });
 
 vi.mock("../api", () => ({
+  browserBack: vi.fn(),
+  browserClose: vi.fn(),
+  browserForward: vi.fn(),
+  browserGetState: vi.fn(),
+  browserOpen: vi.fn(),
+  browserPopoutWindow: vi.fn(),
+  browserReload: vi.fn(),
+  browserScreenshot: vi.fn(),
   cancelPrompt: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
   commitSessionChanges: vi.fn(),
@@ -84,6 +92,15 @@ describe("SessionView", () => {
     vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    vi.mocked(api.browserGetState).mockResolvedValue({
+      url: "",
+      title: "",
+      screenshotBase64: null,
+      elements: [],
+      logs: [],
+      isOpen: false,
+      headless: true,
+    });
     vi.mocked(api.getProject).mockResolvedValue({
       id: "p1",
       name: "Project",
@@ -1208,5 +1225,51 @@ describe("SessionView", () => {
     await waitFor(() => {
       expect(api.updateSessionMcpServers).toHaveBeenCalledWith("s1", null);
     });
+  });
+
+  it("renders compact header buttons when compact and updates Browser tab on browser-update events", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        compact={true}
+        onDelegateToAgent={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const consoleBtn = await screen.findByRole("button", { name: "Console (0)" });
+    expect(consoleBtn.querySelector("span.sr-only")).toBeTruthy();
+
+    // Emitting a browser-update event with isOpen=true auto-opens the side panel on Browser tab
+    act(() => {
+      listeners.get("browser-update")?.({
+        payload: {
+          url: "https://helix.dev",
+          title: "Helix Live",
+          screenshotBase64: "iVBORw0KGgoAAAANSUhEUg==",
+          elements: [],
+          logs: [],
+          isOpen: true,
+          headless: true,
+        },
+      });
+    });
+
+    expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    expect(screen.getByAltText("Helix Live")).toBeInTheDocument();
+
+    // Clicking the header Browser button toggles the Browser panel closed and back open
+    const browserHeaderBtn = screen.getAllByRole("button", { name: "Browser" })[0];
+    await user.click(browserHeaderBtn);
+    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+    await user.click(browserHeaderBtn);
+    expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
   });
 });
