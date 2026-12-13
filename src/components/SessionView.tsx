@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { backendListen as listen } from "../backend";
 import type {
   AcpConsoleEntry,
   AcpLogEntry,
@@ -594,7 +595,7 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
         </div>
 
         {showSidePanel && (
-          <aside className="w-96 max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col">
+          <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-96 md:static md:w-96 md:max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col">
             <div className="flex items-center justify-between px-3 py-2 border-b border-neutral-800 text-xs">
               <div className="flex items-center gap-2">
                 <button

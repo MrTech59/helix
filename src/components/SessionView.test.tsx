@@ -10,6 +10,16 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
 
+vi.mock("../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../backend")>();
+  return {
+    ...actual,
+    isTauriEnv: () => true,
+    getActiveBackendId: () => "local",
+    getActiveRemoteBackend: () => null,
+  };
+});
+
 vi.mock("../api", () => ({
   connectAcpSession: vi.fn(),
   createMessage: vi.fn(),

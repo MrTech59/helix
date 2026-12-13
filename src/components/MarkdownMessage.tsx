@@ -2,6 +2,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileLink } from "../api";
+import { isLocalBackend } from "../backend";
 
 interface MarkdownMessageProps {
   content: string;
@@ -82,13 +83,21 @@ export default function MarkdownMessage({ content }: MarkdownMessageProps) {
                 onClick={(e) => {
                   e.preventDefault();
                   if (filePath) {
-                    openFileLink(filePath).catch((err) =>
-                      console.error("Failed to open file link:", err),
-                    );
+                    if (isLocalBackend()) {
+                      openFileLink(filePath).catch((err) =>
+                        console.error("Failed to open file link:", err),
+                      );
+                    } else if (navigator.clipboard) {
+                      navigator.clipboard.writeText(filePath).catch(() => {});
+                    }
                   } else if (href && isWeb) {
-                    openUrl(href).catch((err) =>
-                      console.error("Failed to open URL:", err),
-                    );
+                    if (isLocalBackend()) {
+                      openUrl(href).catch((err) =>
+                        console.error("Failed to open URL:", err),
+                      );
+                    } else {
+                      window.open(href, "_blank", "noreferrer");
+                    }
                   }
                 }}
                 className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"

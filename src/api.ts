@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { backendInvoke as invoke } from "./backend";
 import type {
   AgentConnection,
   Message,

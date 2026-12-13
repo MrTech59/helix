@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+helix-core = { path = "../crates/helix-core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
@@ -21,12 +22,6 @@ tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono", "uuid"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
-eventsource-client = "0.14"
-tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
-futures = "0.3"
-async-trait = "0.1"
-thiserror = "2"
 
 [profile.release]
 codegen-units = 1

@@ -61,3 +61,12 @@ pub struct PermissionRule {
     pub tool_name: String,
     pub created_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct PairedDevice {
+    pub id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+}

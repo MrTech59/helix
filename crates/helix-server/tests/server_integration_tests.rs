@@ -1,0 +1,153 @@
+use futures::StreamExt;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio_tungstenite::connect_async;
+
+use helix_core::db::init_memory_db;
+use helix_server::{build_router, ServerState};
+
+async fn start_test_server() -> (String, std::sync::Arc<ServerState>) {
+    let db = init_memory_db().await.expect("init memory db");
+    let state = ServerState::new(db);
+    let router = build_router(state.clone(), None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{}", addr), state)
+}
+
+#[tokio::test]
+async fn server_health_pair_auth_rpc_and_websocket_events() {
+    let (base_url, state) = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Health endpoint is public
+    let health: Value = client
+        .get(format!("{}/api/health", base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["status"], "ok");
+
+    // 2. Unauthenticated RPC is rejected with 401
+    let unauth = client
+        .post(format!("{}/api/rpc/list_projects", base_url))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 3. Pair a device
+    let code = state.auth.generate_pairing_code().await.code;
+    let pair_resp: Value = client
+        .post(format!("{}/api/auth/pair", base_url))
+        .json(&json!({
+            "code": code,
+            "deviceId": "phone-1",
+            "deviceName": "iPhone"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = pair_resp["token"].as_str().unwrap().to_string();
+
+    // 4. Token with wrong deviceId is rejected
+    let wrong_dev = client
+        .post(format!("{}/api/rpc/list_projects", base_url))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "other-device")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_dev.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 5. Valid token + deviceId creates & lists projects via RPC
+    let created: Value = client
+        .post(format!("{}/api/rpc/create_project", base_url))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "phone-1")
+        .json(&json!({
+            "name": "Remote Proj",
+            "description": "Linux box",
+            "instructions": "Test",
+            "workingDir": "/tmp/proj"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["name"], "Remote Proj");
+    assert_eq!(created["working_dir"], "/tmp/proj");
+
+    let list: Value = client
+        .post(format!("{}/api/rpc/list_projects", base_url))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "phone-1")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // 6. WebSocket /api/events authenticates and receives broadcasted events
+    let ws_url = format!(
+        "{}/api/events?token={}&deviceId=phone-1",
+        base_url.replace("http://", "ws://"),
+        token
+    );
+    let (mut ws_stream, _) = connect_async(&ws_url).await.expect("ws connect");
+    state
+        .event_sink
+        .emit("acp-console", json!({"sessionId": "s1", "text": "hello"}));
+
+    let msg = ws_stream.next().await.unwrap().unwrap();
+    let frame: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+    assert_eq!(frame["event"], "acp-console");
+    assert_eq!(frame["payload"]["text"], "hello");
+
+    // 7. Device list & revocation
+    let devices: Value = client
+        .get(format!("{}/api/devices", base_url))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "phone-1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let dev_id = devices[0]["id"].as_str().unwrap();
+
+    client
+        .delete(format!("{}/api/devices/{}", base_url, dev_id))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "phone-1")
+        .send()
+        .await
+        .unwrap();
+
+    let after_revoke = client
+        .post(format!("{}/api/rpc/list_projects", base_url))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "phone-1")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_revoke.status(), reqwest::StatusCode::UNAUTHORIZED);
+}

@@ -1,0 +1,19 @@
+[package]
+name = "helix-server"
+version = "0.1.0"
+description = "Headless multi-OS Helix ACP backend server with HTTP/WebSocket API and device pairing"
+edition = "2024"
+
+[dependencies]
+helix-core = { path = "../helix-core" }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["json"] }
+tokio-tungstenite = "0.26"

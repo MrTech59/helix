@@ -4,6 +4,16 @@ import userEvent from "@testing-library/user-event";
 import App from "./App";
 import * as api from "./api";
 
+vi.mock("./backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./backend")>();
+  return {
+    ...actual,
+    isTauriEnv: () => true,
+    getActiveBackendId: () => "local",
+    getActiveRemoteBackend: () => null,
+  };
+});
+
 vi.mock("./api", () => ({
   createProject: vi.fn(),
   getSession: vi.fn(),

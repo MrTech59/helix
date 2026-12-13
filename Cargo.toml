@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/helix-core", "crates/helix-server", "src-tauri"]
+resolver = "2"

@@ -7,6 +7,8 @@ interface ProjectSidebarProps {
   onSelect: (id: string) => void;
   onCreate: (name: string, description: string, workingDir: string) => void;
   onOpenAgents: () => void;
+  onOpenBackends: () => void;
+  activeBackendLabel: string;
 }
 
 export default function ProjectSidebar({
@@ -15,6 +17,8 @@ export default function ProjectSidebar({
   onSelect,
   onCreate,
   onOpenAgents,
+  onOpenBackends,
+  activeBackendLabel,
 }: ProjectSidebarProps) {
   const [isCreating, setIsCreating] = useState(false);
   const [name, setName] = useState("");
@@ -103,7 +107,14 @@ export default function ProjectSidebar({
         ))}
       </div>
 
-      <div className="p-3 border-t border-neutral-200 dark:border-neutral-800">
+      <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
+        <button
+          onClick={onOpenBackends}
+          className="w-full px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between"
+        >
+          <span className="text-neutral-500 text-xs">Server:</span>
+          <span className="font-medium truncate ml-2">{activeBackendLabel}</span>
+        </button>
         <button
           onClick={onOpenAgents}
           className="w-full px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"

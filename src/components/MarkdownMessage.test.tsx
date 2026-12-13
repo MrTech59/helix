@@ -13,6 +13,10 @@ vi.mock("../api", () => ({
   openFileLink: vi.fn(),
 }));
 
+vi.mock("../backend", () => ({
+  isLocalBackend: () => true,
+}));
+
 describe("MarkdownMessage", () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -25,6 +25,7 @@ describe("ProjectSidebar", () => {
     const onSelect = vi.fn();
     const onCreate = vi.fn();
     const onOpenAgents = vi.fn();
+    const onOpenBackends = vi.fn();
 
     render(
       <ProjectSidebar
@@ -33,6 +34,8 @@ describe("ProjectSidebar", () => {
         onSelect={onSelect}
         onCreate={onCreate}
         onOpenAgents={onOpenAgents}
+        onOpenBackends={onOpenBackends}
+        activeBackendLabel="Local"
       />,
     );
 
@@ -55,5 +58,8 @@ describe("ProjectSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: "ACP Agents" }));
     expect(onOpenAgents).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: /Server:/i }));
+    expect(onOpenBackends).toHaveBeenCalledTimes(1);
   });
 });

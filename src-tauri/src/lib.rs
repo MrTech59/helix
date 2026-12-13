@@ -1,7 +1,6 @@
-pub mod acp;
+pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
-pub mod models;
 
 use tauri::Manager;
 
