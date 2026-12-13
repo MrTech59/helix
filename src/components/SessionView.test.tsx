@@ -2432,7 +2432,7 @@ describe("SessionView", () => {
     const statsBtn = await screen.findByRole("button", {
       name: "Session statistics",
     });
-    expect(statsBtn).toHaveTextContent("1 turn 2 steps · 100 tok/s");
+    expect(statsBtn).toHaveTextContent("1 turn 2 steps · 118 tok/s");
     expect(screen.getByText(/1\.2K tok/)).toBeInTheDocument();
     expect(screen.getByText(/Cache hit 95%/)).toBeInTheDocument();
     expect(screen.getByText("4%")).toBeInTheDocument();

@@ -33,7 +33,7 @@ describe("sessionStats", () => {
       ttftSumMs: 600,
       ttftCount: 2,
     });
-    expect(derived.tps).toBe(125);
+    expect(derived.tps).toBe(179);
     expect(derived.avgTtftMs).toBe(300);
     expect(derived.cacheHitPercent).toBe(80);
     expect(derived.contextPercent).toBe(5);

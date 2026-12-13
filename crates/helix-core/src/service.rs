@@ -4932,6 +4932,7 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
     let mut total_turns: i64 = 0;
     let mut total_steps: i64 = 0;
     let mut total_llm_ms: i64 = 0;
+    let mut total_decode_ms: i64 = 0;
     let mut total_tool_ms: i64 = 0;
     let mut ttft_sum: i64 = 0;
     let mut ttft_count: i64 = 0;
@@ -4942,6 +4943,7 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
 
     let mut daily_map: HashMap<String, DailyUsageBucket> = HashMap::new();
     let mut agent_map: HashMap<(String, Option<String>), AgentUsageSummary> = HashMap::new();
+    let mut agent_decode_ms: HashMap<(String, Option<String>), i64> = HashMap::new();
     let mut session_map: HashMap<String, SessionUsageSummary> = HashMap::new();
 
     for row in rows {
@@ -4949,6 +4951,11 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
         total_turns += 1;
         total_steps += row.steps;
         total_llm_ms += row.llm_ms;
+        let row_decode_ms = match row.ttft_ms {
+            Some(t) if row.llm_ms > t => row.llm_ms - t,
+            _ => row.llm_ms,
+        };
+        total_decode_ms += row_decode_ms;
         total_tool_ms += row.tool_ms;
         if let Some(ttft) = row.ttft_ms {
             ttft_sum += ttft;
@@ -4983,8 +4990,9 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
             .filter(|s| !s.is_empty())
             .unwrap_or("Local / Unknown")
             .to_string();
+        let agent_key = (agent_label.clone(), row.model_id.clone());
         let agent_entry = agent_map
-            .entry((agent_label.clone(), row.model_id.clone()))
+            .entry(agent_key.clone())
             .or_insert_with(|| AgentUsageSummary {
                 agent_name: agent_label,
                 model_id: row.model_id.clone(),
@@ -5000,6 +5008,7 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
         agent_entry.total_tokens += row.total_tokens;
         agent_entry.output_tokens += row.output_tokens;
         agent_entry.llm_ms += row.llm_ms;
+        *agent_decode_ms.entry(agent_key).or_insert(0) += row_decode_ms;
 
         let sess_entry = session_map
             .entry(row.session_id.clone())
@@ -5032,8 +5041,8 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
     } else {
         None
     };
-    let avg_tps = if output_tokens > 0 && total_llm_ms > 0 {
-        Some((output_tokens as f64) / ((total_llm_ms as f64) / 1000.0))
+    let avg_tps = if output_tokens > 0 && total_decode_ms > 0 {
+        Some((output_tokens as f64) / ((total_decode_ms as f64) / 1000.0))
     } else {
         None
     };
@@ -5047,10 +5056,11 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
     daily.sort_by(|a, b| a.date.cmp(&b.date));
 
     let mut by_agent: Vec<AgentUsageSummary> = agent_map
-        .into_values()
-        .map(|mut a| {
-            if a.output_tokens > 0 && a.llm_ms > 0 {
-                a.avg_tps = Some((a.output_tokens as f64) / ((a.llm_ms as f64) / 1000.0));
+        .into_iter()
+        .map(|(key, mut a)| {
+            let decode_ms = agent_decode_ms.get(&key).copied().unwrap_or(a.llm_ms);
+            if a.output_tokens > 0 && decode_ms > 0 {
+                a.avg_tps = Some((a.output_tokens as f64) / ((decode_ms as f64) / 1000.0));
             }
             a
         })

@@ -130,7 +130,8 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
     assert_eq!(r24.total_steps, 5);
     assert_eq!(r24.total_tokens, 1400);
     assert_eq!(r24.cache_hit_percent, Some(80));
-    assert_eq!(r24.avg_tps, Some(200.0));
+    let avg_tps = r24.avg_tps.expect("avg_tps");
+    assert!((avg_tps - (400.0 / 1.7)).abs() < 0.01);
     assert_eq!(r24.avg_ttft_ms, Some(300.0));
 
     let r7 = get_usage_report(&db, "7d".to_string()).await.unwrap();

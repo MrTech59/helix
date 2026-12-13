@@ -91,9 +91,13 @@ export function applyUsagePayload(
 export function computeDerivedStats(stats: SessionStats): DerivedSessionStats {
   const avgTtftMs =
     stats.ttftCount > 0 ? stats.ttftSumMs / stats.ttftCount : null;
+  const decodeMs =
+    stats.ttftCount > 0 && stats.llmMs > stats.ttftSumMs
+      ? stats.llmMs - stats.ttftSumMs
+      : stats.llmMs;
   const tps =
-    stats.outputTokens > 0 && stats.llmMs > 0
-      ? Math.round(stats.outputTokens / (stats.llmMs / 1000))
+    stats.outputTokens > 0 && decodeMs > 0
+      ? Math.round(stats.outputTokens / (decodeMs / 1000))
       : null;
   const cacheHitPercent =
     stats.inputTokens > 0 && stats.cachedReadTokens > 0
