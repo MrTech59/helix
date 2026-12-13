@@ -95,6 +95,8 @@ pub fn guess_mime_type(path: &str) -> &'static str {
         "image/x-icon"
     } else if lower.ends_with(".json") {
         "application/json; charset=utf-8"
+    } else if lower.ends_with(".webmanifest") {
+        "application/manifest+json; charset=utf-8"
     } else if lower.ends_with(".wasm") {
         "application/wasm"
     } else if lower.ends_with(".woff2") {

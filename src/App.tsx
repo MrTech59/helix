@@ -37,6 +37,7 @@ import SessionView from "./components/SessionView";
 import SettingsModal from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
+import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
   DEFAULT_SETTINGS,
@@ -728,6 +729,9 @@ function App() {
     />
   );
 
+  const { canInstall: canInstallPwa, promptInstall: promptPwaInstall } =
+    usePwaInstallPrompt();
+
   return (
     <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
       <TitleBar
@@ -739,6 +743,10 @@ function App() {
         isInstallingUpdate={isInstallingUpdate}
         updateProgress={updateProgress}
         onInstallUpdate={handleInstallUpdate}
+        canInstallPwa={canInstallPwa}
+        onInstallPwa={() => {
+          void promptPwaInstall();
+        }}
       />
       {availableUpdate && !updateBannerDismissed && (
         <div

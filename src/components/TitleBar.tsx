@@ -27,6 +27,8 @@ interface TitleBarProps {
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
   onInstallUpdate?: () => void;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
 }
 
 export default function TitleBar({
@@ -39,6 +41,8 @@ export default function TitleBar({
   isInstallingUpdate = false,
   updateProgress = null,
   onInstallUpdate,
+  canInstallPwa = false,
+  onInstallPwa,
 }: TitleBarProps) {
   const isTauri = isTauriEnv();
   const [isMaximizeHovered, setIsMaximizeHovered] = useState(false);
@@ -151,6 +155,18 @@ export default function TitleBar({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
+        {!isTauri && canInstallPwa && onInstallPwa && (
+          <button
+            type="button"
+            aria-label="Install Helix app"
+            title="Install Helix as an app"
+            onClick={onInstallPwa}
+            className="h-7 px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span>Install</span>
+          </button>
+        )}
         {availableUpdate && onInstallUpdate && (
           <button
             type="button"

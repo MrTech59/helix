@@ -59,6 +59,10 @@ fn guess_mime_type_maps_common_web_assets() {
     );
     assert_eq!(guess_mime_type("assets/style.css"), "text/css; charset=utf-8");
     assert_eq!(guess_mime_type("logo.svg"), "image/svg+xml");
+    assert_eq!(
+        guess_mime_type("manifest.webmanifest"),
+        "application/manifest+json; charset=utf-8"
+    );
     assert_eq!(guess_mime_type("data.bin"), "application/octet-stream");
 }
 
