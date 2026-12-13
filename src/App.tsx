@@ -6,6 +6,7 @@ import {
   createSession,
   createSessionWorktree,
   deleteSession,
+  listAgentConnections,
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
@@ -20,7 +21,7 @@ import {
   isTauriEnv,
   pairRemoteBackend,
 } from "./backend";
-import type { Project, Session } from "./types";
+import type { AgentConnection, Project, Session } from "./types";
 import { cn } from "./lib/utils";
 import AgentConnectionPanel from "./components/AgentConnectionPanel";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
@@ -50,6 +51,9 @@ function App() {
     Record<string, Session[]>
   >({});
   const [standaloneSessions, setStandaloneSessions] = useState<Session[]>([]);
+  const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
+    [],
+  );
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null,
   );
@@ -251,6 +255,12 @@ function App() {
         setStandaloneSessions(standalone);
       } catch {
         setStandaloneSessions([]);
+      }
+      try {
+        const agents = await listAgentConnections();
+        setAgentConnections(agents);
+      } catch {
+        setAgentConnections([]);
       }
     } catch (err) {
       console.error("Failed to load projects:", err);
@@ -509,6 +519,7 @@ function App() {
       projects={projects}
       sessionsByProject={sessionsByProject}
       standaloneSessions={standaloneSessions}
+      agentConnections={agentConnections}
       selectedProjectId={selectedProjectId}
       openSessionIds={openSessions.map((s) => s.id)}
       focusedSessionId={focusedSessionId}
@@ -747,7 +758,14 @@ function App() {
       </div>
 
       {showAgents && (
-        <AgentConnectionPanel onClose={() => setShowAgents(false)} />
+        <AgentConnectionPanel
+          onClose={() => {
+            setShowAgents(false);
+            listAgentConnections()
+              .then(setAgentConnections)
+              .catch(() => {});
+          }}
+        />
       )}
 
       {showSettings && (

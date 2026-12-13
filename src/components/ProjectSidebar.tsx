@@ -1,23 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bot,
   Brain,
   ChevronDown,
   ChevronRight,
   Columns2,
-  FolderKanban,
   FolderOpen,
-  MessageSquare,
+  FolderPlus,
+  GitBranch,
+  ListFilter,
   Moon,
   Pencil,
   Plug,
   Plus,
+  Search,
   Server,
   Settings,
+  Sparkles,
+  SquarePen,
   Sun,
   Trash2,
+  X,
 } from "lucide-react";
-import type { Project, Session } from "../types";
+import type { AgentConnection, Project, Session } from "../types";
 import { cn } from "../lib/utils";
 import { pickDirectory } from "../api";
 import { Button } from "./ui/button";
@@ -26,12 +31,64 @@ import { Input } from "./ui/input";
 export interface SessionActivity {
   isLoading: boolean;
   hasPendingPermission: boolean;
+  mode?: string | null;
+  model?: string | null;
+}
+
+type StatusFilter = "all" | "working" | "approval";
+
+const MONOGRAM_PALETTE = [
+  "bg-rose-500/20 text-rose-400 border-rose-500/30",
+  "bg-blue-500/20 text-blue-400 border-blue-500/30",
+  "bg-amber-500/20 text-amber-400 border-amber-500/30",
+  "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
+  "bg-violet-500/20 text-violet-400 border-violet-500/30",
+  "bg-cyan-500/20 text-cyan-400 border-cyan-500/30",
+];
+
+export function projectMonogram(name: string): {
+  initials: string;
+  colorClass: string;
+} {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const initials =
+    words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : (words[0]?.slice(0, 2) || "P").toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return {
+    initials,
+    colorClass: MONOGRAM_PALETTE[hash % MONOGRAM_PALETTE.length],
+  };
+}
+
+export function formatRelativeTime(iso: string, now = Date.now()): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 14) return `${diffDay}d`;
+  const diffWk = Math.floor(diffDay / 7);
+  if (diffWk < 8) return `${diffWk}w`;
+  return new Date(ts).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 interface ProjectSidebarProps {
   projects: Project[];
   sessionsByProject: Record<string, Session[]>;
   standaloneSessions: Session[];
+  agentConnections?: AgentConnection[];
   selectedProjectId: string | null;
   openSessionIds: string[];
   focusedSessionId: string | null;
@@ -58,6 +115,7 @@ export default function ProjectSidebar({
   projects,
   sessionsByProject,
   standaloneSessions,
+  agentConnections = [],
   selectedProjectId,
   openSessionIds,
   focusedSessionId,
@@ -86,10 +144,35 @@ export default function ProjectSidebar({
   const [expandedProjects, setExpandedProjects] = useState<
     Record<string, boolean>
   >({});
+  const [quickChatsExpanded, setQuickChatsExpanded] = useState(true);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(
     null,
   );
   const [draftSessionTitle, setDraftSessionTitle] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  const agentById = useMemo(
+    () => new Map(agentConnections.map((a) => [a.id, a])),
+    [agentConnections],
+  );
+  const defaultAgent = useMemo(
+    () => agentConnections.find((a) => a.is_default) ?? null,
+    [agentConnections],
+  );
+
+  const resolveAgentName = (
+    session: Session,
+    project?: Project,
+  ): string | null => {
+    const id =
+      session.agent_connection_id ?? project?.default_agent_connection_id;
+    if (id) {
+      return agentById.get(id)?.name ?? null;
+    }
+    return defaultAgent?.name ?? null;
+  };
 
   const commitSessionRename = (session: Session) => {
     const trimmed = draftSessionTitle.trim();
@@ -136,51 +219,108 @@ export default function ProjectSidebar({
     }
   };
 
-  const renderSessionRow = (session: Session) => {
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isFiltering = Boolean(normalizedQuery) || statusFilter !== "all";
+
+  const matchesSession = (session: Session, project?: Project): boolean => {
+    const act = sessionActivity[session.id];
+    const isRunning = act?.isLoading ?? false;
+    const needsPerm = act?.hasPendingPermission ?? false;
+
+    if (statusFilter === "working" && !isRunning && !needsPerm) return false;
+    if (statusFilter === "approval" && !needsPerm) return false;
+
+    if (!normalizedQuery) return true;
+    const agentName = resolveAgentName(session, project) ?? "";
+    const haystack = [
+      session.title,
+      session.worktree_branch ?? "",
+      agentName,
+      act?.mode ?? "",
+      act?.model ?? "",
+      project?.name ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(normalizedQuery);
+  };
+
+  const filteredStandalone = useMemo(
+    () => standaloneSessions.filter((s) => matchesSession(s)),
+    [standaloneSessions, normalizedQuery, statusFilter, sessionActivity, agentById, defaultAgent],
+  );
+
+  const filteredProjects = useMemo(() => {
+    return projects
+      .map((project) => {
+        const allSessions = sessionsByProject[project.id] ?? [];
+        const matchedSessions = allSessions.filter((s) =>
+          matchesSession(s, project),
+        );
+        const projectNameMatches =
+          Boolean(normalizedQuery) &&
+          project.name.toLowerCase().includes(normalizedQuery);
+
+        if (isFiltering && matchedSessions.length === 0) {
+          if (statusFilter === "all" && projectNameMatches) {
+            return { project, sessions: allSessions };
+          }
+          return null;
+        }
+        return { project, sessions: matchedSessions };
+      })
+      .filter((entry): entry is { project: Project; sessions: Session[] } =>
+        Boolean(entry),
+      );
+  }, [
+    projects,
+    sessionsByProject,
+    normalizedQuery,
+    statusFilter,
+    isFiltering,
+    sessionActivity,
+    agentById,
+    defaultAgent,
+  ]);
+
+  const activeSessions = useMemo(() => {
+    const all: Session[] = [
+      ...standaloneSessions,
+      ...projects.flatMap((p) => sessionsByProject[p.id] ?? []),
+    ];
+    return all.filter((s) => {
+      const act = sessionActivity[s.id];
+      return Boolean(act?.hasPendingPermission || act?.isLoading);
+    });
+  }, [standaloneSessions, projects, sessionsByProject, sessionActivity]);
+
+  const renderSessionRow = (session: Session, project?: Project) => {
     const isOpen = openSessionIds.includes(session.id);
     const isFocused = focusedSessionId === session.id;
     const activity = sessionActivity[session.id];
     const isRunning = activity?.isLoading ?? false;
     const needsPerm = activity?.hasPendingPermission ?? false;
+    const agentName = resolveAgentName(session, project);
+    const modeLabel = activity?.mode ?? null;
+    const relativeTime = formatRelativeTime(session.updated_at);
 
     return (
       <div
         key={session.id}
         className={cn(
-          "group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors",
+          "group relative rounded-lg px-2.5 py-2 transition-colors border",
           isFocused
-            ? "bg-primary/15 text-primary font-medium"
+            ? "bg-primary/12 border-primary/35 text-foreground"
             : isOpen
-              ? "bg-accent/70 text-foreground"
-              : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+              ? "bg-accent/65 border-border/60 text-foreground"
+              : "border-transparent text-muted-foreground hover:bg-accent/45 hover:text-foreground",
         )}
       >
-        <span
-          title={
-            needsPerm
-              ? "Waiting for permission"
-              : isRunning
-                ? "Agent running"
-                : isOpen
-                  ? "Open in workspace"
-                  : "Idle"
-          }
-          className={cn(
-            "h-2 w-2 rounded-full shrink-0",
-            needsPerm
-              ? "bg-amber-500 animate-pulse"
-              : isRunning
-                ? "bg-blue-500 animate-pulse"
-                : isOpen
-                  ? "bg-emerald-500"
-                  : "bg-muted-foreground/30",
-          )}
-        />
         {renamingSessionId === session.id ? (
           <Input
             aria-label="Rename sidebar chat"
             autoFocus
-            className="h-6 px-1.5 text-xs flex-1"
+            className="h-6 px-1.5 text-xs w-full"
             value={draftSessionTitle}
             onChange={(e) => setDraftSessionTitle(e.target.value)}
             onBlur={() => commitSessionRename(session)}
@@ -195,48 +335,132 @@ export default function ProjectSidebar({
           />
         ) : (
           <>
-            <button
-              type="button"
-              onClick={() => onOpenSession(session, "focus")}
-              onDoubleClick={() => {
-                setRenamingSessionId(session.id);
-                setDraftSessionTitle(session.title);
-              }}
-              className="flex-1 flex items-center gap-1.5 text-left min-w-0"
-            >
-              <MessageSquare className="h-3 w-3 shrink-0 opacity-70" />
-              <span className="truncate">{session.title}</span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Rename ${session.title}`}
-              title="Rename chat"
-              onClick={() => {
-                setRenamingSessionId(session.id);
-                setDraftSessionTitle(session.title);
-              }}
-              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
-            >
-              <Pencil className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Tile ${session.title}`}
-              title="Open in side-by-side tile"
-              onClick={() => onOpenSession(session, "tile")}
-              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
-            >
-              <Columns2 className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Delete ${session.title}`}
-              title="Delete chat"
-              onClick={() => onDeleteSession(session)}
-              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
+            {/* Row 1: Status dot + Title + Time / Hover actions */}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                title={
+                  needsPerm
+                    ? "Waiting for permission"
+                    : isRunning
+                      ? "Agent running"
+                      : isOpen
+                        ? "Open in workspace"
+                        : "Idle"
+                }
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full shrink-0",
+                  needsPerm
+                    ? "bg-amber-500 animate-pulse"
+                    : isRunning
+                      ? "bg-blue-500 animate-pulse"
+                      : isOpen
+                        ? "bg-emerald-500"
+                        : "bg-muted-foreground/30",
+                )}
+              />
+              <button
+                type="button"
+                onClick={() => onOpenSession(session, "focus")}
+                onDoubleClick={() => {
+                  setRenamingSessionId(session.id);
+                  setDraftSessionTitle(session.title);
+                }}
+                className="flex-1 text-left min-w-0"
+              >
+                <span
+                  className={cn(
+                    "block truncate text-[13px] leading-snug",
+                    isFocused || isOpen
+                      ? "font-medium text-foreground"
+                      : "font-medium text-foreground/90",
+                  )}
+                >
+                  {session.title}
+                </span>
+              </button>
+
+              <div className="shrink-0 flex items-center gap-0.5">
+                <span
+                  className={cn(
+                    "text-[11px] tabular-nums group-hover:hidden",
+                    needsPerm
+                      ? "text-amber-500 font-medium"
+                      : isRunning
+                        ? "text-blue-400 font-medium"
+                        : "text-muted-foreground/75",
+                  )}
+                >
+                  {needsPerm
+                    ? "Waiting"
+                    : isRunning
+                      ? "Working"
+                      : relativeTime}
+                </span>
+                <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label={`Rename ${session.title}`}
+                    title="Rename chat"
+                    onClick={() => {
+                      setRenamingSessionId(session.id);
+                      setDraftSessionTitle(session.title);
+                    }}
+                    className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Tile ${session.title}`}
+                    title="Open in side-by-side tile"
+                    onClick={() => onOpenSession(session, "tile")}
+                    className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                  >
+                    <Columns2 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${session.title}`}
+                    title="Delete chat"
+                    onClick={() => onDeleteSession(session)}
+                    className="p-0.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Branch / Mode + Agent */}
+            {(session.worktree_branch || modeLabel || agentName) && (
+              <div className="mt-1 pl-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  {session.worktree_branch && (
+                    <span
+                      className="inline-flex items-center gap-1 truncate font-mono text-[10px]"
+                      title={session.worktree_branch}
+                    >
+                      <GitBranch className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                      <span className="truncate">{session.worktree_branch}</span>
+                    </span>
+                  )}
+                  {modeLabel && (
+                    <span className="inline-flex items-center px-1.5 py-0 rounded bg-muted/80 border border-border/60 text-[10px] font-medium text-foreground/80 shrink-0">
+                      {modeLabel}
+                    </span>
+                  )}
+                </div>
+                {agentName && (
+                  <span
+                    className="inline-flex items-center gap-1 shrink-0 text-[10px] text-muted-foreground/90 max-w-[110px]"
+                    title={`Agent: ${agentName}`}
+                  >
+                    <Sparkles className="h-2.5 w-2.5 shrink-0 text-amber-500/80" />
+                    <span className="truncate">{agentName}</span>
+                  </span>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -246,16 +470,96 @@ export default function ProjectSidebar({
   return (
     <aside
       style={width ? { width: `${width}px` } : undefined}
-      className="w-72 h-full border-r border-border bg-muted/30 flex flex-col shrink-0"
+      className="w-72 h-full border-r border-border bg-card/40 flex flex-col shrink-0"
     >
-      <div className="px-3 py-2.5 border-b border-border flex items-center justify-between">
-        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Workspace
-        </span>
-        <Button size="xs" onClick={() => setIsCreating(true)}>
-          <Plus className="h-3.5 w-3.5" />
-          Project
-        </Button>
+      {/* Top Search & Action Bar */}
+      <div className="px-2.5 pt-2.5 pb-2 border-b border-border/80 space-y-2">
+        <div className="flex items-center gap-1">
+          <div className="relative flex-1 min-w-0">
+            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Search chats"
+              placeholder="Search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full h-7 pl-7 pr-6 rounded-md bg-muted/50 border border-transparent focus:border-border focus:bg-background text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Filter chats"
+            title="Filter by status"
+            onClick={() => setShowFilters((v) => !v)}
+            className={cn(
+              "relative h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0",
+              (showFilters || statusFilter !== "all") &&
+                "bg-accent text-foreground border-border/60",
+            )}
+          >
+            <ListFilter className="h-3.5 w-3.5" />
+            {statusFilter !== "all" && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary" />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="Project"
+            title="New project"
+            onClick={() => setIsCreating((v) => !v)}
+            className={cn(
+              "h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0",
+              isCreating && "bg-accent text-foreground border-border/60",
+            )}
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="New quick chat"
+            title="New quick chat"
+            onClick={onCreateStandaloneSession}
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0"
+          >
+            <SquarePen className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {showFilters && (
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "working", label: "Working" },
+                { id: "approval", label: "Needs approval" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStatusFilter(opt.id)}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors",
+                  statusFilter === opt.id
+                    ? "bg-primary/15 text-primary border border-primary/30"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground border border-transparent",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {isCreating && (
@@ -304,100 +608,154 @@ export default function ProjectSidebar({
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-2 space-y-2">
-        <div className="space-y-0.5 pb-2 border-b border-border/60">
-          <div className="flex items-center justify-between px-1.5 py-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Quick Chats
-            </span>
-            <button
-              type="button"
-              aria-label="New quick chat"
-              title="New quick chat"
-              onClick={onCreateStandaloneSession}
-              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          {standaloneSessions.length === 0 ? (
-            <p className="px-2 py-1 text-[11px] text-muted-foreground">
-              No quick chats
-            </p>
-          ) : (
-            <div className="space-y-0.5">
-              {standaloneSessions.map(renderSessionRow)}
-            </div>
-          )}
-        </div>
-
-        <div className="space-y-1">
-          {projects.length === 0 && (
-            <p className="p-3 text-xs text-muted-foreground">No projects yet.</p>
-          )}
-          {projects.map((project) => {
-            const isExpanded = expandedProjects[project.id] ?? true;
-            const isSelectedProject =
-              selectedProjectId === project.id && focusedSessionId === null;
-            const sessions = sessionsByProject[project.id] ?? [];
-
-            return (
-              <div key={project.id} className="space-y-0.5">
-                <div
-                  className={cn(
-                    "group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors",
-                    isSelectedProject
-                      ? "bg-accent text-accent-foreground font-medium"
-                      : "hover:bg-accent/60 text-foreground",
-                  )}
+      <div className="flex-1 overflow-auto p-2 space-y-3">
+        {isFiltering &&
+        filteredStandalone.length === 0 &&
+        filteredProjects.length === 0 ? (
+          <p className="p-4 text-center text-xs text-muted-foreground">
+            No matching chats.
+          </p>
+        ) : (
+          <>
+            {(!isFiltering || filteredStandalone.length > 0) && (
+              <div className="space-y-1 pb-2 border-b border-border/50">
+                <button
+                  type="button"
+                  aria-label="Toggle Quick Chats"
+                  onClick={() => setQuickChatsExpanded((v) => !v)}
+                  className="w-full flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-accent/50 transition-colors"
                 >
-                  <button
-                    type="button"
-                    aria-label={`Toggle ${project.name}`}
-                    onClick={() => toggleProject(project.id)}
-                    className="p-0.5 rounded hover:bg-background/60 text-muted-foreground"
-                  >
-                    {isExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSelectProject(project.id)}
-                    className="flex-1 flex items-center gap-1.5 text-left min-w-0"
-                  >
-                    <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <span className="truncate">{project.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`New chat in ${project.name}`}
-                    title={`New chat in ${project.name}`}
-                    onClick={() => onCreateSession(project.id)}
-                    className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  {isFiltering || quickChatsExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  )}
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Quick Chats
+                  </span>
+                  {filteredStandalone.length > 0 && (
+                    <span className="ml-auto text-[10px] text-muted-foreground/75 tabular-nums">
+                      {filteredStandalone.length}
+                    </span>
+                  )}
+                </button>
+                {(isFiltering || quickChatsExpanded) &&
+                  (filteredStandalone.length === 0 ? (
+                    <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                      No quick chats
+                    </p>
+                  ) : (
+                    <div className="pl-3 space-y-1">
+                      {filteredStandalone.map((s) => renderSessionRow(s))}
+                    </div>
+                  ))}
+              </div>
+            )}
 
-                {isExpanded && (
-                  <div className="pl-5 space-y-0.5">
-                    {sessions.length === 0 ? (
-                      <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                        No chats
-                      </p>
-                    ) : (
-                      sessions.map(renderSessionRow)
+            <div className="space-y-1.5">
+              {!isFiltering && projects.length === 0 && (
+                <p className="p-3 text-xs text-muted-foreground">
+                  No projects yet.
+                </p>
+              )}
+              {filteredProjects.map(({ project, sessions }) => {
+                const isExpanded = isFiltering
+                  ? true
+                  : (expandedProjects[project.id] ?? true);
+                const isSelectedProject =
+                  selectedProjectId === project.id && focusedSessionId === null;
+                const badge = projectMonogram(project.name);
+
+                return (
+                  <div key={project.id} className="space-y-1">
+                    <div
+                      className={cn(
+                        "group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors",
+                        isSelectedProject
+                          ? "bg-accent text-accent-foreground font-medium"
+                          : "hover:bg-accent/50 text-foreground",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-label={`Toggle ${project.name}`}
+                        onClick={() => toggleProject(project.id)}
+                        className="p-0.5 rounded hover:bg-background/60 text-muted-foreground shrink-0"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectProject(project.id)}
+                        className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+                      >
+                        <span
+                          className={cn(
+                            "h-4 w-4 rounded border inline-flex items-center justify-center text-[9px] font-bold shrink-0",
+                            badge.colorClass,
+                          )}
+                        >
+                          {badge.initials}
+                        </span>
+                        <span className="truncate font-medium">
+                          {project.name}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`New chat in ${project.name}`}
+                        title={`New chat in ${project.name}`}
+                        onClick={() => onCreateSession(project.id)}
+                        className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="pl-3 space-y-1">
+                        {sessions.length === 0 ? (
+                          <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                            No chats
+                          </p>
+                        ) : (
+                          sessions.map((s) => renderSessionRow(s, project))
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
+
+      {activeSessions.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            const target =
+              activeSessions.find(
+                (s) => sessionActivity[s.id]?.hasPendingPermission,
+              ) ?? activeSessions[0];
+            if (target) onOpenSession(target, "focus");
+          }}
+          className="mx-2 mb-2 px-2.5 py-1.5 rounded-lg border border-border/80 bg-muted/60 hover:bg-accent text-xs flex items-center justify-between transition-colors"
+        >
+          <span className="flex items-center gap-2 font-medium text-foreground">
+            <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+            Working
+          </span>
+          <span className="text-[11px] text-muted-foreground tabular-nums">
+            {activeSessions.length} ›
+          </span>
+        </button>
+      )}
 
       <div className="p-3 border-t border-border space-y-1.5 bg-card/40">
         <Button

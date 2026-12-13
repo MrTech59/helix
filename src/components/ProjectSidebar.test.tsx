@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import ProjectSidebar from "./ProjectSidebar";
-import type { Project, Session } from "../types";
+import ProjectSidebar, { formatRelativeTime } from "./ProjectSidebar";
+import type { AgentConnection, Project, Session } from "../types";
 import * as api from "../api";
 
 vi.mock("../api", () => ({
@@ -130,5 +130,151 @@ describe("ProjectSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: "Toggle theme" }));
     expect(onToggleDarkMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports search and status filtering, rich card metadata, and Working strip", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    const now = Date.now();
+    const sevenMinsAgo = new Date(now - 7 * 60 * 1000).toISOString();
+    const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+
+    expect(formatRelativeTime(sevenMinsAgo, now)).toBe("7m");
+    expect(formatRelativeTime(twoHoursAgo, now)).toBe("2h");
+
+    const agents: AgentConnection[] = [
+      {
+        id: "a1",
+        name: "Claude Code",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const sessions: Record<string, Session[]> = {
+      p1: [
+        {
+          id: "s1",
+          project_id: "p1",
+          title: "Site favorites",
+          agent_connection_id: "a1",
+          acp_session_id: null,
+          worktree_branch: "t3/site-favorites",
+          created_at: twoHoursAgo,
+          updated_at: twoHoursAgo,
+        },
+        {
+          id: "s2",
+          project_id: "p1",
+          title: "Needs approval task",
+          agent_connection_id: "a1",
+          acp_session_id: null,
+          created_at: sevenMinsAgo,
+          updated_at: sevenMinsAgo,
+        },
+      ],
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sessions}
+        standaloneSessions={[]}
+        agentConnections={agents}
+        selectedProjectId="p1"
+        openSessionIds={["s1"]}
+        focusedSessionId={null}
+        sessionActivity={{
+          s1: { isLoading: false, hasPendingPermission: false, mode: "plan" },
+          s2: { isLoading: true, hasPendingPermission: true, mode: "code" },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={onOpenSession}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Rich card metadata: branch, mode, agent name, and Working status
+    expect(screen.getByText("t3/site-favorites")).toBeInTheDocument();
+    expect(screen.getByText("plan")).toBeInTheDocument();
+    expect(screen.getAllByText("Claude Code").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Waiting")).toBeInTheDocument();
+
+    // Working strip jumps to the active/waiting session
+    const workingStrip = screen.getByRole("button", { name: /Working/i });
+    await user.click(workingStrip);
+    expect(onOpenSession).toHaveBeenCalledWith(sessions.p1[1], "focus");
+
+    // Search filter by branch
+    await user.type(screen.getByLabelText("Search chats"), "site-favorites");
+    expect(screen.getByText("Site favorites")).toBeInTheDocument();
+    expect(screen.queryByText("Needs approval task")).not.toBeInTheDocument();
+
+    // Clear search & filter by Needs approval
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    await user.click(screen.getByRole("button", { name: "Filter chats" }));
+    await user.click(screen.getByRole("button", { name: "Needs approval" }));
+    expect(screen.queryByText("Site favorites")).not.toBeInTheDocument();
+    expect(screen.getByText("Needs approval task")).toBeInTheDocument();
+  });
+
+  it("allows collapsing and expanding the Quick Chats section", async () => {
+    const user = userEvent.setup();
+    const standalone: Session[] = [
+      {
+        id: "sq1",
+        project_id: null,
+        title: "Standalone check",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    render(
+      <ProjectSidebar
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={standalone}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Standalone check")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    expect(screen.queryByText("Standalone check")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    expect(screen.getByText("Standalone check")).toBeInTheDocument();
   });
 });

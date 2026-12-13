@@ -104,6 +104,8 @@ interface SessionViewProps {
   onActivityChange?: (status: {
     isLoading: boolean;
     hasPendingPermission: boolean;
+    mode?: string | null;
+    model?: string | null;
   }) => void;
   compact?: boolean;
   settings?: AppSettings;
@@ -448,11 +450,22 @@ export default function SessionView({
   }, [messages, activeSettings.autoScrollChat]);
 
   useEffect(() => {
+    const resolveConfigLabel = (key: "mode" | "model"): string | null => {
+      const opt = configOptions.find(
+        (o) => o.category === key || o.id === key,
+      );
+      if (!opt || !opt.currentValue) return null;
+      const choice = opt.options.find((c) => c.value === opt.currentValue);
+      return choice?.name || opt.currentValue;
+    };
+
     onActivityChange?.({
       isLoading,
       hasPendingPermission: pendingPermissions.length > 0,
+      mode: resolveConfigLabel("mode"),
+      model: resolveConfigLabel("model"),
     });
-  }, [isLoading, pendingPermissions.length]);
+  }, [isLoading, pendingPermissions.length, configOptions]);
 
   useEffect(() => {
     if (showSidePanel && sidePanelTab === "console") {
