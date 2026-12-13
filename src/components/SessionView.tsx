@@ -251,6 +251,11 @@ export default function SessionView({
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
+  const [sidePanelWidth, setSidePanelWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return 420;
+    const saved = Number(localStorage.getItem("helix_side_panel_width"));
+    return Number.isFinite(saved) && saved >= 300 && saved <= 960 ? saved : 420;
+  });
   const [sidePanelTab, setSidePanelTab] = useState<
     "console" | "log" | "changes" | "subagents" | "browser"
   >("console");
@@ -2118,7 +2123,44 @@ export default function SessionView({
         </div>
 
         {showSidePanel && (
-          <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-96 md:static md:w-96 md:max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col">
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize side panel"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startWidth = sidePanelWidth;
+                let latestWidth = startWidth;
+                const onMove = (ev: MouseEvent) => {
+                  latestWidth = Math.min(
+                    960,
+                    Math.max(300, startWidth + (startX - ev.clientX)),
+                  );
+                  setSidePanelWidth(latestWidth);
+                };
+                const onUp = () => {
+                  localStorage.setItem(
+                    "helix_side_panel_width",
+                    String(latestWidth),
+                  );
+                  window.removeEventListener("mousemove", onMove);
+                  window.removeEventListener("mouseup", onUp);
+                };
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+              }}
+              className="hidden md:block w-1.5 -ml-0.5 cursor-col-resize hover:bg-primary/50 active:bg-primary transition-colors shrink-0 z-10"
+            />
+            <aside
+              style={
+                {
+                  "--side-panel-width": `${sidePanelWidth}px`,
+                } as React.CSSProperties
+              }
+              className="fixed inset-y-0 right-0 z-40 w-full sm:w-96 md:static md:w-[var(--side-panel-width)] md:max-w-[75vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col shrink-0"
+            >
             <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-neutral-800 text-xs">
               <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap min-w-0">
                 <button
@@ -2311,6 +2353,7 @@ export default function SessionView({
               </div>
             )}
           </aside>
+          </>
         )}
       </div>
 

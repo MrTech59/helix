@@ -70,6 +70,11 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return 288;
+    const saved = Number(localStorage.getItem("helix_sidebar_width"));
+    return Number.isFinite(saved) && saved >= 200 && saved <= 480 ? saved : 288;
+  });
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
     return localStorage.getItem("helix_theme") !== "light";
@@ -85,6 +90,26 @@ function App() {
   const [isPairing, setIsPairing] = useState(false);
 
   const needsWebPairing = !isTauriEnv() && !getActiveRemoteBackend();
+
+  useEffect(() => {
+    localStorage.setItem("helix_sidebar_width", String(sidebarWidth));
+  }, [sidebarWidth]);
+
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(480, Math.max(200, startWidth + (ev.clientX - startX)));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
@@ -432,8 +457,10 @@ function App() {
       />
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {sidebarOpen && (
-        <ProjectSidebar
-          projects={projects}
+          <>
+            <ProjectSidebar
+              width={sidebarWidth}
+              projects={projects}
           sessionsByProject={sessionsByProject}
           standaloneSessions={standaloneSessions}
           selectedProjectId={selectedProjectId}
@@ -463,7 +490,15 @@ function App() {
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
-      )}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize workspace sidebar"
+              onMouseDown={startSidebarResize}
+              className="w-1 cursor-col-resize hover:bg-primary/50 active:bg-primary transition-colors shrink-0"
+            />
+          </>
+        )}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {openSessions.length > 0 && (

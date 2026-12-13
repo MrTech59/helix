@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
@@ -1271,5 +1271,24 @@ describe("SessionView", () => {
     expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
     await user.click(browserHeaderBtn);
     expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+  });
+
+  it("allows resizing the right side panel by dragging its separator", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem("helix_side_panel_width");
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Browser" }));
+
+    const handle = screen.getByRole("separator", { name: "Resize side panel" });
+    const aside = handle.nextElementSibling as HTMLElement;
+    expect(aside.style.getPropertyValue("--side-panel-width")).toBe("420px");
+
+    fireEvent.mouseDown(handle, { clientX: 600 });
+    fireEvent.mouseMove(window, { clientX: 480 });
+    fireEvent.mouseUp(window);
+
+    expect(aside.style.getPropertyValue("--side-panel-width")).toBe("540px");
+    expect(localStorage.getItem("helix_side_panel_width")).toBe("540");
   });
 });

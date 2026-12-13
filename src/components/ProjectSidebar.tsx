@@ -51,6 +51,7 @@ interface ProjectSidebarProps {
   activeBackendLabel: string;
   darkMode: boolean;
   onToggleDarkMode: () => void;
+  width?: number;
 }
 
 export default function ProjectSidebar({
@@ -76,6 +77,7 @@ export default function ProjectSidebar({
   activeBackendLabel,
   darkMode,
   onToggleDarkMode,
+  width,
 }: ProjectSidebarProps) {
   const [isCreating, setIsCreating] = useState(false);
   const [name, setName] = useState("");
@@ -242,7 +244,10 @@ export default function ProjectSidebar({
   };
 
   return (
-    <aside className="w-72 h-full border-r border-border bg-muted/30 flex flex-col shrink-0">
+    <aside
+      style={width ? { width: `${width}px` } : undefined}
+      className="w-72 h-full border-r border-border bg-muted/30 flex flex-col shrink-0"
+    >
       <div className="px-3 py-2.5 border-b border-border flex items-center justify-between">
         <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Workspace

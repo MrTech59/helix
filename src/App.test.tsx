@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import App from "./App";
@@ -240,5 +240,27 @@ describe("App", () => {
     expect(
       screen.getByRole("switch", { name: "Show thinking process" }),
     ).toBeInTheDocument();
+  });
+
+  it("allows resizing the workspace sidebar by dragging its separator", async () => {
+    localStorage.removeItem("helix_sidebar_width");
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    const handle = screen.getByRole("separator", {
+      name: "Resize workspace sidebar",
+    });
+    const sidebar = handle.previousElementSibling as HTMLElement;
+    expect(sidebar.style.width).toBe("288px");
+
+    fireEvent.mouseDown(handle, { clientX: 288 });
+    fireEvent.mouseMove(window, { clientX: 360 });
+    fireEvent.mouseUp(window);
+
+    expect(sidebar.style.width).toBe("360px");
+    expect(localStorage.getItem("helix_sidebar_width")).toBe("360");
   });
 });
