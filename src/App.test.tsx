@@ -95,6 +95,7 @@ vi.mock("./api", () => ({
   cancelPrompt: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
   sendPrompt: vi.fn(),
+  getSessionStats: vi.fn(),
   updateSessionTitle: vi.fn(),
   connectAcpSession: vi.fn(),
 }));
@@ -116,6 +117,20 @@ describe("App", () => {
     vi.mocked(api.deleteSession).mockResolvedValue(undefined);
     vi.mocked(api.connectAcpSession).mockResolvedValue([]);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(false);
+    vi.mocked(api.getSessionStats).mockResolvedValue({
+      turns: 0,
+      steps: 0,
+      llmMs: 0,
+      toolMs: 0,
+      ttftSumMs: 0,
+      ttftCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      contextUsed: null,
+      contextSize: null,
+    });
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue(null);
   });
 

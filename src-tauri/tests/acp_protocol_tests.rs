@@ -53,6 +53,17 @@ fn serializes_session_prompt_params() {
         prompt: vec![
             PromptContentBlock::text("hello"),
             PromptContentBlock::image("AQID", "image/png"),
+            PromptContentBlock::audio("BAUG", "audio/wav"),
+            PromptContentBlock::embedded_text_resource(
+                "file:///tmp/notes.txt",
+                Some("text/plain".to_string()),
+                "hi",
+            ),
+            PromptContentBlock::embedded_blob_resource(
+                "file:///tmp/doc.pdf",
+                Some("application/pdf".to_string()),
+                "JVBERi0=",
+            ),
         ],
     };
     let json = serde_json::to_value(&params).unwrap();
@@ -62,6 +73,15 @@ fn serializes_session_prompt_params() {
     assert_eq!(json["prompt"][1]["type"], "image");
     assert_eq!(json["prompt"][1]["data"], "AQID");
     assert_eq!(json["prompt"][1]["mimeType"], "image/png");
+    assert_eq!(json["prompt"][2]["type"], "audio");
+    assert_eq!(json["prompt"][2]["data"], "BAUG");
+    assert_eq!(json["prompt"][2]["mimeType"], "audio/wav");
+    assert_eq!(json["prompt"][3]["type"], "resource");
+    assert_eq!(json["prompt"][3]["resource"]["uri"], "file:///tmp/notes.txt");
+    assert_eq!(json["prompt"][3]["resource"]["text"], "hi");
+    assert_eq!(json["prompt"][4]["type"], "resource");
+    assert_eq!(json["prompt"][4]["resource"]["uri"], "file:///tmp/doc.pdf");
+    assert_eq!(json["prompt"][4]["resource"]["blob"], "JVBERi0=");
 }
 
 #[test]
@@ -334,7 +354,7 @@ fn parses_available_commands_and_capability_helpers() {
         "protocolVersion": 1,
         "agentCapabilities": {
             "loadSession": true,
-            "promptCapabilities": { "image": true },
+            "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true },
             "sessionCapabilities": { "resume": {} }
         }
     }))
@@ -342,6 +362,8 @@ fn parses_available_commands_and_capability_helpers() {
     assert!(init.supports_session_resume());
     assert!(init.supports_session_load());
     assert!(init.supports_image_prompts());
+    assert!(init.supports_audio_prompts());
+    assert!(init.supports_embedded_context());
 
     let cancel = helix_core::acp::protocol::SessionCancelParams {
         session_id: "s1".to_string(),

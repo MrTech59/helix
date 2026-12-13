@@ -41,6 +41,7 @@ vi.mock("../api", () => ({
   createMessage: vi.fn(),
   createSessionWorktree: vi.fn(),
   getProject: vi.fn(),
+  getSessionStats: vi.fn(),
   importAcpSession: vi.fn(),
   listAgentAcpSessions: vi.fn(),
   listAgentConnections: vi.fn(),
@@ -134,6 +135,20 @@ describe("SessionView", () => {
     vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
     vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(false);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(true);
+    vi.mocked(api.getSessionStats).mockResolvedValue({
+      turns: 0,
+      steps: 0,
+      llmMs: 0,
+      toolMs: 0,
+      ttftSumMs: 0,
+      ttftCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      contextUsed: null,
+      contextSize: null,
+    });
     vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([]);
     vi.mocked(api.listAgentAcpSessions).mockResolvedValue([]);
     vi.mocked(api.readSubagentActivity).mockResolvedValue({
@@ -730,7 +745,7 @@ describe("SessionView", () => {
     });
   });
 
-  it("disables image attach when agent does not support images and renders persisted tool/error messages", async () => {
+  it("keeps file attach enabled when agent does not support native images and renders persisted tool/error messages", async () => {
     const user = userEvent.setup();
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(false);
     vi.mocked(api.listMessagesForSession).mockResolvedValue([
@@ -760,11 +775,11 @@ describe("SessionView", () => {
     render(<SessionView session={baseSession} onBack={vi.fn()} />);
 
     await waitFor(() => {
-      const attachBtn = screen.getByRole("button", { name: "Attach image" });
-      expect(attachBtn).toBeDisabled();
+      const attachBtn = screen.getByRole("button", { name: "Attach files" });
+      expect(attachBtn).not.toBeDisabled();
       expect(attachBtn).toHaveAttribute(
         "title",
-        "This ACP agent does not support image attachments",
+        "Attach files (this agent does not support native image vision)",
       );
     });
 
@@ -2446,5 +2461,242 @@ describe("SessionView", () => {
       screen.getByText("Avg time to first token (TTFT)"),
     ).toBeInTheDocument();
     expect(screen.getByText("0.3s")).toBeInTheDocument();
+  });
+
+  it("uploads arbitrary files via file input and sends them to createMessage and sendPrompt", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-file",
+      session_id: "s1",
+      role: "user",
+      content: "[File: notes.txt] [File: report.pdf]",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    const { container } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const fileInput = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    expect(fileInput.getAttribute("accept")).toBeNull();
+
+    const txtFile = new File(["hello world"], "notes.txt", {
+      type: "text/plain",
+    });
+    const pdfFile = new File(["%PDF-1.4"], "report.pdf", {
+      type: "application/pdf",
+    });
+
+    await user.upload(fileInput, [txtFile, pdfFile]);
+
+    await waitFor(() => {
+      expect(screen.getByText("notes.txt")).toBeInTheDocument();
+      expect(screen.getByText("report.pdf")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "s1",
+        "user",
+        "[File: notes.txt] [File: report.pdf]",
+        [
+          expect.objectContaining({
+            kind: "file",
+            mimeType: "text/plain",
+            name: "notes.txt",
+            size: 11,
+          }),
+          expect.objectContaining({
+            kind: "file",
+            mimeType: "application/pdf",
+            name: "report.pdf",
+            size: 8,
+          }),
+        ],
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "",
+        [
+          expect.objectContaining({
+            kind: "file",
+            mimeType: "text/plain",
+            name: "notes.txt",
+            size: 11,
+          }),
+          expect.objectContaining({
+            kind: "file",
+            mimeType: "application/pdf",
+            name: "report.pdf",
+            size: 8,
+          }),
+        ],
+      );
+    });
+  });
+
+  it("renders persisted non-image file attachments as downloadable badges alongside images", async () => {
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-mixed",
+        session_id: "s1",
+        role: "user",
+        content: "see attached",
+        attachments: JSON.stringify([
+          {
+            kind: "image",
+            data: "AQID",
+            mimeType: "image/png",
+            name: "shot.png",
+            size: 3,
+          },
+          {
+            kind: "file",
+            data: "JVBERi0=",
+            mimeType: "application/pdf",
+            name: "report.pdf",
+            size: 2048,
+          },
+        ]),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: null }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Preview shot.png" }),
+      ).toBeInTheDocument();
+      const downloadBtn = screen.getByRole("button", {
+        name: "Download report.pdf",
+      });
+      expect(downloadBtn).toBeInTheDocument();
+      expect(downloadBtn).toHaveTextContent("2.0 KB");
+    });
+  });
+
+  it("rejects files larger than 20 MB with an error message", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const fileInput = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const hugeFile = new File(["x"], "huge.bin", {
+      type: "application/octet-stream",
+    });
+    Object.defineProperty(hugeFile, "size", { value: 21 * 1024 * 1024 });
+
+    await user.upload(fileInput, hugeFile);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("File too large (max 20 MB): huge.bin"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("attaches dropped files onto the composer", async () => {
+    const { container } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const form = container.querySelector("form") as HTMLFormElement;
+    const csvFile = new File(["a,b\n1,2\n"], "data.csv", {
+      type: "text/csv",
+    });
+
+    fireEvent.dragOver(form, {
+      dataTransfer: { types: ["Files"] },
+    });
+    fireEvent.drop(form, {
+      dataTransfer: { files: [csvFile] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("data.csv")).toBeInTheDocument();
+    });
+  });
+
+  it("reloads persisted session statistics when switching to another chat and back", async () => {
+    const emptyStats = {
+      turns: 0,
+      steps: 0,
+      llmMs: 0,
+      toolMs: 0,
+      ttftSumMs: 0,
+      ttftCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      contextUsed: null,
+      contextSize: null,
+    };
+    const s1Stats = {
+      turns: 2,
+      steps: 5,
+      llmMs: 3000,
+      toolMs: 700,
+      ttftSumMs: 600,
+      ttftCount: 2,
+      inputTokens: 1200,
+      outputTokens: 400,
+      cachedReadTokens: 600,
+      totalTokens: 1600,
+      contextUsed: 12000,
+      contextSize: 200000,
+    };
+    vi.mocked(api.getSessionStats).mockImplementation(async (sid) =>
+      sid === "s1" ? s1Stats : emptyStats,
+    );
+
+    const otherSession: Session = {
+      ...baseSession,
+      id: "s2",
+      title: "Other chat",
+    };
+
+    const { rerender } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const statsBtn = await screen.findByRole("button", {
+      name: "Session statistics",
+    });
+    expect(statsBtn).toHaveTextContent("2 turns 5 steps");
+    expect(screen.getByText(/1\.6K tok/)).toBeInTheDocument();
+    expect(screen.getByText("6%")).toBeInTheDocument();
+
+    // Switch to another chat with no stats
+    rerender(<SessionView session={otherSession} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Session statistics" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Switch back to the original chat -> persisted stats are reloaded
+    rerender(<SessionView session={baseSession} onBack={vi.fn()} />);
+    const restoredBtn = await screen.findByRole("button", {
+      name: "Session statistics",
+    });
+    expect(restoredBtn).toHaveTextContent("2 turns 5 steps");
+    expect(screen.getByText(/1\.6K tok/)).toBeInTheDocument();
+    expect(screen.getByText("6%")).toBeInTheDocument();
   });
 });

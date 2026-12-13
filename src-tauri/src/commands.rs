@@ -433,6 +433,14 @@ pub async fn get_usage_report(
 }
 
 #[tauri::command]
+pub async fn get_session_stats(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<service::SessionStatsSnapshot, String> {
+    service::get_session_stats(&db, session_id).await
+}
+
+#[tauri::command]
 pub async fn list_memories(
     db: State<'_, Db>,
     scope: helix_core::memory::MemoryScope,

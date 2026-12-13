@@ -192,12 +192,14 @@ describe("api Tauri invoke wrappers", () => {
 
     await api.sendPrompt("s1", "look", [
       { kind: "image", data: "AQID", mimeType: "image/png", name: "a.png" },
+      { kind: "file", data: "SGVsbG8=", mimeType: "text/plain", name: "notes.txt", size: 5 },
     ]);
     expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
       sessionId: "s1",
       content: "look",
       attachments: [
         { kind: "image", data: "AQID", mimeType: "image/png", name: "a.png" },
+        { kind: "file", data: "SGVsbG8=", mimeType: "text/plain", name: "notes.txt", size: 5 },
       ],
     });
 
@@ -213,6 +215,7 @@ describe("api Tauri invoke wrappers", () => {
 
     await api.createMessage("s1", "user", "look", [
       { kind: "image", data: "AQID", mimeType: "image/png", name: "shot.png" },
+      { kind: "file", data: "SGVsbG8=", mimeType: "text/plain", name: "notes.txt", size: 5 },
     ]);
     expect(mockedInvoke).toHaveBeenCalledWith("create_message", {
       sessionId: "s1",
@@ -220,6 +223,7 @@ describe("api Tauri invoke wrappers", () => {
       content: "look",
       attachments: [
         { kind: "image", data: "AQID", mimeType: "image/png", name: "shot.png" },
+        { kind: "file", data: "SGVsbG8=", mimeType: "text/plain", name: "notes.txt", size: 5 },
       ],
     });
 
@@ -370,6 +374,11 @@ describe("api Tauri invoke wrappers", () => {
     await api.browserManualLogin("https://github.com/login");
     expect(mockedInvoke).toHaveBeenCalledWith("browser_manual_login", {
       url: "https://github.com/login",
+    });
+
+    await api.getSessionStats("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_session_stats", {
+      sessionId: "s1",
     });
   });
 });

@@ -29,6 +29,7 @@ import type {
   UsageReport,
   UsageTimeframe,
 } from "./types";
+import type { SessionStats } from "./utils/sessionStats";
 
 // Projects
 export const createProject = (
@@ -357,6 +358,9 @@ export const ensureHindsightBank = (
 export const getUsageReport = (
   timeframe: UsageTimeframe = "7d",
 ): Promise<UsageReport> => invoke("get_usage_report", { timeframe });
+
+export const getSessionStats = (sessionId: string): Promise<SessionStats> =>
+  invoke("get_session_stats", { sessionId });
 
 export const listMemories = (
   scope: MemoryScope,

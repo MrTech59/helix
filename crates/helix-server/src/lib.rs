@@ -76,6 +76,7 @@ pub fn build_router(state: Arc<ServerState>, static_dir: Option<PathBuf>) -> Rou
         .route("/api/rpc/{command}", post(rpc_dispatch))
         .route("/api/events", get(ws_events))
         .with_state(state)
+        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CorsLayer::permissive());
 
     if let Some(dir) = static_dir {
@@ -738,6 +739,10 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 opt_str_arg(args, "timeframe").unwrap_or_else(|| "7d".to_string()),
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_session_stats" => {
+            let res = service::get_session_stats(db, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_memories" => {

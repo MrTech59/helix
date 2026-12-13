@@ -1,7 +1,8 @@
 use chrono::{Duration, Utc};
 use helix_core::db::init_memory_db;
 use helix_core::service::{
-    create_project, create_session, get_usage_report, record_turn_metric, TurnMetricInput,
+    create_project, create_session, get_session_stats, get_usage_report, record_turn_metric,
+    TurnMetricInput,
 };
 
 #[tokio::test]
@@ -50,6 +51,8 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
             output_tokens: 400,
             cached_read_tokens: 800,
             total_tokens: 1400,
+            context_used: Some(8000),
+            context_size: Some(200000),
             created_at: Some((now - Duration::hours(1)).to_rfc3339()),
         },
     )
@@ -73,6 +76,8 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
             output_tokens: 200,
             cached_read_tokens: 100,
             total_tokens: 700,
+            context_used: None,
+            context_size: None,
             created_at: Some((now - Duration::days(3)).to_rfc3339()),
         },
     )
@@ -96,6 +101,8 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
             output_tokens: 100,
             cached_read_tokens: 0,
             total_tokens: 400,
+            context_used: Some(4000),
+            context_size: Some(200000),
             created_at: Some((now - Duration::days(20)).to_rfc3339()),
         },
     )
@@ -119,6 +126,8 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
             output_tokens: 50,
             cached_read_tokens: 0,
             total_tokens: 150,
+            context_used: None,
+            context_size: None,
             created_at: Some((now - Duration::days(60)).to_rfc3339()),
         },
     )
@@ -150,4 +159,87 @@ async fn usage_report_aggregates_and_filters_by_timeframe() {
     assert_eq!(r_all.total_turns, 4);
     assert_eq!(r_all.total_tokens, 2650);
     assert_eq!(r_all.daily.len(), 4);
+}
+
+#[tokio::test]
+async fn get_session_stats_aggregates_turns_and_latest_context() {
+    let db = init_memory_db().await.unwrap();
+    let s1 = create_session(&db, None, "Stats Session".to_string(), None)
+        .await
+        .unwrap();
+    let s_empty = create_session(&db, None, "Empty Session".to_string(), None)
+        .await
+        .unwrap();
+
+    let empty_stats = get_session_stats(&db, s_empty.id.clone()).await.unwrap();
+    assert_eq!(empty_stats.turns, 0);
+    assert_eq!(empty_stats.steps, 0);
+    assert_eq!(empty_stats.total_tokens, 0);
+    assert_eq!(empty_stats.context_used, None);
+    assert_eq!(empty_stats.context_size, None);
+
+    let t1 = (Utc::now() - Duration::minutes(10)).to_rfc3339();
+    let t2 = Utc::now().to_rfc3339();
+
+    record_turn_metric(
+        &db,
+        TurnMetricInput {
+            session_id: s1.id.clone(),
+            project_id: None,
+            agent_connection_id: Some("a1".to_string()),
+            agent_name: Some("OMP".to_string()),
+            model_id: Some("model-1".to_string()),
+            steps: 2,
+            llm_ms: 1200,
+            tool_ms: 300,
+            ttft_ms: Some(250),
+            input_tokens: 500,
+            output_tokens: 150,
+            cached_read_tokens: 200,
+            total_tokens: 650,
+            context_used: Some(5000),
+            context_size: Some(200000),
+            created_at: Some(t1),
+        },
+    )
+    .await
+    .unwrap();
+
+    record_turn_metric(
+        &db,
+        TurnMetricInput {
+            session_id: s1.id.clone(),
+            project_id: None,
+            agent_connection_id: Some("a1".to_string()),
+            agent_name: Some("OMP".to_string()),
+            model_id: Some("model-1".to_string()),
+            steps: 3,
+            llm_ms: 1800,
+            tool_ms: 400,
+            ttft_ms: Some(350),
+            input_tokens: 700,
+            output_tokens: 250,
+            cached_read_tokens: 400,
+            total_tokens: 950,
+            context_used: Some(12000),
+            context_size: Some(200000),
+            created_at: Some(t2),
+        },
+    )
+    .await
+    .unwrap();
+
+    let stats = get_session_stats(&db, s1.id.clone()).await.unwrap();
+    assert_eq!(stats.turns, 2);
+    assert_eq!(stats.steps, 5);
+    assert_eq!(stats.llm_ms, 3000);
+    assert_eq!(stats.tool_ms, 700);
+    assert_eq!(stats.ttft_sum_ms, 600);
+    assert_eq!(stats.ttft_count, 2);
+    assert_eq!(stats.input_tokens, 1200);
+    assert_eq!(stats.output_tokens, 400);
+    assert_eq!(stats.cached_read_tokens, 600);
+    assert_eq!(stats.total_tokens, 1600);
+    assert_eq!(stats.context_used, Some(12000));
+    assert_eq!(stats.context_size, Some(200000));
 }

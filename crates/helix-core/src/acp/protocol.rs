@@ -99,6 +99,24 @@ impl InitializeResult {
                 .and_then(|pc| pc.get("image")),
         )
     }
+
+    pub fn supports_audio_prompts(&self) -> bool {
+        Self::cap_enabled(
+            self.agent_capabilities
+                .as_ref()
+                .and_then(|c| c.get("promptCapabilities"))
+                .and_then(|pc| pc.get("audio")),
+        )
+    }
+
+    pub fn supports_embedded_context(&self) -> bool {
+        Self::cap_enabled(
+            self.agent_capabilities
+                .as_ref()
+                .and_then(|c| c.get("promptCapabilities"))
+                .and_then(|pc| pc.get("embeddedContext")),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -351,6 +369,18 @@ pub struct SetConfigOptionResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct EmbeddedResourcePayload {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct PromptContentBlock {
     #[serde(rename = "type")]
     pub kind: String,
@@ -360,6 +390,8 @@ pub struct PromptContentBlock {
     pub data: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<EmbeddedResourcePayload>,
 }
 
 impl PromptContentBlock {
@@ -369,6 +401,7 @@ impl PromptContentBlock {
             text: Some(text.into()),
             data: None,
             mime_type: None,
+            resource: None,
         }
     }
 
@@ -378,6 +411,55 @@ impl PromptContentBlock {
             text: None,
             data: Some(data.into()),
             mime_type: Some(mime_type.into()),
+            resource: None,
+        }
+    }
+
+    pub fn audio(data: impl Into<String>, mime_type: impl Into<String>) -> Self {
+        Self {
+            kind: "audio".to_string(),
+            text: None,
+            data: Some(data.into()),
+            mime_type: Some(mime_type.into()),
+            resource: None,
+        }
+    }
+
+    pub fn embedded_text_resource(
+        uri: impl Into<String>,
+        mime_type: Option<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: "resource".to_string(),
+            text: None,
+            data: None,
+            mime_type: None,
+            resource: Some(EmbeddedResourcePayload {
+                uri: uri.into(),
+                mime_type,
+                text: Some(text.into()),
+                blob: None,
+            }),
+        }
+    }
+
+    pub fn embedded_blob_resource(
+        uri: impl Into<String>,
+        mime_type: Option<String>,
+        blob: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: "resource".to_string(),
+            text: None,
+            data: None,
+            mime_type: None,
+            resource: Some(EmbeddedResourcePayload {
+                uri: uri.into(),
+                mime_type,
+                text: None,
+                blob: Some(blob.into()),
+            }),
         }
     }
 }

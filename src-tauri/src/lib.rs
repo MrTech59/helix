@@ -69,6 +69,7 @@ pub fn run() {
             commands::list_hindsight_banks,
             commands::ensure_hindsight_bank,
             commands::get_usage_report,
+            commands::get_session_stats,
             commands::list_memories,
             commands::retain_memory,
             commands::recall_memories,

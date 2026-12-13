@@ -33,6 +33,8 @@ pub struct CachedAcpSession {
     pub config_options: Vec<SessionConfigOption>,
     pub context_sent: bool,
     pub supports_images: bool,
+    pub supports_audio: bool,
+    pub supports_embedded_context: bool,
     pub supports_session_list: bool,
     pub supports_session_load: bool,
     pub working_dir: String,
@@ -627,6 +629,317 @@ pub struct PromptAttachment {
     pub mime_type: String,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PromptAttachmentCapabilities {
+    pub supports_images: bool,
+    pub supports_audio: bool,
+    pub supports_embedded_context: bool,
+}
+
+const MAX_INLINE_TEXT_BYTES: usize = 200 * 1024;
+const MAX_EMBEDDED_BLOB_BYTES: usize = 10 * 1024 * 1024;
+
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn decode_char(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cleaned.len() % 4 != 0 {
+        return Err("Invalid base64 length".to_string());
+    }
+
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for (idx, chunk) in cleaned.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == cleaned.len() / 4;
+        let a = decode_char(chunk[0]).ok_or_else(|| "Invalid base64 character".to_string())?;
+        let b = decode_char(chunk[1]).ok_or_else(|| "Invalid base64 character".to_string())?;
+
+        match (chunk[2], chunk[3]) {
+            (b'=', b'=') if is_last => {
+                out.push((a << 2) | (b >> 4));
+            }
+            (c_byte, b'=') if is_last => {
+                let c = decode_char(c_byte)
+                    .ok_or_else(|| "Invalid base64 character".to_string())?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+            }
+            (c_byte, d_byte) => {
+                let c = decode_char(c_byte)
+                    .ok_or_else(|| "Invalid base64 character".to_string())?;
+                let d = decode_char(d_byte)
+                    .ok_or_else(|| "Invalid base64 character".to_string())?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn sanitize_attachment_segment(raw: &str, fallback: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let mut sanitized: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    sanitized = sanitized.trim_start_matches('.').to_string();
+    if sanitized.is_empty() {
+        fallback.to_string()
+    } else if sanitized.len() > 120 {
+        sanitized[..120].to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn path_to_file_uri(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    if raw.starts_with('/') {
+        format!("file://{}", raw)
+    } else {
+        format!("file:///{}", raw)
+    }
+}
+
+fn is_text_inlineable(mime_type: &str, ext: &str, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() > MAX_INLINE_TEXT_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mime_lower = mime_type.trim().to_ascii_lowercase();
+    let ext_lower = ext.trim().to_ascii_lowercase();
+
+    let is_text_mime = mime_lower.starts_with("text/")
+        || matches!(
+            mime_lower.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+                | "application/sql"
+                | "application/x-sh"
+        )
+        || mime_lower.ends_with("+json")
+        || mime_lower.ends_with("+xml");
+
+    let is_text_ext = matches!(
+        ext_lower.as_str(),
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "jsonl"
+            | "csv"
+            | "tsv"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "env"
+            | "log"
+            | "sql"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "less"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "jsx"
+            | "ts"
+            | "tsx"
+            | "py"
+            | "rs"
+            | "go"
+            | "java"
+            | "kt"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "cs"
+            | "rb"
+            | "php"
+            | "swift"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "ps1"
+            | "bat"
+            | "cmd"
+            | "svg"
+            | "gitignore"
+            | "dockerfile"
+    );
+
+    let is_plain_octet = (mime_lower.is_empty() || mime_lower == "application/octet-stream")
+        && !text
+            .bytes()
+            .any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'));
+
+    if is_text_mime || is_text_ext || is_plain_octet {
+        // Return static-lifetime check marker; caller uses original `text`.
+        let _ = text;
+        Some("")
+    } else {
+        None
+    }
+}
+
+pub fn build_prompt_blocks_for_attachments(
+    session_id: &str,
+    full_content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    caps: PromptAttachmentCapabilities,
+    uploads_root: &std::path::Path,
+) -> Vec<PromptContentBlock> {
+    let mut prompt_blocks = vec![PromptContentBlock::text(full_content)];
+    let Some(atts) = attachments else {
+        return prompt_blocks;
+    };
+
+    let safe_session = sanitize_attachment_segment(session_id, "session");
+    let session_dir = uploads_root.join(safe_session);
+
+    for att in atts {
+        if att.data.trim().is_empty() {
+            continue;
+        }
+        let mime_lower = att.mime_type.to_ascii_lowercase();
+        let is_image = att.kind == "image" || mime_lower.starts_with("image/");
+        let is_audio = mime_lower.starts_with("audio/");
+
+        if is_image && caps.supports_images {
+            prompt_blocks.push(PromptContentBlock::image(att.data, att.mime_type));
+            continue;
+        }
+        if is_audio && caps.supports_audio {
+            prompt_blocks.push(PromptContentBlock::audio(att.data, att.mime_type));
+            continue;
+        }
+
+        let display_name = att
+            .name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("attachment")
+            .to_string();
+        let mime_display = if att.mime_type.trim().is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            att.mime_type.clone()
+        };
+
+        let bytes = match decode_base64(&att.data) {
+            Ok(b) => b,
+            Err(err) => {
+                prompt_blocks.push(PromptContentBlock::text(format!(
+                    "[Attached file: {} ({}) could not be decoded: {}]",
+                    display_name, mime_display, err
+                )));
+                continue;
+            }
+        };
+
+        let safe_name = sanitize_attachment_segment(&display_name, "attachment");
+        let short_uuid = uuid::Uuid::new_v4()
+            .to_string()
+            .split('-')
+            .next()
+            .unwrap_or("file")
+            .to_string();
+        let staged_path = session_dir.join(format!("{}-{}", short_uuid, safe_name));
+        if let Err(err) = std::fs::create_dir_all(&session_dir)
+            .and_then(|_| std::fs::write(&staged_path, &bytes))
+        {
+            prompt_blocks.push(PromptContentBlock::text(format!(
+                "[Attached file: {} ({}, {} bytes) could not be staged to disk: {}]",
+                display_name,
+                mime_display,
+                bytes.len(),
+                err
+            )));
+            continue;
+        }
+
+        let staged_path_display = staged_path.to_string_lossy().to_string();
+        let file_uri = path_to_file_uri(&staged_path);
+        let ext = std::path::Path::new(&safe_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+
+        if is_text_inlineable(&mime_display, ext, &bytes).is_some() {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if caps.supports_embedded_context {
+                prompt_blocks.push(PromptContentBlock::embedded_text_resource(
+                    file_uri,
+                    Some(mime_display),
+                    text,
+                ));
+            } else {
+                prompt_blocks.push(PromptContentBlock::text(format!(
+                    "[Attached file: {} ({}, {} bytes, saved at: {})]\n```{}\n{}\n```",
+                    display_name,
+                    mime_display,
+                    bytes.len(),
+                    staged_path_display,
+                    ext,
+                    text
+                )));
+            }
+        } else {
+            if caps.supports_embedded_context && bytes.len() <= MAX_EMBEDDED_BLOB_BYTES {
+                prompt_blocks.push(PromptContentBlock::embedded_blob_resource(
+                    file_uri,
+                    Some(mime_display.clone()),
+                    att.data,
+                ));
+            }
+            prompt_blocks.push(PromptContentBlock::text(format!(
+                "[Attached file: {} ({}, {} bytes) saved at: {}. You can inspect or read this file from that path.]",
+                display_name,
+                mime_display,
+                bytes.len(),
+                staged_path_display
+            )));
+        }
+    }
+
+    prompt_blocks
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1044,6 +1357,8 @@ async fn ensure_acp_session(
     let client = Arc::new(build_acp_client(&agent, Some(cwd.clone()), on_stderr).await?);
     let init_res = client.initialize().await.map_err(|e| e.to_string())?;
     let supports_images = init_res.supports_image_prompts();
+    let supports_audio = init_res.supports_audio_prompts();
+    let supports_embedded_context = init_res.supports_embedded_context();
 
     let mem_cfg = crate::memory::load_memory_config(db).await;
     let project_mem_override = project.as_ref().and_then(|p| p.memory_provider.as_deref());
@@ -1257,6 +1572,8 @@ async fn ensure_acp_session(
         config_options,
         context_sent,
         supports_images,
+        supports_audio,
+        supports_embedded_context,
         supports_session_list: init_res.supports_session_list(),
         supports_session_load: init_res.supports_session_load(),
         working_dir: cwd.clone(),
@@ -2175,14 +2492,18 @@ pub async fn send_prompt(
     let metric_tracker_cb = metric_tracker.clone();
     emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
 
-    let mut prompt_blocks = vec![PromptContentBlock::text(full_content)];
-    if let Some(atts) = attachments {
-        for att in atts {
-            if att.kind == "image" && !att.data.trim().is_empty() {
-                prompt_blocks.push(PromptContentBlock::image(att.data, att.mime_type));
-            }
-        }
-    }
+    let uploads_root = std::env::temp_dir().join("helix-uploads");
+    let prompt_blocks = build_prompt_blocks_for_attachments(
+        &session_id,
+        full_content,
+        attachments,
+        PromptAttachmentCapabilities {
+            supports_images: cached.supports_images,
+            supports_audio: cached.supports_audio,
+            supports_embedded_context: cached.supports_embedded_context,
+        },
+        &uploads_root,
+    );
 
     let pre_snapshot = snapshot_workspace(&cached.working_dir);
 
@@ -2512,10 +2833,22 @@ pub async fn send_prompt(
                 tr.output_tokens,
                 tr.cached_read_tokens,
                 tr.total_tokens,
+                tr.context_used,
+                tr.context_size,
             )
         });
-        if let Some((steps, llm_ms, tool_ms, ttft_ms, in_tok, out_tok, cache_tok, total_tok)) =
-            snapshot
+        if let Some((
+            steps,
+            llm_ms,
+            tool_ms,
+            ttft_ms,
+            in_tok,
+            out_tok,
+            cache_tok,
+            total_tok,
+            context_used,
+            context_size,
+        )) = snapshot
         {
             stop_steps = Some(steps);
             stop_llm_ms = Some(llm_ms);
@@ -2563,6 +2896,8 @@ pub async fn send_prompt(
                     output_tokens: out_tok,
                     cached_read_tokens: cache_tok,
                     total_tokens: total_tok,
+                    context_used,
+                    context_size,
                     created_at: None,
                 },
             )
@@ -4675,6 +5010,8 @@ struct TurnMetricTracker {
     output_tokens: i64,
     cached_read_tokens: i64,
     total_tokens: i64,
+    context_used: Option<i64>,
+    context_size: Option<i64>,
 }
 
 impl TurnMetricTracker {
@@ -4711,6 +5048,17 @@ impl TurnMetricTracker {
         self.output_tokens += out;
         self.cached_read_tokens += cached;
         self.total_tokens += tot;
+
+        let nested = val.get("usage").filter(|u| u.is_object()).unwrap_or(val);
+        if let Some(used) = read_i64_field(val, &["used"]).or_else(|| read_i64_field(nested, &["used"])) {
+            self.context_used = Some(used);
+        }
+        if let Some(size) = read_i64_field(val, &["size"])
+            .or_else(|| read_i64_field(nested, &["size"]))
+            .filter(|s| *s > 0)
+        {
+            self.context_size = Some(size);
+        }
     }
 
     fn finalize(&mut self, total_turn_ms: i64) {
@@ -4763,6 +5111,8 @@ pub struct TurnMetricInput {
     pub output_tokens: i64,
     pub cached_read_tokens: i64,
     pub total_tokens: i64,
+    pub context_used: Option<i64>,
+    pub context_size: Option<i64>,
     pub created_at: Option<String>,
 }
 
@@ -4834,8 +5184,9 @@ pub async fn record_turn_metric(db: &Db, input: TurnMetricInput) -> Result<(), S
         "INSERT INTO session_turn_metrics (
             id, session_id, project_id, agent_connection_id, agent_name, model_id,
             steps, llm_ms, tool_ms, ttft_ms,
-            input_tokens, output_tokens, cached_read_tokens, total_tokens, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            input_tokens, output_tokens, cached_read_tokens, total_tokens,
+            context_used, context_size, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&input.session_id)
@@ -4851,6 +5202,8 @@ pub async fn record_turn_metric(db: &Db, input: TurnMetricInput) -> Result<(), S
     .bind(input.output_tokens)
     .bind(input.cached_read_tokens)
     .bind(input.total_tokens)
+    .bind(input.context_used)
+    .bind(input.context_size)
     .bind(&created_at)
     .execute(db)
     .await
@@ -5097,4 +5450,90 @@ pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport,
         by_agent,
         top_sessions,
     })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatsSnapshot {
+    pub turns: i64,
+    pub steps: i64,
+    pub llm_ms: i64,
+    pub tool_ms: i64,
+    pub ttft_sum_ms: i64,
+    pub ttft_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub total_tokens: i64,
+    pub context_used: Option<i64>,
+    pub context_size: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct SessionTurnMetricRow {
+    steps: i64,
+    llm_ms: i64,
+    tool_ms: i64,
+    ttft_ms: Option<i64>,
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_read_tokens: i64,
+    total_tokens: i64,
+    context_used: Option<i64>,
+    context_size: Option<i64>,
+}
+
+pub async fn get_session_stats(
+    db: &Db,
+    session_id: String,
+) -> Result<SessionStatsSnapshot, String> {
+    let rows = query_as::<_, SessionTurnMetricRow>(
+        "SELECT steps, llm_ms, tool_ms, ttft_ms,
+                input_tokens, output_tokens, cached_read_tokens, total_tokens,
+                context_used, context_size
+         FROM session_turn_metrics
+         WHERE session_id = ?
+         ORDER BY created_at ASC",
+    )
+    .bind(&session_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut snapshot = SessionStatsSnapshot {
+        turns: rows.len() as i64,
+        steps: 0,
+        llm_ms: 0,
+        tool_ms: 0,
+        ttft_sum_ms: 0,
+        ttft_count: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_read_tokens: 0,
+        total_tokens: 0,
+        context_used: None,
+        context_size: None,
+    };
+
+    for row in rows {
+        snapshot.steps += row.steps;
+        snapshot.llm_ms += row.llm_ms;
+        snapshot.tool_ms += row.tool_ms;
+        if let Some(ttft) = row.ttft_ms {
+            snapshot.ttft_sum_ms += ttft;
+            snapshot.ttft_count += 1;
+        }
+        snapshot.input_tokens += row.input_tokens;
+        snapshot.output_tokens += row.output_tokens;
+        snapshot.cached_read_tokens += row.cached_read_tokens;
+        snapshot.total_tokens += row.total_tokens;
+        if let Some(used) = row.context_used {
+            snapshot.context_used = Some(used);
+        }
+        if let Some(size) = row.context_size.filter(|s| *s > 0) {
+            snapshot.context_size = Some(size);
+        }
+    }
+
+    Ok(snapshot)
 }

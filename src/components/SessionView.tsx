@@ -12,15 +12,17 @@ import {
   Clock,
   Copy,
   Database,
+  Download,
   FileCode2,
   FileDiff,
+  FileText,
   FolderKanban,
   Gauge,
   GitBranch,
   GitFork,
   Globe,
-  ImagePlus,
   MessageSquarePlus,
+  Paperclip,
   Pencil,
   Plug,
   Quote,
@@ -96,6 +98,7 @@ import {
   createMessage,
   createSessionWorktree,
   getProject,
+  getSessionStats,
   listMessagesForSession,
   listAgentConnections,
   listAgentAcpSessions,
@@ -203,6 +206,30 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+function isImageAttachment(att: PromptAttachment): boolean {
+  return att.kind === "image" || att.mimeType.startsWith("image/");
+}
+
+function formatFileSize(bytes?: number): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return "";
+  }
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function downloadAttachment(att: PromptAttachment): void {
+  const link = document.createElement("a");
+  link.href = `data:${att.mimeType || "application/octet-stream"};base64,${att.data}`;
+  link.download = att.name ?? "attachment";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function parseMessageAttachments(raw?: string): PromptAttachment[] {
   if (!raw) return [];
   try {
@@ -211,9 +238,10 @@ function parseMessageAttachments(raw?: string): PromptAttachment[] {
       return parsed.filter(
         (item): item is PromptAttachment =>
           Boolean(item) &&
-          item.kind === "image" &&
+          (item.kind === "image" || item.kind === "file") &&
           typeof item.data === "string" &&
-          typeof item.mimeType === "string",
+          typeof item.mimeType === "string" &&
+          (item.size === undefined || typeof item.size === "number"),
       );
     }
   } catch {
@@ -329,6 +357,7 @@ export default function SessionView({
   const composerInputRef = useRef<HTMLInputElement>(null);
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
     alt: string;
@@ -383,10 +412,19 @@ export default function SessionView({
   } | null>(null);
 
   useEffect(() => {
+    let active = true;
+    let liveStatsUpdated = false;
     setResponseDurations({});
     loadMessages();
     loadAgents();
     setSessionStats(createEmptySessionStats());
+    getSessionStats(session.id)
+      .then((stats) => {
+        if (active && !liveStatsUpdated && stats) {
+          setSessionStats(stats);
+        }
+      })
+      .catch(() => {});
     turnTimingRef.current = {
       turnStartMs: null,
       firstTokenRecorded: false,
@@ -413,7 +451,6 @@ export default function SessionView({
       setProjectMcpIds(null);
     }
 
-    let active = true;
     let unlistenPrompt: UnlistenFn | undefined;
     let unlistenPerm: UnlistenFn | undefined;
     let unlistenLog: UnlistenFn | undefined;
@@ -429,6 +466,7 @@ export default function SessionView({
           const ttft = Math.max(0, Date.now() - timing.turnStartMs);
           timing.turnTtftMs = ttft;
           timing.turnSteps += 1;
+          liveStatsUpdated = true;
           setSessionStats((prev) => ({
             ...prev,
             steps: prev.steps + 1,
@@ -444,6 +482,7 @@ export default function SessionView({
           const ttft = Math.max(0, Date.now() - timing.turnStartMs);
           timing.turnTtftMs = ttft;
           timing.turnSteps += 1;
+          liveStatsUpdated = true;
           setSessionStats((prev) => ({
             ...prev,
             steps: prev.steps + 1,
@@ -472,6 +511,7 @@ export default function SessionView({
         if (!timing.seenToolIds.has(callId)) {
           timing.seenToolIds.add(callId);
           timing.turnSteps += 1;
+          liveStatsUpdated = true;
           setSessionStats((prev) => ({ ...prev, steps: prev.steps + 1 }));
         }
         if (
@@ -526,6 +566,7 @@ export default function SessionView({
         });
       } else if (event.payload.type === "usage" && event.payload.usage) {
         const usagePayload = event.payload.usage;
+        liveStatsUpdated = true;
         setSessionStats((prev) => applyUsagePayload(prev, usagePayload));
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
@@ -566,6 +607,7 @@ export default function SessionView({
           timing.turnTtftMs = null;
           timing.turnSteps = 0;
 
+          liveStatsUpdated = true;
           setSessionStats((prev) => {
             let nextTtftSum = prev.ttftSumMs;
             let nextTtftCount = prev.ttftCount;
@@ -1119,7 +1161,11 @@ export default function SessionView({
     const displayText =
       combinedText ||
       pendingAttachments
-        .map((a) => `[Image: ${a.name ?? a.mimeType}]`)
+        .map((a) =>
+          isImageAttachment(a)
+            ? `[Image: ${a.name ?? a.mimeType}]`
+            : `[File: ${a.name ?? a.mimeType}]`,
+        )
         .join(" ");
 
     if (pendingAttachments.length > 0) {
@@ -1201,15 +1247,27 @@ export default function SessionView({
   };
 
   const handleAttachFiles = async (files: FileList | File[]) => {
-    const images = Array.from(files).filter((f) => f.type.startsWith("image/"));
-    if (images.length === 0) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    const oversized = list.filter((f) => f.size > MAX_ATTACHMENT_BYTES);
+    const valid = list.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
+    if (oversized.length > 0) {
+      setError(
+        `File too large (max 20 MB): ${oversized.map((f) => f.name || "file").join(", ")}`,
+      );
+    }
+    if (valid.length === 0) return;
     const loaded = await Promise.all(
-      images.map(async (file) => ({
-        kind: "image" as const,
-        data: await fileToBase64(file),
-        mimeType: file.type || "image/png",
-        name: file.name || "pasted-image.png",
-      })),
+      valid.map(async (file) => {
+        const isImg = file.type.startsWith("image/");
+        return {
+          kind: (isImg ? "image" : "file") as "image" | "file",
+          data: await fileToBase64(file),
+          mimeType: file.type || "application/octet-stream",
+          name: file.name || (isImg ? "pasted-image.png" : "attachment"),
+          size: file.size,
+        };
+      }),
     );
     setAttachments((prev) => [...prev, ...loaded]);
   };
@@ -2115,23 +2173,47 @@ export default function SessionView({
                       {msgAttachments.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {msgAttachments.map((att, idx) => {
-                            const src = `data:${att.mimeType};base64,${att.data}`;
-                            const alt = att.name ?? "Attached image";
+                            const label =
+                              att.name ??
+                              (isImageAttachment(att) ? "Attached image" : "Attached file");
+                            const sizeText = formatFileSize(att.size);
+                            if (isImageAttachment(att)) {
+                              const src = `data:${att.mimeType};base64,${att.data}`;
+                              return (
+                                <button
+                                  key={`${label}-${idx}`}
+                                  type="button"
+                                  onClick={() => setPreviewImage({ src, alt: label })}
+                                  title={`Preview ${label}`}
+                                  aria-label={`Preview ${label}`}
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs border border-white/20 transition-colors max-w-[200px]"
+                                >
+                                  <img
+                                    src={src}
+                                    alt={label}
+                                    className="h-5 w-5 rounded object-cover shrink-0 bg-black/20"
+                                  />
+                                  <span className="truncate">{label}</span>
+                                </button>
+                              );
+                            }
                             return (
                               <button
-                                key={`${alt}-${idx}`}
+                                key={`${label}-${idx}`}
                                 type="button"
-                                onClick={() => setPreviewImage({ src, alt })}
-                                title={`Preview ${alt}`}
-                                aria-label={`Preview ${alt}`}
-                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs border border-white/20 transition-colors max-w-[200px]"
+                                onClick={() => downloadAttachment(att)}
+                                title={`Download ${label}`}
+                                aria-label={`Download ${label}`}
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs border border-white/20 transition-colors max-w-[240px]"
                               >
-                                <img
-                                  src={src}
-                                  alt={alt}
-                                  className="h-5 w-5 rounded object-cover shrink-0 bg-black/20"
-                                />
-                                <span className="truncate">{alt}</span>
+                                <FileText className="h-4 w-4 shrink-0" />
+                                <span className="truncate">{label}</span>
+                                {sizeText && (
+                                  <span className="text-[10px] opacity-80 shrink-0">
+                                    {sizeText}
+                                  </span>
+                                )}
+                                <Download className="h-3 w-3 shrink-0 opacity-80" />
                               </button>
                             );
                           })}
@@ -2810,7 +2892,30 @@ export default function SessionView({
         )}
 
         <form
-          className="rounded-xl border border-input bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring"
+          className={cn(
+            "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring transition-colors",
+            isDraggingFiles
+              ? "border-primary ring-2 ring-primary/40"
+              : "border-input",
+          )}
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes("Files")) {
+              e.preventDefault();
+              setIsDraggingFiles(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDraggingFiles(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+              handleAttachFiles(e.dataTransfer.files);
+            }
+          }}
           onSubmit={(e) => {
             e.preventDefault();
             send();
@@ -2844,38 +2949,49 @@ export default function SessionView({
           )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-              {attachments.map((att, idx) => (
-                <div
-                  key={`${att.name ?? "img"}-${idx}`}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
-                >
-                  <img
-                    src={`data:${att.mimeType};base64,${att.data}`}
-                    alt={att.name ?? "attachment"}
-                    className="h-5 w-5 rounded object-cover"
-                  />
-                  <span className="max-w-[140px] truncate">
-                    {att.name ?? "image"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${att.name ?? "image"}`}
-                    onClick={() =>
-                      setAttachments((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                    className="text-muted-foreground hover:text-foreground"
+              {attachments.map((att, idx) => {
+                const isImg = isImageAttachment(att);
+                const label = att.name ?? (isImg ? "image" : "file");
+                const sizeText = formatFileSize(att.size);
+                return (
+                  <div
+                    key={`${label}-${idx}`}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+                    {isImg ? (
+                      <img
+                        src={`data:${att.mimeType};base64,${att.data}`}
+                        alt={label}
+                        className="h-5 w-5 rounded object-cover"
+                      />
+                    ) : (
+                      <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="max-w-[140px] truncate">{label}</span>
+                    {sizeText && (
+                      <span className="text-[10px] text-muted-foreground shrink-0">
+                        {sizeText}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${label}`}
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
           <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -2887,17 +3003,17 @@ export default function SessionView({
             />
             <button
               type="button"
-              aria-label="Attach image"
+              aria-label="Attach files"
               title={
                 supportsImages
-                  ? "Attach image"
-                  : "This ACP agent does not support image attachments"
+                  ? "Attach files"
+                  : "Attach files (this agent does not support native image vision)"
               }
               onClick={() => fileInputRef.current?.click()}
-              disabled={isLoading || !supportsImages}
+              disabled={isLoading}
               className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <ImagePlus className="h-4 w-4" />
+              <Paperclip className="h-4 w-4" />
             </button>
             <input
               ref={composerInputRef}
@@ -2921,19 +3037,13 @@ export default function SessionView({
                 if (!items) return;
                 const files: File[] = [];
                 for (let i = 0; i < items.length; i++) {
-                  if (items[i].type.startsWith("image/")) {
+                  if (items[i].kind === "file") {
                     const f = items[i].getAsFile();
                     if (f) files.push(f);
                   }
                 }
                 if (files.length > 0) {
                   e.preventDefault();
-                  if (!supportsImages) {
-                    setError(
-                      "This ACP agent does not support image attachments.",
-                    );
-                    return;
-                  }
                   handleAttachFiles(files);
                 }
               }}

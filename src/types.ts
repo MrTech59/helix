@@ -216,10 +216,11 @@ export interface AcpListedSession {
 }
 
 export interface PromptAttachment {
-  kind: "image";
+  kind: "image" | "file";
   data: string;
   mimeType: string;
   name?: string;
+  size?: number;
 }
 
 export interface FileChangeEntry {
