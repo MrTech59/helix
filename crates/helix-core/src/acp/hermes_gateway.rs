@@ -1,0 +1,894 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::stream::{SplitSink, SplitStream};
+use futures::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpStream;
+use tokio::sync::Mutex;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use uuid::Uuid;
+
+use crate::acp::transports::{
+    Result, ServerRequestHandler, TrafficLogger, Transport, TransportError,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesGatewayConfig {
+    pub url: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, WsMessage>;
+type WsStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
+
+pub struct HermesGatewayTransport {
+    sink: Mutex<WsSink>,
+    stream: Mutex<WsStream>,
+    next_gw_id: AtomicU64,
+}
+
+fn normalize_base_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(TransportError::Agent("Hermes Gateway URL is required".to_string()));
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(TransportError::Agent(
+            "Hermes Gateway URL must start with http:// or https://".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn to_ws_base(http_base: &str) -> String {
+    if let Some(rest) = http_base.strip_prefix("https://") {
+        format!("wss://{}", rest)
+    } else if let Some(rest) = http_base.strip_prefix("http://") {
+        format!("ws://{}", rest)
+    } else {
+        http_base.to_string()
+    }
+}
+
+fn base64url_no_pad(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn extract_injected_session_token(html: &str) -> Option<String> {
+    let marker = "__HERMES_SESSION_TOKEN__";
+    let idx = html.find(marker)?;
+    let rest = &html[idx + marker.len()..];
+    let eq_idx = rest.find('=')?;
+    let after_eq = rest[eq_idx + 1..].trim_start();
+    let quote = after_eq.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &after_eq[1..];
+    let end_idx = inner.find(quote)?;
+    let tok = inner[..end_idx].trim();
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok.to_string())
+    }
+}
+
+async fn resolve_ws_auth_param(
+    base_url: &str,
+    config: &HermesGatewayConfig,
+) -> Result<Option<(String, String)>> {
+    if let Some(tok) = config.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(Some(("token".to_string(), tok.to_string())));
+    }
+
+    let client = reqwest::Client::builder()
+        .cookie_store(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()?;
+
+    let username = config.username.as_deref().map(str::trim).unwrap_or("");
+    let password = config.password.as_deref().unwrap_or("");
+
+    if !username.is_empty() && !password.is_empty() {
+        let mut provider_name = "password".to_string();
+        if let Ok(resp) = client
+            .get(format!("{}/api/auth/providers", base_url))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(list) = body.get("providers").and_then(|v| v.as_array()) {
+                        if let Some(found) = list.iter().find(|p| {
+                            p.get("supports_password")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        }) {
+                            if let Some(name) = found.get("name").and_then(|v| v.as_str()) {
+                                provider_name = name.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Start RFC 8252 native-app PKCE flow so headless `hermes serve` sets the broker
+        // PKCE cookie and returns a one-time loopback authorization code on password-login.
+        let code_verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let code_challenge = base64url_no_pad(&Sha256::digest(code_verifier.as_bytes()));
+        let pkce_state = Uuid::new_v4().simple().to_string();
+        let redirect_uri = "http://127.0.0.1:49152/callback";
+        let _ = client
+            .get(format!("{}/auth/native/authorize", base_url))
+            .query(&[
+                ("provider", provider_name.as_str()),
+                ("code_challenge", code_challenge.as_str()),
+                ("code_challenge_method", "S256"),
+                ("redirect_uri", redirect_uri),
+                ("state", pkce_state.as_str()),
+            ])
+            .send()
+            .await;
+
+        let login_resp = client
+            .post(format!("{}/auth/password-login", base_url))
+            .json(&json!({
+                "provider": provider_name,
+                "username": username,
+                "password": password,
+                "next": "",
+            }))
+            .send()
+            .await?;
+
+        if login_resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Agent(
+                "Hermes Gateway login failed: invalid username or password".to_string(),
+            ));
+        }
+        if !login_resp.status().is_success() {
+            let status = login_resp.status();
+            let text = login_resp.text().await.unwrap_or_default();
+            return Err(TransportError::Agent(format!(
+                "Hermes Gateway login failed ({}): {}",
+                status, text
+            )));
+        }
+
+        let login_json: Value = login_resp.json().await.unwrap_or(Value::Null);
+        let native_code = login_json
+            .get("next")
+            .and_then(|v| v.as_str())
+            .and_then(|next_url| reqwest::Url::parse(next_url).ok())
+            .and_then(|parsed| {
+                parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "code")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .filter(|c| !c.is_empty());
+
+        let ticket_resp = if let Some(code) = native_code {
+            let token_resp = client
+                .post(format!("{}/auth/native/token", base_url))
+                .json(&json!({
+                    "code": code,
+                    "code_verifier": code_verifier,
+                }))
+                .send()
+                .await?;
+            if !token_resp.status().is_success() {
+                let status = token_resp.status();
+                let text = token_resp.text().await.unwrap_or_default();
+                return Err(TransportError::Agent(format!(
+                    "Hermes Gateway native token exchange failed ({}): {}",
+                    status, text
+                )));
+            }
+            let token_json: Value = token_resp.json().await?;
+            let access_token = token_json
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    TransportError::Agent(
+                        "Hermes Gateway native token response missing access_token".to_string(),
+                    )
+                })?;
+            client
+                .post(format!("{}/api/auth/ws-ticket", base_url))
+                .bearer_auth(access_token)
+                .send()
+                .await?
+        } else {
+            client
+                .post(format!("{}/api/auth/ws-ticket", base_url))
+                .send()
+                .await?
+        };
+
+        if !ticket_resp.status().is_success() {
+            let status = ticket_resp.status();
+            let text = ticket_resp.text().await.unwrap_or_default();
+            return Err(TransportError::Agent(format!(
+                "Hermes Gateway ws-ticket failed ({}): {}",
+                status, text
+            )));
+        }
+        let ticket_json: Value = ticket_resp.json().await?;
+        let ticket = ticket_json
+            .get("ticket")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                TransportError::Agent("Hermes Gateway ws-ticket response missing ticket".to_string())
+            })?;
+        return Ok(Some(("ticket".to_string(), ticket.to_string())));
+    }
+
+    // No explicit credentials: try ws-ticket first, then injected HTML token.
+    if let Ok(ticket_resp) = client
+        .post(format!("{}/api/auth/ws-ticket", base_url))
+        .send()
+        .await
+    {
+        if ticket_resp.status().is_success() {
+            if let Ok(ticket_json) = ticket_resp.json::<Value>().await {
+                if let Some(ticket) = ticket_json
+                    .get("ticket")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(Some(("ticket".to_string(), ticket.to_string())));
+                }
+            }
+        }
+    }
+
+    if let Ok(html_resp) = client.get(format!("{}/", base_url)).send().await {
+        if html_resp.status().is_success() {
+            if let Ok(html) = html_resp.text().await {
+                if let Some(tok) = extract_injected_session_token(&html) {
+                    return Ok(Some(("token".to_string(), tok)));
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+impl HermesGatewayTransport {
+    pub async fn connect(config: HermesGatewayConfig) -> Result<Self> {
+        let base_url = normalize_base_url(&config.url)?;
+        let auth_param = resolve_ws_auth_param(&base_url, &config).await?;
+        let ws_base = to_ws_base(&base_url);
+
+        let mut ws_url = reqwest::Url::parse(&format!("{}/api/ws", ws_base))
+            .map_err(|e| TransportError::Agent(format!("Invalid WebSocket URL: {}", e)))?;
+        if let Some((k, v)) = auth_param {
+            ws_url.query_pairs_mut().append_pair(&k, &v);
+        }
+
+        let (ws_stream, _) = connect_async(ws_url.as_str()).await?;
+        let (sink, stream) = ws_stream.split();
+        Ok(Self {
+            sink: Mutex::new(sink),
+            stream: Mutex::new(stream),
+            next_gw_id: AtomicU64::new(1),
+        })
+    }
+
+    fn next_id(&self) -> String {
+        format!("hx-{}", self.next_gw_id.fetch_add(1, Ordering::SeqCst))
+    }
+
+    async fn send_gw_json(&self, value: &Value, on_traffic: Option<&TrafficLogger>) -> Result<()> {
+        let raw = value.to_string();
+        if let Some(logger) = on_traffic {
+            logger("outgoing", &raw);
+        }
+        let mut guard = self.sink.lock().await;
+        guard.send(WsMessage::Text(raw.into())).await?;
+        Ok(())
+    }
+
+    async fn fetch_config_options(
+        &self,
+        session_id: &str,
+        fallback_model: Option<&str>,
+        on_traffic: Option<&TrafficLogger>,
+    ) -> Vec<Value> {
+        let gw_id = self.next_id();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": gw_id,
+            "method": "model.options",
+            "params": {
+                "session_id": session_id,
+            }
+        });
+        if self.send_gw_json(&req, on_traffic).await.is_err() {
+            return Vec::new();
+        }
+
+        let resp = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Ok(Some(frame)) = self.read_gw_frame(on_traffic).await {
+                if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                    return Some(frame);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some(frame) = resp else {
+            return Vec::new();
+        };
+        if frame.get("error").is_some() {
+            return Vec::new();
+        }
+        let Some(result) = frame.get("result") else {
+            return Vec::new();
+        };
+
+        let current_model = result
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                fallback_model
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            });
+
+        let current_provider = result
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Current");
+
+        let mut seen = HashSet::new();
+        let mut choices: Vec<Value> = Vec::new();
+
+        if let Some(providers) = result.get("providers").and_then(|v| v.as_array()) {
+            for prov in providers {
+                let prov_name = prov
+                    .get("name")
+                    .or_else(|| prov.get("slug"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Provider");
+                if let Some(models) = prov.get("models").and_then(|v| v.as_array()) {
+                    for m in models {
+                        let model_id = m
+                            .as_str()
+                            .or_else(|| m.get("id").and_then(|v| v.as_str()))
+                            .or_else(|| m.get("name").and_then(|v| v.as_str()))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let Some(id) = model_id {
+                            if seen.insert(id.to_string()) {
+                                choices.push(json!({
+                                    "value": id,
+                                    "name": id,
+                                    "group": prov_name,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(ref cur) = current_model {
+            if seen.insert(cur.clone()) {
+                choices.insert(
+                    0,
+                    json!({
+                        "value": cur,
+                        "name": cur,
+                        "group": current_provider,
+                    }),
+                );
+            }
+        }
+
+        if choices.is_empty() {
+            return Vec::new();
+        }
+
+        let current_val = current_model
+            .or_else(|| {
+                choices
+                    .first()
+                    .and_then(|c| c.get("value").and_then(|v| v.as_str()))
+                    .map(String::from)
+            })
+            .unwrap_or_default();
+
+        vec![json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": current_val,
+            "options": choices,
+        })]
+    }
+
+    async fn read_gw_frame(&self, on_traffic: Option<&TrafficLogger>) -> Result<Option<Value>> {
+        let mut guard = self.stream.lock().await;
+        while let Some(item) = guard.next().await {
+            match item? {
+                WsMessage::Text(text) => {
+                    let s = text.to_string();
+                    if let Some(logger) = on_traffic {
+                        logger("incoming", &s);
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(&s) {
+                        return Ok(Some(val));
+                    }
+                }
+                WsMessage::Close(_) => return Ok(None),
+                WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Binary(_) | WsMessage::Frame(_) => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn acp_result(id: &Value, result: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+    .to_string()
+}
+
+fn acp_error(id: &Value, code: i32, message: impl Into<String>) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message.into(),
+        },
+    })
+    .to_string()
+}
+
+fn acp_session_update(session_id: &str, update: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session_id,
+            "update": update,
+        },
+    })
+    .to_string()
+}
+
+fn extract_prompt_text(params: &Value) -> String {
+    let Some(blocks) = params.get("prompt").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for block in blocks {
+        if block.get("type").and_then(|v| v.as_str()) == Some("text") {
+            if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+#[async_trait]
+impl Transport for HermesGatewayTransport {
+    async fn send(&self, message: String) -> Result<()> {
+        let Ok(val) = serde_json::from_str::<Value>(&message) else {
+            return Ok(());
+        };
+        if val.get("method").and_then(|v| v.as_str()) == Some("session/cancel") {
+            let sid = val
+                .get("params")
+                .and_then(|p| p.get("sessionId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !sid.is_empty() {
+                let gw_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": self.next_id(),
+                    "method": "session.interrupt",
+                    "params": { "session_id": sid },
+                });
+                self.send_gw_json(&gw_req, None).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<Option<String>> {
+        let mut guard = self.stream.lock().await;
+        while let Some(item) = guard.next().await {
+            match item? {
+                WsMessage::Text(text) => return Ok(Some(text.to_string())),
+                WsMessage::Close(_) => return Ok(None),
+                WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Binary(_) | WsMessage::Frame(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    async fn request_response(&self, request: String) -> Result<String> {
+        self.request_response_with_handlers(request, Box::new(|_| {}), None, None)
+            .await
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        _on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<String> {
+        let req: Value = serde_json::from_str(&request)?;
+        let acp_id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+        match method {
+            "initialize" => Ok(acp_result(
+                &acp_id,
+                json!({
+                    "protocolVersion": 1,
+                    "agentInfo": {
+                        "name": "Hermes Gateway",
+                        "version": "1.0"
+                    },
+                    "agentCapabilities": {
+                        "promptCapabilities": { "image": false }
+                    }
+                }),
+            )),
+            "session/set_config_option" => {
+                let sid = params
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let config_id = params
+                    .get("configId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let value = params
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                if config_id == "model" || config_id == "reasoning" {
+                    let gw_id = self.next_id();
+                    let gw_req = json!({
+                        "jsonrpc": "2.0",
+                        "id": gw_id,
+                        "method": "config.set",
+                        "params": {
+                            "key": config_id,
+                            "value": value,
+                            "session_id": sid,
+                        }
+                    });
+                    self.send_gw_json(&gw_req, on_traffic.as_ref()).await?;
+                    while let Some(frame) = self.read_gw_frame(on_traffic.as_ref()).await? {
+                        if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                            if let Some(err) = frame.get("error") {
+                                let msg = err
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("config.set failed");
+                                return Ok(acp_error(&acp_id, -32000, msg));
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                let opts = self
+                    .fetch_config_options(&sid, Some(&value), on_traffic.as_ref())
+                    .await;
+                Ok(acp_result(&acp_id, json!({ "configOptions": opts })))
+            }
+            "session/new" => {
+                let gw_id = self.next_id();
+                let cwd = params
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let create_params = match cwd {
+                    Some(dir) => json!({ "cwd": dir }),
+                    None => json!({}),
+                };
+                let gw_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": gw_id,
+                    "method": "session.create",
+                    "params": create_params,
+                });
+                self.send_gw_json(&gw_req, on_traffic.as_ref()).await?;
+
+                while let Some(frame) = self.read_gw_frame(on_traffic.as_ref()).await? {
+                    if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                        if let Some(err) = frame.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("session.create failed");
+                            return Ok(acp_error(&acp_id, -32000, msg));
+                        }
+                        let result = frame.get("result").cloned().unwrap_or(Value::Null);
+                        let sid = result
+                            .get("session_id")
+                            .or_else(|| result.get("sessionId"))
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| {
+                                TransportError::Agent(
+                                    "Hermes Gateway session.create missing session_id".to_string(),
+                                )
+                            })?
+                            .to_string();
+                        let fallback_model = result
+                            .get("info")
+                            .and_then(|i| i.get("model"))
+                            .and_then(|v| v.as_str())
+                            .map(String::from);
+                        let config_options = self
+                            .fetch_config_options(
+                                &sid,
+                                fallback_model.as_deref(),
+                                on_traffic.as_ref(),
+                            )
+                            .await;
+                        return Ok(acp_result(
+                            &acp_id,
+                            json!({
+                                "sessionId": sid,
+                                "configOptions": config_options,
+                            }),
+                        ));
+                    }
+                }
+                Err(TransportError::NoResponse)
+            }
+            "session/prompt" => {
+                let sid = params
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let text = extract_prompt_text(&params);
+                let gw_id = self.next_id();
+                let gw_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": gw_id,
+                    "method": "prompt.submit",
+                    "params": {
+                        "session_id": sid,
+                        "text": text,
+                    }
+                });
+                self.send_gw_json(&gw_req, on_traffic.as_ref()).await?;
+
+                let mut saw_delta = false;
+                while let Some(frame) = self.read_gw_frame(on_traffic.as_ref()).await? {
+                    if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                        if let Some(err) = frame.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("prompt.submit failed");
+                            return Ok(acp_error(&acp_id, -32000, msg));
+                        }
+                        continue;
+                    }
+
+                    if frame.get("method").and_then(|v| v.as_str()) != Some("event") {
+                        continue;
+                    }
+                    let Some(ev_params) = frame.get("params") else {
+                        continue;
+                    };
+                    let ev_sid = ev_params
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !ev_sid.is_empty() && ev_sid != sid {
+                        continue;
+                    }
+                    let ev_type = ev_params
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let payload = ev_params.get("payload").cloned().unwrap_or(Value::Null);
+
+                    match ev_type {
+                        "message.delta" => {
+                            let chunk = payload
+                                .get("text")
+                                .or_else(|| payload.get("delta"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if !chunk.is_empty() {
+                                saw_delta = true;
+                                on_notification(acp_session_update(
+                                    &sid,
+                                    json!({
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": chunk }
+                                    }),
+                                ));
+                            }
+                        }
+                        "thinking.delta" | "reasoning.delta" => {
+                            let chunk = payload
+                                .get("text")
+                                .or_else(|| payload.get("delta"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if !chunk.is_empty() {
+                                on_notification(acp_session_update(
+                                    &sid,
+                                    json!({
+                                        "sessionUpdate": "agent_thought_chunk",
+                                        "content": { "type": "text", "text": chunk }
+                                    }),
+                                ));
+                            }
+                        }
+                        "tool.start" => {
+                            let tool_id = payload
+                                .get("id")
+                                .or_else(|| payload.get("tool_call_id"))
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                                .unwrap_or_else(|| Uuid::new_v4().to_string());
+                            let title = payload
+                                .get("title")
+                                .or_else(|| payload.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tool");
+                            on_notification(acp_session_update(
+                                &sid,
+                                json!({
+                                    "sessionUpdate": "tool_call",
+                                    "toolCallId": tool_id,
+                                    "title": title,
+                                    "status": "in_progress"
+                                }),
+                            ));
+                        }
+                        "tool.complete" => {
+                            let tool_id = payload
+                                .get("id")
+                                .or_else(|| payload.get("tool_call_id"))
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                                .unwrap_or_else(|| Uuid::new_v4().to_string());
+                            let title = payload
+                                .get("title")
+                                .or_else(|| payload.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tool");
+                            let output = payload
+                                .get("output")
+                                .or_else(|| payload.get("result"))
+                                .and_then(|v| v.as_str());
+                            on_notification(acp_session_update(
+                                &sid,
+                                json!({
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": tool_id,
+                                    "title": title,
+                                    "status": "completed",
+                                    "rawOutput": output
+                                }),
+                            ));
+                        }
+                        "message.complete" => {
+                            if !saw_delta {
+                                if let Some(full) = payload.get("text").and_then(|v| v.as_str()) {
+                                    if !full.is_empty() {
+                                        on_notification(acp_session_update(
+                                            &sid,
+                                            json!({
+                                                "sessionUpdate": "agent_message_chunk",
+                                                "content": { "type": "text", "text": full }
+                                            }),
+                                        ));
+                                    }
+                                }
+                            }
+                            return Ok(acp_result(
+                                &acp_id,
+                                json!({ "stopReason": "end_turn" }),
+                            ));
+                        }
+                        "error" => {
+                            let msg = payload
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Hermes Gateway turn error");
+                            return Ok(acp_error(&acp_id, -32000, msg));
+                        }
+                        _ => {}
+                    }
+                }
+                Err(TransportError::NoResponse)
+            }
+            other => Ok(acp_error(
+                &acp_id,
+                -32601,
+                format!("Unsupported ACP method for Hermes Gateway: {}", other),
+            )),
+        }
+    }
+
+    async fn close(&self) -> Result<()> {
+        let mut guard = self.sink.lock().await;
+        let _ = guard.close().await;
+        Ok(())
+    }
+}

@@ -44,6 +44,9 @@ interface AcpPreset {
   transport: Transport;
   config: Record<string, unknown>;
   requiresLocalBinary?: boolean;
+  requiresSshTarget?: boolean;
+  requiresGatewayConfig?: boolean;
+  remoteCommand?: string;
 }
 
 const ACP_PRESETS: AcpPreset[] = [
@@ -64,6 +67,27 @@ const ACP_PRESETS: AcpPreset[] = [
     label: "Codex",
     transport: "stdio",
     config: { command: "npx", args: ["-y", "@zed-industries/codex-acp"] },
+  },
+  {
+    id: "hermes",
+    label: "Hermes (Local)",
+    transport: "stdio",
+    config: { command: "hermes", args: ["acp"] },
+  },
+  {
+    id: "hermes-gateway",
+    label: "Hermes (Remote HTTP Gateway)",
+    transport: "hermes-gateway",
+    config: { url: "" },
+    requiresGatewayConfig: true,
+  },
+  {
+    id: "hermes-ssh",
+    label: "Hermes (Remote SSH)",
+    transport: "stdio",
+    config: { command: "ssh", args: ["-T", "", "hermes", "acp"] },
+    requiresSshTarget: true,
+    remoteCommand: "hermes acp",
   },
   {
     id: "opencode",
@@ -175,6 +199,12 @@ export default function AgentConnectionPanel({
   const [config, setConfig] = useState("");
   const [executablePath, setExecutablePath] = useState("");
   const [argsText, setArgsText] = useState("acp");
+  const [sshTarget, setSshTarget] = useState("");
+  const [remoteCommand, setRemoteCommand] = useState("hermes acp");
+  const [gatewayUrl, setGatewayUrl] = useState("");
+  const [gatewayUsername, setGatewayUsername] = useState("");
+  const [gatewayPassword, setGatewayPassword] = useState("");
+  const [gatewayToken, setGatewayToken] = useState("");
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
@@ -216,6 +246,37 @@ export default function AgentConnectionPanel({
         2,
       ),
     );
+  };
+
+  const syncSshConfig = (target: string, remoteCmd: string) => {
+    const cmdParts = parseArgs(remoteCmd);
+    setConfig(
+      JSON.stringify(
+        {
+          command: "ssh",
+          args: [
+            "-T",
+            target.trim(),
+            ...(cmdParts.length > 0 ? cmdParts : ["hermes", "acp"]),
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+  };
+
+  const syncGatewayConfig = (
+    url: string,
+    username: string,
+    password: string,
+    token: string,
+  ) => {
+    const obj: Record<string, string> = { url: url.trim() };
+    if (username.trim()) obj.username = username.trim();
+    if (password) obj.password = password;
+    if (token.trim()) obj.token = token.trim();
+    setConfig(JSON.stringify(obj, null, 2));
   };
 
   const handlePresetChange = async (selectedId: string) => {
@@ -269,6 +330,25 @@ export default function AgentConnectionPanel({
       return;
     }
 
+    if (preset.requiresSshTarget) {
+      const defaultRemoteCmd = preset.remoteCommand ?? "hermes acp";
+      setExecutablePath("");
+      setSshTarget("");
+      setRemoteCommand(defaultRemoteCmd);
+      syncSshConfig("", defaultRemoteCmd);
+      return;
+    }
+
+    if (preset.requiresGatewayConfig) {
+      setExecutablePath("");
+      setGatewayUrl("");
+      setGatewayUsername("");
+      setGatewayPassword("");
+      setGatewayToken("");
+      syncGatewayConfig("", "", "", "");
+      return;
+    }
+
     setExecutablePath("");
     setConfig(JSON.stringify(preset.config, null, 2));
   };
@@ -277,6 +357,14 @@ export default function AgentConnectionPanel({
     setError(null);
     if (!name.trim()) {
       setError("Agent name is required.");
+      return;
+    }
+    if (selectedPreset?.requiresSshTarget && !sshTarget.trim()) {
+      setError("Remote SSH host is required (e.g. user@host).");
+      return;
+    }
+    if (selectedPreset?.requiresGatewayConfig && !gatewayUrl.trim()) {
+      setError("Hermes Gateway URL is required (e.g. http://192.168.1.189:9119).");
       return;
     }
     if (!config.trim()) {
@@ -328,6 +416,12 @@ export default function AgentConnectionPanel({
     setConfig("");
     setExecutablePath("");
     setArgsText("acp");
+    setSshTarget("");
+    setRemoteCommand("hermes acp");
+    setGatewayUrl("");
+    setGatewayUsername("");
+    setGatewayPassword("");
+    setGatewayToken("");
     setDetectWarning(null);
     setShowAdvanced(false);
     setEditing(null);
@@ -360,7 +454,6 @@ export default function AgentConnectionPanel({
 
   const startEditing = async (conn: AgentConnection) => {
     setEditing(conn);
-    setPresetId("custom");
     setName(conn.name);
     setTransport(conn.transport);
     setConfig(conn.config);
@@ -369,6 +462,27 @@ export default function AgentConnectionPanel({
     );
     setShowAdvanced(false);
     setError(null);
+    if (conn.transport === "hermes-gateway") {
+      setPresetId("hermes-gateway");
+      try {
+        const parsed = JSON.parse(conn.config) as Record<string, unknown>;
+        setGatewayUrl(typeof parsed.url === "string" ? parsed.url : "");
+        setGatewayUsername(
+          typeof parsed.username === "string" ? parsed.username : "",
+        );
+        setGatewayPassword(
+          typeof parsed.password === "string" ? parsed.password : "",
+        );
+        setGatewayToken(typeof parsed.token === "string" ? parsed.token : "");
+      } catch {
+        setGatewayUrl("");
+        setGatewayUsername("");
+        setGatewayPassword("");
+        setGatewayToken("");
+      }
+    } else {
+      setPresetId("custom");
+    }
     if (!probedOptionsByAgent[conn.id]) {
       setIsProbingDefaults(true);
       try {
@@ -384,6 +498,9 @@ export default function AgentConnectionPanel({
 
   const remove = async (id: string) => {
     await deleteAgentConnection(id);
+    if (editing?.id === id) {
+      reset();
+    }
     await load();
   };
 
@@ -531,6 +648,149 @@ export default function AgentConnectionPanel({
               </div>
             )}
 
+            {selectedPreset?.requiresSshTarget && (
+              <div className="space-y-2.5 pt-1 border-t border-border/60">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      SSH host
+                    </label>
+                    <Input
+                      aria-label="Remote SSH host"
+                      className="font-mono text-xs"
+                      placeholder="user@host or SSH alias (e.g. my-hermes-box)"
+                      value={sshTarget}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setSshTarget(next);
+                        syncSshConfig(next, remoteCommand);
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Remote command
+                    </label>
+                    <Input
+                      aria-label="Remote ACP command"
+                      className="font-mono text-xs"
+                      placeholder="hermes acp"
+                      value={remoteCommand}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setRemoteCommand(next);
+                        syncSshConfig(sshTarget, next);
+                      }}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Connects via <code className="font-mono">ssh -T &lt;host&gt; hermes acp</code> over{" "}
+                  <code className="font-mono">stdio</code> so remote Hermes keeps its own workspace, memory, and credentials. If you run{" "}
+                  <code className="font-mono">helix-server</code> on that remote machine, use <strong>Hermes (Local)</strong> there instead.
+                </p>
+              </div>
+            )}
+
+            {selectedPreset?.requiresGatewayConfig && (
+              <div className="space-y-2.5 pt-1 border-t border-border/60">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Gateway URL
+                  </label>
+                  <Input
+                    aria-label="Hermes Gateway URL"
+                    className="font-mono text-xs"
+                    placeholder="http://192.168.1.189:9119"
+                    value={gatewayUrl}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setGatewayUrl(next);
+                      syncGatewayConfig(
+                        next,
+                        gatewayUsername,
+                        gatewayPassword,
+                        gatewayToken,
+                      );
+                    }}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Username
+                    </label>
+                    <Input
+                      aria-label="Hermes Gateway username"
+                      className="text-xs"
+                      placeholder="Optional (for password login)"
+                      value={gatewayUsername}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setGatewayUsername(next);
+                        syncGatewayConfig(
+                          gatewayUrl,
+                          next,
+                          gatewayPassword,
+                          gatewayToken,
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Password
+                    </label>
+                    <Input
+                      aria-label="Hermes Gateway password"
+                      type="password"
+                      className="text-xs"
+                      placeholder="Optional"
+                      value={gatewayPassword}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setGatewayPassword(next);
+                        syncGatewayConfig(
+                          gatewayUrl,
+                          gatewayUsername,
+                          next,
+                          gatewayToken,
+                        );
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Session token (optional)
+                  </label>
+                  <Input
+                    aria-label="Hermes Gateway token"
+                    type="password"
+                    className="font-mono text-xs"
+                    placeholder="Optional (used instead of username/password)"
+                    value={gatewayToken}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setGatewayToken(next);
+                      syncGatewayConfig(
+                        gatewayUrl,
+                        gatewayUsername,
+                        gatewayPassword,
+                        next,
+                      );
+                    }}
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Connects directly to your Hermes dashboard/gateway (e.g.{" "}
+                  <code className="font-mono">http://192.168.1.189:9119</code>) via{" "}
+                  <code className="font-mono">/auth/password-login</code> +{" "}
+                  <code className="font-mono">/api/ws</code> without requiring SSH.
+                </p>
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
                 type="button"
@@ -571,6 +831,7 @@ export default function AgentConnectionPanel({
                     <option value="stdio">stdio (subprocess)</option>
                     <option value="http">HTTP / SSE</option>
                     <option value="websocket">WebSocket</option>
+                    <option value="hermes-gateway">hermes-gateway (Hermes HTTP/WS)</option>
                   </select>
                 </div>
                 <textarea

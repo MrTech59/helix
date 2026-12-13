@@ -1,0 +1,580 @@
+use std::sync::{Arc, Mutex};
+
+use axum::extract::ws::{Message as WsMessage, WebSocket};
+use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+use helix_core::acp::client::AcpClient;
+use helix_core::acp::hermes_gateway::HermesGatewayConfig;
+use helix_core::acp::protocol::SessionUpdate;
+
+struct MockGatewayState {
+    interrupted_sessions: Mutex<Vec<String>>,
+    current_model: Mutex<String>,
+}
+
+impl Default for MockGatewayState {
+    fn default() -> Self {
+        Self {
+            interrupted_sessions: Mutex::new(Vec::new()),
+            current_model: Mutex::new("openai/DeepSeek-V4-Flash".to_string()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    provider: String,
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    ticket: Option<String>,
+}
+
+async fn providers() -> Json<Value> {
+    Json(json!({
+        "providers": [
+            { "name": "local-pw", "display_name": "Password", "supports_password": true }
+        ]
+    }))
+}
+
+async fn password_login(Json(body): Json<LoginBody>) -> impl IntoResponse {
+    if body.provider == "local-pw" && body.username == "justin" && body.password == "secret" {
+        (
+            StatusCode::OK,
+            [(
+                axum::http::header::SET_COOKIE,
+                "hermes_session_at=cookie-ok; Path=/; HttpOnly",
+            )],
+            Json(json!({ "ok": true, "next": "/" })),
+        )
+            .into_response()
+    } else {
+        (StatusCode::UNAUTHORIZED, Json(json!({ "detail": "Invalid credentials" }))).into_response()
+    }
+}
+
+async fn ws_ticket(headers: HeaderMap) -> impl IntoResponse {
+    let has_cookie = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("hermes_session_at=cookie-ok"))
+        .unwrap_or(false);
+    if !has_cookie {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthenticated" }))).into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ticket": "ticket-123", "ttl_seconds": 30 })),
+    )
+        .into_response()
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Query(query): Query<WsQuery>,
+    State(state): State<Arc<MockGatewayState>>,
+) -> impl IntoResponse {
+    if query.ticket.as_deref() != Some("ticket-123") {
+        return (StatusCode::UNAUTHORIZED, "bad ticket").into_response();
+    }
+    ws.on_upgrade(move |socket| handle_ws(socket, state))
+}
+
+async fn handle_ws(socket: WebSocket, state: Arc<MockGatewayState>) {
+    let (mut sender, mut receiver) = socket.split();
+    let _ = sender
+        .send(WsMessage::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "event",
+                "params": { "type": "gateway.ready", "session_id": "", "payload": {} }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await;
+
+    while let Some(Ok(WsMessage::Text(text))) = receiver.next().await {
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+        match method {
+            "session.create" => {
+                let current_model = state.current_model.lock().unwrap().clone();
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "session_id": "hermes-sess-1",
+                                "info": { "model": current_model }
+                            }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            "model.options" => {
+                let current_model = state.current_model.lock().unwrap().clone();
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "model": current_model,
+                                "provider": "custom",
+                                "providers": [
+                                    {
+                                        "slug": "custom",
+                                        "name": "LiteLLM",
+                                        "models": [
+                                            "openai/DeepSeek-V4-Flash",
+                                            "anthropic/claude-opus-4.6"
+                                        ],
+                                        "is_current": true,
+                                        "authenticated": true
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            "config.set" => {
+                let key = params.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                if key == "model" && !value.is_empty() {
+                    *state.current_model.lock().unwrap() = value.to_string();
+                }
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "key": key, "value": value }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            "prompt.submit" => {
+                let sid = params
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("hermes-sess-1");
+                let prompt_text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+
+                let frames = vec![
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {
+                            "type": "thinking.delta",
+                            "session_id": sid,
+                            "payload": { "text": "Checking files..." }
+                        }
+                    }),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {
+                            "type": "tool.start",
+                            "session_id": sid,
+                            "payload": { "id": "t1", "name": "read_file" }
+                        }
+                    }),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {
+                            "type": "tool.complete",
+                            "session_id": sid,
+                            "payload": { "id": "t1", "name": "read_file", "output": "ok" }
+                        }
+                    }),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {
+                            "type": "message.delta",
+                            "session_id": sid,
+                            "payload": { "text": format!("Echo: {}", prompt_text) }
+                        }
+                    }),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {
+                            "type": "message.complete",
+                            "session_id": sid,
+                            "payload": {}
+                        }
+                    }),
+                ];
+                for frame in frames {
+                    let _ = sender
+                        .send(WsMessage::Text(frame.to_string().into()))
+                        .await;
+                }
+            }
+            "session.interrupt" => {
+                if let Some(sid) = params.get("session_id").and_then(|v| v.as_str()) {
+                    state
+                        .interrupted_sessions
+                        .lock()
+                        .unwrap()
+                        .push(sid.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn start_mock_gateway() -> (String, Arc<MockGatewayState>) {
+    let state = Arc::new(MockGatewayState::default());
+    let router = Router::new()
+        .route("/api/auth/providers", get(providers))
+        .route("/auth/password-login", post(password_login))
+        .route("/api/auth/ws-ticket", post(ws_ticket))
+        .route("/api/ws", get(ws_handler))
+        .with_state(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{}", addr), state)
+}
+
+#[tokio::test]
+async fn hermes_gateway_authenticates_streams_and_cancels() {
+    let (base_url, state) = start_mock_gateway().await;
+
+    // 1. Bad password fails cleanly with descriptive error
+    let bad_err = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: base_url.clone(),
+        username: Some("justin".to_string()),
+        password: Some("wrong".to_string()),
+        token: None,
+    })
+    .await
+    .err()
+    .expect("expected 401 error");
+    assert!(bad_err.to_string().contains("invalid username or password"));
+
+    // 2. Valid login connects and translates ACP initialize, session/new, prompt, and cancel
+    let client = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: base_url,
+        username: Some("justin".to_string()),
+        password: Some("secret".to_string()),
+        token: None,
+    })
+    .await
+    .expect("connect hermes gateway");
+
+    let init = client.initialize().await.expect("initialize");
+    assert_eq!(
+        init.agent_info.as_ref().map(|a| a.name.as_str()),
+        Some("Hermes Gateway")
+    );
+
+    let sess = client.session_new("/workspace".to_string()).await.expect("session_new");
+    assert_eq!(sess.session_id, "hermes-sess-1");
+
+    let opts = sess.resolved_config_options();
+    assert_eq!(opts.len(), 1);
+    assert_eq!(opts[0].id, "model");
+    assert_eq!(opts[0].current_value, "openai/DeepSeek-V4-Flash");
+    assert_eq!(opts[0].options.len(), 2);
+
+    let updated_opts = client
+        .set_config_option(
+            sess.session_id.clone(),
+            "model".to_string(),
+            "anthropic/claude-opus-4.6".to_string(),
+        )
+        .await
+        .expect("set_config_option");
+    assert_eq!(updated_opts.len(), 1);
+    assert_eq!(updated_opts[0].current_value, "anthropic/claude-opus-4.6");
+
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = updates.clone();
+    let prompt_res = client
+        .prompt_streaming_with_handlers(
+            sess.session_id.clone(),
+            "hello hermes".to_string(),
+            move |u| {
+                updates_cb.lock().unwrap().push(u);
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("prompt");
+    assert_eq!(prompt_res.stop_reason.as_deref(), Some("end_turn"));
+
+    let collected = updates.lock().unwrap().clone();
+    assert!(collected.iter().any(|u| matches!(
+        u,
+        SessionUpdate::ThoughtDelta { delta } if delta == "Checking files..."
+    )));
+    assert!(collected.iter().any(|u| matches!(
+        u,
+        SessionUpdate::ToolCall { title, status, .. } if title == "read_file" && status == "in_progress"
+    )));
+    assert!(collected.iter().any(|u| matches!(
+        u,
+        SessionUpdate::ToolCall { status, output, .. } if status == "completed" && output.as_deref() == Some("ok")
+    )));
+    assert!(collected.iter().any(|u| matches!(
+        u,
+        SessionUpdate::TextDelta { delta } if delta == "Echo: hello hermes"
+    )));
+
+    client.cancel(sess.session_id.clone()).await.expect("cancel");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        state.interrupted_sessions.lock().unwrap().as_slice(),
+        &["hermes-sess-1".to_string()]
+    );
+
+    let _ = client.close().await;
+}
+
+#[derive(Deserialize)]
+struct NativeAuthorizeQuery {
+    provider: String,
+    code_challenge: String,
+    code_challenge_method: String,
+    redirect_uri: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct NativeTokenBody {
+    code: String,
+    code_verifier: String,
+}
+
+#[tokio::test]
+async fn hermes_gateway_supports_headless_native_pkce_login() {
+    use sha2::{Digest, Sha256};
+
+    let expected_challenge: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
+    let challenge_auth = expected_challenge.clone();
+    let challenge_token = expected_challenge.clone();
+
+    let router = Router::new()
+        .route("/api/auth/providers", get(providers))
+        .route(
+            "/auth/native/authorize",
+            get(move |Query(q): Query<NativeAuthorizeQuery>| {
+                let challenge_auth = challenge_auth.clone();
+                async move {
+                    assert_eq!(q.provider, "local-pw");
+                    assert_eq!(q.code_challenge_method, "S256");
+                    *challenge_auth.lock().unwrap() =
+                        Some((q.code_challenge, format!("{}?code=auth-code-1&state={}", q.redirect_uri, q.state)));
+                    (
+                        StatusCode::FOUND,
+                        [
+                            (axum::http::header::LOCATION, "/login"),
+                            (
+                                axum::http::header::SET_COOKIE,
+                                "hermes_pkce=broker-1; Path=/; HttpOnly",
+                            ),
+                        ],
+                    )
+                }
+            }),
+        )
+        .route(
+            "/auth/password-login",
+            post({
+                let challenge_login = expected_challenge.clone();
+                move |headers: HeaderMap, Json(body): Json<LoginBody>| {
+                    let challenge_login = challenge_login.clone();
+                    async move {
+                        let has_broker = headers
+                            .get(axum::http::header::COOKIE)
+                            .and_then(|v| v.to_str().ok())
+                            .map(|s| s.contains("hermes_pkce=broker-1"))
+                            .unwrap_or(false);
+                        if !has_broker {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({ "detail": "browser login disabled in headless mode" })),
+                            )
+                                .into_response();
+                        }
+                        if body.username != "justim" || body.password != "secret" {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({ "detail": "Invalid credentials" })),
+                            )
+                                .into_response();
+                        }
+                        let next = challenge_login
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|(_, u)| u.clone())
+                            .unwrap_or_default();
+                        (StatusCode::OK, Json(json!({ "ok": true, "next": next }))).into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/auth/native/token",
+            post(move |Json(body): Json<NativeTokenBody>| {
+                let challenge_token = challenge_token.clone();
+                async move {
+                    if body.code != "auth-code-1" {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "detail": "bad code" })))
+                            .into_response();
+                    }
+                    let expected = challenge_token
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|(c, _)| c.clone())
+                        .unwrap_or_default();
+                    let digest = Sha256::digest(body.code_verifier.as_bytes());
+                    let actual = {
+                        const TABLE: &[u8; 64] =
+                            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+                        let mut out = String::new();
+                        for chunk in digest.chunks(3) {
+                            let b0 = chunk[0] as u32;
+                            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+                            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+                            let triple = (b0 << 16) | (b1 << 8) | b2;
+                            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+                            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+                            if chunk.len() > 1 {
+                                out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+                            }
+                            if chunk.len() > 2 {
+                                out.push(TABLE[(triple & 0x3f) as usize] as char);
+                            }
+                        }
+                        out
+                    };
+                    if actual != expected {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "detail": "pkce mismatch" })))
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "bearer-xyz",
+                            "token_type": "Bearer",
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/auth/ws-ticket",
+            post(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer bearer-xyz" {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "bad bearer" })))
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({ "ticket": "ticket-native", "ttl_seconds": 30 })),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/api/ws",
+            get(|ws: WebSocketUpgrade, Query(q): Query<WsQuery>| async move {
+                if q.ticket.as_deref() != Some("ticket-native") {
+                    return (StatusCode::UNAUTHORIZED, "bad ticket").into_response();
+                }
+                ws.on_upgrade(|socket| handle_ws(socket, Arc::new(MockGatewayState::default())))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let base_url = format!("http://{}", addr);
+
+    let client = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: base_url,
+        username: Some("justim".to_string()),
+        password: Some("secret".to_string()),
+        token: None,
+    })
+    .await
+    .expect("connect headless native PKCE gateway");
+
+    let init = client.initialize().await.expect("initialize");
+    assert_eq!(
+        init.agent_info.as_ref().map(|a| a.name.as_str()),
+        Some("Hermes Gateway")
+    );
+    let sess = client.session_new("/workspace".to_string()).await.expect("session_new");
+    assert_eq!(sess.session_id, "hermes-sess-1");
+
+    let opts = sess.resolved_config_options();
+    assert_eq!(opts.len(), 1);
+    assert_eq!(opts[0].id, "model");
+    assert_eq!(opts[0].current_value, "openai/DeepSeek-V4-Flash");
+    assert_eq!(opts[0].options.len(), 2);
+
+    let updated_opts = client
+        .set_config_option(
+            sess.session_id.clone(),
+            "model".to_string(),
+            "anthropic/claude-opus-4.6".to_string(),
+        )
+        .await
+        .expect("set_config_option");
+    assert_eq!(updated_opts.len(), 1);
+    assert_eq!(updated_opts[0].current_value, "anthropic/claude-opus-4.6");
+    let _ = client.close().await;
+}

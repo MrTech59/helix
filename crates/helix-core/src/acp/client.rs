@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use crate::acp::hermes_gateway::{HermesGatewayConfig, HermesGatewayTransport};
 use crate::acp::protocol::*;
 use crate::acp::transports::{
     HttpSseTransport, ServerRequestHandler, StderrCallback, StdioTransport, TrafficLogger,
@@ -41,6 +42,11 @@ impl AcpClient {
 
     pub async fn http_sse(base_url: String) -> Result<Self, TransportError> {
         let transport = HttpSseTransport::connect(base_url).await?;
+        Ok(Self::new(Arc::new(transport)))
+    }
+
+    pub async fn hermes_gateway(config: HermesGatewayConfig) -> Result<Self, TransportError> {
+        let transport = HermesGatewayTransport::connect(config).await?;
         Ok(Self::new(Arc::new(transport)))
     }
 

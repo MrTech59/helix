@@ -115,7 +115,7 @@ export interface Message {
   created_at: string;
 }
 
-export type Transport = "stdio" | "http" | "websocket";
+export type Transport = "stdio" | "http" | "websocket" | "hermes-gateway";
 
 export interface AgentConnection {
   id: string;

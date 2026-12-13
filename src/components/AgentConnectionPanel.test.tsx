@@ -311,4 +311,154 @@ describe("AgentConnectionPanel", () => {
       JSON.stringify({ model: "opus" }),
     );
   });
+
+  it("supports Hermes (Local) and Hermes (Remote SSH) presets", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createAgentConnection).mockResolvedValue(savedAgent);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    // 1. Hermes (Local)
+    await user.selectOptions(screen.getByLabelText("Agent preset"), "hermes");
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
+      "Hermes (Local)",
+    );
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(api.createAgentConnection).toHaveBeenCalledWith(
+      "Hermes (Local)",
+      "stdio",
+      JSON.stringify({ command: "hermes", args: ["acp"] }, null, 2),
+    );
+
+    // 2. Hermes (Remote SSH) validates SSH host and builds ssh -T config
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "hermes-ssh",
+    );
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
+      "Hermes (Remote SSH)",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(
+      screen.getByText("Remote SSH host is required (e.g. user@host)."),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText("Remote SSH host"),
+      "ubuntu@hermes-box",
+    );
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(api.createAgentConnection).toHaveBeenLastCalledWith(
+      "Hermes (Remote SSH)",
+      "stdio",
+      JSON.stringify(
+        {
+          command: "ssh",
+          args: ["-T", "ubuntu@hermes-box", "hermes", "acp"],
+        },
+        null,
+        2,
+      ),
+    );
+  });
+
+  it("supports Hermes (Remote HTTP Gateway) preset with URL and credentials", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createAgentConnection).mockResolvedValue(savedAgent);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "hermes-gateway",
+    );
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
+      "Hermes (Remote HTTP Gateway)",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(
+      screen.getByText(
+        "Hermes Gateway URL is required (e.g. http://192.168.1.189:9119).",
+      ),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText("Hermes Gateway URL"),
+      "http://192.168.1.189:9119",
+    );
+    await user.type(screen.getByLabelText("Hermes Gateway username"), "justin");
+    await user.type(screen.getByLabelText("Hermes Gateway password"), "secret");
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+
+    expect(api.createAgentConnection).toHaveBeenLastCalledWith(
+      "Hermes (Remote HTTP Gateway)",
+      "hermes-gateway",
+      JSON.stringify(
+        {
+          url: "http://192.168.1.189:9119",
+          username: "justin",
+          password: "secret",
+        },
+        null,
+        2,
+      ),
+    );
+  });
+
+  it("populates hermes-gateway fields on Edit and resets edit state if that agent is deleted", async () => {
+    const user = userEvent.setup();
+    const gwAgent: AgentConnection = {
+      id: "gw-1",
+      name: "Hermes (Remote HTTP Gateway)",
+      transport: "hermes-gateway",
+      config: JSON.stringify({
+        url: "http://192.168.1.189:9119",
+        username: "justim",
+        password: "secret",
+      }),
+      is_default: false,
+      default_config_options: "{}",
+      created_at: "2026-01-03T00:00:00Z",
+    };
+
+    vi.mocked(api.listAgentConnections).mockResolvedValue([gwAgent]);
+    vi.mocked(api.deleteAgentConnection).mockResolvedValue(undefined);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Hermes (Remote HTTP Gateway)"),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Hermes Gateway URL")).toHaveValue(
+      "http://192.168.1.189:9119",
+    );
+    expect(screen.getByLabelText("Hermes Gateway username")).toHaveValue(
+      "justim",
+    );
+    expect(screen.getByLabelText("Hermes Gateway password")).toHaveValue(
+      "secret",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(api.deleteAgentConnection).toHaveBeenCalledWith("gw-1");
+    });
+    expect(
+      screen.queryByText(/Editing: Hermes \(Remote HTTP Gateway\)/i),
+    ).not.toBeInTheDocument();
+  });
 });

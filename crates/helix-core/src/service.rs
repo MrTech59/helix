@@ -875,6 +875,23 @@ pub async fn probe_agent_config_options(
     agent_connection_id: String,
     working_dir: Option<String>,
 ) -> Result<Vec<SessionConfigOption>, String> {
+    probe_agent_config_options_with_timeout(
+        db,
+        acp_manager,
+        agent_connection_id,
+        working_dir,
+        std::time::Duration::from_secs(20),
+    )
+    .await
+}
+
+pub async fn probe_agent_config_options_with_timeout(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_connection_id: String,
+    working_dir: Option<String>,
+    timeout: std::time::Duration,
+) -> Result<Vec<SessionConfigOption>, String> {
     if let Some(cached) = acp_manager
         .probed_options
         .lock()
@@ -894,9 +911,69 @@ pub async fn probe_agent_config_options(
                 .unwrap_or_else(|_| ".".to_string())
         });
 
-    let client = build_acp_client(&agent, Some(cwd.clone()), None).await?;
-    client.initialize().await.map_err(|e| e.to_string())?;
-    let new_res = client.session_new(cwd).await.map_err(|e| e.to_string())?;
+    let stderr_tail: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stderr_buf = stderr_tail.clone();
+    let on_stderr: StderrCallback = Arc::new(move |line: String| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = stderr_buf.lock() {
+            guard.push(trimmed.to_string());
+            if guard.len() > 8 {
+                let overflow = guard.len() - 8;
+                guard.drain(0..overflow);
+            }
+        }
+    });
+
+    let format_stderr_suffix = || -> String {
+        let lines = stderr_tail
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!(" (last stderr: {})", lines.last().cloned().unwrap_or_default())
+        }
+    };
+
+    let client = build_acp_client(&agent, Some(cwd.clone()), Some(on_stderr)).await?;
+
+    match tokio::time::timeout(timeout, client.initialize()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            let _ = client.close().await;
+            return Err(format!("{}{}", e, format_stderr_suffix()));
+        }
+        Err(_) => {
+            let _ = client.close().await;
+            return Err(format!(
+                "Timed out waiting for ACP initialize after {}s{}",
+                timeout.as_secs(),
+                format_stderr_suffix()
+            ));
+        }
+    }
+
+    let new_res = match tokio::time::timeout(timeout, client.session_new(cwd)).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            let _ = client.close().await;
+            return Err(format!("{}{}", e, format_stderr_suffix()));
+        }
+        Err(_) => {
+            let _ = client.close().await;
+            return Err(format!(
+                "ACP initialize succeeded, but session/new timed out after {}s{}",
+                timeout.as_secs(),
+                format_stderr_suffix()
+            ));
+        }
+    };
+
     let options = new_res.resolved_config_options();
     let _ = client.close().await;
 
@@ -2379,6 +2456,13 @@ async fn build_acp_client(
                 .to_string();
             AcpClient::websocket(url).await.map_err(|e| e.to_string())
         }
+        "hermes-gateway" => {
+            let gw_config: crate::acp::hermes_gateway::HermesGatewayConfig =
+                serde_json::from_value(config).map_err(|e| format!("Invalid hermes-gateway config: {}", e))?;
+            AcpClient::hermes_gateway(gw_config)
+                .await
+                .map_err(|e| e.to_string())
+        }
         _ => Err(format!("Unknown transport: {}", agent.transport)),
     }
 }
@@ -2530,6 +2614,27 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
         candidates.push(std::path::PathBuf::from(
             "/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin",
         ));
+    } else if preset_id == "hermes" {
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                candidates.push(dir.join("hermes.exe"));
+                candidates.push(dir.join("hermes.cmd"));
+                candidates.push(dir.join("hermes"));
+            }
+        }
+        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+            let local_bin = std::path::PathBuf::from(&home).join(".local").join("bin");
+            candidates.push(local_bin.join("hermes.exe"));
+            candidates.push(local_bin.join("hermes"));
+        }
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                std::path::PathBuf::from(local_app_data)
+                    .join("Programs")
+                    .join("hermes")
+                    .join("hermes.exe"),
+            );
+        }
     }
     detect_executable_from_candidates(&candidates)
 }

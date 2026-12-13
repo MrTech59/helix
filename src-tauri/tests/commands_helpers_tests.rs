@@ -152,6 +152,9 @@ fn detect_executable_from_candidates_finds_existing_file() {
     ]);
     assert_eq!(none_found, None);
 
+    // Ensure preset detection for "hermes" runs cleanly without panicking
+    let _ = helix_core::service::detect_agent_executable("hermes");
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

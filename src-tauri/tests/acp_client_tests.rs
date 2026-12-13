@@ -356,3 +356,74 @@ async fn acp_client_captures_available_commands_sent_after_session_new() {
 
     let _ = client.close().await;
 }
+
+const MOCK_HUNG_SESSION_NEW_SERVER: &str = r#"
+import sys, json, time
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        sys.stderr.write("Plugin discovery complete: hanging on session/new\n")
+        sys.stderr.flush()
+        time.sleep(30)
+"#;
+
+#[tokio::test]
+async fn probe_agent_config_options_times_out_with_stderr_when_session_new_hangs() {
+    let db = helix_core::db::init_memory_db()
+        .await
+        .expect("init memory db");
+    let config = serde_json::json!({
+        "command": "python",
+        "args": ["-u", "-c", MOCK_HUNG_SESSION_NEW_SERVER]
+    })
+    .to_string();
+    let agent = helix_core::service::create_agent_connection(
+        &db,
+        "Hung Agent".to_string(),
+        "stdio".to_string(),
+        config,
+        None,
+    )
+    .await
+    .expect("create agent");
+
+    let acp_manager = helix_core::service::AcpSessionManager::default();
+    let start = std::time::Instant::now();
+    let err = helix_core::service::probe_agent_config_options_with_timeout(
+        &db,
+        &acp_manager,
+        agent.id,
+        None,
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .expect_err("expected timeout error");
+
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "probe took too long: {:?}",
+        start.elapsed()
+    );
+    assert!(
+        err.contains("session/new timed out"),
+        "unexpected error: {}",
+        err
+    );
+    assert!(
+        err.contains("Plugin discovery complete: hanging on session/new"),
+        "expected stderr context in error: {}",
+        err
+    );
+}
