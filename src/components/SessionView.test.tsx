@@ -710,4 +710,40 @@ describe("SessionView", () => {
     );
     expect(screen.getByText("[package]")).toBeInTheDocument();
   });
+
+  it("renders persisted changes summary card and opens Changes diff panel on Review", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-changes",
+        session_id: "s1",
+        role: "changes",
+        content: JSON.stringify([
+          {
+            path: "src/App.tsx",
+            status: "modified",
+            added: 3,
+            removed: 1,
+            diff: "@@ -1,2 +1,4 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;",
+          },
+        ]),
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("1 file changed")).toBeInTheDocument();
+    });
+    expect(screen.getByText("App.tsx")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Review/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Changes (1)")).toBeInTheDocument();
+      expect(screen.getByText("-const a = 1;")).toBeInTheDocument();
+      expect(screen.getByText("+const b = 3;")).toBeInTheDocument();
+    });
+  });
 });

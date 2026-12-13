@@ -33,6 +33,7 @@ pub struct CachedAcpSession {
     pub config_options: Vec<SessionConfigOption>,
     pub context_sent: bool,
     pub supports_images: bool,
+    pub working_dir: String,
 }
 
 #[derive(Default)]
@@ -1078,6 +1079,7 @@ async fn ensure_acp_session(
         config_options,
         context_sent,
         supports_images,
+        working_dir: cwd.clone(),
     };
 
     acp_manager
@@ -1670,6 +1672,8 @@ pub async fn send_prompt(
         }
     }
 
+    let pre_snapshot = snapshot_workspace(&cached.working_dir);
+
     let prompt_result = match cached
         .client
         .prompt_blocks_streaming_with_handlers(
@@ -1988,6 +1992,15 @@ pub async fn send_prompt(
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;
+    }
+
+    if let Some(snapshot) = pre_snapshot.as_ref() {
+        let changes = compute_turn_file_changes(snapshot);
+        if !changes.is_empty() {
+            if let Ok(json) = serde_json::to_string(&changes) {
+                let _ = create_message_internal(db, &session_id, "changes", &json).await;
+            }
+        }
     }
 
     if is_default_session_title(&session.title) {
@@ -2409,4 +2422,226 @@ pub async fn list_session_workspace_files(
     };
     let cwd = extract_working_dir_opt(project.as_ref(), &agent_config);
     Ok(list_workspace_files(&cwd, query_str.as_deref()))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeEntry {
+    pub path: String,
+    pub status: String,
+    pub added: usize,
+    pub removed: usize,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceSnapshot {
+    pub repo_root: String,
+    pub working_dir: String,
+    pub file_contents: HashMap<String, String>,
+}
+
+fn git_command(dir: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+fn read_git_status_paths(dir: &str) -> Vec<(String, String)> {
+    let Ok(output) = git_command(dir)
+        .args(["status", "--porcelain=v1", "-uall"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let code = &line[..2];
+        let mut raw_path = line[3..].trim();
+        if let Some((_, dest)) = raw_path.split_once(" -> ") {
+            raw_path = dest.trim();
+        }
+        let path = raw_path.trim_matches('"').replace('\\', "/");
+        if !path.is_empty() {
+            out.push((code.to_string(), path));
+        }
+    }
+    out
+}
+
+pub fn snapshot_workspace(working_dir: &str) -> Option<WorkspaceSnapshot> {
+    let trimmed = working_dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let root_out = git_command(trimmed)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    if !root_out.status.success() {
+        return None;
+    }
+    let repo_root = String::from_utf8_lossy(&root_out.stdout)
+        .trim()
+        .to_string();
+    if repo_root.is_empty() {
+        return None;
+    }
+
+    let mut file_contents = HashMap::new();
+    for (_code, rel_path) in read_git_status_paths(&repo_root) {
+        let full = std::path::Path::new(&repo_root).join(&rel_path);
+        if let Ok(bytes) = std::fs::read(&full) {
+            if bytes.len() <= 256 * 1024 && !bytes.contains(&0) {
+                file_contents.insert(
+                    rel_path,
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                );
+            }
+        }
+    }
+
+    Some(WorkspaceSnapshot {
+        repo_root,
+        working_dir: trimmed.to_string(),
+        file_contents,
+    })
+}
+
+fn read_git_head_file(repo_root: &str, rel_path: &str) -> Option<String> {
+    let spec = format!("HEAD:{}", rel_path);
+    let out = git_command(repo_root).args(["show", &spec]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    if out.stdout.len() > 256 * 1024 || out.stdout.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn compute_simple_unified_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+
+    let mut old_end = old_lines.len();
+    let mut new_end = new_lines.len();
+    while old_end > prefix
+        && new_end > prefix
+        && old_lines[old_end - 1] == new_lines[new_end - 1]
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+
+    let removed_slice = &old_lines[prefix..old_end];
+    let added_slice = &new_lines[prefix..new_end];
+    if removed_slice.is_empty() && added_slice.is_empty() {
+        return (0, 0, String::new());
+    }
+
+    let ctx_start = prefix.saturating_sub(3);
+    let ctx_after_end_old = (old_end + 3).min(old_lines.len());
+    let ctx_after_end_new = (new_end + 3).min(new_lines.len());
+
+    let old_count = ctx_after_end_old - ctx_start;
+    let new_count = ctx_after_end_new - ctx_start;
+
+    let mut diff_lines = Vec::new();
+    diff_lines.push(format!(
+        "@@ -{},{} +{},{} @@",
+        ctx_start + 1,
+        old_count,
+        ctx_start + 1,
+        new_count
+    ));
+    for line in &old_lines[ctx_start..prefix] {
+        diff_lines.push(format!(" {}", line));
+    }
+    for line in removed_slice {
+        diff_lines.push(format!("-{}", line));
+    }
+    for line in added_slice {
+        diff_lines.push(format!("+{}", line));
+    }
+    for line in &old_lines[old_end..ctx_after_end_old] {
+        diff_lines.push(format!(" {}", line));
+    }
+
+    (added_slice.len(), removed_slice.len(), diff_lines.join("\n"))
+}
+
+pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChangeEntry> {
+    let entries = read_git_status_paths(&snapshot.repo_root);
+    let mut results = Vec::new();
+
+    for (code, rel_path) in entries {
+        let full = std::path::Path::new(&snapshot.repo_root).join(&rel_path);
+        let new_content = std::fs::read(&full)
+            .ok()
+            .filter(|b| b.len() <= 256 * 1024 && !b.contains(&0))
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+
+        let old_content = if let Some(prev) = snapshot.file_contents.get(&rel_path) {
+            Some(prev.clone())
+        } else if code == "??" {
+            None
+        } else {
+            read_git_head_file(&snapshot.repo_root, &rel_path)
+        };
+
+        let status = if code.contains('D') && new_content.is_none() {
+            "deleted"
+        } else if old_content.is_none() && (code == "??" || code.contains('A')) {
+            "added"
+        } else {
+            "modified"
+        };
+
+        let (added, removed, diff) = match (old_content.as_deref(), new_content.as_deref()) {
+            (Some(old), Some(new)) => {
+                if old == new {
+                    continue;
+                }
+                compute_simple_unified_diff(old, new)
+            }
+            (None, Some(new)) => compute_simple_unified_diff("", new),
+            (Some(old), None) => compute_simple_unified_diff(old, ""),
+            (None, None) => continue,
+        };
+
+        if added == 0 && removed == 0 {
+            continue;
+        }
+
+        results.push(FileChangeEntry {
+            path: rel_path,
+            status: status.to_string(),
+            added,
+            removed,
+            diff,
+        });
+    }
+
+    results
 }

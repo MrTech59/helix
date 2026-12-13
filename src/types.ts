@@ -145,3 +145,11 @@ export interface PromptAttachment {
   mimeType: string;
   name?: string;
 }
+
+export interface FileChangeEntry {
+  path: string;
+  status: "added" | "modified" | "deleted" | string;
+  added: number;
+  removed: number;
+  diff: string;
+}

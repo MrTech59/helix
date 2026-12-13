@@ -1,0 +1,134 @@
+import React, { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2 } from "lucide-react";
+import type { FileChangeEntry } from "../types";
+
+interface DiffReviewPanelProps {
+  changes: FileChangeEntry[];
+  focusedPath?: string | null;
+}
+
+function splitPath(fullPath: string): { name: string; dir: string } {
+  const normalized = fullPath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  if (idx === -1) {
+    return { name: normalized, dir: "" };
+  }
+  return {
+    name: normalized.slice(idx + 1),
+    dir: normalized.slice(0, idx),
+  };
+}
+
+function StatusIcon({ status }: { status: string }) {
+  if (status === "added") {
+    return <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />;
+  }
+  if (status === "deleted") {
+    return <FileX2 className="h-3.5 w-3.5 shrink-0 text-rose-500" />;
+  }
+  return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />;
+}
+
+export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focusedPath }) => {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!focusedPath) return;
+    setCollapsed((prev) => ({ ...prev, [focusedPath]: false }));
+  }, [focusedPath]);
+
+  if (changes.length === 0) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+        <FileDiff className="h-6 w-6 opacity-50" />
+        <p>No file changes captured yet. Click Review on a Files Changed card in chat.</p>
+      </div>
+    );
+  }
+
+  const totalAdded = changes.reduce((sum, c) => sum + c.added, 0);
+  const totalRemoved = changes.reduce((sum, c) => sum + c.removed, 0);
+
+  return (
+    <div className="flex flex-col gap-2.5 p-2.5 text-xs">
+      <div className="flex items-center justify-between rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5">
+        <span className="font-medium text-foreground">
+          {changes.length} {changes.length === 1 ? "file" : "files"} changed
+        </span>
+        <span className="flex items-center gap-2 font-mono text-[11px]">
+          <span className="text-emerald-500">+{totalAdded}</span>
+          <span className="text-rose-500">-{totalRemoved}</span>
+        </span>
+      </div>
+
+      {changes.map((entry) => {
+        const isCollapsed = collapsed[entry.path] ?? false;
+        const isFocused = focusedPath === entry.path;
+        const { name, dir } = splitPath(entry.path);
+        const lines = entry.diff ? entry.diff.split("\n") : [];
+
+        return (
+          <div
+            key={entry.path}
+            className={`overflow-hidden rounded-md border transition-colors ${
+              isFocused ? "border-primary/70 ring-1 ring-primary/30" : "border-border/70"
+            } bg-background`}
+          >
+            <button
+              type="button"
+              onClick={() =>
+                setCollapsed((prev) => ({ ...prev, [entry.path]: !isCollapsed }))
+              }
+              className="flex w-full items-center justify-between gap-2 bg-muted/30 px-2.5 py-1.5 text-left hover:bg-muted/50"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                )}
+                <StatusIcon status={entry.status} />
+                <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                  {name}
+                </span>
+                {dir && (
+                  <span className="truncate font-mono text-[10px] text-muted-foreground">
+                    {dir}
+                  </span>
+                )}
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
+                <span className="text-emerald-500">+{entry.added}</span>
+                <span className="text-rose-500">-{entry.removed}</span>
+              </span>
+            </button>
+
+            {!isCollapsed && (
+              <div className="overflow-x-auto border-t border-border/60 bg-zinc-950/90 font-mono text-[11px] leading-5">
+                {lines.length === 0 ? (
+                  <div className="px-3 py-2 text-muted-foreground">No diff preview available.</div>
+                ) : (
+                  lines.map((line, idx) => {
+                    let lineClass = "text-zinc-300";
+                    if (line.startsWith("@@")) {
+                      lineClass = "bg-sky-500/10 text-sky-400";
+                    } else if (line.startsWith("+")) {
+                      lineClass = "bg-emerald-500/15 text-emerald-300";
+                    } else if (line.startsWith("-")) {
+                      lineClass = "bg-rose-500/15 text-rose-300";
+                    }
+                    return (
+                      <div key={idx} className={`whitespace-pre px-2.5 ${lineClass}`}>
+                        {line || " "}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+};

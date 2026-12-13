@@ -285,3 +285,62 @@ fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn snapshot_and_compute_turn_file_changes_detects_added_and_modified_files() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-diff-snapshot-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tmp_dir)
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+
+    std::fs::write(tmp_dir.join("tracked.txt"), "line1\nline2\nline3\n").unwrap();
+    run_git(&["add", "tracked.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    let snap = helix_core::service::snapshot_workspace(tmp_dir.to_str().unwrap())
+        .expect("should snapshot git workspace");
+
+    // Modify tracked file and create a new untracked file
+    std::fs::write(tmp_dir.join("tracked.txt"), "line1\nline2-edited\nline3\n").unwrap();
+    std::fs::write(tmp_dir.join("new_file.txt"), "hello\nworld\n").unwrap();
+
+    let changes = helix_core::service::compute_turn_file_changes(&snap);
+    assert_eq!(changes.len(), 2);
+
+    let tracked = changes.iter().find(|c| c.path == "tracked.txt").unwrap();
+    assert_eq!(tracked.status, "modified");
+    assert_eq!(tracked.added, 1);
+    assert_eq!(tracked.removed, 1);
+    assert!(tracked.diff.contains("-line2"));
+    assert!(tracked.diff.contains("+line2-edited"));
+
+    let added = changes.iter().find(|c| c.path == "new_file.txt").unwrap();
+    assert_eq!(added.status, "added");
+    assert_eq!(added.added, 2);
+    assert_eq!(added.removed, 0);
+    assert!(added.diff.contains("+hello"));
+    assert!(added.diff.contains("+world"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

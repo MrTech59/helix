@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Copy,
   FileCode2,
+  FileDiff,
   FolderKanban,
   ImagePlus,
   Pencil,
@@ -24,6 +25,7 @@ import type {
   AcpLogEntry,
   AgentConnection,
   AvailableCommand,
+  FileChangeEntry,
   Message,
   PermissionRequestEvent,
   PermissionScope,
@@ -33,6 +35,7 @@ import type {
   ToolCallState,
 } from "../types";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -183,9 +186,14 @@ export default function SessionView({
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
-  const [sidePanelTab, setSidePanelTab] = useState<"console" | "log">(
+  const [sidePanelTab, setSidePanelTab] = useState<"console" | "log" | "changes">(
     "console",
   );
+  const [reviewChanges, setReviewChanges] = useState<FileChangeEntry[]>([]);
+  const [focusedDiffPath, setFocusedDiffPath] = useState<string | null>(null);
+  const [expandedChangeCards, setExpandedChangeCards] = useState<
+    Record<string, boolean>
+  >({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const consoleBottomRef = useRef<HTMLDivElement>(null);
 
@@ -801,6 +809,105 @@ export default function SessionView({
             const parsedTc = parsePersistedToolCall(msg.content);
             if (!parsedTc) return null;
             return renderToolCallCard(parsedTc, `msg-${msg.id}`);
+          }
+          if (msg.role === "changes") {
+            let parsedChanges: FileChangeEntry[] = [];
+            try {
+              const raw = JSON.parse(msg.content);
+              if (Array.isArray(raw)) {
+                parsedChanges = raw;
+              }
+            } catch {
+              parsedChanges = [];
+            }
+            if (parsedChanges.length === 0) return null;
+            const totalAdded = parsedChanges.reduce((s, c) => s + (c.added ?? 0), 0);
+            const totalRemoved = parsedChanges.reduce((s, c) => s + (c.removed ?? 0), 0);
+            const isExpanded = expandedChangeCards[msg.id] ?? true;
+            const openReview = (focusPath?: string) => {
+              setReviewChanges(parsedChanges);
+              setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
+              setSidePanelTab("changes");
+              setShowSidePanel(true);
+            };
+            return (
+              <div
+                key={msg.id}
+                className="rounded-lg border border-border/80 bg-muted/30 text-xs overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 px-3 py-2 bg-muted/40">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedChangeCards((prev) => ({
+                        ...prev,
+                        [msg.id]: !isExpanded,
+                      }))
+                    }
+                    className="flex items-center gap-2 font-medium text-foreground hover:text-primary text-left"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                    )}
+                    <span>
+                      {parsedChanges.length}{" "}
+                      {parsedChanges.length === 1 ? "file" : "files"} changed
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-500">
+                      +{totalAdded}
+                    </span>
+                    <span className="font-mono text-[11px] text-rose-500">
+                      -{totalRemoved}
+                    </span>
+                  </button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => openReview()}
+                  >
+                    <FileDiff className="h-3 w-3" />
+                    Review
+                  </Button>
+                </div>
+                {isExpanded && (
+                  <div className="divide-y divide-border/50 border-t border-border/50">
+                    {parsedChanges.map((entry) => {
+                      const normalized = entry.path.replace(/\\/g, "/");
+                      const slash = normalized.lastIndexOf("/");
+                      const fileName = slash === -1 ? normalized : normalized.slice(slash + 1);
+                      const dirName = slash === -1 ? "" : normalized.slice(0, slash);
+                      return (
+                        <button
+                          key={entry.path}
+                          type="button"
+                          onClick={() => openReview(entry.path)}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-accent/50 transition-colors"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                            <span className="font-mono font-medium text-foreground truncate">
+                              {fileName}
+                            </span>
+                            {dirName && (
+                              <span className="font-mono text-[11px] text-muted-foreground truncate">
+                                {dirName}
+                              </span>
+                            )}
+                          </span>
+                          <span className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                            <span className="text-emerald-500">+{entry.added}</span>
+                            <span className="text-rose-500">-{entry.removed}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
           }
           if (msg.role === "error") {
             return (
@@ -1435,18 +1542,30 @@ export default function SessionView({
                 >
                   ACP Log ({acpLogs.length})
                 </button>
+                <button
+                  onClick={() => setSidePanelTab("changes")}
+                  className={`px-2 py-1 rounded ${
+                    sidePanelTab === "changes"
+                      ? "bg-neutral-800 text-white font-semibold"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Changes ({reviewChanges.length})
+                </button>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() =>
-                    sidePanelTab === "console"
-                      ? setConsoleEntries([])
-                      : setAcpLogs([])
-                  }
-                  className="text-neutral-400 hover:text-white"
-                >
-                  Clear
-                </button>
+                {sidePanelTab !== "changes" && (
+                  <button
+                    onClick={() =>
+                      sidePanelTab === "console"
+                        ? setConsoleEntries([])
+                        : setAcpLogs([])
+                    }
+                    className="text-neutral-400 hover:text-white"
+                  >
+                    Clear
+                  </button>
+                )}
                 <button
                   onClick={() => setShowSidePanel(false)}
                   aria-label="Close console panel"
@@ -1512,6 +1631,13 @@ export default function SessionView({
                   ))
                 )}
                 <div ref={consoleBottomRef} />
+              </div>
+            ) : sidePanelTab === "changes" ? (
+              <div className="flex-1 overflow-auto">
+                <DiffReviewPanel
+                  changes={reviewChanges}
+                  focusedPath={focusedDiffPath}
+                />
               </div>
             ) : (
               <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
