@@ -1510,14 +1510,14 @@ pub async fn send_prompt(
         create_message_internal(db, &session_id, "assistant", &final_content).await?;
     }
 
-    if session.title == "New chat" {
+    if is_default_session_title(&session.title) {
         let candidate = acp_title
             .lock()
             .ok()
             .and_then(|g| g.clone())
             .unwrap_or(original_content);
         let short = shorten_session_title(&candidate);
-        if !short.is_empty() && short != "New chat" {
+        if !short.is_empty() && !is_default_session_title(&short) {
             if let Ok(updated) = update_session_title(db, session_id.clone(), short).await {
                 emit_event(sink.as_ref(), "session-updated", updated);
             }
@@ -1525,6 +1525,10 @@ pub async fn send_prompt(
     }
 
     Ok(())
+}
+
+pub fn is_default_session_title(title: &str) -> bool {
+    matches!(title, "New chat" | "Quick chat")
 }
 
 pub fn shorten_session_title(raw: &str) -> String {

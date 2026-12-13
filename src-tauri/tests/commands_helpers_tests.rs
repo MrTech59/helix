@@ -119,3 +119,10 @@ fn shorten_session_title_caps_words_and_length() {
     );
     assert_eq!(shorten_session_title("   "), "");
 }
+
+#[test]
+fn is_default_session_title_matches_new_and_quick_chat() {
+    assert!(helix_core::service::is_default_session_title("New chat"));
+    assert!(helix_core::service::is_default_session_title("Quick chat"));
+    assert!(!helix_core::service::is_default_session_title("Debug auth"));
+}
