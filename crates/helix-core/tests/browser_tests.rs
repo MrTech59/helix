@@ -510,6 +510,9 @@ async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login()
         .unwrap();
     assert!(login_msg.contains("live Browser panel"));
 
+    let picked = mgr.pick_element(&db).await.unwrap();
+    assert_eq!(picked["title"], "Steamworks");
+
     mgr.close().await.unwrap();
     assert_eq!(driver.opened.lock().unwrap().len(), 2);
     assert!(driver

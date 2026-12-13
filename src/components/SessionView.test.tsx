@@ -45,6 +45,7 @@ vi.mock("../api", () => ({
   browserGetState: vi.fn(),
   browserManualLogin: vi.fn(),
   browserOpen: vi.fn(),
+  browserPickElement: vi.fn(),
   browserPopoutWindow: vi.fn(),
   browserReload: vi.fn(),
   browserScreenshot: vi.fn(),

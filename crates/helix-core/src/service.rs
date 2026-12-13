@@ -5131,6 +5131,20 @@ pub async fn browser_close(
     mgr.close().await
 }
 
+pub async fn browser_pick_element(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: &Arc<dyn EventSink>,
+    session_id: Option<String>,
+) -> Result<Value, String> {
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
+        .await;
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.pick_element(db).await
+}
+
 // ---------------------------------------------------------------------------
 // Global Usage & Session Statistics Reporting
 // ---------------------------------------------------------------------------

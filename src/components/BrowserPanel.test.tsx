@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import BrowserPanel from "./BrowserPanel";
+import BrowserPanel, { formatDisplayUrl } from "./BrowserPanel";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import * as api from "../api";
 import * as backend from "../backend";
 import type { BrowserState } from "../types";
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn(async () => {}),
+}));
 
 vi.mock("../backend", () => ({
   isTauriEnv: vi.fn(() => false),
@@ -18,6 +23,7 @@ vi.mock("../api", () => ({
   browserForward: vi.fn(),
   browserManualLogin: vi.fn(),
   browserOpen: vi.fn(),
+  browserPickElement: vi.fn(),
   browserPopoutWindow: vi.fn(),
   browserReload: vi.fn(),
   browserScreenshot: vi.fn(),
@@ -140,26 +146,55 @@ describe("BrowserPanel", () => {
     });
   });
 
-  it("uses per-chat native Tauri WebView on desktop and hides on unmount", async () => {
+  it("hides http/https schemes cleanly in formatDisplayUrl and supports inspect, screenshot, and external open", async () => {
+    expect(formatDisplayUrl("https://www.google.com/")).toBe("www.google.com");
+    expect(formatDisplayUrl("http://localhost:3000/app")).toBe(
+      "localhost:3000/app",
+    );
+    expect(formatDisplayUrl("https://")).toBe("");
+
     const user = userEvent.setup();
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    const onAttachScreenshot = vi.fn();
+    const onInspectElement = vi.fn();
+    vi.mocked(api.browserPickElement).mockResolvedValue({
+      picked: true,
+      tag: "button",
+      selector: "#submit-btn",
+      text: "Submit",
+      url: "https://www.google.com/",
+      title: "Google",
+      comment: "What is this?",
+      screenshotBase64: "thumb64",
+    });
+    vi.mocked(api.browserScreenshot).mockResolvedValue({
+      ...initialState,
+      screenshotBase64: "abc123",
+    });
 
     const { unmount } = render(
       <BrowserPanel
         sessionId="chat-abc"
-        state={{ ...initialState, isOpen: false, screenshotBase64: null }}
+        state={{
+          ...initialState,
+          url: "https://www.google.com/",
+          isOpen: false,
+          screenshotBase64: null,
+        }}
         onStateChange={vi.fn()}
+        onAttachScreenshot={onAttachScreenshot}
+        onInspectElement={onInspectElement}
       />,
     );
 
-    expect(screen.getByTestId("native-webview-badge")).toHaveTextContent(
-      "Native WebView",
-    );
     expect(
       screen.queryByRole("button", { name: "Manual browser sign in" }),
     ).not.toBeInTheDocument();
 
-    const urlInput = screen.getByLabelText("Browser URL");
+    const urlInput = screen.getByLabelText("Browser URL") as HTMLInputElement;
+    // Unfocused address bar hides https:// and trailing slash
+    expect(urlInput.value).toBe("www.google.com");
+
     await user.clear(urlInput);
     await user.type(urlInput, "https://portal.office.com");
     await user.click(screen.getByRole("button", { name: "Go" }));
@@ -180,6 +215,43 @@ describe("BrowserPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "Browser reload" }));
     expect(api.nativeBrowserNav).toHaveBeenCalledWith("chat-abc", "reload");
+
+    await user.click(
+      screen.getByRole("button", { name: "Inspect element to comment" }),
+    );
+    await waitFor(() => {
+      expect(api.browserPickElement).toHaveBeenCalledWith("chat-abc");
+      expect(onInspectElement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tag: "button",
+          selector: "#submit-btn",
+          text: "Submit",
+          url: "https://www.google.com/",
+          title: "Google",
+          comment: "What is this?",
+          screenshotBase64: "thumb64",
+        }),
+      );
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Add screenshot to conversation" }),
+    );
+    await waitFor(() => {
+      expect(api.browserScreenshot).toHaveBeenCalledWith("chat-abc");
+      expect(onAttachScreenshot).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "image",
+          data: "abc123",
+          mimeType: "image/png",
+        }),
+      );
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Open in external browser" }),
+    );
+    expect(openUrl).toHaveBeenCalledWith("https://www.google.com/");
 
     unmount();
     expect(api.nativeBrowserHide).toHaveBeenCalledWith("chat-abc");

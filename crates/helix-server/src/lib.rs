@@ -1047,6 +1047,16 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::browser_close(acp, &state.event_sink, opt_str_arg(args, "sessionId")).await?;
             Ok(Value::Null)
         }
+        "browser_pick_element" => {
+            let res = service::browser_pick_element(
+                db,
+                acp,
+                &state.event_sink,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
+            Ok(res)
+        }
         "open_file_link" | "browser_popout_window" => {
             Err("This action is only available in the desktop app".to_string())
         }

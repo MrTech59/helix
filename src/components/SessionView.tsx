@@ -101,6 +101,12 @@ import {
   type SessionStats,
 } from "../utils/sessionStats";
 import {
+  encodeBrowserCommentsForMessage,
+  formatBrowserCommentsForAgent,
+  parseBrowserCommentsFromMessage,
+  type BrowserElementComment,
+} from "../utils/browserComments";
+import {
   buildSlashCommands,
   filterResumeTargets,
   matchConfigChoice,
@@ -434,6 +440,13 @@ export default function SessionView({
   const composerInputRef = useRef<HTMLInputElement>(null);
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [browserComments, setBrowserComments] = useState<
+    BrowserElementComment[]
+  >([]);
+  const [viewingComments, setViewingComments] = useState<{
+    comments: BrowserElementComment[];
+    editable?: boolean;
+  } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
@@ -1148,6 +1161,7 @@ export default function SessionView({
     const text = usingOverride ? overrideText.trim() : input.trim();
     const pendingAttachments = usingOverride ? [] : [...attachments];
     const pendingQuotes = usingOverride ? [] : [...quotedSnippets];
+    const pendingBrowserComments = usingOverride ? [] : [...browserComments];
 
     const localBtw = matchLocalBtw(text);
     if (localBtw) {
@@ -1291,13 +1305,20 @@ export default function SessionView({
       return;
     }
 
-    if ((!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isLoading) {
+    if (
+      (!text &&
+        pendingAttachments.length === 0 &&
+        pendingQuotes.length === 0 &&
+        pendingBrowserComments.length === 0) ||
+      isLoading
+    ) {
       return;
     }
     if (!usingOverride) {
       setInput("");
       setAttachments([]);
       setQuotedSnippets([]);
+      setBrowserComments([]);
       setFileResults([]);
     }
     setError(null);
@@ -1372,7 +1393,12 @@ export default function SessionView({
         : quoteBlock
       : text;
 
-    let promptTextForAgent = combinedText;
+    const commentsForAgent = formatBrowserCommentsForAgent(pendingBrowserComments);
+    let promptTextForAgent = commentsForAgent
+      ? combinedText
+        ? `${commentsForAgent}\n\n${combinedText}`
+        : commentsForAgent
+      : combinedText;
     const browseMatch = text.match(/^\/(helix:browse|browse)(?:\s+(.+))?$/i);
     if (browseMatch) {
       const cmdName = browseMatch[1].toLowerCase();
@@ -1465,10 +1491,20 @@ export default function SessionView({
       return;
     }
 
+    const persistedUserContent = encodeBrowserCommentsForMessage(
+      pendingBrowserComments,
+      displayText,
+    );
+
     if (pendingAttachments.length > 0) {
-      await createMessage(session.id, "user", displayText, pendingAttachments);
+      await createMessage(
+        session.id,
+        "user",
+        persistedUserContent,
+        pendingAttachments,
+      );
     } else {
-      await createMessage(session.id, "user", displayText);
+      await createMessage(session.id, "user", persistedUserContent);
     }
     await loadMessages();
 
@@ -2717,8 +2753,45 @@ export default function SessionView({
               {msg.role === "user" ? (
                 (() => {
                   const msgAttachments = parseMessageAttachments(msg.attachments);
+                  const { comments: msgComments, cleanContent } =
+                    parseBrowserCommentsFromMessage(msg.content);
+                  const isCommentOnly =
+                    msgComments.length > 0 &&
+                    !cleanContent &&
+                    msgAttachments.length === 0;
                   return (
-                    <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2">
+                    <div
+                      className={
+                        isCommentOnly
+                          ? "px-2 py-1 rounded-full bg-neutral-900 border border-neutral-800"
+                          : "max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2"
+                      }
+                    >
+                      {msgComments.length > 0 && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewingComments({
+                                comments: msgComments,
+                                editable: false,
+                              })
+                            }
+                            className={
+                              isCommentOnly
+                                ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-transparent hover:bg-white/10 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+                                : "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded-md bg-transparent hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium transition-colors"
+                            }
+                          >
+                            <MessageSquare className="h-3 w-3 shrink-0" />
+                            <span>
+                              {msgComments.length === 1
+                                ? "1 Comment"
+                                : `${msgComments.length} Comments`}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                       {msgAttachments.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {msgAttachments.map((att, idx) => {
@@ -2768,7 +2841,7 @@ export default function SessionView({
                           })}
                         </div>
                       )}
-                      {msg.content && <div>{msg.content}</div>}
+                      {cleanContent && <div>{cleanContent}</div>}
                     </div>
                   );
                 })()
@@ -3559,6 +3632,35 @@ export default function SessionView({
             send();
           }}
         >
+          {browserComments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setViewingComments({
+                    comments: browserComments,
+                    editable: true,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-transparent hover:bg-sky-500/15 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
+              >
+                <MessageSquare className="h-3 w-3 shrink-0" />
+                <span>
+                  {browserComments.length === 1
+                    ? "1 Comment"
+                    : `${browserComments.length} Comments`}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="Clear browser comments"
+                onClick={() => setBrowserComments([])}
+                className="p-0.5 rounded text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
           {quotedSnippets.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
               {quotedSnippets.map((snippet, idx) => (
@@ -3726,7 +3828,8 @@ export default function SessionView({
                 disabled={
                   !input.trim() &&
                   attachments.length === 0 &&
-                  quotedSnippets.length === 0
+                  quotedSnippets.length === 0 &&
+                  browserComments.length === 0
                 }
               >
                 <Send className="h-3 w-3" />
@@ -4444,6 +4547,14 @@ export default function SessionView({
                 sessionId={session.id}
                 state={browserState}
                 onStateChange={setBrowserState}
+                onAttachScreenshot={(att) => {
+                  setAttachments((prev) => [...prev, att]);
+                  composerInputRef.current?.focus();
+                }}
+                onInspectElement={(comment) => {
+                  setBrowserComments((prev) => [...prev, comment]);
+                  composerInputRef.current?.focus();
+                }}
               />
             ) : (
               <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
@@ -4583,6 +4694,98 @@ export default function SessionView({
             onClick={(e) => e.stopPropagation()}
             className="max-h-[90vh] max-w-[90vw] rounded-lg shadow-2xl object-contain"
           />
+        </div>
+      )}
+      {viewingComments && (
+        <div
+          role="dialog"
+          aria-label="Comments"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={() => setViewingComments(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setViewingComments(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
+              <h3 className="text-sm font-semibold">Comments</h3>
+              <button
+                type="button"
+                aria-label="Close comments"
+                onClick={() => setViewingComments(null)}
+                className="p-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
+              <div className="text-xs font-medium text-neutral-400">
+                Artifact Comments
+              </div>
+              {viewingComments.comments.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Globe className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                      <span className="text-xs font-semibold text-neutral-200 truncate">
+                        {c.title || c.url || "Browser page"}
+                      </span>
+                    </div>
+                    {viewingComments.editable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = viewingComments.comments.filter(
+                            (item) => item.id !== c.id,
+                          );
+                          setBrowserComments(next);
+                          if (next.length === 0) setViewingComments(null);
+                          else
+                            setViewingComments({
+                              comments: next,
+                              editable: true,
+                            });
+                        }}
+                        className="text-[11px] text-neutral-400 hover:text-red-400"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <div className="border-l-2 border-neutral-700 pl-2.5 space-y-1.5">
+                    {c.text && (
+                      <div className="text-xs text-neutral-400 truncate">
+                        {c.text}
+                      </div>
+                    )}
+                    {c.screenshotBase64 && (
+                      <div className="rounded-lg border border-neutral-800 bg-neutral-950 p-1.5 inline-block">
+                        <img
+                          src={`data:image/png;base64,${c.screenshotBase64}`}
+                          alt={c.text || c.selector}
+                          className="max-h-24 rounded object-contain"
+                        />
+                      </div>
+                    )}
+                    <div className="text-[11px] font-mono text-neutral-500 truncate">
+                      {c.selector}
+                    </div>
+                  </div>
+                  {c.comment && (
+                    <div className="text-sm font-medium text-white pt-0.5">
+                      {c.comment}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
       {showDelegateModal && onDelegateToAgent && (

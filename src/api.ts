@@ -555,6 +555,22 @@ export const browserManualLogin = (
 export const browserClose = (sessionId?: string): Promise<void> =>
   invoke("browser_close", { sessionId: sessionId ?? null });
 
+export interface BrowserPickedElement {
+  picked?: boolean;
+  tag?: string;
+  selector?: string;
+  text?: string;
+  url?: string;
+  title?: string;
+  comment?: string;
+  screenshotBase64?: string;
+}
+
+export const browserPickElement = (
+  sessionId?: string,
+): Promise<BrowserPickedElement> =>
+  invoke("browser_pick_element", { sessionId: sessionId ?? null });
+
 export const browserPopoutWindow = (url: string): Promise<void> =>
   invoke("browser_popout_window", { url });
 

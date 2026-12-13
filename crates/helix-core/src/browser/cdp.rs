@@ -513,4 +513,192 @@ impl CdpClient {
             .await?;
         Ok(())
     }
+
+    pub async fn capture_rect_screenshot(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<String, String> {
+        let res = self
+            .send(
+                "Page.captureScreenshot",
+                json!({
+                    "format": "png",
+                    "clip": {
+                        "x": x.max(0.0),
+                        "y": y.max(0.0),
+                        "width": width.clamp(1.0, 600.0),
+                        "height": height.clamp(1.0, 300.0),
+                        "scale": 1
+                    }
+                }),
+            )
+            .await?;
+        res.get("data")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .ok_or_else(|| "CDP cropped captureScreenshot returned no data".to_string())
+    }
+
+    pub async fn pick_element(&self) -> Result<Value, String> {
+        let script = r#"new Promise((resolve) => {
+  for (const oldId of ['helix-element-picker-box', 'helix-element-picker-tip', 'helix-element-picker-popover']) {
+    const oldEl = document.getElementById(oldId);
+    if (oldEl) oldEl.remove();
+  }
+
+  const esc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/([^\w-])/g, '\\$1');
+  const selectorFor = (el) => {
+    if (el.id) return '#' + esc(el.id);
+    const aria = el.getAttribute('aria-label');
+    if (aria && aria.trim()) {
+      return el.tagName.toLowerCase() + '[aria-label="' + aria.replace(/"/g, '\\"') + '"]';
+    }
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
+      let part = cur.tagName.toLowerCase();
+      if (cur.parentElement) {
+        const siblings = Array.from(cur.parentElement.children).filter(c => c.tagName === cur.tagName);
+        if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
+      }
+      parts.unshift(part);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  };
+
+  const box = document.createElement('div');
+  box.id = 'helix-element-picker-box';
+  box.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #3b82f6;background:rgba(59,130,246,0.14);border-radius:4px;display:none;';
+  const tip = document.createElement('div');
+  tip.id = 'helix-element-picker-tip';
+  tip.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#111827;color:#fff;font:600 11px/1.3 system-ui,sans-serif;padding:3px 7px;border-radius:4px;border:1px solid #3b82f6;display:none;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  (document.body || document.documentElement).appendChild(box);
+  (document.body || document.documentElement).appendChild(tip);
+
+  let popover = null;
+
+  const stopPickingListeners = () => {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+
+  const cleanupAll = () => {
+    stopPickingListeners();
+    box.remove();
+    tip.remove();
+    if (popover) popover.remove();
+  };
+
+  const onMove = (e) => {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === box || el === tip) return;
+    const r = el.getBoundingClientRect();
+    box.style.display = 'block';
+    box.style.left = r.left + 'px';
+    box.style.top = r.top + 'px';
+    box.style.width = r.width + 'px';
+    box.style.height = r.height + 'px';
+    tip.style.display = 'block';
+    tip.textContent = selectorFor(el);
+    tip.style.left = Math.max(4, Math.min(window.innerWidth - 200, r.left)) + 'px';
+    tip.style.top = Math.max(4, r.top - 24) + 'px';
+  };
+
+  const onClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    stopPickingListeners();
+    tip.remove();
+    if (!el) {
+      cleanupAll();
+      resolve({ picked: false });
+      return;
+    }
+
+    const r = el.getBoundingClientRect();
+    const meta = {
+      tag: el.tagName.toLowerCase(),
+      selector: selectorFor(el),
+      text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 120),
+      url: location.href,
+      title: document.title || '',
+      rect: {
+        x: Math.max(0, Math.round(r.left - 8)),
+        y: Math.max(0, Math.round(r.top - 8)),
+        width: Math.max(1, Math.round(r.width + 16)),
+        height: Math.max(1, Math.round(r.height + 16)),
+      },
+    };
+
+    popover = document.createElement('div');
+    popover.id = 'helix-element-picker-popover';
+    const left = Math.max(8, Math.min(window.innerWidth - 296, r.left));
+    const top = (r.bottom + 96 < window.innerHeight) ? (r.bottom + 8) : Math.max(8, r.top - 96);
+    popover.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:288px;z-index:2147483647;background:#18181b;border:1px solid #3f3f46;border-radius:12px;padding:10px;box-shadow:0 12px 32px rgba(0,0,0,0.55);font-family:system-ui,sans-serif;color:#f4f4f5;`;
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Add a comment...';
+    input.style.cssText = 'width:100%;box-sizing:border-box;background:#27272a;border:1px solid #3f3f46;border-radius:8px;padding:7px 10px;color:#fff;font-size:13px;outline:none;margin-bottom:8px;';
+
+    const footer = document.createElement('div');
+    footer.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText = 'background:transparent;border:none;color:#a1a1aa;font-size:12px;cursor:pointer;padding:4px 6px;';
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.textContent = 'Add Comment';
+    addBtn.style.cssText = 'background:#2563eb;border:none;color:#fff;font-size:12px;font-weight:600;border-radius:9999px;padding:6px 14px;cursor:pointer;';
+
+    const finish = (accepted) => {
+      const comment = input.value.trim();
+      cleanupAll();
+      if (!accepted) {
+        resolve({ picked: false });
+      } else {
+        resolve({ picked: true, ...meta, comment });
+      }
+    };
+
+    cancelBtn.addEventListener('click', (ev) => { ev.stopPropagation(); finish(false); });
+    addBtn.addEventListener('click', (ev) => { ev.stopPropagation(); finish(true); });
+    input.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+    });
+
+    footer.appendChild(cancelBtn);
+    footer.appendChild(addBtn);
+    popover.appendChild(input);
+    popover.appendChild(footer);
+    (document.body || document.documentElement).appendChild(popover);
+    setTimeout(() => input.focus(), 0);
+  };
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cleanupAll();
+      resolve({ picked: false });
+    }
+  };
+
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+})"#;
+        self.evaluate(script).await
+    }
 }

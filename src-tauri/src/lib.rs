@@ -243,6 +243,7 @@ pub fn run() {
             commands::browser_send_key,
             commands::browser_manual_login,
             commands::browser_close,
+            commands::browser_pick_element,
             commands::browser_popout_window,
             commands::native_browser_open,
             commands::native_browser_set_bounds,

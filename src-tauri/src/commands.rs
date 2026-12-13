@@ -761,6 +761,18 @@ pub async fn browser_close(
 }
 
 #[tauri::command]
+pub async fn browser_pick_element(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
+        std::sync::Arc::new(TauriEventSink(app));
+    service::browser_pick_element(&db, &acp, &sink, session_id).await
+}
+
+#[tauri::command]
 pub async fn browser_popout_window(app: tauri::AppHandle, url: String) -> Result<(), String> {
     use tauri::Manager;
     let trimmed = url.trim();

@@ -972,6 +972,31 @@ impl BrowserManager {
         Ok(val)
     }
 
+    pub async fn pick_element(&self, db: &Db) -> Result<Value, String> {
+        let cdp = self.ensure_connected(db).await?;
+        let mut val = cdp.pick_element().await?;
+        if val.get("picked").and_then(|v| v.as_bool()) == Some(true) {
+            if let Some(rect) = val.get("rect") {
+                let x = rect.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let y = rect.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let w = rect.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let h = rect.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if w > 0.0 && h > 0.0 {
+                    if let Ok(shot) = cdp.capture_rect_screenshot(x, y, w, h).await {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("screenshotBase64".to_string(), Value::String(shot));
+                        }
+                    }
+                }
+            }
+            let mut guard = self.inner.lock().await;
+            let sel = val.get("selector").and_then(|v| v.as_str()).unwrap_or("");
+            Self::push_log(&mut guard, "inspect", sel);
+            Self::emit_state(&guard);
+        }
+        Ok(val)
+    }
+
     pub async fn close(&self) -> Result<(), String> {
         let (has_child, close_url, native_close) = {
             let mut guard = self.inner.lock().await;

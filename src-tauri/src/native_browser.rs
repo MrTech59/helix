@@ -192,7 +192,7 @@ impl NativeBrowserDriver for TauriNativeBrowserDriver {
                     })
                     .map_err(|e| format!("Failed to access WebView2: {}", e))?;
 
-                tokio::time::timeout(Duration::from_secs(15), rx)
+                tokio::time::timeout(Duration::from_secs(60), rx)
                     .await
                     .map_err(|_| format!("Native WebView2 CDP timed out waiting for {}", method))?
                     .map_err(|_| "Native WebView2 CDP response channel closed".to_string())?
