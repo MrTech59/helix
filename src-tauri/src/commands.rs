@@ -354,6 +354,94 @@ pub async fn commit_session_changes(
     service::commit_session_changes(&db, session_id, message).await
 }
 
+// Memory
+#[tauri::command]
+pub async fn get_memory_config(db: State<'_, Db>) -> Result<helix_core::memory::MemoryConfig, String> {
+    Ok(service::get_memory_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_memory_config(
+    db: State<'_, Db>,
+    config: helix_core::memory::MemoryConfig,
+) -> Result<helix_core::memory::MemoryConfig, String> {
+    service::update_memory_config(&db, config).await
+}
+
+#[tauri::command]
+pub async fn test_memory_connection(
+    db: State<'_, Db>,
+) -> Result<helix_core::memory::MemoryHealth, String> {
+    Ok(service::test_memory_connection(&db).await)
+}
+
+#[tauri::command]
+pub async fn list_memories(
+    db: State<'_, Db>,
+    scope: helix_core::memory::MemoryScope,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<helix_core::memory::MemoryItem>, String> {
+    service::list_memories(&db, scope, query, limit).await
+}
+
+#[tauri::command]
+pub async fn retain_memory(
+    db: State<'_, Db>,
+    scope: helix_core::memory::MemoryScope,
+    content: String,
+    tags: Vec<String>,
+    source: Option<String>,
+    pinned: Option<bool>,
+) -> Result<helix_core::memory::MemoryItem, String> {
+    service::retain_memory(&db, scope, content, tags, source, pinned).await
+}
+
+#[tauri::command]
+pub async fn recall_memories(
+    db: State<'_, Db>,
+    scope: helix_core::memory::MemoryScope,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<helix_core::memory::MemoryItem>, String> {
+    service::recall_memories(&db, scope, query, limit).await
+}
+
+#[tauri::command]
+pub async fn reflect_memories(
+    db: State<'_, Db>,
+    scope: helix_core::memory::MemoryScope,
+    query: String,
+) -> Result<helix_core::memory::MemoryReflectResult, String> {
+    service::reflect_memories(&db, scope, query).await
+}
+
+#[tauri::command]
+pub async fn set_memory_pinned(
+    db: State<'_, Db>,
+    id: String,
+    pinned: bool,
+) -> Result<helix_core::memory::MemoryItem, String> {
+    service::set_memory_pinned(&db, id, pinned).await
+}
+
+#[tauri::command]
+pub async fn forget_memory(
+    db: State<'_, Db>,
+    scope: helix_core::memory::MemoryScope,
+    id: String,
+) -> Result<(), String> {
+    service::forget_memory(&db, scope, id).await
+}
+
+#[tauri::command]
+pub async fn clear_memories(
+    db: State<'_, Db>,
+    scope: helix_core::memory::MemoryScope,
+) -> Result<usize, String> {
+    service::clear_memories(&db, scope).await
+}
+
 #[tauri::command]
 pub async fn pick_executable_file() -> Result<Option<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");

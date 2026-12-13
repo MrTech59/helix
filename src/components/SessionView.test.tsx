@@ -34,6 +34,7 @@ vi.mock("../api", () => ({
   listSessionWorkspaceFiles: vi.fn(),
   readSubagentActivity: vi.fn(),
   respondPermission: vi.fn(),
+  retainMemory: vi.fn(),
   sendPrompt: vi.fn(),
   sessionSupportsImages: vi.fn(),
   setSessionConfigOption: vi.fn(),
@@ -98,6 +99,17 @@ describe("SessionView", () => {
       conversationId: "conv-sub",
       status: "done",
       entries: [],
+    });
+    vi.mocked(api.retainMemory).mockResolvedValue({
+      id: "mem-1",
+      scope: "project",
+      projectId: "p1",
+      content: "Saved",
+      tags: [],
+      source: "chat",
+      pinned: false,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
     });
   });
 
@@ -1109,5 +1121,35 @@ describe("SessionView", () => {
         useWorktree: true,
       });
     });
+  });
+
+  it("saves assistant message to memory when Remember button is clicked", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-asst",
+        session_id: "s1",
+        role: "assistant",
+        content: "Key architectural decision",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Key architectural decision"),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Remember message" }));
+    expect(api.retainMemory).toHaveBeenCalledWith(
+      { scope: "project", projectId: "p1" },
+      "Key architectural decision",
+      [],
+      "chat",
+      false,
+    );
   });
 });

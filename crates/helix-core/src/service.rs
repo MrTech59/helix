@@ -43,6 +43,7 @@ pub struct AcpSessionManager {
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
+    pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
 }
 
 pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> Vec<Value> {
@@ -949,6 +950,31 @@ async fn ensure_acp_session(
     let init_res = client.initialize().await.map_err(|e| e.to_string())?;
     let supports_images = init_res.supports_image_prompts();
 
+    let mem_cfg = crate::memory::load_memory_config(db).await;
+    let project_mem_override = project.as_ref().and_then(|p| p.memory_provider.as_deref());
+    let mem_provider_active =
+        crate::memory::resolve_provider(db.clone(), &mem_cfg, project_mem_override).is_some();
+    let mut mcp_servers: Vec<Value> = Vec::new();
+    if mem_provider_active
+        && (mem_cfg.retrieval_mode == "mcp" || mem_cfg.retrieval_mode == "both")
+    {
+        let mut mcp_guard = acp_manager.memory_mcp.lock().await;
+        if mcp_guard.is_none() {
+            if let Ok(srv) = crate::memory::mcp::MemoryMcpServer::start(db.clone()).await {
+                *mcp_guard = Some(srv);
+            }
+        }
+        if let Some(ref srv) = *mcp_guard {
+            let url = srv.url_for_scope(session.project_id.as_deref());
+            mcp_servers.push(serde_json::json!({
+                "type": "http",
+                "name": "helix-memory",
+                "url": url,
+                "headers": []
+            }));
+        }
+    }
+
     let mut context_sent = false;
     let new_res = if let Some(existing_id) = session
         .acp_session_id
@@ -988,14 +1014,23 @@ async fn ensure_acp_session(
                             err
                         ),
                     );
-                    client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?
+                    client
+                        .session_new_with_mcp(cwd.clone(), mcp_servers.clone())
+                        .await
+                        .map_err(|e| e.to_string())?
                 }
             }
         } else {
-            client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?
+            client
+                .session_new_with_mcp(cwd.clone(), mcp_servers.clone())
+                .await
+                .map_err(|e| e.to_string())?
         }
     } else {
-        client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?
+        client
+            .session_new_with_mcp(cwd.clone(), mcp_servers)
+            .await
+            .map_err(|e| e.to_string())?
     };
 
     let acp_session_id = new_res.session_id.clone();
@@ -1436,6 +1471,63 @@ pub async fn send_prompt(
     let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
     let original_content = content.clone();
 
+    let mem_cfg = crate::memory::load_memory_config(db).await;
+    let project_opt = match session.project_id.as_deref() {
+        Some(pid) => fetch_project(db, pid).await.ok(),
+        None => None,
+    };
+    let mem_scope = match project_opt.as_ref() {
+        Some(p) => crate::memory::MemoryScope::project(p.id.clone(), p.memory_bank_id.clone()),
+        None => crate::memory::MemoryScope::global(),
+    };
+    let mem_provider = crate::memory::resolve_provider(
+        db.clone(),
+        &mem_cfg,
+        project_opt.as_ref().and_then(|p| p.memory_provider.as_deref()),
+    );
+
+    let mut memory_prefix = String::new();
+    if let Some(ref provider) = mem_provider {
+        let mut recalled: Vec<crate::memory::MemoryItem> = Vec::new();
+        let should_auto_recall =
+            mem_cfg.retrieval_mode == "auto_recall" || mem_cfg.retrieval_mode == "both";
+        if should_auto_recall {
+            if let Ok(items) = provider
+                .recall(&mem_scope, &original_content, mem_cfg.max_recall_items)
+                .await
+            {
+                recalled.extend(items);
+            }
+        } else if !cached.context_sent {
+            if let Ok(items) = provider.list(&mem_scope, None, 20).await {
+                for item in items {
+                    if item.pinned {
+                        recalled.push(item);
+                    }
+                }
+            }
+        }
+        if !recalled.is_empty() {
+            let mut block = String::from("[Recalled Memory]\n");
+            for item in &recalled {
+                let line = format!("- {}\n", item.content);
+                if block.len() + line.len() > 4000 {
+                    break;
+                }
+                block.push_str(&line);
+            }
+            block.push('\n');
+            memory_prefix = block;
+            emit_console(
+                sink.as_ref(),
+                &session_id,
+                "info",
+                None,
+                format!("Recalled {} memory item(s)", recalled.len()),
+            );
+        }
+    }
+
     let full_content = if !cached.context_sent {
         let proj_context = if let Some(ref pid) = session.project_id {
             let project = fetch_project(db, pid).await?;
@@ -1448,7 +1540,9 @@ pub async fn send_prompt(
             .await
             .unwrap_or_default();
         let history_context = build_history_context(&prior_msgs, &original_content);
-        format!("{}{}{}", proj_context, history_context, content)
+        format!("{}{}{}{}", proj_context, memory_prefix, history_context, content)
+    } else if !memory_prefix.is_empty() {
+        format!("{}{}", memory_prefix, content)
     } else {
         content
     };
@@ -2023,6 +2117,19 @@ pub async fn send_prompt(
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;
+        if mem_cfg.auto_retain {
+            if let Some(provider_bg) = mem_provider.clone() {
+                let scope_bg = mem_scope.clone();
+                let user_snippet: String = original_content.chars().take(600).collect();
+                let asst_snippet: String = final_content.chars().take(1200).collect();
+                let turn_text = format!("User: {}\nAssistant: {}", user_snippet, asst_snippet);
+                tokio::spawn(async move {
+                    let _ = provider_bg
+                        .retain(&scope_bg, turn_text, vec![], "auto".to_string(), false)
+                        .await;
+                });
+            }
+        }
     }
 
     if let Some(snapshot) = pre_snapshot.as_ref() {
@@ -3317,4 +3424,147 @@ pub async fn commit_session_changes(
     };
     let dir = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
     git_commit_all(&dir, &message)
+}
+
+// ---------------------------------------------------------------------------
+// Memory Service Commands
+// ---------------------------------------------------------------------------
+
+pub async fn get_memory_config(db: &Db) -> crate::memory::MemoryConfig {
+    crate::memory::load_memory_config(db).await
+}
+
+pub async fn update_memory_config(
+    db: &Db,
+    config: crate::memory::MemoryConfig,
+) -> Result<crate::memory::MemoryConfig, String> {
+    crate::memory::save_memory_config(db, &config).await
+}
+
+pub async fn test_memory_connection(db: &Db) -> crate::memory::MemoryHealth {
+    let cfg = crate::memory::load_memory_config(db).await;
+    match crate::memory::resolve_provider(db.clone(), &cfg, None) {
+        Some(provider) => provider.health_check().await,
+        None => crate::memory::MemoryHealth {
+            ok: true,
+            provider: "none".to_string(),
+            message: "Memory provider is disabled.".to_string(),
+        },
+    }
+}
+
+async fn resolve_scope_and_provider(
+    db: &Db,
+    scope: &crate::memory::MemoryScope,
+) -> Result<
+    (
+        crate::memory::MemoryScope,
+        Arc<dyn crate::memory::MemoryProvider>,
+    ),
+    String,
+> {
+    let cfg = crate::memory::load_memory_config(db).await;
+    let project_opt = match scope.project_id.as_deref() {
+        Some(pid) if scope.scope == "project" => fetch_project(db, pid).await.ok(),
+        _ => None,
+    };
+    let effective_scope = if scope.scope == "project" {
+        crate::memory::MemoryScope::project(
+            scope.project_id.clone().unwrap_or_default(),
+            scope
+                .bank_id
+                .clone()
+                .or_else(|| project_opt.as_ref().and_then(|p| p.memory_bank_id.clone())),
+        )
+    } else {
+        crate::memory::MemoryScope::global()
+    };
+    let provider = crate::memory::resolve_provider(
+        db.clone(),
+        &cfg,
+        project_opt.as_ref().and_then(|p| p.memory_provider.as_deref()),
+    )
+    .ok_or_else(|| "Memory provider is disabled".to_string())?;
+    Ok((effective_scope, provider))
+}
+
+pub async fn list_memories(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::memory::MemoryItem>, String> {
+    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    provider
+        .list(&eff_scope, query.as_deref(), limit.unwrap_or(50))
+        .await
+}
+
+pub async fn retain_memory(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+    content: String,
+    tags: Vec<String>,
+    source: Option<String>,
+    pinned: Option<bool>,
+) -> Result<crate::memory::MemoryItem, String> {
+    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    provider
+        .retain(
+            &eff_scope,
+            content,
+            tags,
+            source.unwrap_or_else(|| "manual".to_string()),
+            pinned.unwrap_or(false),
+        )
+        .await
+}
+
+pub async fn recall_memories(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<crate::memory::MemoryItem>, String> {
+    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    provider
+        .recall(&eff_scope, &query, limit.unwrap_or(5))
+        .await
+}
+
+pub async fn reflect_memories(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+    query: String,
+) -> Result<crate::memory::MemoryReflectResult, String> {
+    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    provider.reflect(&eff_scope, &query).await
+}
+
+pub async fn set_memory_pinned(
+    db: &Db,
+    id: String,
+    pinned: bool,
+) -> Result<crate::memory::MemoryItem, String> {
+    let cfg = crate::memory::load_memory_config(db).await;
+    let provider = crate::memory::resolve_provider(db.clone(), &cfg, None)
+        .ok_or_else(|| "Memory provider is disabled".to_string())?;
+    provider.set_pinned(&id, pinned).await
+}
+
+pub async fn forget_memory(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+    id: String,
+) -> Result<(), String> {
+    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    provider.forget(&eff_scope, &id).await
+}
+
+pub async fn clear_memories(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+) -> Result<usize, String> {
+    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    provider.clear(&eff_scope).await
 }

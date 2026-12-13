@@ -250,6 +250,18 @@ describe("api Tauri invoke wrappers", () => {
       message: "Fix bug",
     });
 
+    await api.getMemoryConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_memory_config");
+
+    await api.retainMemory({ scope: "project", projectId: "p1" }, "Fact", ["tag"], "manual", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("retain_memory", {
+      scope: { scope: "project", projectId: "p1" },
+      content: "Fact",
+      tags: ["tag"],
+      source: "manual",
+      pinned: true,
+    });
+
     await api.pickDirectory("C:\\dev");
     expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
       initialDir: "C:\\dev",

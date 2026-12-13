@@ -1,0 +1,379 @@
+import { useEffect, useState } from "react";
+import {
+  Brain,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  clearMemories,
+  forgetMemory,
+  listMemories,
+  reflectMemories,
+  retainMemory,
+  setMemoryPinned,
+} from "../api";
+import type { MemoryItem, MemoryReflectResult, MemoryScope, Project } from "../types";
+import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+
+interface MemoryModalProps {
+  projects: Project[];
+  initialProjectId?: string | null;
+  onClose: () => void;
+}
+
+export default function MemoryModal({
+  projects,
+  initialProjectId = null,
+  onClose,
+}: MemoryModalProps) {
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    initialProjectId ?? "",
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [items, setItems] = useState<MemoryItem[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [newContent, setNewContent] = useState("");
+  const [newTags, setNewTags] = useState("");
+  const [newPinned, setNewPinned] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const [reflectQuery, setReflectQuery] = useState("");
+  const [reflectResult, setReflectResult] =
+    useState<MemoryReflectResult | null>(null);
+  const [isReflecting, setIsReflecting] = useState(false);
+
+  const activeScope: MemoryScope = selectedProjectId
+    ? {
+        scope: "project",
+        projectId: selectedProjectId,
+        bankId:
+          projects.find((p) => p.id === selectedProjectId)?.memory_bank_id ??
+          null,
+      }
+    : { scope: "global", projectId: null, bankId: null };
+
+  const load = async (q?: string) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await listMemories(activeScope, q ?? searchQuery, 50);
+      setItems(data);
+    } catch (err) {
+      setError(String(err));
+      setItems([]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [selectedProjectId]);
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newContent.trim() || isSaving) return;
+    setIsSaving(true);
+    setError(null);
+    try {
+      const tags = newTags
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      await retainMemory(
+        activeScope,
+        newContent.trim(),
+        tags,
+        "manual",
+        newPinned,
+      );
+      setNewContent("");
+      setNewTags("");
+      setNewPinned(false);
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleTogglePin = async (item: MemoryItem) => {
+    try {
+      const updated = await setMemoryPinned(item.id, !item.pinned);
+      setItems((prev) => prev.map((m) => (m.id === item.id ? updated : m)));
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleForget = async (id: string) => {
+    try {
+      await forgetMemory(activeScope, id);
+      setItems((prev) => prev.filter((m) => m.id !== id));
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleClear = async () => {
+    try {
+      await clearMemories(activeScope);
+      setItems([]);
+      setReflectResult(null);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleReflect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reflectQuery.trim() || isReflecting) return;
+    setIsReflecting(true);
+    setError(null);
+    try {
+      const res = await reflectMemories(activeScope, reflectQuery.trim());
+      setReflectResult(res);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setIsReflecting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Memory Explorer"
+    >
+      <div className="w-full max-w-3xl h-[620px] max-h-[88vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
+          <div className="flex items-center gap-2">
+            <Brain className="h-4 w-4 text-primary" />
+            <h2 className="text-sm font-semibold">Memory Explorer</h2>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Close memory explorer"
+            onClick={onClose}
+            className="h-7 w-7"
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+
+        <div className="p-3 border-b border-border bg-muted/20 flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Memory scope"
+            value={selectedProjectId}
+            onChange={(e) => setSelectedProjectId(e.target.value)}
+            className="h-8 px-2.5 rounded-md border border-input bg-background text-xs"
+          >
+            <option value="">Global memory</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                Project: {p.name}
+              </option>
+            ))}
+          </select>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void load(searchQuery);
+            }}
+            className="flex-1 flex items-center gap-1.5 min-w-[200px]"
+          >
+            <div className="relative flex-1">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Input
+                placeholder="Search memories..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+            <Button type="submit" size="xs" variant="outline">
+              Search
+            </Button>
+          </form>
+
+          <Button
+            type="button"
+            size="xs"
+            variant="destructive"
+            onClick={handleClear}
+            disabled={items.length === 0}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear all
+          </Button>
+        </div>
+
+        <div className="flex-1 overflow-auto p-4 space-y-4">
+          {error && (
+            <div className="p-2.5 rounded-md border border-destructive/40 bg-destructive/15 text-destructive text-xs">
+              {error}
+            </div>
+          )}
+
+          <form
+            onSubmit={handleAdd}
+            className="rounded-lg border border-border/80 bg-card/50 p-3 space-y-2"
+          >
+            <div className="text-xs font-medium text-foreground">
+              Add memory
+            </div>
+            <textarea
+              rows={2}
+              placeholder="Store a fact, preference, or architectural decision..."
+              value={newContent}
+              onChange={(e) => setNewContent(e.target.value)}
+              className="w-full p-2 rounded-md border border-input bg-background text-xs resize-none focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-1">
+                <Input
+                  placeholder="Tags (comma-separated)"
+                  value={newTags}
+                  onChange={(e) => setNewTags(e.target.value)}
+                  className="h-7 text-xs max-w-xs"
+                />
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newPinned}
+                    onChange={(e) => setNewPinned(e.target.checked)}
+                  />
+                  <span>Pin</span>
+                </label>
+              </div>
+              <Button
+                type="submit"
+                size="xs"
+                disabled={!newContent.trim() || isSaving}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {isSaving ? "Saving…" : "Save memory"}
+              </Button>
+            </div>
+          </form>
+
+          <form
+            onSubmit={handleReflect}
+            className="rounded-lg border border-border/80 bg-card/40 p-3 space-y-2"
+          >
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <span className="text-xs font-medium">Reflect over memories</span>
+            </div>
+            <div className="flex gap-1.5">
+              <Input
+                placeholder="Ask what Helix remembers or infers..."
+                value={reflectQuery}
+                onChange={(e) => setReflectQuery(e.target.value)}
+                className="h-7 text-xs flex-1"
+              />
+              <Button
+                type="submit"
+                size="xs"
+                variant="outline"
+                disabled={!reflectQuery.trim() || isReflecting}
+              >
+                {isReflecting ? "Reflecting…" : "Reflect"}
+              </Button>
+            </div>
+            {reflectResult && (
+              <div className="rounded-md border border-border/60 bg-background/80 p-2.5 text-xs whitespace-pre-wrap space-y-1">
+                <p>{reflectResult.text}</p>
+                {reflectResult.basedOn.length > 0 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Sources: {reflectResult.basedOn.join(", ")}
+                  </p>
+                )}
+              </div>
+            )}
+          </form>
+
+          <div className="space-y-2">
+            {isLoading ? (
+              <p className="text-xs text-muted-foreground">Loading memories…</p>
+            ) : items.length === 0 ? (
+              <p className="text-xs text-muted-foreground text-center py-6">
+                No memories stored in this scope yet.
+              </p>
+            ) : (
+              items.map((item) => (
+                <div
+                  key={item.id}
+                  className={cn(
+                    "rounded-lg border p-3 text-xs space-y-1.5",
+                    item.pinned
+                      ? "border-primary/40 bg-primary/5"
+                      : "border-border/70 bg-card/40",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="whitespace-pre-wrap text-foreground flex-1">
+                      {item.content}
+                    </p>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={item.pinned ? "Unpin memory" : "Pin memory"}
+                        title={item.pinned ? "Unpin" : "Pin to always include"}
+                        onClick={() => handleTogglePin(item)}
+                        className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        {item.pinned ? (
+                          <PinOff className="h-3.5 w-3.5 text-primary" />
+                        ) : (
+                          <Pin className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Forget memory"
+                        title="Forget"
+                        onClick={() => handleForget(item.id)}
+                        className="p-1 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                    <span className="px-1.5 py-0.5 rounded bg-muted">
+                      {item.source}
+                    </span>
+                    {item.tags.map((t) => (
+                      <span
+                        key={t}
+                        className="px-1.5 py-0.5 rounded bg-primary/10 text-primary"
+                      >
+                        #{t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

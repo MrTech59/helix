@@ -17,6 +17,8 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         default_agent_connection_id: None,
         default_config_options: "{}".to_string(),
         permission_policy: "ask".to_string(),
+        memory_provider: None,
+        memory_bank_id: None,
         created_at: now,
         updated_at: now,
     }

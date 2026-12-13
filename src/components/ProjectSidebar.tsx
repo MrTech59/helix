@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Bot,
+  Brain,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -43,6 +44,7 @@ interface ProjectSidebarProps {
   onRenameSession: (session: Session, newTitle: string) => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
+  onOpenMemory?: () => void;
   onOpenSettings?: () => void;
   activeBackendLabel: string;
   darkMode: boolean;
@@ -66,6 +68,7 @@ export default function ProjectSidebar({
   onRenameSession,
   onOpenAgents,
   onOpenBackends,
+  onOpenMemory,
   onOpenSettings,
   activeBackendLabel,
   darkMode,
@@ -426,6 +429,17 @@ export default function ProjectSidebar({
               <Moon className="h-4 w-4" />
             )}
           </Button>
+          {onOpenMemory && (
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Memory"
+              title="Memory Explorer"
+              onClick={onOpenMemory}
+            >
+              <Brain className="h-4 w-4" />
+            </Button>
+          )}
           {onOpenSettings && (
             <Button
               variant="outline"

@@ -11,6 +11,8 @@ pub struct Project {
     pub default_agent_connection_id: Option<String>,
     pub default_config_options: String,
     pub permission_policy: String,
+    pub memory_provider: Option<String>,
+    pub memory_bank_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

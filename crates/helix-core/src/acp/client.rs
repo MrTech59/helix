@@ -107,15 +107,20 @@ impl AcpClient {
     }
 
     pub async fn session_new(&self, cwd: String) -> Result<SessionNewResult, TransportError> {
+        self.session_new_with_mcp(cwd, vec![]).await
+    }
+
+    pub async fn session_new_with_mcp(
+        &self,
+        cwd: String,
+        mcp_servers: Vec<serde_json::Value>,
+    ) -> Result<SessionNewResult, TransportError> {
         let id = self.next_id();
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id,
             method: "session/new".to_string(),
-            params: Some(SessionNewParams {
-                cwd,
-                mcp_servers: vec![],
-            }),
+            params: Some(SessionNewParams { cwd, mcp_servers }),
         };
         let request = serde_json::to_string(&req)?;
         let cmds_ref = self.available_commands.clone();

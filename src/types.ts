@@ -25,6 +25,8 @@ export interface Project {
   default_agent_connection_id: string | null;
   default_config_options: string;
   permission_policy: PermissionPolicy;
+  memory_provider?: string | null;
+  memory_bank_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -170,4 +172,53 @@ export interface SubagentActivitySnapshot {
   conversationId: string;
   status: "running" | "done" | string;
   entries: SubagentTranscriptEntry[];
+}
+
+export interface MemoryScope {
+  scope: "global" | "project" | string;
+  projectId?: string | null;
+  bankId?: string | null;
+}
+
+export interface MemoryItem {
+  id: string;
+  scope: string;
+  projectId?: string | null;
+  content: string;
+  tags: string[];
+  source: string;
+  pinned: boolean;
+  score?: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryCapabilities {
+  supportsReflect: boolean;
+  supportsGraph: boolean;
+  supportsList: boolean;
+  supportsForget: boolean;
+  supportsClear: boolean;
+  supportsPin: boolean;
+}
+
+export interface MemoryHealth {
+  ok: boolean;
+  provider: string;
+  message: string;
+}
+
+export interface MemoryReflectResult {
+  text: string;
+  basedOn: string[];
+}
+
+export interface MemoryConfig {
+  provider: "local" | "hindsight" | "none" | string;
+  retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;
+  autoRetain: boolean;
+  maxRecallItems: number;
+  hindsightBaseUrl: string;
+  hindsightApiKey: string;
+  hindsightDefaultBank: string;
 }

@@ -3,6 +3,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import {
   Bot,
+  BookmarkPlus,
   Brain,
   Check,
   ChevronDown,
@@ -62,6 +63,7 @@ import {
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
   respondPermission,
+  retainMemory,
   sendPrompt,
   sessionSupportsImages,
   setSessionConfigOption,
@@ -213,6 +215,9 @@ export default function SessionView({
     alt: string;
   } | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [rememberedMessageId, setRememberedMessageId] = useState<string | null>(
+    null,
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoLoginTriggeredRef = useRef<string | null>(null);
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
@@ -1187,25 +1192,50 @@ export default function SessionView({
                 })()
               ) : (
                 <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
-                  <button
-                    type="button"
-                    aria-label="Copy message"
-                    title="Copy message"
-                    onClick={() => {
-                      if (navigator.clipboard) {
-                        navigator.clipboard.writeText(msg.content).catch(() => {});
-                      }
-                      setCopiedMessageId(msg.id);
-                      setTimeout(() => setCopiedMessageId(null), 1500);
-                    }}
-                    className="absolute right-2.5 top-2.5 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                  >
-                    {copiedMessageId === msg.id ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      aria-label="Remember message"
+                      title="Save to memory"
+                      onClick={() => {
+                        const scope = session.project_id
+                          ? { scope: "project", projectId: session.project_id }
+                          : { scope: "global" };
+                        retainMemory(scope, msg.content, [], "chat", false)
+                          .then(() => {
+                            setRememberedMessageId(msg.id);
+                            setTimeout(() => setRememberedMessageId(null), 1500);
+                          })
+                          .catch(() => {});
+                      }}
+                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                    >
+                      {rememberedMessageId === msg.id ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <BookmarkPlus className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Copy message"
+                      title="Copy message"
+                      onClick={() => {
+                        if (navigator.clipboard) {
+                          navigator.clipboard.writeText(msg.content).catch(() => {});
+                        }
+                        setCopiedMessageId(msg.id);
+                        setTimeout(() => setCopiedMessageId(null), 1500);
+                      }}
+                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                    >
+                      {copiedMessageId === msg.id ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
                   <MarkdownMessage content={msg.content} />
                 </div>
               )}

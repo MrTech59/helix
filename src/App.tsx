@@ -24,6 +24,7 @@ import { cn } from "./lib/utils";
 import AgentConnectionPanel from "./components/AgentConnectionPanel";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import CommandPalette from "./components/CommandPalette";
+import MemoryModal from "./components/MemoryModal";
 import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
   type SessionActivity,
@@ -62,6 +63,7 @@ function App() {
   const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showMemory, setShowMemory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -451,6 +453,7 @@ function App() {
           }}
           onOpenAgents={() => setShowAgents(true)}
           onOpenBackends={() => setShowBackends(true)}
+          onOpenMemory={() => setShowMemory(true)}
           onOpenSettings={() => setShowSettings(true)}
           activeBackendLabel={activeBackendLabel}
           darkMode={darkMode}
@@ -621,7 +624,19 @@ function App() {
           }
           onResetSettings={() => setSettings({ ...DEFAULT_SETTINGS })}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
+          onOpenMemoryExplorer={() => {
+            setShowSettings(false);
+            setShowMemory(true);
+          }}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showMemory && (
+        <MemoryModal
+          projects={projects}
+          initialProjectId={selectedProjectId}
+          onClose={() => setShowMemory(false)}
         />
       )}
 

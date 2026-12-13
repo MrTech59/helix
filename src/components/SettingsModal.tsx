@@ -1,10 +1,25 @@
-import { useState } from "react";
-import { Keyboard, MessageSquare, Palette, RotateCcw, Settings, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  Brain,
+  Keyboard,
+  MessageSquare,
+  Palette,
+  RotateCcw,
+  Settings,
+  X,
+} from "lucide-react";
+import {
+  getMemoryConfig,
+  testMemoryConnection,
+  updateMemoryConfig,
+} from "../api";
 import type { AppSettings } from "../settings";
+import type { MemoryConfig, MemoryHealth } from "../types";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 
-type SettingsTab = "chat" | "appearance" | "shortcuts";
+type SettingsTab = "chat" | "memory" | "appearance" | "shortcuts";
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -12,6 +27,7 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onResetSettings: () => void;
   onToggleDarkMode: () => void;
+  onOpenMemoryExplorer?: () => void;
   onClose: () => void;
 }
 
@@ -86,12 +102,48 @@ export default function SettingsModal({
   onUpdateSettings,
   onResetSettings,
   onToggleDarkMode,
+  onOpenMemoryExplorer,
   onClose,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("chat");
+  const [memConfig, setMemConfig] = useState<MemoryConfig>({
+    provider: "local",
+    retrievalMode: "mcp",
+    autoRetain: false,
+    maxRecallItems: 5,
+    hindsightBaseUrl: "http://localhost:8888",
+    hindsightApiKey: "",
+    hindsightDefaultBank: "helix-global",
+  });
+  const [memHealth, setMemHealth] = useState<MemoryHealth | null>(null);
+  const [isTestingMem, setIsTestingMem] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getMemoryConfig()
+      .then((cfg) => {
+        if (!cancelled && cfg) setMemConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const patchMemory = async (patch: Partial<MemoryConfig>) => {
+    const next = { ...memConfig, ...patch };
+    setMemConfig(next);
+    setMemHealth(null);
+    try {
+      await updateMemoryConfig(next);
+    } catch {
+      // ignore in mocked/test environments
+    }
+  };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
+    { id: "memory", label: "Memory", icon: Brain },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
   ];
@@ -206,6 +258,170 @@ export default function SettingsModal({
                   checked={settings.compactMessages}
                   onChange={(v) => onUpdateSettings({ compactMessages: v })}
                 />
+              </div>
+            )}
+
+            {activeTab === "memory" && (
+              <div className="space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">Memory Provider</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Choose how Helix stores and recalls cross-session memory.
+                    </p>
+                  </div>
+                  {onOpenMemoryExplorer && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={onOpenMemoryExplorer}
+                    >
+                      Open Memory Explorer
+                    </Button>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="memory-provider-select"
+                    className="block font-medium"
+                  >
+                    Active Provider
+                  </label>
+                  <select
+                    id="memory-provider-select"
+                    aria-label="Active Provider"
+                    value={memConfig.provider}
+                    onChange={(e) => void patchMemory({ provider: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs"
+                  >
+                    <option value="local">Local SQLite (built-in)</option>
+                    <option value="hindsight">Hindsight (Vectorize)</option>
+                    <option value="none">Disabled</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="memory-retrieval-select"
+                    className="block font-medium"
+                  >
+                    Retrieval Mode
+                  </label>
+                  <select
+                    id="memory-retrieval-select"
+                    aria-label="Retrieval Mode"
+                    value={memConfig.retrievalMode}
+                    onChange={(e) =>
+                      void patchMemory({ retrievalMode: e.target.value })
+                    }
+                    className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs"
+                  >
+                    <option value="mcp">
+                      On-demand via MCP tools (Recommended)
+                    </option>
+                    <option value="auto_recall">Top-K Auto-Recall</option>
+                    <option value="both">Both (MCP + Auto-Recall)</option>
+                    <option value="manual">Manual only</option>
+                  </select>
+                </div>
+
+                {memConfig.provider === "hindsight" && (
+                  <div className="rounded-lg border border-border/70 bg-card/40 p-3 space-y-2">
+                    <div className="space-y-1">
+                      <label className="block font-medium">
+                        Hindsight Base URL
+                      </label>
+                      <Input
+                        aria-label="Hindsight Base URL"
+                        value={memConfig.hindsightBaseUrl}
+                        onChange={(e) =>
+                          void patchMemory({ hindsightBaseUrl: e.target.value })
+                        }
+                        placeholder="http://localhost:8888"
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="block font-medium">
+                          API Key (optional)
+                        </label>
+                        <Input
+                          type="password"
+                          aria-label="Hindsight API Key"
+                          value={memConfig.hindsightApiKey}
+                          onChange={(e) =>
+                            void patchMemory({ hindsightApiKey: e.target.value })
+                          }
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block font-medium">
+                          Default Bank ID
+                        </label>
+                        <Input
+                          aria-label="Default Bank ID"
+                          value={memConfig.hindsightDefaultBank}
+                          onChange={(e) =>
+                            void patchMemory({
+                              hindsightDefaultBank: e.target.value,
+                            })
+                          }
+                          placeholder="helix-global"
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <ToggleRow
+                  id="setting-auto-retain"
+                  label="Auto-retain completed turns"
+                  description="Automatically save a concise summary of each finished turn to memory."
+                  checked={memConfig.autoRetain}
+                  onChange={(v) => void patchMemory({ autoRetain: v })}
+                />
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isTestingMem}
+                    onClick={async () => {
+                      setIsTestingMem(true);
+                      try {
+                        await updateMemoryConfig(memConfig);
+                        const h = await testMemoryConnection();
+                        setMemHealth(h);
+                      } catch (err) {
+                        setMemHealth({
+                          ok: false,
+                          provider: memConfig.provider,
+                          message: String(err),
+                        });
+                      } finally {
+                        setIsTestingMem(false);
+                      }
+                    }}
+                  >
+                    {isTestingMem ? "Testing…" : "Test Connection"}
+                  </Button>
+                  {memHealth && (
+                    <span
+                      className={cn(
+                        "text-xs truncate",
+                        memHealth.ok ? "text-emerald-400" : "text-rose-400",
+                      )}
+                    >
+                      {memHealth.message}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 

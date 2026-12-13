@@ -3,6 +3,11 @@ import type {
   AgentConnection,
   AgentTestResult,
   AvailableCommand,
+  MemoryConfig,
+  MemoryHealth,
+  MemoryItem,
+  MemoryReflectResult,
+  MemoryScope,
   Message,
   PermissionPolicy,
   PermissionRule,
@@ -288,6 +293,61 @@ export const commitSessionChanges = (
   sessionId: string,
   message: string,
 ): Promise<string> => invoke("commit_session_changes", { sessionId, message });
+
+// Memory
+export const getMemoryConfig = (): Promise<MemoryConfig> =>
+  invoke("get_memory_config");
+
+export const updateMemoryConfig = (
+  config: MemoryConfig,
+): Promise<MemoryConfig> => invoke("update_memory_config", { config });
+
+export const testMemoryConnection = (): Promise<MemoryHealth> =>
+  invoke("test_memory_connection");
+
+export const listMemories = (
+  scope: MemoryScope,
+  query?: string,
+  limit?: number,
+): Promise<MemoryItem[]> =>
+  invoke("list_memories", {
+    scope,
+    query: query ?? null,
+    limit: limit ?? null,
+  });
+
+export const retainMemory = (
+  scope: MemoryScope,
+  content: string,
+  tags: string[] = [],
+  source = "manual",
+  pinned = false,
+): Promise<MemoryItem> =>
+  invoke("retain_memory", { scope, content, tags, source, pinned });
+
+export const recallMemories = (
+  scope: MemoryScope,
+  query: string,
+  limit?: number,
+): Promise<MemoryItem[]> =>
+  invoke("recall_memories", { scope, query, limit: limit ?? null });
+
+export const reflectMemories = (
+  scope: MemoryScope,
+  query: string,
+): Promise<MemoryReflectResult> =>
+  invoke("reflect_memories", { scope, query });
+
+export const setMemoryPinned = (
+  id: string,
+  pinned: boolean,
+): Promise<MemoryItem> => invoke("set_memory_pinned", { id, pinned });
+
+export const forgetMemory = (scope: MemoryScope, id: string): Promise<void> =>
+  invoke("forget_memory", { scope, id });
+
+export const clearMemories = (scope: MemoryScope): Promise<number> =>
+  invoke("clear_memories", { scope });
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

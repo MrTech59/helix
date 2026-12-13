@@ -1,11 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SettingsModal from "./SettingsModal";
 import { DEFAULT_SETTINGS } from "../settings";
+import * as api from "../api";
+
+vi.mock("../api", () => ({
+  getMemoryConfig: vi.fn().mockResolvedValue({
+    provider: "local",
+    retrievalMode: "mcp",
+    autoRetain: false,
+    maxRecallItems: 5,
+    hindsightBaseUrl: "http://localhost:8888",
+    hindsightApiKey: "",
+    hindsightDefaultBank: "helix-global",
+  }),
+  updateMemoryConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  testMemoryConnection: vi.fn().mockResolvedValue({
+    ok: true,
+    provider: "hindsight",
+    message: "Connected to Hindsight at http://localhost:8888",
+  }),
+}));
 
 describe("SettingsModal", () => {
-  it("switches tabs, toggles chat settings, disables dependent diff expansion, and resets defaults", async () => {
+  it("switches tabs, toggles chat settings, configures memory provider, and resets defaults", async () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn();
     const onResetSettings = vi.fn();
@@ -55,6 +74,21 @@ describe("SettingsModal", () => {
     expect(
       screen.getByRole("switch", { name: "Expand file diffs by default" }),
     ).toBeDisabled();
+
+    await user.click(screen.getByRole("tab", { name: "Memory" }));
+    await user.selectOptions(
+      screen.getByLabelText("Active Provider"),
+      "hindsight",
+    );
+    expect(api.updateMemoryConfig).toHaveBeenCalled();
+    expect(screen.getByLabelText("Hindsight Base URL")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Connected to Hindsight at http://localhost:8888"),
+      ).toBeInTheDocument();
+    });
 
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
     await user.click(screen.getByRole("switch", { name: "Dark theme" }));

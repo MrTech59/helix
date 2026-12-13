@@ -281,3 +281,32 @@ async fn default_agent_auto_assigned_switched_and_inherited() {
     assert_eq!(remaining[0].id, first.id);
     assert!(remaining[0].is_default);
 }
+
+#[tokio::test]
+async fn init_db_at_self_heals_crlf_migration_checksums() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-crlf-mig-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("test.db");
+
+    let db = helix_core::db::init_db_at(&db_path).await.unwrap();
+    // Simulate migration 20261212233000 having been recorded with a CRLF checksum
+    let crlf_sql = "ALTER TABLE projects ADD COLUMN working_dir TEXT NOT NULL DEFAULT '';\r\n";
+    let crlf_hash = helix_core::db::migration_checksum(crlf_sql);
+
+    query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = 20261212233000")
+        .bind(&crlf_hash)
+        .execute(&db)
+        .await
+        .unwrap();
+    drop(db);
+
+    let reopened = helix_core::db::init_db_at(&db_path)
+        .await
+        .expect("init_db_at should self-heal CRLF migration checksums");
+    drop(reopened);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
