@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AcpConsoleEntry,
   AcpLogEntry,
   AgentConnection,
   Message,
@@ -58,8 +59,13 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
-  const [showLogs, setShowLogs] = useState(false);
+  const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
+  const [showSidePanel, setShowSidePanel] = useState(false);
+  const [sidePanelTab, setSidePanelTab] = useState<"console" | "log">(
+    "console",
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
+  const consoleBottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     loadMessages();
@@ -69,6 +75,7 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     let unlistenPrompt: UnlistenFn | undefined;
     let unlistenPerm: UnlistenFn | undefined;
     let unlistenLog: UnlistenFn | undefined;
+    let unlistenConsole: UnlistenFn | undefined;
 
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
@@ -131,17 +138,35 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
       }
     });
 
+    listen<AcpConsoleEntry>("acp-console", (event) => {
+      if (event.payload.sessionId !== session.id) return;
+      setConsoleEntries((prev) => [...prev.slice(-499), event.payload]);
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenConsole = fn;
+      }
+    });
+
     return () => {
       active = false;
       if (unlistenPrompt) unlistenPrompt();
       if (unlistenPerm) unlistenPerm();
       if (unlistenLog) unlistenLog();
+      if (unlistenConsole) unlistenConsole();
     };
   }, [session.id]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  useEffect(() => {
+    if (showSidePanel && sidePanelTab === "console") {
+      consoleBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [consoleEntries, showSidePanel, sidePanelTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,10 +324,14 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
             Manage
           </button>
           <button
-            onClick={() => setShowLogs((v) => !v)}
-            className="text-sm px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            onClick={() => setShowSidePanel((v) => !v)}
+            className={`text-sm px-2 py-1 rounded border ${
+              showSidePanel
+                ? "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-200"
+                : "border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            }`}
           >
-            ACP Log ({acpLogs.length})
+            Console ({consoleEntries.length})
           </button>
         </div>
       </div>
@@ -341,7 +370,9 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-4 space-y-4">
+      <div className="flex-1 flex min-h-0">
+        <div className="flex-1 flex flex-col min-w-0">
+          <div className="flex-1 overflow-auto p-4 space-y-4">
         {messages.length === 0 && (
           <p className="text-center text-neutral-500 mt-8">
             Start the conversation.
@@ -536,51 +567,6 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
         <div ref={bottomRef} />
       </div>
 
-      {showLogs && (
-        <div className="h-48 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-200 flex flex-col">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-neutral-800 text-xs">
-            <span className="font-semibold">ACP Traffic Log</span>
-            <button
-              onClick={() => setAcpLogs([])}
-              className="text-neutral-400 hover:text-white"
-            >
-              Clear
-            </button>
-          </div>
-          <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
-            {acpLogs.length === 0 ? (
-              <p className="text-neutral-500">No ACP traffic yet.</p>
-            ) : (
-              acpLogs.map((entry, idx) => (
-                <details key={idx} className="border-b border-neutral-900 pb-1">
-                  <summary className="cursor-pointer select-none">
-                    <span className="text-neutral-500 mr-2">
-                      {entry.timestamp.slice(11, 19)}
-                    </span>
-                    <span
-                      className={
-                        entry.direction === "error" ||
-                        entry.direction === "stderr"
-                          ? "text-red-400 mr-2"
-                          : entry.direction === "out"
-                            ? "text-blue-400 mr-2"
-                            : "text-green-400 mr-2"
-                      }
-                    >
-                      [{entry.direction}]
-                    </span>
-                    <span>{entry.summary}</span>
-                  </summary>
-                  <pre className="mt-1 pl-4 text-neutral-400 whitespace-pre-wrap break-all">
-                    {entry.raw}
-                  </pre>
-                </details>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
       <div className="p-4 border-t border-neutral-200 dark:border-neutral-800">
         <form
           className="flex gap-2"
@@ -604,6 +590,149 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
             {isLoading ? "…" : "Send"}
           </button>
         </form>
+      </div>
+        </div>
+
+        {showSidePanel && (
+          <aside className="w-96 max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-neutral-800 text-xs">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setSidePanelTab("console")}
+                  className={`px-2 py-1 rounded ${
+                    sidePanelTab === "console"
+                      ? "bg-neutral-800 text-white font-semibold"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Console ({consoleEntries.length})
+                </button>
+                <button
+                  onClick={() => setSidePanelTab("log")}
+                  className={`px-2 py-1 rounded ${
+                    sidePanelTab === "log"
+                      ? "bg-neutral-800 text-white font-semibold"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  ACP Log ({acpLogs.length})
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() =>
+                    sidePanelTab === "console"
+                      ? setConsoleEntries([])
+                      : setAcpLogs([])
+                  }
+                  className="text-neutral-400 hover:text-white"
+                >
+                  Clear
+                </button>
+                <button
+                  onClick={() => setShowSidePanel(false)}
+                  aria-label="Close console panel"
+                  className="text-neutral-400 hover:text-white"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {sidePanelTab === "console" ? (
+              <div className="flex-1 overflow-auto p-3 font-mono text-xs space-y-2">
+                {consoleEntries.length === 0 ? (
+                  <p className="text-neutral-500">
+                    No console output yet. Tool commands, stdout, and agent
+                    stderr will appear here.
+                  </p>
+                ) : (
+                  consoleEntries.map((entry, idx) => (
+                    <div
+                      key={idx}
+                      className="border-b border-neutral-900 pb-1.5 last:border-b-0"
+                    >
+                      <div className="flex items-center gap-2 text-[10px] text-neutral-500 mb-0.5">
+                        <span>{entry.timestamp.slice(11, 19)}</span>
+                        <span
+                          className={
+                            entry.source === "stderr"
+                              ? "text-amber-400"
+                              : entry.source === "command"
+                                ? "text-cyan-400"
+                                : entry.source === "thought"
+                                  ? "text-purple-400"
+                                  : entry.source === "info"
+                                    ? "text-sky-400"
+                                    : "text-emerald-400"
+                          }
+                        >
+                          [{entry.source}]
+                        </span>
+                        {entry.title && (
+                          <span className="truncate text-neutral-400">
+                            {entry.title}
+                          </span>
+                        )}
+                      </div>
+                      <pre
+                        className={`whitespace-pre-wrap break-words ${
+                          entry.source === "command"
+                            ? "text-cyan-300"
+                            : entry.source === "stderr"
+                              ? "text-amber-200"
+                              : entry.source === "thought"
+                                ? "text-purple-200 italic"
+                                : entry.source === "info"
+                                  ? "text-sky-200"
+                                  : "text-neutral-200"
+                        }`}
+                      >
+                        {entry.text}
+                      </pre>
+                    </div>
+                  ))
+                )}
+                <div ref={consoleBottomRef} />
+              </div>
+            ) : (
+              <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
+                {acpLogs.length === 0 ? (
+                  <p className="text-neutral-500">No ACP traffic yet.</p>
+                ) : (
+                  acpLogs.map((entry, idx) => (
+                    <details
+                      key={idx}
+                      className="border-b border-neutral-900 pb-1"
+                    >
+                      <summary className="cursor-pointer select-none">
+                        <span className="text-neutral-500 mr-2">
+                          {entry.timestamp.slice(11, 19)}
+                        </span>
+                        <span
+                          className={
+                            entry.direction === "error" ||
+                            entry.direction === "stderr"
+                              ? "text-red-400 mr-2"
+                              : entry.direction === "out"
+                                ? "text-blue-400 mr-2"
+                                : "text-green-400 mr-2"
+                          }
+                        >
+                          [{entry.direction}]
+                        </span>
+                        <span>{entry.summary}</span>
+                      </summary>
+                      <pre className="mt-1 pl-4 text-neutral-400 whitespace-pre-wrap break-all">
+                        {entry.raw}
+                      </pre>
+                    </details>
+                  ))
+                )}
+              </div>
+            )}
+          </aside>
+        )}
       </div>
 
       {showAgents && (

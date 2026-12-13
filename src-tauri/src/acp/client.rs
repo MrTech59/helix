@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::acp::protocol::*;
 use crate::acp::transports::{
-    HttpSseTransport, ServerRequestHandler, StdioTransport, TrafficLogger, Transport,
-    TransportError, WebSocketTransport,
+    HttpSseTransport, ServerRequestHandler, StderrCallback, StdioTransport, TrafficLogger,
+    Transport, TransportError, WebSocketTransport,
 };
 
 pub struct AcpClient {
@@ -18,7 +18,17 @@ impl AcpClient {
         args: Vec<String>,
         working_dir: Option<String>,
     ) -> Result<Self, TransportError> {
-        let transport = StdioTransport::spawn(command, args, working_dir).await?;
+        Self::stdio_with_stderr(command, args, working_dir, None).await
+    }
+
+    pub async fn stdio_with_stderr(
+        command: String,
+        args: Vec<String>,
+        working_dir: Option<String>,
+        on_stderr: Option<StderrCallback>,
+    ) -> Result<Self, TransportError> {
+        let transport =
+            StdioTransport::spawn_with_stderr(command, args, working_dir, on_stderr).await?;
         Ok(Self::new(Arc::new(transport)))
     }
 

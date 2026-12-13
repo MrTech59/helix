@@ -104,6 +104,14 @@ fn parses_session_update_notifications() {
     );
 
     assert_eq!(parse_session_update_notification("not json"), None);
+
+    let thought = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking..."}}}}"#;
+    assert_eq!(
+        parse_session_update_notification(thought),
+        Some(SessionUpdate::ThoughtDelta {
+            delta: "Thinking...".to_string()
+        })
+    );
 }
 
 #[test]
@@ -162,7 +170,7 @@ fn serializes_set_config_option_params() {
 
 #[test]
 fn parses_tool_call_updates_and_permission_request_params() {
-    let tc = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","title":"List files","status":"in_progress","kind":"execute"}}}"#;
+    let tc = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","title":"List files","status":"in_progress","kind":"execute","rawInput":{"CommandLine":"dir C:\\temp"}}}}"#;
     assert_eq!(
         parse_session_update_notification(tc),
         Some(SessionUpdate::ToolCall {
@@ -171,10 +179,12 @@ fn parses_tool_call_updates_and_permission_request_params() {
             name: Some("run_command".to_string()),
             status: "in_progress".to_string(),
             kind: Some("execute".to_string()),
+            command: Some("dir C:\\temp".to_string()),
+            output: None,
         })
     );
 
-    let tc_update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed"}}}"#;
+    let tc_update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed","rawOutput":{"stdout":"file1.txt\nfile2.txt"}}}}"#;
     assert_eq!(
         parse_session_update_notification(tc_update),
         Some(SessionUpdate::ToolCall {
@@ -183,6 +193,22 @@ fn parses_tool_call_updates_and_permission_request_params() {
             name: Some("run_command".to_string()),
             status: "completed".to_string(),
             kind: None,
+            command: None,
+            output: Some("file1.txt\nfile2.txt".to_string()),
+        })
+    );
+
+    let tc_content_arr = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","name":"read_file","status":"completed","content":[{"type":"content","content":{"type":"text","text":"line 1"}}]}}}"#;
+    assert_eq!(
+        parse_session_update_notification(tc_content_arr),
+        Some(SessionUpdate::ToolCall {
+            tool_call_id: "call_2".to_string(),
+            title: "read_file".to_string(),
+            name: Some("read_file".to_string()),
+            status: "completed".to_string(),
+            kind: None,
+            command: None,
+            output: Some("line 1".to_string()),
         })
     );
 

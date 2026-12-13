@@ -264,6 +264,9 @@ pub enum SessionUpdate {
     TextDelta {
         delta: String,
     },
+    ThoughtDelta {
+        delta: String,
+    },
     #[serde(rename_all = "camelCase")]
     ToolCall {
         tool_call_id: String,
@@ -271,6 +274,8 @@ pub enum SessionUpdate {
         name: Option<String>,
         status: String,
         kind: Option<String>,
+        command: Option<String>,
+        output: Option<String>,
     },
     Usage {
         usage: Value,
@@ -281,6 +286,85 @@ pub enum SessionUpdate {
     Error {
         message: String,
     },
+}
+
+fn extract_tool_command(update: &Value) -> Option<String> {
+    update
+        .get("rawInput")
+        .or_else(|| update.get("args"))
+        .and_then(|input| {
+            input
+                .get("CommandLine")
+                .or_else(|| input.get("command"))
+                .and_then(|v| v.as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn extract_tool_output(update: &Value) -> Option<String> {
+    if let Some(raw_out) = update.get("rawOutput") {
+        if let Some(s) = raw_out.as_str() {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        } else if let Some(obj) = raw_out.as_object() {
+            let stdout = obj
+                .get("stdout")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let stderr = obj
+                .get("stderr")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (stdout, stderr) {
+                (Some(out), Some(err)) => return Some(format!("{}\n[stderr] {}", out, err)),
+                (Some(out), None) => return Some(out.to_string()),
+                (None, Some(err)) => return Some(format!("[stderr] {}", err)),
+                (None, None) => {}
+            }
+            for key in ["output", "text", "content"] {
+                if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                    if !s.trim().is_empty() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+            if !obj.is_empty() {
+                if let Ok(pretty) = serde_json::to_string_pretty(raw_out) {
+                    return Some(pretty);
+                }
+            }
+        }
+    }
+
+    if let Some(content) = update.get("content") {
+        if let Some(s) = content.as_str() {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        } else if let Some(arr) = content.as_array() {
+            let parts: Vec<String> = arr
+                .iter()
+                .filter_map(|item| {
+                    item.get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                        .or_else(|| item.get("text").and_then(|t| t.as_str()))
+                        .map(String::from)
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            if !parts.is_empty() {
+                return Some(parts.join("\n"));
+            }
+        }
+    }
+
+    None
 }
 
 /// Parses a JSON-RPC `session/update` notification line into a `SessionUpdate`.
@@ -301,6 +385,15 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     .and_then(|c| c.get("text"))
                     .and_then(|t| t.as_str())?;
                 Some(SessionUpdate::TextDelta {
+                    delta: text.to_string(),
+                })
+            }
+            "agent_thought_chunk" => {
+                let text = update
+                    .get("content")
+                    .and_then(|c| c.get("text"))
+                    .and_then(|t| t.as_str())?;
+                Some(SessionUpdate::ThoughtDelta {
                     delta: text.to_string(),
                 })
             }
@@ -329,12 +422,16 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     .get("kind")
                     .and_then(|v| v.as_str())
                     .map(String::from);
+                let command = extract_tool_command(update);
+                let output = extract_tool_output(update);
                 Some(SessionUpdate::ToolCall {
                     tool_call_id,
                     title,
                     name,
                     status,
                     kind,
+                    command,
+                    output,
                 })
             }
             _ => None,

@@ -13,7 +13,7 @@ use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
     PermissionOption, PermissionRequestParams, SessionConfigOption, SessionUpdate,
 };
-use crate::acp::transports::{ServerRequestHandler, TrafficLogger};
+use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
 use crate::models::{AgentConnection, Message, PermissionRule, Project, Session, Skill};
 
@@ -591,6 +591,8 @@ enum PromptUpdate {
         name: Option<String>,
         status: String,
         kind: Option<String>,
+        command: Option<String>,
+        output: Option<String>,
     },
     Stop {
         stop_reason: String,
@@ -598,6 +600,36 @@ enum PromptUpdate {
     Error {
         message: String,
     },
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpConsoleEvent {
+    session_id: String,
+    timestamp: String,
+    source: String,
+    title: Option<String>,
+    text: String,
+}
+
+fn emit_console(
+    app: &AppHandle,
+    session_id: &str,
+    source: &str,
+    title: Option<String>,
+    text: impl Into<String>,
+) {
+    app.emit(
+        "acp-console",
+        AcpConsoleEvent {
+            session_id: session_id.to_string(),
+            timestamp: Utc::now().to_rfc3339(),
+            source: source.to_string(),
+            title,
+            text: text.into(),
+        },
+    )
+    .ok();
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -703,7 +735,7 @@ pub async fn probe_agent_config_options(
                 .unwrap_or_else(|_| ".".to_string())
         });
 
-    let client = build_acp_client(&agent, Some(cwd.clone())).await?;
+    let client = build_acp_client(&agent, Some(cwd.clone()), None).await?;
     client.initialize().await.map_err(|e| e.to_string())?;
     let new_res = client.session_new(cwd).await.map_err(|e| e.to_string())?;
     let options = new_res.resolved_config_options();
@@ -719,6 +751,7 @@ pub async fn probe_agent_config_options(
 }
 
 async fn ensure_acp_session(
+    app: Option<&AppHandle>,
     db: &State<'_, Db>,
     acp_manager: &State<'_, AcpSessionManager>,
     session_id: &str,
@@ -744,11 +777,41 @@ async fn ensure_acp_session(
     let project = fetch_project(db, &session.project_id).await?;
     let cwd = extract_working_dir(&project, &agent.config);
 
-    let client = Arc::new(build_acp_client(&agent, Some(cwd.clone())).await?);
+    let on_stderr: Option<StderrCallback> = app.map(|app_handle| {
+        let app_err = app_handle.clone();
+        let sid_err = session_id.to_string();
+        let cb: StderrCallback = Arc::new(move |line: String| {
+            app_err
+                .emit(
+                    "acp-console",
+                    AcpConsoleEvent {
+                        session_id: sid_err.clone(),
+                        timestamp: Utc::now().to_rfc3339(),
+                        source: "stderr".to_string(),
+                        title: None,
+                        text: line,
+                    },
+                )
+                .ok();
+        });
+        cb
+    });
+
+    let client = Arc::new(build_acp_client(&agent, Some(cwd.clone()), on_stderr).await?);
     client.initialize().await.map_err(|e| e.to_string())?;
-    let new_res = client.session_new(cwd).await.map_err(|e| e.to_string())?;
+    let new_res = client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?;
     let acp_session_id = new_res.session_id.clone();
     let mut config_options = new_res.resolved_config_options();
+
+    if let Some(app_handle) = app {
+        emit_console(
+            app_handle,
+            session_id,
+            "info",
+            Some(agent.name.clone()),
+            format!("Connected to {} (cwd: {})", agent.name, cwd),
+        );
+    }
 
     acp_manager
         .probed_options
@@ -763,6 +826,15 @@ async fn ensure_acp_session(
         {
             Ok(updated) if !updated.is_empty() => {
                 config_options = updated;
+                if let Some(app_handle) = app {
+                    emit_console(
+                        app_handle,
+                        session_id,
+                        "info",
+                        None,
+                        format!("Applied default {} = {}", config_id, value),
+                    );
+                }
             }
             Ok(_) => {
                 for opt in &mut config_options {
@@ -770,12 +842,30 @@ async fn ensure_acp_session(
                         opt.current_value = value.clone();
                     }
                 }
+                if let Some(app_handle) = app {
+                    emit_console(
+                        app_handle,
+                        session_id,
+                        "info",
+                        None,
+                        format!("Applied default {} = {}", config_id, value),
+                    );
+                }
             }
             Err(err) => {
                 eprintln!(
                     "[acp] failed to apply project default config option {}={}: {}",
                     config_id, value, err
                 );
+                if let Some(app_handle) = app {
+                    emit_console(
+                        app_handle,
+                        session_id,
+                        "stderr",
+                        None,
+                        format!("Failed default {} = {}: {}", config_id, value, err),
+                    );
+                }
             }
         }
     }
@@ -806,23 +896,25 @@ async fn ensure_acp_session(
 
 #[tauri::command]
 pub async fn connect_acp_session(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, AcpSessionManager>,
     session_id: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    let cached = ensure_acp_session(&db, &acp_manager, &session_id).await?;
+    let cached = ensure_acp_session(Some(&app), &db, &acp_manager, &session_id).await?;
     Ok(cached.config_options)
 }
 
 #[tauri::command]
 pub async fn set_session_config_option(
+    app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, AcpSessionManager>,
     session_id: String,
     config_id: String,
     value: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    let cached = ensure_acp_session(&db, &acp_manager, &session_id).await?;
+    let cached = ensure_acp_session(Some(&app), &db, &acp_manager, &session_id).await?;
     let updated = cached
         .client
         .set_config_option(cached.acp_session_id.clone(), config_id.clone(), value.clone())
@@ -1014,7 +1106,7 @@ pub async fn send_prompt(
     content: String,
 ) -> Result<(), String> {
     let session = fetch_session(&db, &session_id).await?;
-    let cached = ensure_acp_session(&db, &acp_manager, &session_id).await?;
+    let cached = ensure_acp_session(Some(&app), &db, &acp_manager, &session_id).await?;
 
     let full_content = if !cached.context_sent {
         let project = fetch_project(&db, &session.project_id).await?;
@@ -1173,6 +1265,13 @@ pub async fn send_prompt(
                                 },
                             )
                             .ok();
+                        emit_console(
+                            &app_perm,
+                            &session_id_perm,
+                            "info",
+                            Some(tool_key.clone()),
+                            format!("Auto-approved {} ({})", tool_key, reason),
+                        );
                         return Ok(serde_json::json!({
                             "outcome": {
                                 "outcome": "selected",
@@ -1192,6 +1291,14 @@ pub async fn send_prompt(
                         tool_name: tool_key,
                         tx,
                     },
+                );
+
+                emit_console(
+                    &app_perm,
+                    &session_id_perm,
+                    "info",
+                    tool_name.clone(),
+                    format!("Permission requested: {}", title),
                 );
 
                 app_perm
@@ -1243,6 +1350,9 @@ pub async fn send_prompt(
         })
     });
 
+    let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
+    emit_console(&app, &session_id, "info", None, "Prompt sent");
+
     let prompt_result = match cached
         .client
         .prompt_streaming_with_handlers(
@@ -1265,13 +1375,59 @@ pub async fn send_prompt(
                             .ok();
                     }
                 }
+                SessionUpdate::ThoughtDelta { delta } => {
+                    if !delta.trim().is_empty() {
+                        emit_console(&app_cb, &session_id_cb, "thought", None, delta);
+                    }
+                }
                 SessionUpdate::ToolCall {
                     tool_call_id,
                     title,
                     name,
                     status,
                     kind,
+                    command,
+                    output,
                 } => {
+                    let should_log = logged_commands
+                        .lock()
+                        .map(|mut set| set.insert(tool_call_id.clone()))
+                        .unwrap_or(false);
+                    if should_log {
+                        let line = match &command {
+                            Some(cmd) => format!("$ {}", cmd),
+                            None => match &name {
+                                Some(n) if n != &title => format!("{}: {}", n, title),
+                                _ => title.clone(),
+                            },
+                        };
+                        emit_console(
+                            &app_cb,
+                            &session_id_cb,
+                            "command",
+                            name.clone().or_else(|| Some(title.clone())),
+                            line,
+                        );
+                    }
+                    if let Some(out) = &output {
+                        if !out.trim().is_empty() {
+                            emit_console(
+                                &app_cb,
+                                &session_id_cb,
+                                "stdout",
+                                Some(title.clone()),
+                                out.clone(),
+                            );
+                        }
+                    } else if status == "completed" || status == "failed" {
+                        emit_console(
+                            &app_cb,
+                            &session_id_cb,
+                            "info",
+                            name.clone(),
+                            format!("{} ({})", title, status),
+                        );
+                    }
                     app_cb
                         .emit(
                             "prompt-update",
@@ -1283,12 +1439,15 @@ pub async fn send_prompt(
                                     name,
                                     status,
                                     kind,
+                                    command,
+                                    output,
                                 },
                             },
                         )
                         .ok();
                 }
                 SessionUpdate::Error { message } => {
+                    emit_console(&app_cb, &session_id_cb, "stderr", None, message.clone());
                     app_cb
                         .emit(
                             "prompt-update",
@@ -1308,6 +1467,7 @@ pub async fn send_prompt(
     {
         Ok(res) => res,
         Err(e) => {
+            emit_console(&app, &session_id, "stderr", None, format!("Error: {}", e));
             if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
             }
@@ -1345,6 +1505,14 @@ pub async fn send_prompt(
     let stop_reason = prompt_result
         .stop_reason
         .unwrap_or_else(|| "end_turn".to_string());
+
+    emit_console(
+        &app,
+        &session_id,
+        "info",
+        None,
+        format!("Turn finished (stopReason: {})", stop_reason),
+    );
 
     if final_content.is_empty() {
         app.emit(
@@ -1415,6 +1583,7 @@ pub fn extract_working_dir(project: &Project, config_str: &str) -> String {
 async fn build_acp_client(
     agent: &AgentConnection,
     working_dir: Option<String>,
+    on_stderr: Option<StderrCallback>,
 ) -> Result<AcpClient, String> {
     let config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
     match agent.transport.as_str() {
@@ -1440,7 +1609,7 @@ async fn build_acp_client(
                     .and_then(|v| v.as_str())
                     .map(String::from)
             });
-            AcpClient::stdio(command, args, resolved_dir)
+            AcpClient::stdio_with_stderr(command, args, resolved_dir, on_stderr)
                 .await
                 .map_err(|e| e.to_string())
         }

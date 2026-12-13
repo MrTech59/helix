@@ -175,6 +175,40 @@ describe("SessionView", () => {
           raw: '{"method":"session/request_permission"}',
         },
       });
+      handlers["acp-console"]({
+        payload: {
+          sessionId: "s1",
+          timestamp: "2026-12-12T23:35:01Z",
+          source: "command",
+          title: "run_command",
+          text: "$ Get-ChildItem C:\\temp\\live-kill",
+        },
+      });
+      handlers["acp-console"]({
+        payload: {
+          sessionId: "s1",
+          timestamp: "2026-12-12T23:35:02Z",
+          source: "stdout",
+          title: "run_command",
+          text: "Protocol-Kill-Switch.exe",
+        },
+      });
+      handlers["acp-console"]({
+        payload: {
+          sessionId: "s1",
+          timestamp: "2026-12-12T23:35:03Z",
+          source: "info",
+          text: "Connected to Antigravity",
+        },
+      });
+      handlers["acp-console"]({
+        payload: {
+          sessionId: "s1",
+          timestamp: "2026-12-12T23:35:04Z",
+          source: "thought",
+          text: "Checking folder contents",
+        },
+      });
     });
 
     expect(
@@ -208,8 +242,15 @@ describe("SessionView", () => {
       "once",
     );
 
+    await user.click(screen.getByRole("button", { name: /Console \(4\)/ }));
+    expect(
+      screen.getByText("$ Get-ChildItem C:\\temp\\live-kill"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Protocol-Kill-Switch.exe")).toBeInTheDocument();
+    expect(screen.getByText("Connected to Antigravity")).toBeInTheDocument();
+    expect(screen.getByText("Checking folder contents")).toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: /ACP Log \(1\)/ }));
-    expect(screen.getByText("ACP Traffic Log")).toBeInTheDocument();
     expect(
       screen.getByText("session/request_permission"),
     ).toBeInTheDocument();

@@ -41,6 +41,7 @@ pub type ServerRequestFuture =
     Pin<Box<dyn Future<Output = std::result::Result<Value, (i32, String)>> + Send>>;
 pub type ServerRequestHandler = Arc<dyn Fn(String, Value) -> ServerRequestFuture + Send + Sync>;
 pub type TrafficLogger = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type StderrCallback = Arc<dyn Fn(String) + Send + Sync>;
 
 #[async_trait]
 pub trait Transport: Send + Sync {
@@ -139,6 +140,15 @@ impl StdioTransport {
         args: Vec<String>,
         working_dir: Option<String>,
     ) -> Result<Self> {
+        Self::spawn_with_stderr(command, args, working_dir, None).await
+    }
+
+    pub async fn spawn_with_stderr(
+        command: String,
+        args: Vec<String>,
+        working_dir: Option<String>,
+        on_stderr: Option<StderrCallback>,
+    ) -> Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .stdin(std::process::Stdio::piped())
@@ -165,7 +175,7 @@ impl StdioTransport {
 
         // Forward stderr to the Tauri log and keep recent lines for error diagnostics.
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(log_stderr(stderr, stderr_lines.clone()));
+            tokio::spawn(log_stderr(stderr, stderr_lines.clone(), on_stderr));
         }
 
         Ok(Self {
@@ -177,10 +187,17 @@ impl StdioTransport {
     }
 }
 
-async fn log_stderr(stderr: ChildStderr, stderr_lines: Arc<Mutex<Vec<String>>>) {
+async fn log_stderr(
+    stderr: ChildStderr,
+    stderr_lines: Arc<Mutex<Vec<String>>>,
+    on_stderr: Option<StderrCallback>,
+) {
     let mut reader = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = reader.next_line().await {
         eprintln!("[agent stderr] {}", line);
+        if let Some(cb) = &on_stderr {
+            cb(line.clone());
+        }
         let mut lines = stderr_lines.lock().await;
         if lines.len() >= 20 {
             lines.remove(0);

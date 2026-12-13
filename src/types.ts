@@ -111,3 +111,11 @@ export interface AcpLogEntry {
   summary: string;
   raw: string;
 }
+
+export interface AcpConsoleEntry {
+  sessionId: string;
+  timestamp: string;
+  source: string;
+  title?: string;
+  text: string;
+}
