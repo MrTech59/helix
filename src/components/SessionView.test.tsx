@@ -1449,4 +1449,37 @@ describe("SessionView", () => {
       );
     });
   });
+
+  it("expands terminal tool call cards to show $ command and output", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-term",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "t-term",
+          name: "terminal",
+          title: "Ran git status --short",
+          kind: "execute",
+          status: "completed",
+          command: "git status --short",
+          output: "M src/App.tsx",
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const cardBtn = await screen.findByRole("button", {
+      name: /terminal: Ran git status --short/i,
+    });
+    expect(screen.queryByText("M src/App.tsx")).not.toBeInTheDocument();
+
+    await user.click(cardBtn);
+    expect(screen.getByText("git status --short")).toBeInTheDocument();
+    expect(screen.getByText("M src/App.tsx")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
+  });
 });

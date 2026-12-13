@@ -939,6 +939,8 @@ export default function SessionView({
         : isActive
           ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30 animate-pulse"
           : "bg-muted text-muted-foreground border-border";
+    const isTerminal =
+      tc.kind === "execute" || tc.name === "terminal" || Boolean(tc.command);
     const label =
       tc.name && tc.name !== tc.title ? `${tc.name}: ${tc.title}` : tc.title;
 
@@ -964,6 +966,9 @@ export default function SessionView({
             ) : (
               <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
             )}
+            {isTerminal && (
+              <Terminal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            )}
             <span className="font-mono truncate">{label}</span>
             {tc.kind && (
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
@@ -984,11 +989,30 @@ export default function SessionView({
           <div className="px-3 py-2 border-t border-border/60 bg-muted/20 space-y-2">
             {tc.command && (
               <div className="space-y-1">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Input / Command
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    {isTerminal ? "Command" : "Input / Command"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Copy command"
+                    title="Copy command"
+                    onClick={() => {
+                      if (tc.command) {
+                        void navigator.clipboard?.writeText(tc.command);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    <Copy className="h-3 w-3" />
+                    Copy
+                  </button>
                 </div>
                 <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
-                  {tc.command}
+                  {isTerminal && (
+                    <span className="select-none text-muted-foreground">$ </span>
+                  )}
+                  <span>{tc.command}</span>
                 </pre>
               </div>
             )}
@@ -997,7 +1021,7 @@ export default function SessionView({
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Output
                 </div>
-                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-48 overflow-auto whitespace-pre-wrap break-words">
+                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-72 overflow-auto whitespace-pre-wrap break-words">
                   {tc.output}
                 </pre>
               </div>

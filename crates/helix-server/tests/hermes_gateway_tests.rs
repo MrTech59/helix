@@ -294,7 +294,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<MockGatewayState>) {
                         "params": {
                             "type": "tool.start",
                             "session_id": sid,
-                            "payload": { "id": "t1", "name": "read_file" }
+                            "payload": {
+                                "tool_id": "t1",
+                                "name": "terminal",
+                                "args": { "command": "git status --short" },
+                                "preview": "Ran git status --short"
+                            }
                         }
                     }),
                     json!({
@@ -303,7 +308,13 @@ async fn handle_ws(socket: WebSocket, state: Arc<MockGatewayState>) {
                         "params": {
                             "type": "tool.complete",
                             "session_id": sid,
-                            "payload": { "id": "t1", "name": "read_file", "output": "ok" }
+                            "payload": {
+                                "tool_id": "t1",
+                                "name": "terminal",
+                                "args": { "command": "git status --short" },
+                                "result": { "exit_code": 0 },
+                                "result_text": "M src/App.tsx"
+                            }
                         }
                     }),
                     json!({
@@ -460,11 +471,19 @@ async fn hermes_gateway_authenticates_streams_and_cancels() {
     )));
     assert!(collected.iter().any(|u| matches!(
         u,
-        SessionUpdate::ToolCall { title, status, .. } if title == "read_file" && status == "in_progress"
+        SessionUpdate::ToolCall { tool_call_id, title, status, command, .. }
+            if tool_call_id == "t1"
+                && title == "Ran git status --short"
+                && status == "in_progress"
+                && command.as_deref() == Some("git status --short")
     )));
     assert!(collected.iter().any(|u| matches!(
         u,
-        SessionUpdate::ToolCall { status, output, .. } if status == "completed" && output.as_deref() == Some("ok")
+        SessionUpdate::ToolCall { tool_call_id, status, command, output, .. }
+            if tool_call_id == "t1"
+                && status == "completed"
+                && command.as_deref() == Some("git status --short")
+                && output.as_deref() == Some("M src/App.tsx")
     )));
     assert!(collected.iter().any(|u| matches!(
         u,

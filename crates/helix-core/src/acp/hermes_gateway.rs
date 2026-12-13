@@ -932,6 +932,119 @@ fn extract_prompt_text(params: &Value) -> String {
     parts.join("\n")
 }
 
+fn extract_hermes_tool_id(payload: &Value) -> String {
+    payload
+        .get("tool_id")
+        .or_else(|| payload.get("id"))
+        .or_else(|| payload.get("tool_call_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| Uuid::new_v4().to_string())
+}
+
+fn extract_hermes_tool_raw_input(payload: &Value) -> Option<Value> {
+    if let Some(args) = payload.get("args") {
+        if let Some(obj) = args.as_object() {
+            if !obj.is_empty() {
+                return Some(args.clone());
+            }
+        } else if let Some(s) = args.as_str() {
+            if !s.trim().is_empty() {
+                return Some(args.clone());
+            }
+        }
+    }
+    if let Some(cmd) = payload.get("command").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some(json!({ "command": cmd.trim() }));
+    }
+    if let Some(args_text) = payload.get("args_text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some(Value::String(args_text.trim().to_string()));
+    }
+    None
+}
+
+fn extract_hermes_tool_command_preview(raw_input: Option<&Value>) -> Option<String> {
+    let input = raw_input?;
+    if let Some(s) = input.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    for key in ["command", "cmd", "script", "path"] {
+        if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_hermes_tool_title(name: &str, payload: &Value, cmd_preview: Option<&str>) -> String {
+    if let Some(preview) = payload
+        .get("preview")
+        .or_else(|| payload.get("title"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return preview.to_string();
+    }
+    if name == "terminal" {
+        if let Some(cmd) = cmd_preview {
+            let single_line = cmd.lines().next().unwrap_or(cmd).trim();
+            let truncated = if single_line.chars().count() > 72 {
+                format!("{}…", single_line.chars().take(71).collect::<String>())
+            } else {
+                single_line.to_string()
+            };
+            return format!("Ran {}", truncated);
+        }
+    }
+    name.to_string()
+}
+
+fn extract_hermes_tool_output(payload: &Value) -> (Option<Value>, bool) {
+    let exit_code = payload
+        .get("result")
+        .and_then(|r| r.get("exit_code"))
+        .or_else(|| payload.get("exit_code"))
+        .and_then(|v| v.as_i64());
+    let is_failed = exit_code.is_some_and(|code| code != 0);
+
+    if let Some(rt) = payload
+        .get("result_text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return (Some(Value::String(rt.to_string())), is_failed);
+    }
+
+    if let Some(res) = payload.get("result").filter(|v| !v.is_null()) {
+        if res.is_string() || res.is_object() {
+            return (Some(res.clone()), is_failed);
+        }
+    }
+
+    for key in ["output", "summary", "inline_diff"] {
+        if let Some(s) = payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return (Some(Value::String(s.to_string())), is_failed);
+        }
+    }
+
+    (None, is_failed)
+}
+
 #[async_trait]
 impl Transport for HermesGatewayTransport {
     async fn send(&self, message: String) -> Result<()> {
@@ -1265,53 +1378,66 @@ impl Transport for HermesGatewayTransport {
                             }
                         }
                         "tool.start" => {
-                            let tool_id = payload
-                                .get("id")
-                                .or_else(|| payload.get("tool_call_id"))
-                                .and_then(|v| v.as_str())
-                                .map(String::from)
-                                .unwrap_or_else(|| Uuid::new_v4().to_string());
-                            let title = payload
-                                .get("title")
-                                .or_else(|| payload.get("name"))
+                            let tool_id = extract_hermes_tool_id(&payload);
+                            let name = payload
+                                .get("name")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("tool");
-                            on_notification(acp_session_update(
-                                &sid,
-                                json!({
-                                    "sessionUpdate": "tool_call",
-                                    "toolCallId": tool_id,
-                                    "title": title,
-                                    "status": "in_progress"
-                                }),
-                            ));
+                            let raw_input = extract_hermes_tool_raw_input(&payload);
+                            let cmd_preview = extract_hermes_tool_command_preview(raw_input.as_ref());
+                            let title = extract_hermes_tool_title(name, &payload, cmd_preview.as_deref());
+                            let kind = if name == "terminal" || cmd_preview.is_some() {
+                                Some("execute")
+                            } else {
+                                None
+                            };
+                            let mut update = json!({
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": tool_id,
+                                "name": name,
+                                "title": title,
+                                "status": "in_progress"
+                            });
+                            if let Some(k) = kind {
+                                update["kind"] = json!(k);
+                            }
+                            if let Some(inp) = raw_input {
+                                update["rawInput"] = inp;
+                            }
+                            on_notification(acp_session_update(&sid, update));
                         }
                         "tool.complete" => {
-                            let tool_id = payload
-                                .get("id")
-                                .or_else(|| payload.get("tool_call_id"))
-                                .and_then(|v| v.as_str())
-                                .map(String::from)
-                                .unwrap_or_else(|| Uuid::new_v4().to_string());
-                            let title = payload
-                                .get("title")
-                                .or_else(|| payload.get("name"))
+                            let tool_id = extract_hermes_tool_id(&payload);
+                            let name = payload
+                                .get("name")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("tool");
-                            let output = payload
-                                .get("output")
-                                .or_else(|| payload.get("result"))
-                                .and_then(|v| v.as_str());
-                            on_notification(acp_session_update(
-                                &sid,
-                                json!({
-                                    "sessionUpdate": "tool_call_update",
-                                    "toolCallId": tool_id,
-                                    "title": title,
-                                    "status": "completed",
-                                    "rawOutput": output
-                                }),
-                            ));
+                            let raw_input = extract_hermes_tool_raw_input(&payload);
+                            let cmd_preview = extract_hermes_tool_command_preview(raw_input.as_ref());
+                            let title = extract_hermes_tool_title(name, &payload, cmd_preview.as_deref());
+                            let kind = if name == "terminal" || cmd_preview.is_some() {
+                                Some("execute")
+                            } else {
+                                None
+                            };
+                            let (raw_output, is_failed) = extract_hermes_tool_output(&payload);
+                            let mut update = json!({
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": tool_id,
+                                "name": name,
+                                "title": title,
+                                "status": if is_failed { "failed" } else { "completed" },
+                            });
+                            if let Some(k) = kind {
+                                update["kind"] = json!(k);
+                            }
+                            if let Some(inp) = raw_input {
+                                update["rawInput"] = inp;
+                            }
+                            if let Some(out) = raw_output {
+                                update["rawOutput"] = out;
+                            }
+                            on_notification(acp_session_update(&sid, update));
                         }
                         "message.complete" => {
                             if !saw_delta {
