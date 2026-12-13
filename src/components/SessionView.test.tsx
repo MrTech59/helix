@@ -2701,4 +2701,75 @@ describe("SessionView", () => {
     expect(screen.getByText(/1\.6K tok/)).toBeInTheDocument();
     expect(screen.getByText("6%")).toBeInTheDocument();
   });
+
+  it("renders live and persisted ACP plan task checklists", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-plan-saved",
+        session_id: "s1",
+        role: "plan",
+        content: JSON.stringify([
+          { content: "Saved step 1", status: "completed" },
+          { content: "Saved step 2", status: "completed" },
+        ]),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "prompt-update") {
+        promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    let resolvePrompt!: () => void;
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-u-plan",
+      session_id: "s1",
+      role: "user",
+      content: "build it",
+      created_at: "2026-01-01T00:00:01Z",
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    expect(await screen.findByText("Saved step 1")).toBeInTheDocument();
+    expect(screen.getByText("2/2 completed")).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText("Type a message..."), "build it");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalled();
+    });
+
+    act(() => {
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "plan",
+          entries: [
+            { content: "Live step 1", status: "completed" },
+            { content: "Live step 2", status: "in_progress" },
+            { content: "Live step 3", status: "pending" },
+          ],
+        },
+      });
+    });
+
+    expect(screen.getByText("Live step 1")).toBeInTheDocument();
+    expect(screen.getByText("Live step 2")).toBeInTheDocument();
+    expect(screen.getByText("1/3 completed")).toBeInTheDocument();
+
+    resolvePrompt();
+  });
 });

@@ -54,6 +54,14 @@ vi.mock("../api", () => ({
   pickExecutableFile: vi.fn().mockResolvedValue(null),
   getAutostartEnabled: vi.fn().mockResolvedValue(true),
   setAutostartEnabled: vi.fn().mockImplementation(async (enabled: boolean) => enabled),
+  listAgentConnections: vi.fn().mockResolvedValue([]),
+  createAgentConnection: vi.fn(),
+  updateAgentConnection: vi.fn(),
+  deleteAgentConnection: vi.fn(),
+  setDefaultAgentConnection: vi.fn(),
+  detectAgentExecutable: vi.fn().mockResolvedValue(null),
+  testAgentConnection: vi.fn(),
+  probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
 }));
 
 describe("SettingsModal", () => {
@@ -250,5 +258,29 @@ describe("SettingsModal", () => {
     await waitFor(() => {
       expect(api.setAutostartEnabled).toHaveBeenCalledWith(false);
     });
+  });
+
+  it("renders the ACP Agents tab and supports opening directly with initialTab='agents'", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        initialTab="agents"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const agentsTab = screen.getByRole("tab", { name: "ACP Agents" });
+    expect(agentsTab).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => {
+      expect(screen.getByText("Saved agents")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("tab", { name: "Chat" }));
+    expect(screen.getByText("Chat Window")).toBeInTheDocument();
   });
 });

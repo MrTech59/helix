@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Bot,
   Brain,
   Download,
   Globe,
@@ -49,9 +50,11 @@ import type {
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import AgentConnectionPanel from "./AgentConnectionPanel";
 
-type SettingsTab =
+export type SettingsTab =
   | "chat"
+  | "agents"
   | "memory"
   | "browser"
   | "appearance"
@@ -61,6 +64,8 @@ type SettingsTab =
 interface SettingsModalProps {
   settings: AppSettings;
   darkMode: boolean;
+  initialTab?: SettingsTab;
+  onAgentsChanged?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onResetSettings: () => void;
   onToggleDarkMode: () => void;
@@ -142,6 +147,8 @@ const SHORTCUTS: Array<{ keys: string; description: string }> = [
 export default function SettingsModal({
   settings,
   darkMode,
+  initialTab = "chat",
+  onAgentsChanged,
   onUpdateSettings,
   onResetSettings,
   onToggleDarkMode,
@@ -154,7 +161,10 @@ export default function SettingsModal({
   onUpdateFound,
   onClose,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("chat");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [memConfig, setMemConfig] = useState<MemoryConfig>({
     provider: "local",
     retrievalMode: "mcp",
@@ -336,6 +346,7 @@ export default function SettingsModal({
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
+    { id: "agents", label: "ACP Agents", icon: Bot },
     { id: "memory", label: "Memory", icon: Brain },
     { id: "browser", label: "Browser", icon: Globe },
     { id: "appearance", label: "Appearance", icon: Palette },
@@ -350,7 +361,7 @@ export default function SettingsModal({
       aria-modal="true"
       aria-label="Settings"
     >
-      <div className="w-full max-w-2xl h-[560px] max-h-[85vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-3xl h-[620px] max-h-[88vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
           <div className="flex items-center gap-2">
             <Settings className="h-4 w-4 text-primary" />
@@ -372,7 +383,7 @@ export default function SettingsModal({
           <nav
             role="tablist"
             aria-label="Settings sections"
-            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1"
+            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-visible whitespace-nowrap"
           >
             {tabs.map((tab) => {
               const Icon = tab.icon;
@@ -399,6 +410,12 @@ export default function SettingsModal({
           </nav>
 
           <div className="flex-1 overflow-auto p-4 space-y-3">
+            {activeTab === "agents" && (
+              <AgentConnectionPanel
+                embedded
+                onAgentsChanged={onAgentsChanged}
+              />
+            )}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div className="mb-1">

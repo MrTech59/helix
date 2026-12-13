@@ -35,7 +35,9 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 interface AgentConnectionPanelProps {
-  onClose: () => void;
+  onClose?: () => void;
+  embedded?: boolean;
+  onAgentsChanged?: () => void;
 }
 
 interface AcpPreset {
@@ -191,6 +193,8 @@ function groupConfigChoices(
 
 export default function AgentConnectionPanel({
   onClose,
+  embedded = false,
+  onAgentsChanged,
 }: AgentConnectionPanelProps) {
   const [connections, setConnections] = useState<AgentConnection[]>([]);
   const [presetId, setPresetId] = useState<string>("");
@@ -412,6 +416,7 @@ export default function AgentConnectionPanel({
       }
       reset();
       await load();
+      onAgentsChanged?.();
     } catch (err) {
       setError(String(err));
     }
@@ -518,54 +523,49 @@ export default function AgentConnectionPanel({
       reset();
     }
     await load();
+    onAgentsChanged?.();
   };
 
   const makeDefault = async (id: string) => {
     await setDefaultAgentConnection(id);
     await load();
+    onAgentsChanged?.();
   };
 
   const selectedPreset = ACP_PRESETS.find((p) => p.id === presetId);
   const canBrowseLocal = isTauriEnv() && !getActiveRemoteBackend();
   const configSummary = summarizeConfig(transport, config);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-              <Bot className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold leading-tight">ACP Agents</h2>
-              <p className="text-xs text-muted-foreground">
-                Pick a preset or customize your agent connection
-              </p>
-            </div>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Close ACP Agents"
-            onClick={onClose}
-          >
-            <X className="h-4 w-4" />
-          </Button>
+  const content = (
+    <div className={embedded ? "space-y-5" : "p-5 overflow-auto space-y-5"}>
+      {embedded && (
+        <div>
+          <h3 className="text-sm font-semibold">ACP Agents</h3>
+          <p className="text-xs text-muted-foreground">
+            Configure local or remote ACP agent connections.
+          </p>
         </div>
-
-        <div className="p-5 overflow-auto space-y-6">
-          <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
-            {editing && (
-              <div className="text-xs font-medium text-primary">
-                Editing: {editing.name}
-              </div>
-            )}
-            {error && (
-              <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
-                {error}
-              </div>
-            )}
+      )}
+      <div className="rounded-xl border border-border/70 bg-card/50 p-4 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            {editing ? `Editing: ${editing.name}` : "Add agent connection"}
+          </span>
+          {editing && (
+            <button
+              type="button"
+              onClick={reset}
+              className="text-xs text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel edit
+            </button>
+          )}
+        </div>
+        {error && (
+          <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+            {error}
+          </div>
+        )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
@@ -985,73 +985,44 @@ export default function AgentConnectionPanel({
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            <h3 className="text-sm font-semibold">Saved agents</h3>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Saved agents
+              </h3>
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                {connections.length}
+              </span>
+            </div>
             {connections.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-2">
+              <p className="text-xs text-muted-foreground py-3 px-4 rounded-xl border border-dashed border-border/70 text-center">
                 No agents configured yet. Pick a preset above to get started.
               </p>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {connections.map((conn) => {
                   const summary = summarizeConfig(conn.transport, conn.config);
                   const isExpanded = !!expandedCards[conn.id];
                   return (
                     <div
                       key={conn.id}
-                      className="rounded-lg border border-border bg-background p-3 space-y-2"
+                      className="rounded-xl border border-border/70 bg-card/40 hover:border-border transition-colors p-3.5 space-y-2.5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="font-medium text-sm truncate">
                             {conn.name}
                           </span>
-                          <Badge variant="secondary">{conn.transport}</Badge>
-                          {conn.is_default && (
-                            <Badge variant="default" className="gap-1">
-                              <Star className="h-3 w-3 fill-current" />
-                              Default
-                            </Badge>
-                          )}
+                          <span className="px-2 py-0.5 rounded-md bg-muted text-muted-foreground text-[11px] font-mono shrink-0">
+                            {conn.transport}
+                          </span>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {!conn.is_default && (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => makeDefault(conn.id)}
-                            >
-                              Set default
-                            </Button>
-                          )}
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            aria-label={`Test ${conn.name}`}
-                            disabled={testingAgentId === conn.id}
-                            onClick={() => runAgentTest(conn.id)}
-                          >
-                            <FlaskConical className="h-3 w-3" />
-                            {testingAgentId === conn.id ? "Testing…" : "Test"}
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => startEditing(conn)}
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Edit
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            onClick={() => remove(conn.id)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Delete
-                          </Button>
-                        </div>
+                        {conn.is_default && (
+                          <Badge variant="default" className="gap-1 shrink-0">
+                            <Star className="h-3 w-3 fill-current" />
+                            Default
+                          </Badge>
+                        )}
                       </div>
 
                       <div className="flex items-center justify-between gap-2">
@@ -1080,7 +1051,7 @@ export default function AgentConnectionPanel({
 
                       {testResults[conn.id] && (
                         <div
-                          className={`text-xs px-2.5 py-1.5 rounded border ${
+                          className={`text-xs px-2.5 py-1.5 rounded-md border ${
                             testResults[conn.id].ok
                               ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
                               : testResults[conn.id].needsAuth
@@ -1093,10 +1064,53 @@ export default function AgentConnectionPanel({
                       )}
 
                       {isExpanded && (
-                        <pre className="text-xs font-mono text-muted-foreground overflow-auto bg-muted/40 p-2 rounded border border-border">
+                        <pre className="text-xs font-mono text-muted-foreground overflow-auto bg-muted/40 p-2.5 rounded-lg border border-border/60">
                           {conn.config}
                         </pre>
                       )}
+
+                      <div className="pt-2 border-t border-border/40 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            aria-label={`Test ${conn.name}`}
+                            disabled={testingAgentId === conn.id}
+                            onClick={() => runAgentTest(conn.id)}
+                          >
+                            <FlaskConical className="h-3 w-3" />
+                            {testingAgentId === conn.id ? "Testing…" : "Test"}
+                          </Button>
+                          {!conn.is_default && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => makeDefault(conn.id)}
+                            >
+                              Set default
+                            </Button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => startEditing(conn)}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => remove(conn.id)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
@@ -1104,6 +1118,39 @@ export default function AgentConnectionPanel({
             )}
           </div>
         </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+              <Bot className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold leading-tight">ACP Agents</h2>
+              <p className="text-xs text-muted-foreground">
+                Pick a preset or customize your agent connection
+              </p>
+            </div>
+          </div>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Close ACP Agents"
+              onClick={onClose}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          )}
+        </div>
+        {content}
       </div>
     </div>
   );

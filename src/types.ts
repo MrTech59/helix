@@ -116,6 +116,12 @@ export interface BrowserState {
   headless: boolean;
 }
 
+export interface PlanEntry {
+  content: string;
+  status: string;
+  priority?: string;
+}
+
 export interface Message {
   id: string;
   session_id: string;

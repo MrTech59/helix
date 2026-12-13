@@ -468,4 +468,29 @@ describe("AgentConnectionPanel", () => {
       screen.queryByText(/Editing: Hermes \(Remote HTTP Gateway\)/i),
     ).not.toBeInTheDocument();
   });
+
+  it("renders embedded without modal chrome and notifies onAgentsChanged", async () => {
+    const user = userEvent.setup();
+    const onAgentsChanged = vi.fn();
+    vi.mocked(api.createAgentConnection).mockResolvedValue(secondaryAgent);
+
+    render(<AgentConnectionPanel embedded onAgentsChanged={onAgentsChanged} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "Close ACP Agents" }),
+    ).not.toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "claude-code",
+    );
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+
+    await waitFor(() => {
+      expect(onAgentsChanged).toHaveBeenCalledTimes(1);
+    });
+  });
 });

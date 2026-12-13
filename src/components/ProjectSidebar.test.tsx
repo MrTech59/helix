@@ -53,7 +53,7 @@ describe("ProjectSidebar", () => {
     const onDeleteSession = vi.fn();
     const onOpenSession = vi.fn();
     const onRenameSession = vi.fn();
-    const onOpenAgents = vi.fn();
+    const onOpenSettings = vi.fn();
     const onOpenBackends = vi.fn();
     const onToggleDarkMode = vi.fn();
 
@@ -73,7 +73,7 @@ describe("ProjectSidebar", () => {
         onDeleteSession={onDeleteSession}
         onOpenSession={onOpenSession}
         onRenameSession={onRenameSession}
-        onOpenAgents={onOpenAgents}
+        onOpenSettings={onOpenSettings}
         onOpenBackends={onOpenBackends}
         activeBackendLabel="Local"
         darkMode={false}
@@ -127,8 +127,8 @@ describe("ProjectSidebar", () => {
 
     expect(onCreateProject).toHaveBeenCalledWith("Beta", "Second", "C:\\beta");
 
-    await user.click(screen.getByRole("button", { name: "ACP Agents" }));
-    expect(onOpenAgents).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole("button", { name: /Server:/i }));
     expect(onOpenBackends).toHaveBeenCalledTimes(1);

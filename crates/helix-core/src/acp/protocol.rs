@@ -519,6 +519,20 @@ pub struct AvailableCommand {
     pub input_hint: Option<String>,
 }
 
+fn default_plan_status() -> String {
+    "pending".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanEntry {
+    pub content: String,
+    #[serde(default = "default_plan_status")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionUpdate {
@@ -539,6 +553,9 @@ pub enum SessionUpdate {
     },
     ConfigOptions {
         config_options: Vec<SessionConfigOption>,
+    },
+    Plan {
+        entries: Vec<PlanEntry>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -743,6 +760,41 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
             "usage_update" => Some(SessionUpdate::Usage {
                 usage: update.clone(),
             }),
+            "plan" => {
+                let raw_entries = update.get("entries")?.as_array()?;
+                let entries: Vec<PlanEntry> = raw_entries
+                    .iter()
+                    .filter_map(|item| {
+                        let content = item
+                            .get("content")
+                            .or_else(|| item.get("title"))
+                            .or_else(|| item.get("text"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())?
+                            .to_string();
+                        let status = item
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("pending")
+                            .to_string();
+                        let priority = item
+                            .get("priority")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        Some(PlanEntry {
+                            content,
+                            status,
+                            priority,
+                        })
+                    })
+                    .collect();
+                Some(SessionUpdate::Plan { entries })
+            }
             "tool_call" | "tool_call_update" => {
                 let tool_call_id = update
                     .get("toolCallId")

@@ -46,6 +46,7 @@ import type {
   Message,
   PermissionRequestEvent,
   PermissionScope,
+  PlanEntry,
   PromptAttachment,
   Session,
   SessionConfigOption,
@@ -56,6 +57,7 @@ import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
+import PlanChecklistCard from "./PlanChecklistCard";
 import {
   extractPendingQuestions,
   QuestionChoiceCard,
@@ -161,6 +163,7 @@ interface SessionViewProps {
   initialQuote?: string | null;
   initialParentContext?: { title: string; context: string } | null;
   onConsumeInitialDraft?: () => void;
+  onOpenAgents?: () => void;
 }
 
 interface PromptUpdatePayload {
@@ -171,12 +174,14 @@ interface PromptUpdatePayload {
     | "availableCommands"
     | "configOptions"
     | "toolCall"
+    | "plan"
     | "usage"
     | "stop"
     | "error";
   delta?: string;
   commands?: AvailableCommand[];
   configOptions?: SessionConfigOption[];
+  entries?: PlanEntry[];
   usage?: Record<string, unknown>;
   steps?: number;
   llmMs?: number;
@@ -280,6 +285,7 @@ export default function SessionView({
   initialQuote,
   initialParentContext,
   onConsumeInitialDraft,
+  onOpenAgents,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -338,6 +344,7 @@ export default function SessionView({
     PermissionRequestEvent[]
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
+  const [planEntries, setPlanEntries] = useState<PlanEntry[]>([]);
   const [expandedToolCalls, setExpandedToolCalls] = useState<
     Record<string, boolean>
   >({});
@@ -415,6 +422,7 @@ export default function SessionView({
     let active = true;
     let liveStatsUpdated = false;
     setResponseDurations({});
+    setPlanEntries([]);
     loadMessages();
     loadAgents();
     setSessionStats(createEmptySessionStats());
@@ -564,6 +572,8 @@ export default function SessionView({
           }
           return [...prev, merged];
         });
+      } else if (event.payload.type === "plan" && event.payload.entries) {
+        setPlanEntries(event.payload.entries);
       } else if (event.payload.type === "usage" && event.payload.usage) {
         const usagePayload = event.payload.usage;
         liveStatsUpdated = true;
@@ -1187,6 +1197,7 @@ export default function SessionView({
 
     setIsLoading(true);
     setToolCalls([]);
+    setPlanEntries([]);
     setExpandedToolCalls({});
     turnTimingRef.current = {
       turnStartMs: Date.now(),
@@ -1218,6 +1229,7 @@ export default function SessionView({
         }
       }
       setToolCalls([]);
+      setPlanEntries([]);
     } catch (e) {
       try {
         const refreshed = await listMessagesForSession(session.id);
@@ -1225,6 +1237,7 @@ export default function SessionView({
         const last = refreshed[refreshed.length - 1];
         if (last && last.role === "error") {
           setToolCalls([]);
+          setPlanEntries([]);
           setError(null);
         } else {
           setError(String(e));
@@ -2038,6 +2051,25 @@ export default function SessionView({
             if (!parsedTc) return null;
             return renderToolCallCard(parsedTc, `msg-${msg.id}`);
           }
+          if (msg.role === "plan") {
+            let parsedPlan: PlanEntry[] = [];
+            try {
+              const raw = JSON.parse(msg.content);
+              if (Array.isArray(raw)) {
+                parsedPlan = raw;
+              }
+            } catch {
+              parsedPlan = [];
+            }
+            if (parsedPlan.length === 0) return null;
+            return (
+              <PlanChecklistCard
+                key={msg.id}
+                entries={parsedPlan}
+                isLive={false}
+              />
+            );
+          }
           if (msg.role === "changes") {
             if (!activeSettings.showFileDiffs) return null;
             let parsedChanges: FileChangeEntry[] = [];
@@ -2340,6 +2372,9 @@ export default function SessionView({
               </pre>
             )}
           </div>
+        )}
+        {planEntries.length > 0 && (
+          <PlanChecklistCard entries={planEntries} isLive={isLoading} />
         )}
         {activeSettings.showToolCalls && toolCalls.length > 0 && (
           <div className="space-y-1.5">
@@ -3143,7 +3178,11 @@ export default function SessionView({
                     type="button"
                     onClick={() => {
                       setOpenMenu(null);
-                      setShowAgents(true);
+                      if (onOpenAgents) {
+                        onOpenAgents();
+                      } else {
+                        setShowAgents(true);
+                      }
                     }}
                     className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded text-left text-xs text-muted-foreground hover:text-foreground hover:bg-accent"
                   >

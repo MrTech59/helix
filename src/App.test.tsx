@@ -138,7 +138,7 @@ describe("App", () => {
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue(null);
   });
 
-  it("renders empty state and opens ACP Agents modal from sidebar", async () => {
+  it("renders empty state and opens ACP Agents tab inside Settings", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -150,8 +150,16 @@ describe("App", () => {
       screen.getByText(/Select or create a project in the sidebar/i),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "ACP Agents" }));
+    await user.click(
+      screen.getByRole("button", { name: "Configure ACP agents" }),
+    );
     await waitFor(() => {
+      expect(
+        screen.getByRole("dialog", { name: "Settings" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("tab", { name: "ACP Agents" }),
+      ).toHaveAttribute("aria-selected", "true");
       expect(screen.getByText("Saved agents")).toBeInTheDocument();
     });
   });
@@ -334,12 +342,12 @@ describe("App", () => {
       expect(rootEl.className).toContain("h-dvh");
 
       expect(
-        screen.queryByRole("button", { name: "ACP Agents" }),
+        screen.queryByRole("button", { name: "Settings" }),
       ).not.toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: "Toggle sidebar" }));
       expect(
-        screen.getByRole("button", { name: "ACP Agents" }),
+        screen.getByRole("button", { name: "Settings" }),
       ).toBeInTheDocument();
       const backdrop = screen.getByRole("button", {
         name: "Close sidebar backdrop",
@@ -351,7 +359,7 @@ describe("App", () => {
 
       await user.click(backdrop);
       expect(
-        screen.queryByRole("button", { name: "ACP Agents" }),
+        screen.queryByRole("button", { name: "Settings" }),
       ).not.toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;

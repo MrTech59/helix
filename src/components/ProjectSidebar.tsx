@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
-  Bot,
   Brain,
   ChevronDown,
   ChevronRight,
@@ -106,7 +105,7 @@ interface ProjectSidebarProps {
   onDeleteSession: (session: Session) => void;
   onOpenSession: (session: Session, mode: "focus" | "tile") => void;
   onRenameSession: (session: Session, newTitle: string) => void;
-  onOpenAgents: () => void;
+  onOpenAgents?: () => void;
   onOpenBackends: () => void;
   onOpenMcpServers?: () => void;
   onOpenMemory?: () => void;
@@ -134,7 +133,6 @@ export default function ProjectSidebar({
   onDeleteSession,
   onOpenSession,
   onRenameSession,
-  onOpenAgents,
   onOpenBackends,
   onOpenMcpServers,
   onOpenMemory,
@@ -1009,34 +1007,25 @@ export default function ProjectSidebar({
         </button>
       )}
 
-      <div className="p-3 border-t border-border space-y-1.5 bg-card/40">
-        <Button
-          variant="outline"
-          size="sm"
-          className="w-full justify-between"
-          onClick={onOpenBackends}
-        >
-          <span className="flex items-center gap-1.5 text-muted-foreground">
-            <Server className="h-3.5 w-3.5" />
-            Server:
-          </span>
-          <span className="font-medium text-foreground truncate ml-2">
-            {activeBackendLabel}
-          </span>
-        </Button>
-        <div className="flex gap-1.5">
+      <div className="p-2.5 border-t border-border bg-card/40">
+        <div className="flex items-center gap-1.5">
           <Button
             variant="outline"
             size="sm"
-            className="flex-1 justify-start"
-            onClick={onOpenAgents}
+            aria-label={`Server: ${activeBackendLabel}`}
+            title={`Server: ${activeBackendLabel}`}
+            className="flex-1 min-w-0 justify-start gap-1.5 px-2.5 text-xs"
+            onClick={onOpenBackends}
           >
-            <Bot className="h-3.5 w-3.5" />
-            ACP Agents
+            <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="font-medium text-foreground truncate">
+              {activeBackendLabel}
+            </span>
           </Button>
           <Button
             variant="outline"
             size="icon"
+            className="shrink-0"
             aria-label="Toggle theme"
             title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
             onClick={onToggleDarkMode}
@@ -1051,6 +1040,7 @@ export default function ProjectSidebar({
             <Button
               variant="outline"
               size="icon"
+              className="shrink-0"
               aria-label="MCP Servers"
               title="MCP Servers"
               onClick={onOpenMcpServers}
@@ -1062,6 +1052,7 @@ export default function ProjectSidebar({
             <Button
               variant="outline"
               size="icon"
+              className="shrink-0"
               aria-label="Memory"
               title="Memory Explorer"
               onClick={onOpenMemory}
@@ -1073,6 +1064,7 @@ export default function ProjectSidebar({
             <Button
               variant="outline"
               size="icon"
+              className="shrink-0"
               aria-label="Usage Report"
               title="Usage & Statistics"
               onClick={onOpenUsageReport}
@@ -1084,6 +1076,7 @@ export default function ProjectSidebar({
             <Button
               variant="outline"
               size="icon"
+              className="shrink-0"
               aria-label="Settings"
               title="Settings (Ctrl+,)"
               onClick={onOpenSettings}

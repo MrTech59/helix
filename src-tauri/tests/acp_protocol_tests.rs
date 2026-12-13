@@ -388,3 +388,22 @@ fn parses_available_commands_and_capability_helpers() {
         other => panic!("expected ConfigOptions, got {:?}", other),
     }
 }
+
+#[test]
+fn parses_plan_session_update_notification() {
+    let plan_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"plan","entries":[{"content":"Inspect codebase","status":"completed","priority":"high"},{"content":"Implement feature","status":"in_progress","priority":"medium"},{"content":"Run tests"}]}}}"#;
+    match parse_session_update_notification(plan_line) {
+        Some(SessionUpdate::Plan { entries }) => {
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0].content, "Inspect codebase");
+            assert_eq!(entries[0].status, "completed");
+            assert_eq!(entries[0].priority.as_deref(), Some("high"));
+            assert_eq!(entries[1].content, "Implement feature");
+            assert_eq!(entries[1].status, "in_progress");
+            assert_eq!(entries[2].content, "Run tests");
+            assert_eq!(entries[2].status, "pending");
+            assert_eq!(entries[2].priority, None);
+        }
+        other => panic!("expected Plan, got {:?}", other),
+    }
+}

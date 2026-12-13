@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
-    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams,
+    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
     PromptContentBlock, SessionConfigOption, SessionUpdate,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
@@ -957,6 +957,10 @@ enum PromptUpdate {
     #[serde(rename_all = "camelCase")]
     ConfigOptions {
         config_options: Vec<SessionConfigOption>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Plan {
+        entries: Vec<PlanEntry>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -2013,6 +2017,15 @@ async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedTo
     }
 }
 
+async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
+    if entries.is_empty() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(entries) {
+        let _ = create_message_internal(db, session_id, "plan", &json).await;
+    }
+}
+
 pub fn build_history_context(messages: &[Message], current_user_prompt: &str) -> String {
     let mut chat_msgs: Vec<&Message> = messages
         .iter()
@@ -2483,6 +2496,8 @@ pub async fn send_prompt(
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
     let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
     let turn_tool_calls_cb = turn_tool_calls.clone();
+    let turn_plan = Arc::new(StdMutex::new(Vec::<PlanEntry>::new()));
+    let turn_plan_cb = turn_plan.clone();
     let acp_title = Arc::new(StdMutex::new(None::<String>));
     let acp_title_cb = acp_title.clone();
     let latest_config_options = Arc::new(StdMutex::new(None::<Vec<SessionConfigOption>>));
@@ -2698,6 +2713,19 @@ pub async fn send_prompt(
                         },
                     );
                 }
+                SessionUpdate::Plan { entries } => {
+                    if let Ok(mut guard) = turn_plan_cb.lock() {
+                        *guard = entries.clone();
+                    }
+                    emit_event(
+                        sink_cb.as_ref(),
+                        "prompt-update",
+                        PromptUpdateEvent {
+                            session_id: session_id_cb.clone(),
+                            update: PromptUpdate::Plan { entries },
+                        },
+                    );
+                }
                 SessionUpdate::Error { message } => {
                     emit_console(
                         sink_cb.as_ref(),
@@ -2737,6 +2765,11 @@ pub async fn send_prompt(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
+            let recorded_plan = turn_plan
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            persist_turn_plan(db, &session_id, &recorded_plan).await;
             let _ = create_message_internal(db, &session_id, "error", &err_msg).await;
             if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
@@ -2961,6 +2994,11 @@ pub async fn send_prompt(
         .map(|g| g.clone())
         .unwrap_or_default();
     persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
+    let recorded_plan = turn_plan
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    persist_turn_plan(db, &session_id, &recorded_plan).await;
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;

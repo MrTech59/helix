@@ -23,7 +23,6 @@ import {
 } from "./backend";
 import type { AgentConnection, Project, Session } from "./types";
 import { cn } from "./lib/utils";
-import AgentConnectionPanel from "./components/AgentConnectionPanel";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import CommandPalette from "./components/CommandPalette";
 import McpServerPanel from "./components/McpServerPanel";
@@ -34,7 +33,7 @@ import ProjectSidebar, {
 } from "./components/ProjectSidebar";
 import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
-import SettingsModal from "./components/SettingsModal";
+import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import { usePwaInstallPrompt } from "./pwa";
@@ -76,13 +75,18 @@ function App() {
     >
   >({});
 
-  const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showMcpServers, setShowMcpServers] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const [showUsageReport, setShowUsageReport] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>("chat");
+  const openSettings = (tab: SettingsTab = "chat") => {
+    setSettingsInitialTab(tab);
+    setShowSettings(true);
+  };
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(
     null,
   );
@@ -701,7 +705,7 @@ function App() {
       }}
       onOpenAgents={() => {
         closeSidebarOnMobile();
-        setShowAgents(true);
+        openSettings("agents");
       }}
       onOpenBackends={() => {
         closeSidebarOnMobile();
@@ -721,7 +725,7 @@ function App() {
       }}
       onOpenSettings={() => {
         closeSidebarOnMobile();
-        setShowSettings(true);
+        openSettings("chat");
       }}
       activeBackendLabel={activeBackendLabel}
       darkMode={darkMode}
@@ -938,6 +942,7 @@ function App() {
                       })
                     }
                     onClose={() => closeSession(sess.id)}
+                    onOpenAgents={() => openSettings("agents")}
                     onActivityChange={(status) =>
                       setSessionActivity((prev) => ({
                         ...prev,
@@ -1050,7 +1055,10 @@ function App() {
                 <Button onClick={handleCreateStandaloneSession}>
                   Start a quick chat
                 </Button>
-                <Button variant="outline" onClick={() => setShowAgents(true)}>
+                <Button
+                  variant="outline"
+                  onClick={() => openSettings("agents")}
+                >
                   Configure ACP agents
                 </Button>
                 <Button variant="outline" onClick={() => setShowBackends(true)}>
@@ -1063,21 +1071,16 @@ function App() {
       </div>
       </div>
 
-      {showAgents && (
-        <AgentConnectionPanel
-          onClose={() => {
-            setShowAgents(false);
-            listAgentConnections()
-              .then(setAgentConnections)
-              .catch(() => {});
-          }}
-        />
-      )}
-
       {showSettings && (
         <SettingsModal
           settings={settings}
           darkMode={darkMode}
+          initialTab={settingsInitialTab}
+          onAgentsChanged={() => {
+            listAgentConnections()
+              .then(setAgentConnections)
+              .catch(() => {});
+          }}
           onUpdateSettings={(patch) =>
             setSettings((prev) => ({ ...prev, ...patch }))
           }
@@ -1148,11 +1151,11 @@ function App() {
           }}
           onSelectSession={(sess) => openSession(sess, "focus")}
           onNewQuickChat={handleCreateStandaloneSession}
-          onOpenAgents={() => setShowAgents(true)}
+          onOpenAgents={() => openSettings("agents")}
           onOpenBackends={() => setShowBackends(true)}
           onOpenMemory={() => setShowMemory(true)}
           onOpenMcpServers={() => setShowMcpServers(true)}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => openSettings("chat")}
           onClose={() => setShowPalette(false)}
         />
       )}
