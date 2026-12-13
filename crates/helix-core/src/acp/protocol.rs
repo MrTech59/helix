@@ -267,6 +267,9 @@ pub enum SessionUpdate {
     ThoughtDelta {
         delta: String,
     },
+    SessionInfo {
+        title: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     ToolCall {
         tool_call_id: String,
@@ -396,6 +399,15 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                 Some(SessionUpdate::ThoughtDelta {
                     delta: text.to_string(),
                 })
+            }
+            "session_info_update" => {
+                let title = update
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)?;
+                Some(SessionUpdate::SessionInfo { title: Some(title) })
             }
             "tool_call" | "tool_call_update" => {
                 let tool_call_id = update

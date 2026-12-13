@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import * as api from "./api";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
 
 vi.mock("./backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./backend")>();
@@ -16,19 +21,31 @@ vi.mock("./backend", async (importOriginal) => {
 
 vi.mock("./api", () => ({
   createProject: vi.fn(),
+  createSession: vi.fn(),
   getSession: vi.fn(),
   listProjects: vi.fn(),
+  listSessionsForProject: vi.fn(),
+  listSkillsForProject: vi.fn(),
+  listMessagesForSession: vi.fn(),
   listAgentConnections: vi.fn(),
+  listPermissionRules: vi.fn(),
   createAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
+  updateSessionTitle: vi.fn(),
+  connectAcpSession: vi.fn(),
 }));
 
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.listProjects).mockResolvedValue([]);
     vi.mocked(api.listAgentConnections).mockResolvedValue([]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
+    vi.mocked(api.listPermissionRules).mockResolvedValue([]);
   });
 
   it("renders empty state and opens ACP Agents modal from sidebar", async () => {
@@ -40,12 +57,72 @@ describe("App", () => {
     });
 
     expect(
-      screen.getByText(/Create a project to start chatting with an ACP agent/i),
+      screen.getByText(/Select or create a project in the sidebar/i),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "ACP Agents" }));
     await waitFor(() => {
       expect(screen.getByText("Saved agents")).toBeInTheDocument();
     });
+  });
+
+  it("supports tiling multiple sessions side-by-side", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Chat One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "s2",
+        project_id: "p1",
+        title: "Chat Two",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Chat One")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByText("Chat One"));
+    await user.click(screen.getByRole("button", { name: "Tile Chat Two" }));
+
+    // Both sessions are visible simultaneously in split view
+    const inputs = screen.getAllByPlaceholderText("Type a message...");
+    expect(inputs).toHaveLength(2);
+
+    // Clicking the second tile keeps tiles in their original slots (no shuffling)
+    await user.click(inputs[1]);
+    const headings = screen.getAllByRole("heading", { level: 2 });
+    expect(headings.map((h) => h.textContent)).toEqual([
+      "Helix",
+      "Chat One",
+      "Chat Two",
+    ]);
   });
 });

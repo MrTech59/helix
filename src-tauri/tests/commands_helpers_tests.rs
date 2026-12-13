@@ -2,6 +2,7 @@ use chrono::Utc;
 use helix_acp_harness_lib::acp::protocol::PermissionOption;
 use helix_acp_harness_lib::commands::{
     build_context, extract_working_dir, parse_default_config_options, pick_allow_option_id,
+    shorten_session_title,
 };
 use helix_acp_harness_lib::models::{Project, Skill};
 
@@ -104,4 +105,17 @@ fn pick_allow_option_id_prefers_allow_kind_then_name() {
     ];
     assert_eq!(pick_allow_option_id(&opts).as_deref(), Some("allow_once"));
     assert_eq!(pick_allow_option_id(&[]), None);
+}
+
+#[test]
+fn shorten_session_title_caps_words_and_length() {
+    assert_eq!(
+        shorten_session_title("  \"Contents of Temp Live-Kill Folder\"  "),
+        "Contents of Temp Live-Kill"
+    );
+    assert_eq!(
+        shorten_session_title("hello\nsecond line ignored"),
+        "hello"
+    );
+    assert_eq!(shorten_session_title("   "), "");
 }

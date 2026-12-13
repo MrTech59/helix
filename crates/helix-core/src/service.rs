@@ -1035,6 +1035,7 @@ pub async fn send_prompt(
 ) -> Result<(), String> {
     let session = fetch_session(db, &session_id).await?;
     let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
+    let original_content = content.clone();
 
     let full_content = if !cached.context_sent {
         let project = fetch_project(db, &session.project_id).await?;
@@ -1273,6 +1274,8 @@ pub async fn send_prompt(
     });
 
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
+    let acp_title = Arc::new(StdMutex::new(None::<String>));
+    let acp_title_cb = acp_title.clone();
     emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
 
     let prompt_result = match cached
@@ -1299,6 +1302,11 @@ pub async fn send_prompt(
                 SessionUpdate::ThoughtDelta { delta } => {
                     if !delta.trim().is_empty() {
                         emit_console(sink_cb.as_ref(), &session_id_cb, "thought", None, delta);
+                    }
+                }
+                SessionUpdate::SessionInfo { title: Some(t) } => {
+                    if let Ok(mut slot) = acp_title_cb.lock() {
+                        *slot = Some(t);
                     }
                 }
                 SessionUpdate::ToolCall {
@@ -1474,7 +1482,44 @@ pub async fn send_prompt(
         create_message_internal(db, &session_id, "assistant", &final_content).await?;
     }
 
+    if session.title == "New chat" {
+        let candidate = acp_title
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or(original_content);
+        let short = shorten_session_title(&candidate);
+        if !short.is_empty() && short != "New chat" {
+            if let Ok(updated) = update_session_title(db, session_id.clone(), short).await {
+                emit_event(sink.as_ref(), "session-updated", updated);
+            }
+        }
+    }
+
     Ok(())
+}
+
+pub fn shorten_session_title(raw: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let cleaned = first_line.trim_matches(|c: char| {
+        c == '"' || c == '\'' || c == '`' || c.is_whitespace()
+    });
+    let words: Vec<&str> = cleaned.split_whitespace().take(4).collect();
+    let joined = words.join(" ");
+    let mut out = String::new();
+    for ch in joined.chars() {
+        if out.chars().count() >= 32 {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim_end_matches(|c: char| c == ',' || c == '.' || c == ':' || c == ';')
+        .trim()
+        .to_string()
 }
 
 pub fn build_context(project: &Project, skills: &[Skill]) -> String {

@@ -1,33 +1,104 @@
-import { useState } from "react";
-import type { Project } from "../types";
+import { useEffect, useState } from "react";
+import {
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  FolderKanban,
+  MessageSquare,
+  Moon,
+  Pencil,
+  Plus,
+  Server,
+  Sun,
+} from "lucide-react";
+import type { Project, Session } from "../types";
+import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+
+export interface SessionActivity {
+  isLoading: boolean;
+  hasPendingPermission: boolean;
+}
 
 interface ProjectSidebarProps {
   projects: Project[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  onCreate: (name: string, description: string, workingDir: string) => void;
+  sessionsByProject: Record<string, Session[]>;
+  selectedProjectId: string | null;
+  openSessionIds: string[];
+  focusedSessionId: string | null;
+  sessionActivity: Record<string, SessionActivity>;
+  onSelectProject: (id: string) => void;
+  onCreateProject: (name: string, description: string, workingDir: string) => void;
+  onCreateSession: (projectId: string) => void;
+  onOpenSession: (session: Session, mode: "focus" | "tile") => void;
+  onRenameSession: (session: Session, newTitle: string) => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
   activeBackendLabel: string;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
 }
 
 export default function ProjectSidebar({
   projects,
-  selectedId,
-  onSelect,
-  onCreate,
+  sessionsByProject,
+  selectedProjectId,
+  openSessionIds,
+  focusedSessionId,
+  sessionActivity,
+  onSelectProject,
+  onCreateProject,
+  onCreateSession,
+  onOpenSession,
+  onRenameSession,
   onOpenAgents,
   onOpenBackends,
   activeBackendLabel,
+  darkMode,
+  onToggleDarkMode,
 }: ProjectSidebarProps) {
   const [isCreating, setIsCreating] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [workingDir, setWorkingDir] = useState("");
+  const [expandedProjects, setExpandedProjects] = useState<
+    Record<string, boolean>
+  >({});
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(
+    null,
+  );
+  const [draftSessionTitle, setDraftSessionTitle] = useState("");
+
+  const commitSessionRename = (session: Session) => {
+    const trimmed = draftSessionTitle.trim();
+    setRenamingSessionId(null);
+    if (trimmed && trimmed !== session.title) {
+      onRenameSession(session, trimmed);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedProjectId) {
+      setExpandedProjects((prev) =>
+        prev[selectedProjectId] === undefined
+          ? { ...prev, [selectedProjectId]: true }
+          : prev,
+      );
+    }
+  }, [selectedProjectId]);
+
+  const toggleProject = (id: string) => {
+    setExpandedProjects((prev) => ({
+      ...prev,
+      [id]: !(prev[id] ?? true),
+    }));
+  };
 
   const submit = () => {
     if (!name.trim()) return;
-    onCreate(name.trim(), description.trim(), workingDir.trim());
+    onCreateProject(name.trim(), description.trim(), workingDir.trim());
     setName("");
     setDescription("");
     setWorkingDir("");
@@ -35,92 +106,260 @@ export default function ProjectSidebar({
   };
 
   return (
-    <aside className="w-64 h-full border-r border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 flex flex-col">
-      <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
-        <h2 className="font-semibold text-lg">Helix</h2>
-        <button
-          onClick={() => setIsCreating(true)}
-          className="text-sm px-3 py-1 rounded bg-blue-600 text-white hover:bg-blue-700"
-        >
-          + Project
-        </button>
+    <aside className="w-72 h-full border-r border-border bg-muted/30 flex flex-col shrink-0">
+      <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <div className="h-7 w-7 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm">
+            H
+          </div>
+          <h2 className="font-semibold text-base tracking-tight">Helix</h2>
+        </div>
+        <Button size="xs" onClick={() => setIsCreating(true)}>
+          <Plus className="h-3.5 w-3.5" />
+          Project
+        </Button>
       </div>
 
       {isCreating && (
-        <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 space-y-2">
-          <input
-            className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+        <div className="p-3 border-b border-border bg-card space-y-2">
+          <Input
             placeholder="Project name"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
-          <input
-            className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+          <Input
             placeholder="Description (optional)"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
-          <input
-            className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-xs"
+          <Input
+            className="font-mono text-xs"
             placeholder="Working directory (optional)"
             value={workingDir}
             onChange={(e) => setWorkingDir(e.target.value)}
           />
           <div className="flex gap-2">
-            <button
-              onClick={submit}
-              className="flex-1 px-3 py-1 rounded bg-green-600 text-white hover:bg-green-700"
-            >
+            <Button size="sm" className="flex-1" onClick={submit}>
               Create
-            </button>
-            <button
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="flex-1"
               onClick={() => setIsCreating(false)}
-              className="flex-1 px-3 py-1 rounded bg-neutral-300 dark:bg-neutral-700"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-auto p-2 space-y-1">
         {projects.length === 0 && (
-          <p className="p-4 text-sm text-neutral-500">No projects yet.</p>
+          <p className="p-3 text-xs text-muted-foreground">No projects yet.</p>
         )}
-        {projects.map((project) => (
-          <button
-            key={project.id}
-            onClick={() => onSelect(project.id)}
-            className={`w-full text-left p-4 border-b border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800 ${
-              selectedId === project.id
-                ? "bg-blue-50 dark:bg-blue-950 border-l-4 border-l-blue-600"
-                : "border-l-4 border-l-transparent"
-            }`}
-          >
-            <div className="font-medium truncate">{project.name}</div>
-            {project.description && (
-              <div className="text-xs text-neutral-500 truncate">
-                {project.description}
+        {projects.map((project) => {
+          const isExpanded = expandedProjects[project.id] ?? true;
+          const isSelectedProject =
+            selectedProjectId === project.id && focusedSessionId === null;
+          const sessions = sessionsByProject[project.id] ?? [];
+
+          return (
+            <div key={project.id} className="space-y-0.5">
+              <div
+                className={cn(
+                  "group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors",
+                  isSelectedProject
+                    ? "bg-accent text-accent-foreground font-medium"
+                    : "hover:bg-accent/60 text-foreground",
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label={`Toggle ${project.name}`}
+                  onClick={() => toggleProject(project.id)}
+                  className="p-0.5 rounded hover:bg-background/60 text-muted-foreground"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectProject(project.id)}
+                  className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+                >
+                  <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span className="truncate">{project.name}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`New chat in ${project.name}`}
+                  title={`New chat in ${project.name}`}
+                  onClick={() => onCreateSession(project.id)}
+                  className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
               </div>
-            )}
-          </button>
-        ))}
+
+              {isExpanded && (
+                <div className="pl-5 space-y-0.5">
+                  {sessions.length === 0 ? (
+                    <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                      No chats
+                    </p>
+                  ) : (
+                    sessions.map((session) => {
+                      const isOpen = openSessionIds.includes(session.id);
+                      const isFocused = focusedSessionId === session.id;
+                      const activity = sessionActivity[session.id];
+                      const isRunning = activity?.isLoading ?? false;
+                      const needsPerm = activity?.hasPendingPermission ?? false;
+
+                      return (
+                        <div
+                          key={session.id}
+                          className={cn(
+                            "group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors",
+                            isFocused
+                              ? "bg-primary/15 text-primary font-medium"
+                              : isOpen
+                                ? "bg-accent/70 text-foreground"
+                                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                          )}
+                        >
+                          <span
+                            title={
+                              needsPerm
+                                ? "Waiting for permission"
+                                : isRunning
+                                  ? "Agent running"
+                                  : isOpen
+                                    ? "Open in workspace"
+                                    : "Idle"
+                            }
+                            className={cn(
+                              "h-2 w-2 rounded-full shrink-0",
+                              needsPerm
+                                ? "bg-amber-500 animate-pulse"
+                                : isRunning
+                                  ? "bg-blue-500 animate-pulse"
+                                  : isOpen
+                                    ? "bg-emerald-500"
+                                    : "bg-muted-foreground/30",
+                            )}
+                          />
+                          {renamingSessionId === session.id ? (
+                            <Input
+                              aria-label="Rename sidebar chat"
+                              autoFocus
+                              className="h-6 px-1.5 text-xs flex-1"
+                              value={draftSessionTitle}
+                              onChange={(e) =>
+                                setDraftSessionTitle(e.target.value)
+                              }
+                              onBlur={() => commitSessionRename(session)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  commitSessionRename(session);
+                                } else if (e.key === "Escape") {
+                                  setRenamingSessionId(null);
+                                }
+                              }}
+                            />
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onOpenSession(session, "focus")}
+                                onDoubleClick={() => {
+                                  setRenamingSessionId(session.id);
+                                  setDraftSessionTitle(session.title);
+                                }}
+                                className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+                              >
+                                <MessageSquare className="h-3 w-3 shrink-0 opacity-70" />
+                                <span className="truncate">
+                                  {session.title}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Rename ${session.title}`}
+                                title="Rename chat"
+                                onClick={() => {
+                                  setRenamingSessionId(session.id);
+                                  setDraftSessionTitle(session.title);
+                                }}
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Tile ${session.title}`}
+                                title="Open in side-by-side tile"
+                                onClick={() => onOpenSession(session, "tile")}
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                              >
+                                <Columns2 className="h-3 w-3" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
-      <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
-        <button
+      <div className="p-3 border-t border-border space-y-1.5 bg-card/40">
+        <Button
+          variant="outline"
+          size="sm"
+          className="w-full justify-between"
           onClick={onOpenBackends}
-          className="w-full px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between"
         >
-          <span className="text-neutral-500 text-xs">Server:</span>
-          <span className="font-medium truncate ml-2">{activeBackendLabel}</span>
-        </button>
-        <button
-          onClick={onOpenAgents}
-          className="w-full px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-        >
-          ACP Agents
-        </button>
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <Server className="h-3.5 w-3.5" />
+            Server:
+          </span>
+          <span className="font-medium text-foreground truncate ml-2">
+            {activeBackendLabel}
+          </span>
+        </Button>
+        <div className="flex gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex-1 justify-start"
+            onClick={onOpenAgents}
+          >
+            <Bot className="h-3.5 w-3.5" />
+            ACP Agents
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Toggle theme"
+            title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
+            onClick={onToggleDarkMode}
+          >
+            {darkMode ? (
+              <Sun className="h-4 w-4" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
       </div>
     </aside>
   );

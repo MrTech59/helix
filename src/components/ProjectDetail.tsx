@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Columns2 } from "lucide-react";
 import type {
   AgentConnection,
   PermissionPolicy,
@@ -8,6 +9,8 @@ import type {
   SessionConfigOption,
   Skill,
 } from "../types";
+import { Button } from "./ui/button";
+import { Badge } from "./ui/badge";
 import {
   createSession,
   createSkill,
@@ -47,6 +50,7 @@ interface ProjectDetailProps {
   onProjectUpdated: (p: Project) => void;
   onProjectDeleted: (id: string) => void;
   onSessionSelected: (id: string) => void;
+  onSessionTiled?: (session: Session) => void;
 }
 
 export default function ProjectDetail({
@@ -54,6 +58,7 @@ export default function ProjectDetail({
   onProjectUpdated,
   onProjectDeleted,
   onSessionSelected,
+  onSessionTiled,
 }: ProjectDetailProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -616,26 +621,40 @@ export default function ProjectDetail({
           )}
           <div className="space-y-2">
             {sessions.map((session) => (
-              <button
+              <div
                 key={session.id}
-                onClick={() => onSessionSelected(session.id)}
-                className="w-full flex items-center justify-between p-3 rounded border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                className="w-full flex items-center justify-between p-3 rounded-lg border border-border bg-card hover:bg-accent/50 transition-colors"
               >
-                <span className="font-medium">{session.title}</span>
-                <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onSessionSelected(session.id)}
+                  className="flex-1 text-left font-medium"
+                >
+                  {session.title}
+                </button>
+                <div className="flex items-center gap-2">
                   {session.agent_connection_id && (
-                    <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-100">
-                      ACP
-                    </span>
+                    <Badge variant="secondary">ACP</Badge>
+                  )}
+                  {onSessionTiled && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={`Tile ${session.title}`}
+                      onClick={() => onSessionTiled(session)}
+                    >
+                      <Columns2 className="h-3.5 w-3.5" />
+                      Tile
+                    </Button>
                   )}
                   <button
                     onClick={(e) => removeSession(e, session.id)}
-                    className="text-xs text-red-600 hover:underline"
+                    className="text-xs text-destructive hover:underline px-1"
                   >
                     Delete
                   </button>
                 </div>
-              </button>
+              </div>
             ))}
           </div>
         </div>

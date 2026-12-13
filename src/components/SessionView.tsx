@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
+import {
+  Bot,
+  Check,
+  ChevronUp,
+  FolderKanban,
+  Pencil,
+  Send,
+  Settings2,
+  Terminal,
+  X,
+} from "lucide-react";
 import type {
   AcpConsoleEntry,
   AcpLogEntry,
@@ -14,6 +25,8 @@ import type {
 } from "../types";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import MarkdownMessage from "./MarkdownMessage";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import {
   connectAcpSession,
   createMessage,
@@ -23,11 +36,21 @@ import {
   sendPrompt,
   setSessionConfigOption,
   updateSessionAgent,
+  updateSessionTitle,
 } from "../api";
 
 interface SessionViewProps {
   session: Session;
-  onBack: () => void;
+  projectName?: string;
+  onOpenProject?: () => void;
+  onSessionUpdated?: (session: Session) => void;
+  onBack?: () => void;
+  onClose?: () => void;
+  onActivityChange?: (status: {
+    isLoading: boolean;
+    hasPendingPermission: boolean;
+  }) => void;
+  compact?: boolean;
 }
 
 interface PromptUpdatePayload {
@@ -43,9 +66,22 @@ interface PromptUpdatePayload {
   message?: string;
 }
 
-export default function SessionView({ session, onBack }: SessionViewProps) {
+export default function SessionView({
+  session,
+  projectName,
+  onOpenProject,
+  onSessionUpdated,
+  onBack,
+  onClose,
+  onActivityChange,
+}: SessionViewProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
+  const [title, setTitle] = useState(session.title);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(session.title);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const composerMenuRef = useRef<HTMLDivElement>(null);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     session.agent_connection_id,
@@ -164,6 +200,13 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
   }, [messages]);
 
   useEffect(() => {
+    onActivityChange?.({
+      isLoading,
+      hasPendingPermission: pendingPermissions.length > 0,
+    });
+  }, [isLoading, pendingPermissions.length]);
+
+  useEffect(() => {
     if (showSidePanel && sidePanelTab === "console") {
       consoleBottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
@@ -264,18 +307,64 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
   };
 
   const pickAgent = async (id: string) => {
+    setOpenMenu(null);
     const nextId = id || null;
     await updateSessionAgent(session.id, nextId);
     setSelectedAgentId(nextId);
   };
 
   const changeConfigOption = async (configId: string, value: string) => {
+    setOpenMenu(null);
     setError(null);
     try {
       const updated = await setSessionConfigOption(session.id, configId, value);
       setConfigOptions(updated);
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  useEffect(() => {
+    setTitle(session.title);
+    setDraftTitle(session.title);
+  }, [session.id, session.title]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        composerMenuRef.current &&
+        !composerMenuRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
+
+  const saveTitle = async () => {
+    const trimmed = draftTitle.trim();
+    setIsEditingTitle(false);
+    if (!trimmed || trimmed === title) {
+      setDraftTitle(title);
+      return;
+    }
+    try {
+      const updated = await updateSessionTitle(session.id, trimmed);
+      setTitle(updated.title);
+      setDraftTitle(updated.title);
+      onSessionUpdated?.(updated);
+    } catch (e) {
+      setError(String(e));
+      setDraftTitle(title);
     }
   };
 
@@ -294,82 +383,94 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
     }
   };
 
-  return (
-    <div className="flex-1 h-full flex flex-col bg-white dark:bg-neutral-950">
-      <div className="flex items-center justify-between p-4 border-b border-neutral-200 dark:border-neutral-800">
-        <button
-          onClick={onBack}
-          className="text-sm px-3 py-1 rounded bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-        >
-          ← Back
-        </button>
-        <h2 className="font-semibold truncate max-w-md">{session.title}</h2>
-        <div className="flex items-center gap-2">
-          <label className="text-sm text-neutral-500">Agent:</label>
-          <select
-            className="text-sm px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-            value={selectedAgentId ?? ""}
-            onChange={(e) => pickAgent(e.target.value)}
-          >
-            <option value="">Local only</option>
-            {agentConnections.map((conn) => (
-              <option key={conn.id} value={conn.id}>
-                {conn.name} ({conn.transport})
-              </option>
-            ))}
-          </select>
-          <button
-            onClick={() => setShowAgents(true)}
-            className="text-sm px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
-            Manage
-          </button>
-          <button
-            onClick={() => setShowSidePanel((v) => !v)}
-            className={`text-sm px-2 py-1 rounded border ${
-              showSidePanel
-                ? "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-200"
-                : "border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            }`}
-          >
-            Console ({consoleEntries.length})
-          </button>
-        </div>
-      </div>
+  const activeAgent = agentConnections.find((c) => c.id === selectedAgentId);
 
-      {selectedAgentId && (
-        <div className="flex flex-wrap items-center gap-4 px-4 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-sm">
-          {isConnectingAgent ? (
-            <span className="text-neutral-500">Loading agent options…</span>
-          ) : configOptions.length === 0 ? (
-            <span className="text-neutral-500">
-              No configurable options reported by agent.
-            </span>
+  return (
+    <div className="flex-1 h-full flex flex-col bg-background">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-card/50 gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {onBack && (
+            <Button variant="ghost" size="xs" onClick={onBack}>
+              ← Back
+            </Button>
+          )}
+          {projectName && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenProject}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-secondary text-secondary-foreground text-xs font-medium hover:bg-secondary/80 shrink-0"
+                title={`Open ${projectName} settings`}
+              >
+                <FolderKanban className="h-3 w-3" />
+                <span className="truncate max-w-[110px]">{projectName}</span>
+              </button>
+              <span className="text-muted-foreground text-xs">/</span>
+            </>
+          )}
+          {isEditingTitle ? (
+            <Input
+              aria-label="Rename chat"
+              autoFocus
+              className="h-7 text-sm font-semibold px-2 w-44"
+              value={draftTitle}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onBlur={saveTitle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  saveTitle();
+                } else if (e.key === "Escape") {
+                  setDraftTitle(title);
+                  setIsEditingTitle(false);
+                }
+              }}
+            />
           ) : (
-            configOptions.map((opt) => (
-              <div key={opt.id} className="flex items-center gap-1.5">
-                <label className="text-neutral-500 text-xs">{opt.name}:</label>
-                <select
-                  className="text-xs px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-                  value={opt.currentValue}
-                  disabled={isLoading}
-                  onChange={(e) => changeConfigOption(opt.id, e.target.value)}
-                >
-                  {opt.options.map((choice) => (
-                    <option
-                      key={choice.value}
-                      value={choice.value}
-                      title={choice.description}
-                    >
-                      {choice.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))
+            <div className="group flex items-center gap-1 min-w-0">
+              <h2
+                onDoubleClick={() => setIsEditingTitle(true)}
+                className="font-semibold text-sm truncate cursor-pointer"
+                title="Double-click to rename"
+              >
+                {title}
+              </h2>
+              <button
+                type="button"
+                aria-label="Rename chat"
+                onClick={() => {
+                  setDraftTitle(title);
+                  setIsEditingTitle(true);
+                }}
+                className="opacity-60 group-hover:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+            </div>
           )}
         </div>
-      )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            variant={showSidePanel ? "secondary" : "outline"}
+            size="xs"
+            onClick={() => setShowSidePanel((v) => !v)}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            Console ({consoleEntries.length})
+          </Button>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Close session"
+              onClick={onClose}
+              className="h-7 w-7"
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+      </div>
 
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex flex-col min-w-0">
@@ -568,28 +669,162 @@ export default function SessionView({ session, onBack }: SessionViewProps) {
         <div ref={bottomRef} />
       </div>
 
-      <div className="p-4 border-t border-neutral-200 dark:border-neutral-800">
+      <div className="p-3 border-t border-border bg-card/30">
         <form
-          className="flex gap-2"
+          className="rounded-xl border border-input bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring"
           onSubmit={(e) => {
             e.preventDefault();
             send();
           }}
         >
-          <input
-            className="flex-1 px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-            placeholder="Type a message..."
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            disabled={isLoading}
-          />
-          <button
-            type="submit"
-            disabled={isLoading || !input.trim()}
-            className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+          <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
+            <input
+              className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+              placeholder="Type a message..."
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={isLoading}
+            />
+            <Button
+              type="submit"
+              size="xs"
+              disabled={isLoading || !input.trim()}
+            >
+              <Send className="h-3 w-3" />
+              {isLoading ? "…" : "Send"}
+            </Button>
+          </div>
+
+          <div
+            ref={composerMenuRef}
+            className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2 pt-1 border-t border-border/50 text-xs"
           >
-            {isLoading ? "…" : "Send"}
-          </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Select agent"
+                onClick={() =>
+                  setOpenMenu((prev) => (prev === "agent" ? null : "agent"))
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <Bot className="h-3 w-3" />
+                <span className="font-medium text-foreground">
+                  {activeAgent ? activeAgent.name : "Local only"}
+                </span>
+                <ChevronUp className="h-3 w-3 opacity-60" />
+              </button>
+
+              {openMenu === "agent" && (
+                <div className="absolute bottom-full left-0 mb-1.5 w-56 rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
+                  <button
+                    type="button"
+                    onClick={() => pickAgent("")}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
+                  >
+                    <span>Local only</span>
+                    {!selectedAgentId && <Check className="h-3 w-3" />}
+                  </button>
+                  {agentConnections.map((conn) => (
+                    <button
+                      key={conn.id}
+                      type="button"
+                      onClick={() => pickAgent(conn.id)}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
+                    >
+                      <span className="truncate">
+                        {conn.name}{" "}
+                        <span className="text-muted-foreground">
+                          ({conn.transport})
+                        </span>
+                      </span>
+                      {selectedAgentId === conn.id && (
+                        <Check className="h-3 w-3 shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                  <div className="my-1 border-t border-border" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setShowAgents(true);
+                    }}
+                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded text-left text-xs text-muted-foreground hover:text-foreground hover:bg-accent"
+                  >
+                    <Settings2 className="h-3 w-3" />
+                    <span>Manage agents…</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {selectedAgentId && isConnectingAgent && (
+              <span className="text-[11px] text-muted-foreground px-1">
+                Connecting…
+              </span>
+            )}
+
+            {selectedAgentId &&
+              !isConnectingAgent &&
+              configOptions.map((opt) => {
+                const activeChoice = opt.options.find(
+                  (c) => c.value === opt.currentValue,
+                );
+                return (
+                  <div key={opt.id} className="relative">
+                    <button
+                      type="button"
+                      aria-label={opt.name}
+                      disabled={isLoading}
+                      onClick={() =>
+                        setOpenMenu((prev) =>
+                          prev === opt.id ? null : opt.id,
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                    >
+                      <span className="font-medium text-foreground">
+                        {activeChoice?.name ?? opt.currentValue}
+                      </span>
+                      <ChevronUp className="h-3 w-3 opacity-60" />
+                    </button>
+
+                    {openMenu === opt.id && (
+                      <div className="absolute bottom-full left-0 mb-1.5 w-60 max-h-64 overflow-auto rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
+                        <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          {opt.name}
+                        </div>
+                        {opt.options.map((choice) => (
+                          <button
+                            key={choice.value}
+                            type="button"
+                            onClick={() =>
+                              changeConfigOption(opt.id, choice.value)
+                            }
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-medium">
+                                {choice.name}
+                              </div>
+                              {choice.description && (
+                                <div className="text-[10px] text-muted-foreground truncate">
+                                  {choice.description}
+                                </div>
+                              )}
+                            </div>
+                            {opt.currentValue === choice.value && (
+                              <Check className="h-3 w-3 shrink-0" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
         </form>
       </div>
         </div>

@@ -14,7 +14,7 @@ use helix_core::service;
 
 pub use helix_core::service::{
     build_context, extract_working_dir, parse_default_config_options, pick_allow_option_id,
-    AcpSessionManager,
+    shorten_session_title, AcpSessionManager,
 };
 
 struct TauriEventSink(AppHandle);

@@ -1,28 +1,64 @@
 import { useEffect, useState } from "react";
-import { createProject, getSession, listProjects } from "./api";
 import {
+  Columns2,
+  LayoutGrid,
+  Menu,
+  Square,
+  X,
+} from "lucide-react";
+import {
+  createProject,
+  createSession,
+  listProjects,
+  listSessionsForProject,
+  updateSessionTitle,
+} from "./api";
+import {
+  backendListen,
   getActiveBackendId,
   getActiveRemoteBackend,
   isTauriEnv,
   pairRemoteBackend,
 } from "./backend";
 import type { Project, Session } from "./types";
+import { cn } from "./lib/utils";
 import AgentConnectionPanel from "./components/AgentConnectionPanel";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import ProjectDetail from "./components/ProjectDetail";
-import ProjectSidebar from "./components/ProjectSidebar";
+import ProjectSidebar, {
+  type SessionActivity,
+} from "./components/ProjectSidebar";
 import SessionView from "./components/SessionView";
+import { Button } from "./components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
+import { Input } from "./components/ui/input";
+
+type LayoutMode = "single" | "split" | "grid";
 
 function App() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [sessionsByProject, setSessionsByProject] = useState<
+    Record<string, Session[]>
+  >({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null,
   );
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
+  const [openSessions, setOpenSessions] = useState<Session[]>([]);
+  const [focusedSessionId, setFocusedSessionId] = useState<string | null>(
     null,
   );
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>("single");
+  const [sessionActivity, setSessionActivity] = useState<
+    Record<string, SessionActivity>
+  >({});
+
   const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("helix_theme") === "dark";
+  });
   const [activeBackendId, setActiveBackendState] = useState<string>(() =>
     getActiveBackendId(),
   );
@@ -36,20 +72,82 @@ function App() {
   const needsWebPairing = !isTauriEnv() && !getActiveRemoteBackend();
 
   useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+    localStorage.setItem("helix_theme", darkMode ? "dark" : "light");
+  }, [darkMode]);
+
+  useEffect(() => {
     if (!needsWebPairing) {
       loadProjects();
     } else {
       setProjects([]);
+      setSessionsByProject({});
     }
+  }, [activeBackendId, needsWebPairing]);
+
+  const handleSessionUpdated = (updated: Session) => {
+    setOpenSessions((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item)),
+    );
+    setSessionsByProject((prev) => ({
+      ...prev,
+      [updated.project_id]: (prev[updated.project_id] ?? []).map((item) =>
+        item.id === updated.id ? updated : item,
+      ),
+    }));
+  };
+
+  useEffect(() => {
+    if (needsWebPairing) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    backendListen<Session>("session-updated", (event) => {
+      handleSessionUpdated(event.payload);
+    }).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
   }, [activeBackendId, needsWebPairing]);
 
   const loadProjects = async () => {
     try {
       const data = await listProjects();
       setProjects(data);
+      const entries = await Promise.all(
+        data.map(async (p) => {
+          try {
+            const list = await listSessionsForProject(p.id);
+            return [p.id, list] as const;
+          } catch {
+            return [p.id, []] as const;
+          }
+        }),
+      );
+      setSessionsByProject(Object.fromEntries(entries));
     } catch (err) {
       console.error("Failed to load projects:", err);
       setProjects([]);
+    }
+  };
+
+  const refreshProjectSessions = async (projectId: string) => {
+    try {
+      const list = await listSessionsForProject(projectId);
+      setSessionsByProject((prev) => ({ ...prev, [projectId]: list }));
+      setOpenSessions((prev) =>
+        prev
+          .filter((s) => s.project_id !== projectId || list.some((n) => n.id === s.id))
+          .map((s) => list.find((n) => n.id === s.id) ?? s),
+      );
+    } catch {
+      // ignore
     }
   };
 
@@ -84,7 +182,7 @@ function App() {
     const project = await createProject(name, description, "", workingDir);
     await loadProjects();
     setSelectedProjectId(project.id);
-    setSelectedSessionId(null);
+    setFocusedSessionId(null);
   };
 
   const handleProjectUpdated = (updated: Project) => {
@@ -95,113 +193,328 @@ function App() {
 
   const handleProjectDeleted = (id: string) => {
     setProjects((prev) => prev.filter((p) => p.id !== id));
+    setOpenSessions((prev) => prev.filter((s) => s.project_id !== id));
     if (selectedProjectId === id) {
       setSelectedProjectId(null);
-      setSelectedSessionId(null);
+      setFocusedSessionId(null);
     }
+  };
+
+  const openSession = (session: Session, mode: "focus" | "tile") => {
+    setSelectedProjectId(session.project_id);
+    setOpenSessions((prev) => {
+      const exists = prev.some((s) => s.id === session.id);
+      const next = exists ? prev : [...prev, session];
+      if (mode === "tile") {
+        if (next.length === 2 && layoutMode === "single") {
+          setLayoutMode("split");
+        } else if (next.length >= 3 && layoutMode !== "grid") {
+          setLayoutMode("grid");
+        }
+      }
+      return next;
+    });
+    setFocusedSessionId(session.id);
+  };
+
+  const handleQuickCreateSession = async (projectId: string) => {
+    const proj = projects.find((p) => p.id === projectId);
+    const created = await createSession(
+      projectId,
+      "New chat",
+      proj?.default_agent_connection_id ?? undefined,
+    );
+    await refreshProjectSessions(projectId);
+    openSession(created, "focus");
+  };
+
+  const closeSession = (sessionId: string) => {
+    setOpenSessions((prev) => {
+      const next = prev.filter((s) => s.id !== sessionId);
+      if (focusedSessionId === sessionId) {
+        setFocusedSessionId(next[next.length - 1]?.id ?? null);
+      }
+      if (next.length <= 1 && layoutMode !== "single") {
+        setLayoutMode("single");
+      }
+      return next;
+    });
   };
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const activeRemote = getActiveRemoteBackend();
   const activeBackendLabel = activeRemote ? activeRemote.name : "Local";
 
+  const visibleSessions: Session[] = (() => {
+    if (openSessions.length === 0) return [];
+    if (layoutMode === "single") {
+      const focused = openSessions.find((s) => s.id === focusedSessionId);
+      return focused ? [focused] : [];
+    }
+    const maxTiles = layoutMode === "split" ? 2 : 4;
+    const base = openSessions.slice(0, maxTiles);
+    if (!focusedSessionId || base.some((s) => s.id === focusedSessionId)) {
+      return base;
+    }
+    const focused = openSessions.find((s) => s.id === focusedSessionId);
+    if (!focused) return base;
+    return [...base.slice(0, maxTiles - 1), focused];
+  })();
+
+  const showProjectDetail =
+    Boolean(selectedProject) &&
+    (focusedSessionId === null || visibleSessions.length === 0);
+
   if (needsWebPairing) {
     return (
-      <div className="min-h-screen w-screen flex items-center justify-center bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 p-4">
-        <form
-          onSubmit={handleWebPair}
-          className="w-full max-w-md bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-lg p-6 space-y-4"
-        >
-          <h1 className="text-2xl font-bold">Pair with Helix Server</h1>
-          <p className="text-sm text-neutral-500">
-            Enter the one-time pairing code printed by{" "}
-            <code className="font-mono">helix-server</code> to lock this
-            browser to a device token.
-          </p>
-          {pairError && (
-            <div className="p-2.5 text-sm rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
-              {pairError}
-            </div>
-          )}
-          <div>
-            <label className="block text-xs font-medium mb-1">
-              Pairing code
-            </label>
-            <input
-              className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono uppercase"
-              placeholder="XXXX-XXXX"
-              value={pairCode}
-              onChange={(e) => setPairCode(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">
-              Device name
-            </label>
-            <input
-              className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-              value={pairDeviceName}
-              onChange={(e) => setPairDeviceName(e.target.value)}
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={isPairing}
-            className="w-full py-2 rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
-          >
-            {isPairing ? "Pairing…" : "Pair This Device"}
-          </button>
-        </form>
+      <div className="min-h-screen w-screen flex items-center justify-center bg-background text-foreground p-4">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle className="text-2xl">Pair with Helix Server</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              Enter the one-time pairing code printed by{" "}
+              <code className="font-mono">helix-server</code> to lock this
+              browser to a device token.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleWebPair} className="space-y-4">
+              {pairError && (
+                <div className="p-2.5 text-sm rounded-md bg-destructive/15 text-destructive">
+                  {pairError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Pairing code
+                </label>
+                <Input
+                  className="font-mono uppercase"
+                  placeholder="XXXX-XXXX"
+                  value={pairCode}
+                  onChange={(e) => setPairCode(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Device name
+                </label>
+                <Input
+                  value={pairDeviceName}
+                  onChange={(e) => setPairDeviceName(e.target.value)}
+                />
+              </div>
+              <Button type="submit" disabled={isPairing} className="w-full">
+                {isPairing ? "Pairing…" : "Pair This Device"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
       </div>
     );
   }
 
-  if (selectedSessionId) {
-    return (
-      <SessionViewLoader
-        id={selectedSessionId}
-        onBack={() => setSelectedSessionId(null)}
-      />
-    );
-  }
-
   return (
-    <div className="flex h-screen w-screen bg-white dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100">
-      <ProjectSidebar
-        projects={projects}
-        selectedId={selectedProjectId}
-        onSelect={(id) => {
-          setSelectedProjectId(id);
-          setSelectedSessionId(null);
-        }}
-        onCreate={handleCreateProject}
-        onOpenAgents={() => setShowAgents(true)}
-        onOpenBackends={() => setShowBackends(true)}
-        activeBackendLabel={activeBackendLabel}
-      />
-
-      {selectedProject ? (
-        <ProjectDetail
-          project={selectedProject}
-          onProjectUpdated={handleProjectUpdated}
-          onProjectDeleted={handleProjectDeleted}
-          onSessionSelected={(id) => setSelectedSessionId(id)}
+    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      {sidebarOpen && (
+        <ProjectSidebar
+          projects={projects}
+          sessionsByProject={sessionsByProject}
+          selectedProjectId={selectedProjectId}
+          openSessionIds={openSessions.map((s) => s.id)}
+          focusedSessionId={focusedSessionId}
+          sessionActivity={sessionActivity}
+          onSelectProject={(id) => {
+            setSelectedProjectId(id);
+            setFocusedSessionId(null);
+            refreshProjectSessions(id);
+          }}
+          onCreateProject={handleCreateProject}
+          onCreateSession={handleQuickCreateSession}
+          onOpenSession={openSession}
+          onRenameSession={async (sess, newTitle) => {
+            const updated = await updateSessionTitle(sess.id, newTitle);
+            handleSessionUpdated(updated);
+          }}
+          onOpenAgents={() => setShowAgents(true)}
+          onOpenBackends={() => setShowBackends(true)}
+          activeBackendLabel={activeBackendLabel}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
-      ) : (
-        <div className="flex-1 flex flex-col items-center justify-center p-8">
-          <h1 className="text-4xl font-bold mb-2">Helix</h1>
-          <p className="text-lg text-neutral-500 mb-8 text-center max-w-md">
-            Create a project to start chatting with an ACP agent. Add skills and
-            instructions to shape every session.
-          </p>
-          <button
-            onClick={() => setShowAgents(true)}
-            className="px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
-            Configure ACP agents
-          </button>
-        </div>
       )}
+
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        <header className="h-11 px-3 border-b border-border bg-card/50 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Toggle sidebar"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className="shrink-0"
+            >
+              <Menu className="h-4 w-4" />
+            </Button>
+
+            {openSessions.map((s) => {
+              const isFocused = focusedSessionId === s.id;
+              const act = sessionActivity[s.id];
+              return (
+                <div
+                  key={s.id}
+                  className={cn(
+                    "flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-md text-xs border transition-colors shrink-0 max-w-[180px]",
+                    isFocused
+                      ? "bg-primary/10 border-primary/40 text-primary font-medium"
+                      : "bg-background border-border text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full shrink-0",
+                      act?.hasPendingPermission
+                        ? "bg-amber-500 animate-pulse"
+                        : act?.isLoading
+                          ? "bg-blue-500 animate-pulse"
+                          : "bg-emerald-500",
+                    )}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProjectId(s.project_id);
+                      setFocusedSessionId(s.id);
+                    }}
+                    className="truncate"
+                  >
+                    {s.title}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Close tab ${s.title}`}
+                    onClick={() => closeSession(s.id)}
+                    className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              variant={layoutMode === "single" ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Single view"
+              title="Single view"
+              onClick={() => setLayoutMode("single")}
+            >
+              <Square className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant={layoutMode === "split" ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Split view"
+              title="Split view (2 tiles)"
+              onClick={() => setLayoutMode("split")}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant={layoutMode === "grid" ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Grid view"
+              title="Grid view (up to 4 tiles)"
+              onClick={() => setLayoutMode("grid")}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 min-h-0 overflow-hidden">
+          {showProjectDetail && selectedProject ? (
+            <ProjectDetail
+              project={selectedProject}
+              onProjectUpdated={handleProjectUpdated}
+              onProjectDeleted={handleProjectDeleted}
+              onSessionSelected={async (id) => {
+                await refreshProjectSessions(selectedProject.id);
+                const list = await listSessionsForProject(selectedProject.id);
+                const found = list.find((s) => s.id === id);
+                if (found) openSession(found, "focus");
+              }}
+              onSessionTiled={(session) => openSession(session, "tile")}
+            />
+          ) : visibleSessions.length > 0 ? (
+            <div
+              className={cn(
+                "h-full w-full grid gap-2 p-2 bg-muted/20",
+                layoutMode === "single" || visibleSessions.length === 1
+                  ? "grid-cols-1"
+                  : "grid-cols-1 lg:grid-cols-2 auto-rows-fr",
+              )}
+            >
+              {visibleSessions.map((sess) => {
+                const isFocused = focusedSessionId === sess.id;
+                return (
+                  <div
+                    key={sess.id}
+                    onClick={() => setFocusedSessionId(sess.id)}
+                    className={cn(
+                      "min-h-0 min-w-0 rounded-xl border bg-background overflow-hidden flex flex-col shadow-sm transition-shadow",
+                      isFocused && visibleSessions.length > 1
+                        ? "border-primary/60 ring-1 ring-primary/30"
+                        : "border-border",
+                    )}
+                  >
+                    <SessionView
+                      session={sess}
+                      projectName={
+                        projects.find((p) => p.id === sess.project_id)?.name
+                      }
+                      onOpenProject={() => {
+                        setSelectedProjectId(sess.project_id);
+                        setFocusedSessionId(null);
+                      }}
+                      onSessionUpdated={handleSessionUpdated}
+                      compact={visibleSessions.length > 1}
+                      onClose={() => closeSession(sess.id)}
+                      onActivityChange={(status) =>
+                        setSessionActivity((prev) => ({
+                          ...prev,
+                          [sess.id]: status,
+                        }))
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="h-full flex flex-col items-center justify-center p-8 text-center">
+              <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center text-2xl font-bold mb-4">
+                H
+              </div>
+              <h1 className="text-3xl font-bold tracking-tight mb-2">Helix</h1>
+              <p className="text-base text-muted-foreground mb-6 max-w-md">
+                Select or create a project in the sidebar to start chatting with
+                an ACP agent, or tile multiple sessions side-by-side.
+              </p>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setShowAgents(true)}>
+                  Configure ACP agents
+                </Button>
+                <Button variant="outline" onClick={() => setShowBackends(true)}>
+                  Servers ({activeBackendLabel})
+                </Button>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
 
       {showAgents && (
         <AgentConnectionPanel onClose={() => setShowAgents(false)} />
@@ -212,54 +525,15 @@ function App() {
           onClose={() => setShowBackends(false)}
           onBackendChanged={() => {
             setSelectedProjectId(null);
-            setSelectedSessionId(null);
+            setOpenSessions([]);
+            setFocusedSessionId(null);
+            setSessionActivity({});
             setActiveBackendState(getActiveBackendId());
           }}
         />
       )}
     </div>
   );
-}
-
-function SessionViewLoader({
-  id,
-  onBack,
-}: {
-  id: string;
-  onBack: () => void;
-}) {
-  const [session, setSession] = useState<Session | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    getSession(id)
-      .then(setSession)
-      .catch((err) => setError(String(err)));
-  }, [id]);
-
-  if (error) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8">
-        <p className="text-red-600 mb-4">Error loading session: {error}</p>
-        <button
-          onClick={onBack}
-          className="px-4 py-2 rounded bg-neutral-200 dark:bg-neutral-800"
-        >
-          Back
-        </button>
-      </div>
-    );
-  }
-
-  if (!session) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        Loading session…
-      </div>
-    );
-  }
-
-  return <SessionView session={session} onBack={onBack} />;
 }
 
 export default App;

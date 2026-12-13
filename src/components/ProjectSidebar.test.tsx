@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar from "./ProjectSidebar";
-import type { Project } from "../types";
+import type { Project, Session } from "../types";
 
 const sampleProjects: Project[] = [
   {
@@ -19,30 +19,77 @@ const sampleProjects: Project[] = [
   },
 ];
 
+const sampleSessions: Record<string, Session[]> = {
+  p1: [
+    {
+      id: "s1",
+      project_id: "p1",
+      title: "Chat Alpha",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    },
+  ],
+};
+
 describe("ProjectSidebar", () => {
-  it("renders projects, creates a project with working directory, and opens agents", async () => {
+  it("renders projects + nested sessions, creates a project, tiles a session, and opens modals", async () => {
     const user = userEvent.setup();
-    const onSelect = vi.fn();
-    const onCreate = vi.fn();
+    const onSelectProject = vi.fn();
+    const onCreateProject = vi.fn();
+    const onCreateSession = vi.fn();
+    const onOpenSession = vi.fn();
+    const onRenameSession = vi.fn();
     const onOpenAgents = vi.fn();
     const onOpenBackends = vi.fn();
+    const onToggleDarkMode = vi.fn();
 
     render(
       <ProjectSidebar
         projects={sampleProjects}
-        selectedId={null}
-        onSelect={onSelect}
-        onCreate={onCreate}
+        sessionsByProject={sampleSessions}
+        selectedProjectId="p1"
+        openSessionIds={["s1"]}
+        focusedSessionId="s1"
+        sessionActivity={{ s1: { isLoading: true, hasPendingPermission: false } }}
+        onSelectProject={onSelectProject}
+        onCreateProject={onCreateProject}
+        onCreateSession={onCreateSession}
+        onOpenSession={onOpenSession}
+        onRenameSession={onRenameSession}
         onOpenAgents={onOpenAgents}
         onOpenBackends={onOpenBackends}
         activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={onToggleDarkMode}
       />,
     );
 
-    await user.click(screen.getByText("Alpha"));
-    expect(onSelect).toHaveBeenCalledWith("p1");
+    expect(screen.getByTitle("Agent running")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "+ Project" }));
+    await user.click(screen.getByText("Alpha"));
+    expect(onSelectProject).toHaveBeenCalledWith("p1");
+
+    await user.click(screen.getByRole("button", { name: "New chat in Alpha" }));
+    expect(onCreateSession).toHaveBeenCalledWith("p1");
+
+    await user.click(screen.getByText("Chat Alpha"));
+    expect(onOpenSession).toHaveBeenCalledWith(sampleSessions.p1[0], "focus");
+
+    await user.click(screen.getByRole("button", { name: "Tile Chat Alpha" }));
+    expect(onOpenSession).toHaveBeenCalledWith(sampleSessions.p1[0], "tile");
+
+    await user.click(screen.getByRole("button", { name: "Rename Chat Alpha" }));
+    const renameInput = screen.getByLabelText("Rename sidebar chat");
+    await user.clear(renameInput);
+    await user.type(renameInput, "Renamed Alpha{Enter}");
+    expect(onRenameSession).toHaveBeenCalledWith(
+      sampleSessions.p1[0],
+      "Renamed Alpha",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Project" }));
     await user.type(screen.getByPlaceholderText("Project name"), "Beta");
     await user.type(
       screen.getByPlaceholderText("Description (optional)"),
@@ -54,12 +101,15 @@ describe("ProjectSidebar", () => {
     );
     await user.click(screen.getByRole("button", { name: "Create" }));
 
-    expect(onCreate).toHaveBeenCalledWith("Beta", "Second", "C:\\beta");
+    expect(onCreateProject).toHaveBeenCalledWith("Beta", "Second", "C:\\beta");
 
     await user.click(screen.getByRole("button", { name: "ACP Agents" }));
     expect(onOpenAgents).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole("button", { name: /Server:/i }));
     expect(onOpenBackends).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Toggle theme" }));
+    expect(onToggleDarkMode).toHaveBeenCalledTimes(1);
   });
 });

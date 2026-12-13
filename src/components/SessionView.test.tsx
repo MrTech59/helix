@@ -29,6 +29,7 @@ vi.mock("../api", () => ({
   sendPrompt: vi.fn(),
   setSessionConfigOption: vi.fn(),
   updateSessionAgent: vi.fn(),
+  updateSessionTitle: vi.fn(),
 }));
 
 const baseSession: Session = {
@@ -94,17 +95,57 @@ describe("SessionView", () => {
       expect(api.connectAcpSession).toHaveBeenCalledWith("s1");
     });
 
-    expect(screen.getByText("Model:")).toBeInTheDocument();
-    expect(screen.getByText("Thinking Level:")).toBeInTheDocument();
+    const modelTrigger = screen.getByRole("button", { name: "Model" });
+    expect(modelTrigger).toHaveTextContent("Gemini 4 Neon");
+    expect(
+      screen.getByRole("button", { name: "Thinking Level" }),
+    ).toHaveTextContent("High");
 
-    const selects = screen.getAllByRole("combobox");
-    // selects[0] is Agent dropdown, selects[1] is Model, selects[2] is Thinking Level
-    await user.selectOptions(selects[1], "claude-sonnet-5-5");
+    await user.click(modelTrigger);
+    await user.click(screen.getByRole("button", { name: "Claude Sonnet 5.5" }));
 
     expect(api.setSessionConfigOption).toHaveBeenCalledWith(
       "s1",
       "model",
       "claude-sonnet-5-5",
+    );
+  });
+
+  it("displays project badge and supports inline chat renaming", async () => {
+    const user = userEvent.setup();
+    const onSessionUpdated = vi.fn();
+    const onOpenProject = vi.fn();
+    vi.mocked(api.updateSessionTitle).mockResolvedValue({
+      ...baseSession,
+      title: "Debug Session",
+    });
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: null }}
+        projectName="Alpha Project"
+        onOpenProject={onOpenProject}
+        onSessionUpdated={onSessionUpdated}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Alpha Project" }));
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Rename chat" }));
+    const renameInput = screen.getByLabelText("Rename chat");
+    await user.clear(renameInput);
+    await user.type(renameInput, "Debug Session{Enter}");
+
+    await waitFor(() => {
+      expect(api.updateSessionTitle).toHaveBeenCalledWith(
+        "s1",
+        "Debug Session",
+      );
+    });
+    expect(onSessionUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "s1", title: "Debug Session" }),
     );
   });
 
