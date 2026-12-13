@@ -3,6 +3,15 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BackendSwitcherPanel from "./BackendSwitcherPanel";
 import * as backend from "../backend";
+import * as api from "../api";
+
+vi.mock("../api", () => ({
+  getEmbeddedServerStatus: vi.fn(),
+  setEmbeddedServerConfig: vi.fn(),
+  generateEmbeddedPairingCode: vi.fn(),
+  listEmbeddedPairedDevices: vi.fn(),
+  revokeEmbeddedPairedDevice: vi.fn(),
+}));
 
 vi.mock("../backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../backend")>();
@@ -21,6 +30,16 @@ describe("BackendSwitcherPanel", () => {
     localStorage.clear();
     vi.clearAllMocks();
     vi.mocked(backend.listRemoteDevices).mockResolvedValue([]);
+    vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
+      enabled: false,
+      running: false,
+      host: "0.0.0.0",
+      port: 7878,
+      localUrl: "http://127.0.0.1:7878",
+      lanUrl: "http://192.168.1.42:7878",
+      error: null,
+    });
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([]);
   });
 
   it("pairs a remote server and triggers onBackendChanged", async () => {
@@ -104,6 +123,61 @@ describe("BackendSwitcherPanel", () => {
         "http://100.64.0.10:7878/?pair=ZXCV-5678",
       );
       expect(screen.getByAltText("Pairing QR code")).toBeInTheDocument();
+    });
+  });
+
+  it("enables the embedded remote access server, displays URLs, and generates a pairing QR code", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.setEmbeddedServerConfig).mockResolvedValue({
+      enabled: true,
+      running: true,
+      host: "0.0.0.0",
+      port: 7878,
+      localUrl: "http://127.0.0.1:7878",
+      lanUrl: "http://192.168.1.42:7878",
+      error: null,
+    });
+    vi.mocked(api.generateEmbeddedPairingCode).mockResolvedValue({
+      code: "QWER-9999",
+      expiresAt: "2026-12-13T12:10:00Z",
+      pairingUrl: "http://192.168.1.42:7878/?pair=QWER-9999",
+      qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Enable remote access server",
+    });
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(api.setEmbeddedServerConfig).toHaveBeenCalledWith(
+        true,
+        "0.0.0.0",
+        7878,
+      );
+      expect(screen.getByText("http://127.0.0.1:7878")).toBeInTheDocument();
+      expect(screen.getByText("http://192.168.1.42:7878")).toBeInTheDocument();
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("QWER-9999")).toBeInTheDocument();
+      expect(screen.getByLabelText("Embedded pairing URL")).toHaveValue(
+        "http://192.168.1.42:7878/?pair=QWER-9999",
+      );
+      expect(
+        screen.getByAltText("Embedded pairing QR code"),
+      ).toBeInTheDocument();
     });
   });
 });

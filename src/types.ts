@@ -352,3 +352,20 @@ export interface MemoryConfig {
   hindsightApiKey: string;
   hindsightDefaultBank: string;
 }
+
+export interface EmbeddedServerStatus {
+  enabled: boolean;
+  running: boolean;
+  host: string;
+  port: number;
+  localUrl: string;
+  lanUrl?: string | null;
+  error?: string | null;
+}
+
+export interface EmbeddedPairingCodeInfo {
+  code: string;
+  expiresAt: string;
+  pairingUrl: string;
+  qrSvg?: string | null;
+}

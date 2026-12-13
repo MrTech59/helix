@@ -1,7 +1,9 @@
 pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
+pub mod remote_server;
 
+use std::sync::Arc;
 use tauri::Manager;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,12 +68,22 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
-            let pool = tauri::async_runtime::block_on(async move {
+            let (pool, acp_manager) = tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(&handle).await.expect("failed to init db");
+                let acp_manager = Arc::new(commands::AcpSessionManager::default());
+                let embedded_server = remote_server::EmbeddedServerManager::default();
+                let cfg = remote_server::load_config(&pool).await;
+                if cfg.enabled {
+                    let _ = embedded_server
+                        .start(&handle, pool.clone(), acp_manager.clone(), cfg)
+                        .await;
+                }
                 handle.manage(pool.clone());
-                handle.manage(commands::AcpSessionManager::default());
-                pool
+                handle.manage(acp_manager.clone());
+                handle.manage(embedded_server);
+                (pool, acp_manager)
             });
+            let _ = acp_manager;
 
             #[cfg(desktop)]
             {
@@ -228,6 +240,11 @@ pub fn run() {
             commands::send_prompt,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
+            commands::get_embedded_server_status,
+            commands::set_embedded_server_config,
+            commands::generate_embedded_pairing_code,
+            commands::list_embedded_paired_devices,
+            commands::revoke_embedded_paired_device,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

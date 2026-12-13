@@ -388,5 +388,26 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("set_autostart_enabled", {
       enabled: true,
     });
+
+    await api.getEmbeddedServerStatus();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_embedded_server_status");
+
+    await api.setEmbeddedServerConfig(true, "0.0.0.0", 7878);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_embedded_server_config", {
+      enabled: true,
+      host: "0.0.0.0",
+      port: 7878,
+    });
+
+    await api.generateEmbeddedPairingCode();
+    expect(mockedInvoke).toHaveBeenCalledWith("generate_embedded_pairing_code");
+
+    await api.listEmbeddedPairedDevices();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_embedded_paired_devices");
+
+    await api.revokeEmbeddedPairedDevice("dev-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("revoke_embedded_paired_device", {
+      id: "dev-1",
+    });
   });
 });

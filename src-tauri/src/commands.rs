@@ -80,7 +80,7 @@ pub async fn get_project(db: State<'_, Db>, id: String) -> Result<Project, Strin
 #[tauri::command]
 pub async fn update_project(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     name: String,
     description: String,
@@ -185,7 +185,7 @@ pub async fn update_session_title(
 #[tauri::command]
 pub async fn update_session_agent(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     agent_connection_id: Option<String>,
 ) -> Result<Session, String> {
@@ -195,7 +195,7 @@ pub async fn update_session_agent(
 #[tauri::command]
 pub async fn delete_session(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
     service::delete_session(&db, &acp_manager, id).await
@@ -254,7 +254,7 @@ pub async fn get_agent_connection(
 #[tauri::command]
 pub async fn update_agent_connection(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
     name: String,
     transport: String,
@@ -276,7 +276,7 @@ pub async fn update_agent_connection(
 #[tauri::command]
 pub async fn delete_agent_connection(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
     service::delete_agent_connection(&db, &acp_manager, id).await
@@ -298,7 +298,7 @@ pub async fn detect_agent_executable(preset_id: String) -> Result<Option<String>
 #[tauri::command]
 pub async fn test_agent_connection(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     agent_connection_id: String,
 ) -> Result<service::AgentTestResult, String> {
     service::test_agent_connection(&db, &acp_manager, agent_connection_id).await
@@ -314,7 +314,7 @@ pub async fn check_session_agent_auth(
 
 #[tauri::command]
 pub async fn session_supports_images(
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<bool, String> {
     service::session_supports_images(&acp_manager, session_id).await
@@ -322,7 +322,7 @@ pub async fn session_supports_images(
 
 #[tauri::command]
 pub async fn list_session_available_commands(
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Vec<AvailableCommand>, String> {
     service::list_session_available_commands(&acp_manager, session_id).await
@@ -330,7 +330,7 @@ pub async fn list_session_available_commands(
 
 #[tauri::command]
 pub async fn list_agent_acp_sessions(
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Vec<AcpListedSession>, String> {
     service::list_agent_acp_sessions(&acp_manager, session_id).await
@@ -339,7 +339,7 @@ pub async fn list_agent_acp_sessions(
 #[tauri::command]
 pub async fn import_acp_session(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     project_id: Option<String>,
     agent_connection_id: String,
     acp_session_id: String,
@@ -368,7 +368,7 @@ pub async fn read_subagent_activity(
 #[tauri::command]
 pub async fn create_session_worktree(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     branch_name: Option<String>,
 ) -> Result<Session, String> {
@@ -627,7 +627,7 @@ pub fn detect_browser_executable() -> Option<String> {
 
 #[tauri::command]
 pub async fn browser_get_state(
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     Ok(service::browser_get_state(&acp).await)
 }
@@ -636,7 +636,7 @@ pub async fn browser_get_state(
 pub async fn browser_open(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
     url: String,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
@@ -648,7 +648,7 @@ pub async fn browser_open(
 pub async fn browser_back(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
@@ -659,7 +659,7 @@ pub async fn browser_back(
 pub async fn browser_forward(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
@@ -670,7 +670,7 @@ pub async fn browser_forward(
 pub async fn browser_reload(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
@@ -681,7 +681,7 @@ pub async fn browser_reload(
 pub async fn browser_screenshot(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
@@ -692,7 +692,7 @@ pub async fn browser_screenshot(
 pub async fn browser_scroll(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
     direction: String,
     amount: i64,
 ) -> Result<helix_core::browser::BrowserState, String> {
@@ -705,7 +705,7 @@ pub async fn browser_scroll(
 pub async fn browser_click_at(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
     x_ratio: f64,
     y_ratio: f64,
 ) -> Result<helix_core::browser::BrowserState, String> {
@@ -718,7 +718,7 @@ pub async fn browser_click_at(
 pub async fn browser_send_key(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
     key: String,
     text: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
@@ -731,7 +731,7 @@ pub async fn browser_send_key(
 pub async fn browser_manual_login(
     app: tauri::AppHandle,
     db: State<'_, Db>,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
     url: Option<String>,
 ) -> Result<String, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
@@ -742,7 +742,7 @@ pub async fn browser_manual_login(
 #[tauri::command]
 pub async fn browser_close(
     app: tauri::AppHandle,
-    acp: State<'_, AcpSessionManager>,
+    acp: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<(), String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
@@ -807,7 +807,7 @@ pub async fn pick_directory(initial_dir: Option<String>) -> Result<Option<String
 #[tauri::command]
 pub async fn probe_agent_config_options(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     agent_connection_id: String,
     working_dir: Option<String>,
 ) -> Result<Vec<SessionConfigOption>, String> {
@@ -818,7 +818,7 @@ pub async fn probe_agent_config_options(
 pub async fn connect_acp_session(
     app: AppHandle,
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
     service::connect_acp_session(Some(sink_for(&app)), &db, &acp_manager, session_id).await
@@ -828,7 +828,7 @@ pub async fn connect_acp_session(
 pub async fn set_session_config_option(
     app: AppHandle,
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     config_id: String,
     value: String,
@@ -860,7 +860,7 @@ pub async fn delete_permission_rule(db: State<'_, Db>, id: String) -> Result<(),
 #[tauri::command]
 pub async fn respond_permission(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     request_id: String,
     option_id: Option<String>,
     scope: Option<String>,
@@ -871,7 +871,7 @@ pub async fn respond_permission(
 #[tauri::command]
 pub async fn cancel_prompt(
     app: AppHandle,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<(), String> {
     service::cancel_prompt(Some(sink_for(&app)), &acp_manager, session_id).await
@@ -890,7 +890,7 @@ pub async fn list_session_workspace_files(
 pub async fn send_prompt(
     app: AppHandle,
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     content: String,
     attachments: Option<Vec<service::PromptAttachment>>,
@@ -943,4 +943,64 @@ pub async fn set_autostart_enabled(
         let _ = (app, db, enabled);
         Ok(false)
     }
+}
+
+#[tauri::command]
+pub async fn get_embedded_server_status(
+    server: State<'_, crate::remote_server::EmbeddedServerManager>,
+) -> Result<crate::remote_server::EmbeddedServerStatus, String> {
+    Ok(server.status().await)
+}
+
+#[tauri::command]
+pub async fn set_embedded_server_config(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    server: State<'_, crate::remote_server::EmbeddedServerManager>,
+    enabled: bool,
+    host: Option<String>,
+    port: Option<u16>,
+) -> Result<crate::remote_server::EmbeddedServerStatus, String> {
+    let current = crate::remote_server::load_config(&db).await;
+    let next_host = host
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or(current.host);
+    let next_port = port.filter(|p| *p > 0).unwrap_or(current.port);
+    let cfg = crate::remote_server::EmbeddedServerConfig {
+        enabled,
+        host: next_host,
+        port: next_port,
+    };
+    crate::remote_server::save_config(&db, &cfg).await?;
+    if cfg.enabled {
+        Ok(server
+            .start(&app, db.inner().clone(), acp_manager.inner().clone(), cfg)
+            .await)
+    } else {
+        Ok(server.stop(cfg).await)
+    }
+}
+
+#[tauri::command]
+pub async fn generate_embedded_pairing_code(
+    server: State<'_, crate::remote_server::EmbeddedServerManager>,
+) -> Result<crate::remote_server::EmbeddedPairingCodeInfo, String> {
+    server.generate_pairing_code().await
+}
+
+#[tauri::command]
+pub async fn list_embedded_paired_devices(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::models::PairedDevice>, String> {
+    helix_core::auth::list_paired_devices(&db).await
+}
+
+#[tauri::command]
+pub async fn revoke_embedded_paired_device(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<(), String> {
+    helix_core::auth::revoke_paired_device(&db, &id).await
 }

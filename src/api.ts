@@ -7,6 +7,8 @@ import type {
   BrowserConfig,
   BrowserState,
   DetectedShell,
+  EmbeddedPairingCodeInfo,
+  EmbeddedServerStatus,
   HindsightBank,
   McpServer,
   MemoryConfig,
@@ -539,3 +541,34 @@ export const getAutostartEnabled = (): Promise<boolean> =>
 
 export const setAutostartEnabled = (enabled: boolean): Promise<boolean> =>
   invoke("set_autostart_enabled", { enabled });
+
+export const getEmbeddedServerStatus = (): Promise<EmbeddedServerStatus> =>
+  invoke("get_embedded_server_status");
+
+export const setEmbeddedServerConfig = (
+  enabled: boolean,
+  host?: string,
+  port?: number,
+): Promise<EmbeddedServerStatus> =>
+  invoke("set_embedded_server_config", {
+    enabled,
+    host: host ?? null,
+    port: port ?? null,
+  });
+
+export const generateEmbeddedPairingCode =
+  (): Promise<EmbeddedPairingCodeInfo> =>
+    invoke("generate_embedded_pairing_code");
+
+export const listEmbeddedPairedDevices = (): Promise<
+  Array<{
+    id: string;
+    device_id: string;
+    device_name: string;
+    created_at: string;
+    last_seen_at: string;
+  }>
+> => invoke("list_embedded_paired_devices");
+
+export const revokeEmbeddedPairedDevice = (id: string): Promise<void> =>
+  invoke("revoke_embedded_paired_device", { id });

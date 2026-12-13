@@ -14,6 +14,17 @@ import {
   type PairingCodeResponse,
   type RemoteBackend,
 } from "../backend";
+import {
+  generateEmbeddedPairingCode,
+  getEmbeddedServerStatus,
+  listEmbeddedPairedDevices,
+  revokeEmbeddedPairedDevice,
+  setEmbeddedServerConfig,
+} from "../api";
+import type {
+  EmbeddedPairingCodeInfo,
+  EmbeddedServerStatus,
+} from "../types";
 
 interface BackendSwitcherPanelProps {
   onClose: () => void;
@@ -43,7 +54,43 @@ export default function BackendSwitcherPanel({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([]);
 
+  const [embeddedStatus, setEmbeddedStatus] =
+    useState<EmbeddedServerStatus | null>(null);
+  const [embeddedHost, setEmbeddedHost] = useState("0.0.0.0");
+  const [embeddedPort, setEmbeddedPort] = useState("7878");
+  const [embeddedBusy, setEmbeddedBusy] = useState(false);
+  const [embeddedPairing, setEmbeddedPairing] =
+    useState<EmbeddedPairingCodeInfo | null>(null);
+  const [embeddedDevices, setEmbeddedDevices] = useState<PairedDeviceInfo[]>(
+    [],
+  );
+  const [copiedEmbeddedKey, setCopiedEmbeddedKey] = useState<string | null>(
+    null,
+  );
+
   const activeRemote = getActiveRemoteBackend();
+
+  const refreshEmbeddedServer = async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const st = await getEmbeddedServerStatus();
+      setEmbeddedStatus(st);
+      setEmbeddedHost(st.host);
+      setEmbeddedPort(String(st.port));
+      if (st.running) {
+        const devs = await listEmbeddedPairedDevices();
+        setEmbeddedDevices(devs);
+      } else {
+        setEmbeddedDevices([]);
+      }
+    } catch {
+      // ignore in non-Tauri or unmocked test environments
+    }
+  };
+
+  useEffect(() => {
+    void refreshEmbeddedServer();
+  }, []);
 
   const refresh = () => {
     setRemotes(listRemoteBackends());
@@ -119,6 +166,93 @@ export default function BackendSwitcherPanel({
       setDevices((prev) => prev.filter((d) => d.id !== id));
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const handleToggleEmbeddedServer = async () => {
+    if (!isTauriEnv() || embeddedBusy) return;
+    setError(null);
+    setEmbeddedBusy(true);
+    const nextEnabled = !(embeddedStatus?.enabled ?? false);
+    const parsedPort = Number.parseInt(embeddedPort, 10);
+    const portNum =
+      Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+        ? parsedPort
+        : 7878;
+    try {
+      const st = await setEmbeddedServerConfig(
+        nextEnabled,
+        embeddedHost,
+        portNum,
+      );
+      setEmbeddedStatus(st);
+      setEmbeddedHost(st.host);
+      setEmbeddedPort(String(st.port));
+      if (!st.running) {
+        setEmbeddedPairing(null);
+        setEmbeddedDevices([]);
+      } else {
+        const devs = await listEmbeddedPairedDevices().catch(() => []);
+        setEmbeddedDevices(devs);
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setEmbeddedBusy(false);
+    }
+  };
+
+  const handleApplyEmbeddedConfig = async () => {
+    if (!isTauriEnv() || embeddedBusy) return;
+    setError(null);
+    setEmbeddedBusy(true);
+    const parsedPort = Number.parseInt(embeddedPort, 10);
+    const portNum =
+      Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+        ? parsedPort
+        : 7878;
+    try {
+      const st = await setEmbeddedServerConfig(
+        embeddedStatus?.enabled ?? false,
+        embeddedHost,
+        portNum,
+      );
+      setEmbeddedStatus(st);
+      setEmbeddedHost(st.host);
+      setEmbeddedPort(String(st.port));
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setEmbeddedBusy(false);
+    }
+  };
+
+  const handleGenerateEmbeddedPairing = async () => {
+    setError(null);
+    try {
+      const info = await generateEmbeddedPairingCode();
+      setEmbeddedPairing(info);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleRevokeEmbeddedDevice = async (id: string) => {
+    try {
+      await revokeEmbeddedPairedDevice(id);
+      setEmbeddedDevices((prev) => prev.filter((d) => d.id !== id));
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const copyEmbeddedText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedEmbeddedKey(key);
+      setTimeout(() => setCopiedEmbeddedKey(null), 2000);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -212,6 +346,203 @@ export default function BackendSwitcherPanel({
             </div>
           ))}
         </div>
+
+        {isTauriEnv() && (
+          <div className="space-y-3 border-t border-neutral-200 dark:border-neutral-800 pt-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold">
+                    Remote Access (This Machine)
+                  </h3>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] rounded-full font-medium ${
+                      embeddedStatus?.running
+                        ? "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
+                        : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
+                    }`}
+                  >
+                    {embeddedStatus?.running ? "Running" : "Stopped"}
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-500">
+                  Serve the Helix web UI & API directly from this desktop app for
+                  browser or mobile access.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Enable remote access server"
+                aria-checked={Boolean(embeddedStatus?.enabled)}
+                disabled={embeddedBusy}
+                onClick={handleToggleEmbeddedServer}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                  embeddedStatus?.enabled
+                    ? "bg-blue-600 border-blue-600"
+                    : "bg-neutral-200 dark:bg-neutral-700 border-neutral-300 dark:border-neutral-600"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    embeddedStatus?.enabled ? "translate-x-4" : "translate-x-1"
+                  }`}
+                />
+              </button>
+            </div>
+
+            {embeddedStatus?.error && (
+              <div className="p-2 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200">
+                {embeddedStatus.error}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+              <select
+                aria-label="Remote server bind address"
+                value={embeddedHost}
+                onChange={(e) => setEmbeddedHost(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+              >
+                <option value="0.0.0.0">All interfaces / LAN (0.0.0.0)</option>
+                <option value="127.0.0.1">Localhost only (127.0.0.1)</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                aria-label="Remote server port"
+                value={embeddedPort}
+                onChange={(e) => setEmbeddedPort(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+                placeholder="7878"
+              />
+              <button
+                type="button"
+                disabled={embeddedBusy}
+                onClick={handleApplyEmbeddedConfig}
+                className="px-3 py-1.5 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-50"
+              >
+                Apply bind & port
+              </button>
+            </div>
+
+            {embeddedStatus?.running && (
+              <div className="p-3 rounded bg-neutral-100 dark:bg-neutral-800/70 space-y-2.5">
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-500 shrink-0">Local URL:</span>
+                    <span className="font-mono truncate flex-1">
+                      {embeddedStatus.localUrl}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyEmbeddedText("local", embeddedStatus.localUrl)
+                      }
+                      className="px-2 py-0.5 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                    >
+                      {copiedEmbeddedKey === "local" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  {embeddedStatus.lanUrl && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-neutral-500 shrink-0">LAN URL:</span>
+                      <span className="font-mono truncate flex-1">
+                        {embeddedStatus.lanUrl}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyEmbeddedText("lan", embeddedStatus.lanUrl!)
+                        }
+                        className="px-2 py-0.5 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                      >
+                        {copiedEmbeddedKey === "lan" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-xs font-medium">
+                    Pair a browser or phone
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleGenerateEmbeddedPairing}
+                    className="px-3 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700"
+                  >
+                    Generate pairing code
+                  </button>
+                </div>
+
+                {embeddedPairing && (
+                  <div className="p-2.5 rounded bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 space-y-2">
+                    <div className="text-xs font-mono">
+                      Pairing code (10 min):{" "}
+                      <strong>{embeddedPairing.code}</strong>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        readOnly
+                        value={embeddedPairing.pairingUrl}
+                        aria-label="Embedded pairing URL"
+                        className="flex-1 px-2 py-1 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyEmbeddedText("pair", embeddedPairing.pairingUrl)
+                        }
+                        className="px-2.5 py-1 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                      >
+                        {copiedEmbeddedKey === "pair" ? "Copied" : "Copy link"}
+                      </button>
+                    </div>
+                    {embeddedPairing.qrSvg && (
+                      <div className="flex justify-center p-2 bg-white rounded border border-neutral-200 w-fit">
+                        <img
+                          alt="Embedded pairing QR code"
+                          src={`data:image/svg+xml;utf8,${encodeURIComponent(embeddedPairing.qrSvg)}`}
+                          className="w-36 h-36"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {embeddedDevices.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <div className="text-[11px] font-medium text-neutral-500">
+                      Paired devices
+                    </div>
+                    {embeddedDevices.map((d) => (
+                      <div
+                        key={d.id}
+                        className="flex items-center justify-between text-xs p-1.5 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900"
+                      >
+                        <div>
+                          <span className="font-medium">{d.device_name}</span>{" "}
+                          <span className="text-neutral-500 font-mono">
+                            ({d.device_id.slice(0, 8)}…)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeEmbeddedDevice(d.id)}
+                          className="text-red-600 hover:underline"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handlePair} className="space-y-3 border-t border-neutral-200 dark:border-neutral-800 pt-4">
           <h3 className="text-sm font-semibold">Pair a remote Helix server</h3>

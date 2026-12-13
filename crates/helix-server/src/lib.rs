@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -54,11 +54,15 @@ pub struct ServerState {
 
 impl ServerState {
     pub fn new(db: Db) -> Arc<Self> {
+        Self::with_shared(db, Arc::new(AcpSessionManager::default()))
+    }
+
+    pub fn with_shared(db: Db, acp_manager: Arc<AcpSessionManager>) -> Arc<Self> {
         let (events_tx, _) = broadcast::channel(512);
         let event_sink: Arc<dyn EventSink> = Arc::new(WsEventSink::new(events_tx.clone()));
         Arc::new(Self {
             db,
-            acp_manager: Arc::new(AcpSessionManager::default()),
+            acp_manager,
             auth: Arc::new(AuthManager::default()),
             events_tx,
             event_sink,
@@ -66,8 +70,10 @@ impl ServerState {
     }
 }
 
-pub fn build_router(state: Arc<ServerState>, static_dir: Option<PathBuf>) -> Router {
-    let api = Router::new()
+pub type AssetLookup = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
+
+fn build_api_router(state: Arc<ServerState>) -> Router {
+    Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/pair", post(pair))
         .route("/api/auth/pairing-code", post(create_pairing_code))
@@ -77,7 +83,11 @@ pub fn build_router(state: Arc<ServerState>, static_dir: Option<PathBuf>) -> Rou
         .route("/api/events", get(ws_events))
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
-        .layer(CorsLayer::permissive());
+        .layer(CorsLayer::permissive())
+}
+
+pub fn build_router(state: Arc<ServerState>, static_dir: Option<PathBuf>) -> Router {
+    let api = build_api_router(state);
 
     if let Some(dir) = static_dir {
         let index = dir.join("index.html");
@@ -85,6 +95,38 @@ pub fn build_router(state: Arc<ServerState>, static_dir: Option<PathBuf>) -> Rou
     } else {
         api
     }
+}
+
+pub fn build_router_with_asset_lookup(state: Arc<ServerState>, asset_lookup: AssetLookup) -> Router {
+    build_api_router(state).fallback(move |uri: Uri| {
+        let lookup = asset_lookup.clone();
+        async move {
+            let raw = uri.path().trim_start_matches('/');
+            let rel = if raw.is_empty() { "index.html" } else { raw };
+            if let Some((bytes, mime)) = lookup(rel) {
+                return (StatusCode::OK, [(header::CONTENT_TYPE, mime)], bytes).into_response();
+            }
+            if !rel.contains('.') {
+                if let Some((bytes, mime)) = lookup("index.html") {
+                    return (StatusCode::OK, [(header::CONTENT_TYPE, mime)], bytes).into_response();
+                }
+            }
+            StatusCode::NOT_FOUND.into_response()
+        }
+    })
+}
+
+pub async fn start_server_on(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) -> Result<(), String> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn health() -> Json<Value> {
