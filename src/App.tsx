@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
 import {
   createMessage,
   createProject,
@@ -32,6 +31,7 @@ import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
   type SessionActivity,
 } from "./components/ProjectSidebar";
+import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
 import SettingsModal from "./components/SettingsModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
@@ -601,54 +601,18 @@ function App() {
           ))}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {openSessions.length > 0 && (
-          <header className="h-9 px-3 border-b border-border bg-card/40 flex items-center gap-1.5 min-w-0 overflow-x-auto shrink-0">
-            {openSessions.map((s) => {
-              const isFocused = focusedSessionId === s.id;
-              const act = sessionActivity[s.id];
-              return (
-                <div
-                  key={s.id}
-                  className={cn(
-                    "flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-md text-xs border transition-colors shrink-0 max-w-[180px]",
-                    isFocused
-                      ? "bg-primary/10 border-primary/40 text-primary font-medium"
-                      : "bg-background border-border text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full shrink-0",
-                      act?.hasPendingPermission
-                        ? "bg-amber-500 animate-pulse"
-                        : act?.isLoading
-                          ? "bg-blue-500 animate-pulse"
-                          : "bg-emerald-500",
-                    )}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedProjectId(s.project_id);
-                      setFocusedSessionId(s.id);
-                    }}
-                    className="truncate"
-                  >
-                    {s.title}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Close tab ${s.title}`}
-                    onClick={() => closeSession(s.id)}
-                    className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
-          </header>
-        )}
+        <SessionTabBar
+          openSessions={openSessions}
+          focusedSessionId={focusedSessionId}
+          projects={projects}
+          agentConnections={agentConnections}
+          sessionActivity={sessionActivity}
+          onSelectSession={(s) => {
+            setSelectedProjectId(s.project_id);
+            setFocusedSessionId(s.id);
+          }}
+          onCloseSession={closeSession}
+        />
 
         <main className="flex-1 min-h-0 overflow-hidden">
           {showProjectDetail && selectedProject ? (
