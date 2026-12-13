@@ -5,6 +5,7 @@ use chrono::Utc;
 use serde_json::Value;
 use sqlx::{query, query_as};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{oneshot, Mutex as TokioMutex};
 use uuid::Uuid;
 
@@ -39,6 +40,13 @@ pub struct AcpSessionManager {
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
+}
+
+#[tauri::command]
+pub fn open_file_link(app: AppHandle, path: String) -> Result<(), String> {
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| e.to_string())
 }
 
 // Keep the original greet command for a quick health check.

@@ -1,14 +1,43 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import MarkdownMessage from "./MarkdownMessage";
+import userEvent from "@testing-library/user-event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { openFileLink } from "../api";
+import MarkdownMessage, { fileUrlToPath } from "./MarkdownMessage";
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn(),
+}));
+
+vi.mock("../api", () => ({
+  openFileLink: vi.fn(),
+}));
 
 describe("MarkdownMessage", () => {
-  it("renders GFM tables, bold text, inline code, code blocks, lists, and links", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+    vi.mocked(openFileLink).mockResolvedValue(undefined);
+  });
+
+  it("parses file:// URLs into local paths", () => {
+    expect(
+      fileUrlToPath("file:///C:/temp/live-kill/Protocol-Kill-Switch.exe"),
+    ).toBe("C:/temp/live-kill/Protocol-Kill-Switch.exe");
+    expect(
+      fileUrlToPath("file:///C:/my%20folder/notes.md#L10-L20"),
+    ).toBe("C:/my folder/notes.md");
+    expect(fileUrlToPath("https://example.com")).toBeNull();
+  });
+
+  it("renders GFM tables, bold text, inline code, code blocks, lists, and handles link clicks without navigating", async () => {
+    const user = userEvent.setup();
     const md = [
       "Here are the **files** in `C:\\temp`:",
       "",
       "| File | Size |",
       "| :--- | ---: |",
+      "| [Protocol-Kill-Switch.exe](file:///C:/temp/live-kill/Protocol-Kill-Switch.exe) | 1.00 GB |",
       "| [app.exe](https://example.com/app) | 10 MB |",
       "",
       "- Item one",
@@ -28,9 +57,15 @@ describe("MarkdownMessage", () => {
     expect(screen.getByRole("columnheader", { name: "Size" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "10 MB" })).toBeInTheDocument();
 
-    const link = screen.getByRole("link", { name: "app.exe" });
-    expect(link).toHaveAttribute("href", "https://example.com/app");
-    expect(link).toHaveAttribute("target", "_blank");
+    await user.click(
+      screen.getByRole("link", { name: "Protocol-Kill-Switch.exe" }),
+    );
+    expect(openFileLink).toHaveBeenCalledWith(
+      "C:/temp/live-kill/Protocol-Kill-Switch.exe",
+    );
+
+    await user.click(screen.getByRole("link", { name: "app.exe" }));
+    expect(openUrl).toHaveBeenCalledWith("https://example.com/app");
 
     expect(screen.getByText("Item one")).toBeInTheDocument();
     expect(screen.getByText("const x = 1;")).toBeInTheDocument();

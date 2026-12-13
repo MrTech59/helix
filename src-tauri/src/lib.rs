@@ -20,6 +20,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::greet,
+            commands::open_file_link,
             commands::create_project,
             commands::list_projects,
             commands::get_project,

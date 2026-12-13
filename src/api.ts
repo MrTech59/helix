@@ -167,6 +167,9 @@ export const listPermissionRules = (
 export const deletePermissionRule = (id: string): Promise<void> =>
   invoke("delete_permission_rule", { id });
 
+export const openFileLink = (path: string): Promise<void> =>
+  invoke("open_file_link", { path });
+
 export const sendPrompt = (sessionId: string, content: string): Promise<void> =>
   invoke("send_prompt", { sessionId, content });
 

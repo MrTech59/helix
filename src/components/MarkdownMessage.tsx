@@ -1,8 +1,37 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { openFileLink } from "../api";
 
 interface MarkdownMessageProps {
   content: string;
+}
+
+export function fileUrlToPath(href: string): string | null {
+  if (!href.startsWith("file://")) return null;
+  const withoutFragment = href.split("#")[0];
+  let path = withoutFragment.slice("file://".length);
+  if (/^\/[A-Za-z]:/.test(path)) {
+    path = path.slice(1);
+  }
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+function allowSafeAndFileUrls(url: string): string {
+  const trimmed = url.trim();
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("mailto:") ||
+    trimmed.startsWith("file://")
+  ) {
+    return trimmed;
+  }
+  return "";
 }
 
 export default function MarkdownMessage({ content }: MarkdownMessageProps) {
@@ -10,6 +39,7 @@ export default function MarkdownMessage({ content }: MarkdownMessageProps) {
     <div className="space-y-2.5 text-sm leading-relaxed break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={allowSafeAndFileUrls}
         components={{
           h1: ({ children }) => (
             <h1 className="text-lg font-bold mt-3 mb-1.5">{children}</h1>
@@ -40,13 +70,28 @@ export default function MarkdownMessage({ content }: MarkdownMessageProps) {
             <hr className="border-neutral-200 dark:border-neutral-700 my-3" />
           ),
           a: ({ href, children }) => {
-            const isWeb = href?.startsWith("http://") || href?.startsWith("https://");
+            const filePath = href ? fileUrlToPath(href) : null;
+            const isWeb =
+              Boolean(href?.startsWith("http://")) ||
+              Boolean(href?.startsWith("https://")) ||
+              Boolean(href?.startsWith("mailto:"));
             return (
               <a
-                href={href}
-                target={isWeb ? "_blank" : undefined}
-                rel={isWeb ? "noreferrer" : undefined}
-                className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                href={href || "#"}
+                title={filePath ?? href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (filePath) {
+                    openFileLink(filePath).catch((err) =>
+                      console.error("Failed to open file link:", err),
+                    );
+                  } else if (href && isWeb) {
+                    openUrl(href).catch((err) =>
+                      console.error("Failed to open URL:", err),
+                    );
+                  }
+                }}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
               >
                 {children}
               </a>

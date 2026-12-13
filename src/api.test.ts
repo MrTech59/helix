@@ -145,6 +145,11 @@ describe("api Tauri invoke wrappers", () => {
       id: "r1",
     });
 
+    await api.openFileLink("C:/temp/a.txt");
+    expect(mockedInvoke).toHaveBeenCalledWith("open_file_link", {
+      path: "C:/temp/a.txt",
+    });
+
     await api.sendPrompt("s1", "hello");
     expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
       sessionId: "s1",
