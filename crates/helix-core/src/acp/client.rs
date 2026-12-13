@@ -147,12 +147,16 @@ impl AcpClient {
         }
     }
 
-    async fn session_resume_or_load(
+    async fn session_resume_or_load_with_updates<F>(
         &self,
         method: &str,
         session_id: String,
         cwd: String,
-    ) -> Result<SessionNewResult, TransportError> {
+        on_update: F,
+    ) -> Result<SessionNewResult, TransportError>
+    where
+        F: Fn(SessionUpdate) + Send + Sync + 'static,
+    {
         let id = self.next_id();
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -172,6 +176,9 @@ impl AcpClient {
                 request,
                 Box::new(move |line| {
                     Self::capture_update_line(&cmds_ref, &line);
+                    if let Some(update) = parse_session_update_notification(&line) {
+                        on_update(update);
+                    }
                 }),
             )
             .await?;
@@ -199,7 +206,20 @@ impl AcpClient {
         session_id: String,
         cwd: String,
     ) -> Result<SessionNewResult, TransportError> {
-        self.session_resume_or_load("session/resume", session_id, cwd)
+        self.session_resume_or_load_with_updates("session/resume", session_id, cwd, |_| {})
+            .await
+    }
+
+    pub async fn session_load_with_updates<F>(
+        &self,
+        session_id: String,
+        cwd: String,
+        on_update: F,
+    ) -> Result<SessionNewResult, TransportError>
+    where
+        F: Fn(SessionUpdate) + Send + Sync + 'static,
+    {
+        self.session_resume_or_load_with_updates("session/load", session_id, cwd, on_update)
             .await
     }
 
@@ -208,8 +228,39 @@ impl AcpClient {
         session_id: String,
         cwd: String,
     ) -> Result<SessionNewResult, TransportError> {
-        self.session_resume_or_load("session/load", session_id, cwd)
+        self.session_load_with_updates(session_id, cwd, |_| {})
             .await
+    }
+
+    pub async fn session_list(
+        &self,
+        cwd: Option<String>,
+        cursor: Option<String>,
+    ) -> Result<SessionListResult, TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: "session/list".to_string(),
+            params: Some(SessionListParams { cwd, cursor }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let cmds_ref = self.available_commands.clone();
+        let response = self
+            .transport
+            .request_response_with_notifications(
+                request,
+                Box::new(move |line| {
+                    Self::capture_update_line(&cmds_ref, &line);
+                }),
+            )
+            .await?;
+        let resp: JsonRpcResponse<SessionListResult> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(r), _) => Ok(r),
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+            _ => Err(TransportError::NoResponse),
+        }
     }
 
     pub async fn set_config_option(

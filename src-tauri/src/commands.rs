@@ -4,7 +4,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
-use helix_core::acp::protocol::{AvailableCommand, SessionConfigOption};
+use helix_core::acp::protocol::{AcpListedSession, AvailableCommand, SessionConfigOption};
 use helix_core::db::Db;
 use helix_core::events::EventSink;
 use helix_core::models::{
@@ -326,6 +326,36 @@ pub async fn list_session_available_commands(
     session_id: String,
 ) -> Result<Vec<AvailableCommand>, String> {
     service::list_session_available_commands(&acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn list_agent_acp_sessions(
+    acp_manager: State<'_, AcpSessionManager>,
+    session_id: String,
+) -> Result<Vec<AcpListedSession>, String> {
+    service::list_agent_acp_sessions(&acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn import_acp_session(
+    db: State<'_, Db>,
+    acp_manager: State<'_, AcpSessionManager>,
+    project_id: Option<String>,
+    agent_connection_id: String,
+    acp_session_id: String,
+    title: Option<String>,
+    cwd: Option<String>,
+) -> Result<Session, String> {
+    service::import_acp_session(
+        &db,
+        &acp_manager,
+        project_id,
+        agent_connection_id,
+        acp_session_id,
+        title,
+        cwd,
+    )
+    .await
 }
 
 #[tauri::command]

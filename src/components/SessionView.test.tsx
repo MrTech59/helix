@@ -41,6 +41,8 @@ vi.mock("../api", () => ({
   createMessage: vi.fn(),
   createSessionWorktree: vi.fn(),
   getProject: vi.fn(),
+  importAcpSession: vi.fn(),
+  listAgentAcpSessions: vi.fn(),
   listAgentConnections: vi.fn(),
   listMcpServers: vi.fn(),
   listMessagesForSession: vi.fn(),
@@ -133,6 +135,7 @@ describe("SessionView", () => {
     vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(false);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(true);
     vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([]);
+    vi.mocked(api.listAgentAcpSessions).mockResolvedValue([]);
     vi.mocked(api.readSubagentActivity).mockResolvedValue({
       conversationId: "conv-sub",
       status: "done",
@@ -1956,5 +1959,379 @@ describe("SessionView", () => {
     expect(
       screen.getAllByLabelText(/^Response time:/).length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("supports /model inline picker, direct /model <query>, /model with no args, and /effort <level>", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "OMP",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.connectAcpSession).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "lite/gpt-4o-mini",
+        options: [
+          { value: "lite/gpt-4o-mini", name: "GPT-4o mini" },
+          { value: "lite/Kimi-K2.7", name: "Kimi K2.7" },
+        ],
+      },
+      {
+        id: "thinking",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "auto",
+        options: [
+          { value: "auto", name: "Auto" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ]);
+    vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([
+      { name: "model", description: "Show current model selection" },
+      { name: "switch", description: "Switch model for this session only" },
+      { name: "effort", description: "Set reasoning effort" },
+      { name: "compact", description: "Compact conversation" },
+    ]);
+    vi.mocked(api.setSessionConfigOption).mockImplementation(
+      async (_sessionId, configId, value) => [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: configId === "model" ? value : "lite/gpt-4o-mini",
+          options: [
+            { value: "lite/gpt-4o-mini", name: "GPT-4o mini" },
+            { value: "lite/Kimi-K2.7", name: "Kimi K2.7" },
+          ],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: configId === "thinking" ? value : "auto",
+          options: [
+            { value: "auto", name: "Auto" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ],
+    );
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Model" });
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "/mo");
+
+    const slashList = await screen.findByRole("listbox", {
+      name: "Slash commands",
+    });
+    expect(slashList).toHaveTextContent("/model");
+    expect(slashList).toHaveTextContent("Config");
+    expect(slashList).not.toHaveTextContent("/switch");
+
+    await user.click(screen.getByRole("option", { name: /\/model/ }));
+
+    const modelOptionsList = await screen.findByRole("listbox", {
+      name: "Model options",
+    });
+    expect(modelOptionsList).toHaveTextContent("Kimi K2.7");
+    await user.click(screen.getByRole("option", { name: /Kimi K2\.7/ }));
+
+    await waitFor(() => {
+      expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+        "s1",
+        "model",
+        "lite/Kimi-K2.7",
+      );
+    });
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // Direct /model <query>
+    await user.type(input, "/model gpt-4o");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+        "s1",
+        "model",
+        "lite/gpt-4o-mini",
+      );
+    });
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // /effort high -> thought_level config option
+    await user.type(input, "/effort high");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+        "s1",
+        "thinking",
+        "high",
+      );
+    });
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // /model with no args opens the Model dropdown menu
+    await user.type(input, "/model");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("Kimi K2.7")).toBeInTheDocument();
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("supports local /rename, /new, and /copy slash commands without calling sendPrompt", async () => {
+    const user = userEvent.setup();
+    const onNewSession = vi.fn();
+    const onSessionUpdated = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "assistant",
+        content: "Last assistant answer",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.updateSessionTitle).mockResolvedValue({
+      ...baseSession,
+      title: "Custom Title",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        onSessionUpdated={onSessionUpdated}
+        onNewSession={onNewSession}
+      />,
+    );
+
+    await screen.findByText("Last assistant answer");
+    const input = screen.getByPlaceholderText("Type a message...");
+
+    await user.type(input, "/rename Custom Title");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(api.updateSessionTitle).toHaveBeenCalledWith("s1", "Custom Title");
+      expect(onSessionUpdated).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Custom Title" }),
+      );
+    });
+
+    await user.type(input, "/copy");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("Last assistant answer");
+    });
+
+    await user.type(input, "/new");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(onNewSession).toHaveBeenCalled();
+    });
+
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("filters model options via the search bar in the model selection popup", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.connectAcpSession).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "lite/gpt-4o-mini",
+        options: [
+          { value: "lite/gpt-4o-mini", name: "GPT-4o mini", group: "Lite" },
+          { value: "lite/Kimi-K2.7", name: "Kimi K2.7", group: "Lite" },
+          { value: "llamacpp/Qwen4-35B", name: "Qwen4 35B", group: "Local" },
+        ],
+      },
+    ]);
+    vi.mocked(api.setSessionConfigOption).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "llamacpp/Qwen4-35B",
+        options: [
+          { value: "lite/gpt-4o-mini", name: "GPT-4o mini", group: "Lite" },
+          { value: "lite/Kimi-K2.7", name: "Kimi K2.7", group: "Lite" },
+          { value: "llamacpp/Qwen4-35B", name: "Qwen4 35B", group: "Local" },
+        ],
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const modelBtn = await screen.findByRole("button", { name: "Model" });
+    await user.click(modelBtn);
+
+    const searchInput = screen.getByLabelText("Filter model options");
+    expect(searchInput).toBeInTheDocument();
+
+    await user.type(searchInput, "nonexistent-model");
+    expect(screen.getByText("No matching options")).toBeInTheDocument();
+
+    await user.clear(searchInput);
+    await user.type(searchInput, "qwen");
+
+    expect(screen.getByText("Qwen4 35B")).toBeInTheDocument();
+    expect(screen.queryByText("Kimi K2.7")).not.toBeInTheDocument();
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+        "s1",
+        "model",
+        "llamacpp/Qwen4-35B",
+      );
+    });
+    expect(
+      screen.queryByLabelText("Filter model options"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("supports /resume inline session picker and direct /resume <query>", async () => {
+    const user = userEvent.setup();
+    const onResumeSession = vi.fn();
+    const prevSession = {
+      ...baseSession,
+      id: "s-prev",
+      title: "Fix OAuth flow",
+      updated_at: "2026-02-01T12:00:00Z",
+    };
+    const otherSession = {
+      ...baseSession,
+      id: "s-other",
+      project_id: "p2",
+      title: "Database schema",
+      updated_at: "2026-01-15T12:00:00Z",
+    };
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        resumableSessions={[baseSession, prevSession, otherSession]}
+        onResumeSession={onResumeSession}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "/res");
+
+    const slashList = await screen.findByRole("listbox", {
+      name: "Slash commands",
+    });
+    expect(slashList).toHaveTextContent("/resume");
+    await user.click(screen.getByRole("option", { name: /\/resume/ }));
+
+    const resumeList = await screen.findByRole("listbox", {
+      name: "Resume sessions",
+    });
+    expect(resumeList).toHaveTextContent("Fix OAuth flow");
+    expect(resumeList).toHaveTextContent("Current project");
+    expect(resumeList).toHaveTextContent("Database schema");
+
+    await user.click(screen.getByRole("option", { name: /Fix OAuth flow/ }));
+    expect(onResumeSession).toHaveBeenCalledWith(prevSession);
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // Direct /resume <query>
+    await user.type(input, "/resume schema");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(onResumeSession).toHaveBeenCalledWith(otherSession);
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("lists and imports external ACP sessions via /resume", async () => {
+    const user = userEvent.setup();
+    const onResumeSession = vi.fn();
+    const importedSession = {
+      ...baseSession,
+      id: "s-imported",
+      title: "CLI Session",
+      acp_session_id: "acp-cli-1",
+    };
+
+    vi.mocked(api.listAgentAcpSessions).mockResolvedValue([
+      {
+        sessionId: "acp-cli-1",
+        cwd: "C:\\dev\\helix-acp",
+        title: "CLI Session",
+        updatedAt: "2026-12-13T17:04:00Z",
+      },
+    ]);
+    vi.mocked(api.importAcpSession).mockResolvedValue(importedSession);
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        resumableSessions={[baseSession]}
+        onResumeSession={onResumeSession}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "/resume ");
+
+    const resumeList = await screen.findByRole("listbox", {
+      name: "Resume sessions",
+    });
+    expect(resumeList).toHaveTextContent("CLI Session");
+    expect(resumeList).toHaveTextContent("Antigravity");
+
+    await user.click(screen.getByRole("option", { name: /CLI Session/ }));
+
+    await waitFor(() => {
+      expect(api.importAcpSession).toHaveBeenCalledWith({
+        projectId: "p1",
+        agentConnectionId: "a1",
+        acpSessionId: "acp-cli-1",
+        title: "CLI Session",
+        cwd: "C:\\dev\\helix-acp",
+      });
+      expect(onResumeSession).toHaveBeenCalledWith(importedSession);
+    });
+    expect(api.sendPrompt).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
 import { backendInvoke as invoke } from "./backend";
 import type {
+  AcpListedSession,
   AgentConnection,
   AgentTestResult,
   AvailableCommand,
@@ -279,6 +280,26 @@ export const listSessionAvailableCommands = (
   sessionId: string,
 ): Promise<AvailableCommand[]> =>
   invoke("list_session_available_commands", { sessionId });
+
+export const listAgentAcpSessions = (
+  sessionId: string,
+): Promise<AcpListedSession[]> =>
+  invoke("list_agent_acp_sessions", { sessionId });
+
+export const importAcpSession = (params: {
+  projectId?: string | null;
+  agentConnectionId: string;
+  acpSessionId: string;
+  title?: string | null;
+  cwd?: string | null;
+}): Promise<Session> =>
+  invoke("import_acp_session", {
+    projectId: params.projectId ?? null,
+    agentConnectionId: params.agentConnectionId,
+    acpSessionId: params.acpSessionId,
+    title: params.title ?? null,
+    cwd: params.cwd ?? null,
+  });
 
 export const readSubagentActivity = (
   conversationId: string,

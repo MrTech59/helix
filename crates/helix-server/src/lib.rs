@@ -660,6 +660,23 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 service::list_session_available_commands(acp, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_agent_acp_sessions" => {
+            let res = service::list_agent_acp_sessions(acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "import_acp_session" => {
+            let res = service::import_acp_session(
+                db,
+                acp,
+                opt_str_arg(args, "projectId"),
+                str_arg(args, "agentConnectionId")?,
+                str_arg(args, "acpSessionId")?,
+                opt_str_arg(args, "title"),
+                opt_str_arg(args, "cwd"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "read_subagent_activity" => {
             let res = service::read_subagent_activity(str_arg(args, "conversationId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

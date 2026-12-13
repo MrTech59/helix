@@ -86,7 +86,12 @@ fn parses_session_update_notifications() {
     );
 
     let user_chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}"#;
-    assert_eq!(parse_session_update_notification(user_chunk), None);
+    assert_eq!(
+        parse_session_update_notification(user_chunk),
+        Some(SessionUpdate::UserTextDelta {
+            delta: "hi".to_string()
+        })
+    );
 
     let info_update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"session_info_update","title":"Test"}}}"#;
     assert_eq!(

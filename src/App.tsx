@@ -587,6 +587,10 @@ function App() {
   };
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const allSessions = [
+    ...Object.values(sessionsByProject).flat(),
+    ...standaloneSessions,
+  ];
   const activeRemote = getActiveRemoteBackend();
   const activeBackendLabel = activeRemote ? activeRemote.name : "Local";
 
@@ -876,6 +880,31 @@ function App() {
                       handleDelegateToAgent(sess, opts)
                     }
                     onBtwQuestion={(opts) => handleBtwQuestion(sess, opts)}
+                    onNewSession={() =>
+                      sess.project_id
+                        ? handleQuickCreateSession(sess.project_id)
+                        : handleCreateStandaloneSession()
+                    }
+                    resumableSessions={allSessions}
+                    onResumeSession={(target) => {
+                      if (target.project_id) {
+                        const pid = target.project_id;
+                        setSessionsByProject((prev) => {
+                          const existing = prev[pid] ?? [];
+                          if (existing.some((s) => s.id === target.id)) {
+                            return prev;
+                          }
+                          return { ...prev, [pid]: [target, ...existing] };
+                        });
+                      } else {
+                        setStandaloneSessions((prev) =>
+                          prev.some((s) => s.id === target.id)
+                            ? prev
+                            : [target, ...prev],
+                        );
+                      }
+                      openSession(target, "focus");
+                    }}
                     initialQuote={btwDrafts[sess.id]?.quote ?? null}
                     initialParentContext={
                       btwDrafts[sess.id]?.parentContext

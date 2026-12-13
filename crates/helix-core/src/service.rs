@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
-    AvailableCommand, PermissionOption, PermissionRequestParams, PromptContentBlock,
-    SessionConfigOption, SessionUpdate,
+    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams,
+    PromptContentBlock, SessionConfigOption, SessionUpdate,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
@@ -33,6 +33,8 @@ pub struct CachedAcpSession {
     pub config_options: Vec<SessionConfigOption>,
     pub context_sent: bool,
     pub supports_images: bool,
+    pub supports_session_list: bool,
+    pub supports_session_load: bool,
     pub working_dir: String,
     pub last_seen_memory_version: u64,
 }
@@ -1243,6 +1245,8 @@ async fn ensure_acp_session(
         config_options,
         context_sent,
         supports_images,
+        supports_session_list: init_res.supports_session_list(),
+        supports_session_load: init_res.supports_session_load(),
         working_dir: cwd.clone(),
         last_seen_memory_version: crate::memory::current_memory_version(),
     };
@@ -1292,6 +1296,144 @@ pub async fn list_session_available_commands(
         client.drain_notifications(150).await;
     }
     Ok(client.available_commands())
+}
+
+pub async fn list_agent_acp_sessions(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<Vec<AcpListedSession>, String> {
+    let cached = {
+        let map = acp_manager.sessions.lock().await;
+        map.get(&session_id).cloned()
+    };
+    let Some(cached) = cached else {
+        return Ok(Vec::new());
+    };
+    if !cached.supports_session_list {
+        return Ok(Vec::new());
+    }
+    match cached.client.session_list(None, None).await {
+        Ok(res) => Ok(res.sessions),
+        Err(err) => {
+            eprintln!("[acp] session/list failed for {}: {}", session_id, err);
+            Ok(Vec::new())
+        }
+    }
+}
+
+pub async fn import_acp_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: Option<String>,
+    agent_connection_id: String,
+    acp_session_id: String,
+    title: Option<String>,
+    cwd: Option<String>,
+) -> Result<Session, String> {
+    if let Some(existing) =
+        query_as::<_, Session>("SELECT * FROM sessions WHERE acp_session_id = ? LIMIT 1")
+            .bind(&acp_session_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?
+    {
+        return Ok(existing);
+    }
+
+    let short_id: String = acp_session_id.chars().take(8).collect();
+    let session_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            let base = cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|p| {
+                    std::path::Path::new(p)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                });
+            match base {
+                Some(name) if !short_id.is_empty() => format!("{} ({})", name, short_id),
+                Some(name) => name.to_string(),
+                None if !short_id.is_empty() => format!("Resumed session ({})", short_id),
+                None => "Resumed session".to_string(),
+            }
+        });
+
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(&session_title)
+    .bind(&agent_connection_id)
+    .bind(&acp_session_id)
+    .bind(&now)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Best-effort transcript replay via session/load on an existing connected client for this agent.
+    let loader = {
+        let map = acp_manager.sessions.lock().await;
+        map.values()
+            .find(|entry| entry.agent_id == agent_connection_id && entry.supports_session_load)
+            .map(|entry| (entry.client.clone(), entry.working_dir.clone()))
+    };
+    if let Some((client, fallback_cwd)) = loader {
+        let load_cwd = cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or(fallback_cwd);
+        let turns = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
+        let turns_ref = turns.clone();
+        if client
+            .session_load_with_updates(acp_session_id.clone(), load_cwd, move |update| {
+                let (role, delta) = match update {
+                    SessionUpdate::UserTextDelta { delta } => ("user", delta),
+                    SessionUpdate::TextDelta { delta } => ("assistant", delta),
+                    _ => return,
+                };
+                if delta.is_empty() {
+                    return;
+                }
+                if let Ok(mut guard) = turns_ref.lock() {
+                    if let Some((last_role, last_text)) = guard.last_mut() {
+                        if last_role == role {
+                            last_text.push_str(&delta);
+                            return;
+                        }
+                    }
+                    guard.push((role.to_string(), delta));
+                }
+            })
+            .await
+            .is_ok()
+        {
+            let collected = turns.lock().map(|g| g.clone()).unwrap_or_default();
+            for (role, content) in collected {
+                if !content.trim().is_empty() {
+                    let _ = create_message(db, id.clone(), role, content, None).await;
+                }
+            }
+        }
+    }
+
+    query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub async fn set_session_config_option(
@@ -2050,6 +2192,7 @@ pub async fn send_prompt(
                         );
                     }
                 }
+                SessionUpdate::UserTextDelta { .. } => {}
                 SessionUpdate::ThoughtDelta { delta } => {
                     if !delta.is_empty() {
                         emit_event(

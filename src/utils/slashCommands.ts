@@ -1,0 +1,427 @@
+import type {
+  AcpListedSession,
+  AvailableCommand,
+  ConfigOptionChoice,
+  Session,
+  SessionConfigOption,
+} from "../types";
+
+export type SlashCommandSource = "config" | "helix" | "agent";
+
+export interface SlashCommandItem extends AvailableCommand {
+  source: SlashCommandSource;
+  configOptionId?: string;
+  localAction?: "browse" | "btw" | "rename" | "new" | "copy" | "resume";
+}
+
+export interface SlashArgMatch {
+  commandName: string;
+  configOption: SessionConfigOption;
+  query: string;
+  choices: ConfigOptionChoice[];
+}
+
+const THOUGHT_OPTION_IDS = new Set([
+  "thinking",
+  "effort",
+  "thought_level",
+  "reasoning_effort",
+]);
+
+function isModelOption(opt: SessionConfigOption): boolean {
+  return opt.category === "model" || opt.id.toLowerCase() === "model";
+}
+
+function isModeOption(opt: SessionConfigOption): boolean {
+  return opt.category === "mode" || opt.id.toLowerCase() === "mode";
+}
+
+function isThoughtOption(opt: SessionConfigOption): boolean {
+  return (
+    opt.category === "thought_level" ||
+    THOUGHT_OPTION_IDS.has(opt.id.toLowerCase())
+  );
+}
+
+export function resolveConfigOptionForCommand(
+  commandName: string,
+  configOptions: SessionConfigOption[],
+): SessionConfigOption | null {
+  const name = commandName.trim().toLowerCase();
+  if (!name) return null;
+
+  if (name === "model" || name === "switch") {
+    return configOptions.find(isModelOption) ?? null;
+  }
+  if (name === "mode") {
+    return configOptions.find(isModeOption) ?? null;
+  }
+  if (name === "effort" || name === "thinking" || name === "thought_level") {
+    return configOptions.find(isThoughtOption) ?? null;
+  }
+
+  return configOptions.find((opt) => opt.id.toLowerCase() === name) ?? null;
+}
+
+export function filterConfigChoices(
+  option: SessionConfigOption,
+  rawQuery: string,
+): ConfigOptionChoice[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return option.options;
+
+  const ranked: Array<{ choice: ConfigOptionChoice; rank: number; index: number }> = [];
+
+  option.options.forEach((choice, index) => {
+    const val = choice.value.toLowerCase();
+    const name = choice.name.toLowerCase();
+    const slashIdx = val.lastIndexOf("/");
+    const tail = slashIdx >= 0 ? val.slice(slashIdx + 1) : val;
+
+    const candidates = [val, name, tail];
+    let rank: number | null = null;
+
+    if (candidates.some((c) => c === query)) {
+      rank = 0;
+    } else if (candidates.some((c) => c.startsWith(query))) {
+      rank = 1;
+    } else if (candidates.some((c) => c.includes(query))) {
+      rank = 2;
+    }
+
+    if (rank !== null) {
+      ranked.push({ choice, rank, index });
+    }
+  });
+
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.map((r) => r.choice);
+}
+
+export function matchConfigChoice(
+  option: SessionConfigOption,
+  rawQuery: string,
+): ConfigOptionChoice | null {
+  if (!rawQuery.trim()) return null;
+  return filterConfigChoices(option, rawQuery)[0] ?? null;
+}
+
+export function buildSlashCommands(params: {
+  availableCommands: AvailableCommand[];
+  configOptions: SessionConfigOption[];
+  hasBtw: boolean;
+  hasNewSession: boolean;
+  hasResume?: boolean;
+}): SlashCommandItem[] {
+  const {
+    availableCommands,
+    configOptions,
+    hasBtw,
+    hasNewSession,
+    hasResume = false,
+  } = params;
+  const agentNames = new Set(
+    availableCommands.map((cmd) => cmd.name.toLowerCase()),
+  );
+  const claimed = new Set<string>();
+
+  const configItems: SlashCommandItem[] = [];
+  for (const opt of configOptions) {
+    const activeChoice = opt.options.find((c) => c.value === opt.currentValue);
+    const activeLabel = activeChoice?.name ?? opt.currentValue;
+
+    let name: string;
+    let inputHint: string;
+    let description: string;
+
+    if (isModelOption(opt)) {
+      name = "model";
+      inputHint = "[model]";
+      description = `Switch model (current: ${activeLabel})`;
+    } else if (isModeOption(opt)) {
+      name = "mode";
+      inputHint = "[mode]";
+      description = `Switch mode (current: ${activeLabel})`;
+    } else if (isThoughtOption(opt)) {
+      name = agentNames.has("effort") ? "effort" : "thinking";
+      inputHint = "[level]";
+      description = `Set ${opt.name.toLowerCase()} (current: ${activeLabel})`;
+    } else {
+      name = opt.id;
+      inputHint = "[value]";
+      description = `Set ${opt.name.toLowerCase()} (current: ${activeLabel})`;
+    }
+
+    const lower = name.toLowerCase();
+    if (claimed.has(lower)) continue;
+    claimed.add(lower);
+
+    configItems.push({
+      name,
+      description,
+      inputHint,
+      source: "config",
+      configOptionId: opt.id,
+    });
+  }
+
+  const helixItems: SlashCommandItem[] = [];
+
+  const browseName = agentNames.has("browse") ? "helix:browse" : "browse";
+  claimed.add(browseName.toLowerCase());
+  helixItems.push({
+    name: browseName,
+    description: "Open URL in integrated browser (<url>)",
+    source: "helix",
+    localAction: "browse",
+  });
+
+  if (hasBtw) {
+    const btwName = agentNames.has("btw") ? "helix:btw" : "btw";
+    claimed.add(btwName.toLowerCase());
+    helixItems.push({
+      name: btwName,
+      description:
+        "Ask a quick question in a new side session without interrupting this chat (<question>)",
+      source: "helix",
+      localAction: "btw",
+    });
+  }
+
+  claimed.add("rename");
+  helixItems.push({
+    name: "rename",
+    description: "Rename this session (<title>)",
+    inputHint: "[title]",
+    source: "helix",
+    localAction: "rename",
+  });
+
+  if (hasNewSession) {
+    const newName = agentNames.has("new") ? "helix:new" : "new";
+    claimed.add(newName.toLowerCase());
+    helixItems.push({
+      name: newName,
+      description: "Start a new session",
+      source: "helix",
+      localAction: "new",
+    });
+  }
+
+  const copyName = agentNames.has("copy") ? "helix:copy" : "copy";
+  claimed.add(copyName.toLowerCase());
+  helixItems.push({
+    name: copyName,
+    description: "Copy the last assistant reply",
+    source: "helix",
+    localAction: "copy",
+  });
+
+  if (hasResume) {
+    claimed.add("resume");
+    helixItems.push({
+      name: "resume",
+      description: "Resume a previous session ([query])",
+      inputHint: "[session]",
+      source: "helix",
+      localAction: "resume",
+    });
+  }
+
+  const agentItems: SlashCommandItem[] = [];
+  for (const cmd of availableCommands) {
+    const lower = cmd.name.toLowerCase();
+    if (claimed.has(lower)) continue;
+    if (resolveConfigOptionForCommand(cmd.name, configOptions) !== null) {
+      continue;
+    }
+    claimed.add(lower);
+    agentItems.push({
+      ...cmd,
+      source: "agent",
+    });
+  }
+
+  return [...agentItems, ...configItems, ...helixItems];
+}
+
+export function parseSlashArgAutocomplete(
+  input: string,
+  configOptions: SessionConfigOption[],
+): SlashArgMatch | null {
+  const match = input.match(/^\/([a-zA-Z0-9:_-]+)\s+(.*)$/);
+  if (!match) return null;
+
+  const commandName = match[1];
+  const query = match[2];
+  const configOption = resolveConfigOptionForCommand(
+    commandName,
+    configOptions,
+  );
+  if (!configOption) return null;
+
+  return {
+    commandName,
+    configOption,
+    query,
+    choices: filterConfigChoices(configOption, query),
+  };
+}
+
+export function filterResumeSessions(
+  sessions: Session[],
+  currentSessionId: string,
+  rawQuery: string,
+): Session[] {
+  const others = sessions
+    .filter((s) => s.id !== currentSessionId)
+    .sort((a, b) => {
+      const aTime = a.updated_at || a.created_at || "";
+      const bTime = b.updated_at || b.created_at || "";
+      return bTime.localeCompare(aTime);
+    });
+
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return others;
+
+  const ranked: Array<{ session: Session; rank: number; index: number }> = [];
+  others.forEach((session, index) => {
+    const title = session.title.toLowerCase();
+    const id = session.id.toLowerCase();
+    let rank: number | null = null;
+    if (title === query || id === query) {
+      rank = 0;
+    } else if (title.startsWith(query) || id.startsWith(query)) {
+      rank = 1;
+    } else if (title.includes(query) || id.includes(query)) {
+      rank = 2;
+    }
+    if (rank !== null) {
+      ranked.push({ session, rank, index });
+    }
+  });
+
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.map((r) => r.session);
+}
+
+export type ResumeTarget =
+  | {
+      kind: "helix";
+      id: string;
+      title: string;
+      updatedAt: string;
+      session: Session;
+    }
+  | {
+      kind: "external";
+      id: string;
+      title: string;
+      updatedAt: string;
+      acpSession: AcpListedSession;
+      cwdLabel: string;
+    };
+
+function pathBasename(rawPath: string): string {
+  const normalized = rawPath.trim().replace(/[\\/]+$/, "");
+  if (!normalized) return "";
+  const idx = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+export function formatExternalSessionTitle(s: AcpListedSession): string {
+  const trimmed = s.title?.trim();
+  if (trimmed) return trimmed;
+  const base = pathBasename(s.cwd);
+  const shortId = s.sessionId.slice(0, 8);
+  if (base && shortId) return `${base} (${shortId})`;
+  if (base) return base;
+  return shortId ? `Session ${shortId}` : "External session";
+}
+
+export function filterResumeTargets(
+  sessions: Session[],
+  externalSessions: AcpListedSession[],
+  currentSessionId: string,
+  rawQuery: string,
+): ResumeTarget[] {
+  const knownAcpIds = new Set(
+    sessions
+      .map((s) => s.acp_session_id?.trim())
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  const helixTargets: ResumeTarget[] = sessions
+    .filter((s) => s.id !== currentSessionId)
+    .map((session) => ({
+      kind: "helix",
+      id: session.id,
+      title: session.title,
+      updatedAt: session.updated_at || session.created_at || "",
+      session,
+    }));
+
+  const externalTargets: ResumeTarget[] = externalSessions
+    .filter((s) => s.sessionId && !knownAcpIds.has(s.sessionId))
+    .map((acpSession) => ({
+      kind: "external",
+      id: acpSession.sessionId,
+      title: formatExternalSessionTitle(acpSession),
+      updatedAt: acpSession.updatedAt || "",
+      acpSession,
+      cwdLabel: pathBasename(acpSession.cwd) || acpSession.cwd,
+    }));
+
+  const combined = [...helixTargets, ...externalTargets].sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return combined;
+
+  const ranked: Array<{ target: ResumeTarget; rank: number; index: number }> = [];
+  combined.forEach((target, index) => {
+    const title = target.title.toLowerCase();
+    const id = target.id.toLowerCase();
+    const cwd =
+      target.kind === "external" ? target.acpSession.cwd.toLowerCase() : "";
+    let rank: number | null = null;
+    if (title === query || id === query) {
+      rank = 0;
+    } else if (title.startsWith(query) || id.startsWith(query)) {
+      rank = 1;
+    } else if (
+      title.includes(query) ||
+      id.includes(query) ||
+      (cwd && cwd.includes(query))
+    ) {
+      rank = 2;
+    }
+    if (rank !== null) {
+      ranked.push({ target, rank, index });
+    }
+  });
+
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.map((r) => r.target);
+}
+
+export function parseSlashResumeAutocomplete(
+  input: string,
+  sessions: Session[],
+  currentSessionId: string,
+  externalSessions: AcpListedSession[] = [],
+): { query: string; targets: ResumeTarget[] } | null {
+  const match = input.match(/^\/resume\s+(.*)$/i);
+  if (!match) return null;
+
+  return {
+    query: match[1],
+    targets: filterResumeTargets(
+      sessions,
+      externalSessions,
+      currentSessionId,
+      match[1],
+    ),
+  };
+}

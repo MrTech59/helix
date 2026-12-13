@@ -1,0 +1,220 @@
+import { describe, expect, it } from "vitest";
+import type {
+  AcpListedSession,
+  AvailableCommand,
+  Session,
+  SessionConfigOption,
+} from "../types";
+import {
+  buildSlashCommands,
+  filterConfigChoices,
+  filterResumeSessions,
+  filterResumeTargets,
+  formatExternalSessionTitle,
+  matchConfigChoice,
+  parseSlashArgAutocomplete,
+  parseSlashResumeAutocomplete,
+  resolveConfigOptionForCommand,
+} from "./slashCommands";
+
+const sampleConfigOptions: SessionConfigOption[] = [
+  {
+    id: "mode",
+    name: "Mode",
+    category: "mode",
+    type: "select",
+    currentValue: "default",
+    options: [
+      { value: "default", name: "Default" },
+      { value: "plan", name: "Plan" },
+    ],
+  },
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "lite/gpt-4o-mini",
+    options: [
+      { value: "lite/gpt-4o-mini", name: "GPT-4o mini" },
+      { value: "lite/Kimi-K2.7-Code-Inceptron", name: "Kimi K2.7 Code" },
+      { value: "llamacpp/Qwen4-35B", name: "Qwen4 35B" },
+    ],
+  },
+  {
+    id: "thinking",
+    name: "Thinking",
+    category: "thought_level",
+    type: "select",
+    currentValue: "auto",
+    options: [
+      { value: "off", name: "Off" },
+      { value: "auto", name: "Auto" },
+      { value: "high", name: "High" },
+    ],
+  },
+];
+
+describe("slashCommands", () => {
+  it("resolves config options by command name and alias", () => {
+    expect(
+      resolveConfigOptionForCommand("model", sampleConfigOptions)?.id,
+    ).toBe("model");
+    expect(
+      resolveConfigOptionForCommand("switch", sampleConfigOptions)?.id,
+    ).toBe("model");
+    expect(resolveConfigOptionForCommand("mode", sampleConfigOptions)?.id).toBe(
+      "mode",
+    );
+    expect(
+      resolveConfigOptionForCommand("effort", sampleConfigOptions)?.id,
+    ).toBe("thinking");
+    expect(
+      resolveConfigOptionForCommand("thinking", sampleConfigOptions)?.id,
+    ).toBe("thinking");
+    expect(resolveConfigOptionForCommand("unknown", sampleConfigOptions)).toBeNull();
+  });
+
+  it("ranks exact, prefix, and substring matches in filterConfigChoices", () => {
+    const modelOpt = sampleConfigOptions[1];
+    expect(filterConfigChoices(modelOpt, "").map((c) => c.value)).toEqual([
+      "lite/gpt-4o-mini",
+      "lite/Kimi-K2.7-Code-Inceptron",
+      "llamacpp/Qwen4-35B",
+    ]);
+
+    expect(filterConfigChoices(modelOpt, "kimi")[0]?.value).toBe(
+      "lite/Kimi-K2.7-Code-Inceptron",
+    );
+    expect(matchConfigChoice(modelOpt, "qwen4")?.value).toBe(
+      "llamacpp/Qwen4-35B",
+    );
+    expect(matchConfigChoice(modelOpt, "   ")).toBeNull();
+    expect(matchConfigChoice(modelOpt, "nonexistent")).toBeNull();
+  });
+
+  it("builds deduplicated slash commands with config, helix, and agent sources", () => {
+    const availableCommands: AvailableCommand[] = [
+      { name: "model", description: "Show current model selection" },
+      { name: "switch", description: "Switch model for this session only" },
+      { name: "effort", description: "Set reasoning effort" },
+      { name: "rename", description: "Rename session" },
+      { name: "new", description: "New session" },
+      { name: "compact", description: "Compact conversation" },
+    ];
+
+    const items = buildSlashCommands({
+      availableCommands,
+      configOptions: sampleConfigOptions,
+      hasBtw: true,
+      hasNewSession: true,
+    });
+
+    const byName = new Map(items.map((item) => [item.name, item]));
+    expect(byName.get("model")?.source).toBe("config");
+    expect(byName.get("model")?.description).toContain("GPT-4o mini");
+    expect(byName.get("mode")?.source).toBe("config");
+    expect(byName.get("effort")?.source).toBe("config");
+    expect(byName.has("switch")).toBe(false);
+    expect(byName.get("rename")?.source).toBe("helix");
+    expect(byName.get("helix:new")?.source).toBe("helix");
+    expect(byName.get("copy")?.source).toBe("helix");
+    expect(byName.get("browse")?.source).toBe("helix");
+    expect(byName.get("btw")?.source).toBe("helix");
+    expect(byName.get("compact")?.source).toBe("agent");
+  });
+
+  it("parses inline config argument autocomplete", () => {
+    const match = parseSlashArgAutocomplete("/model kimi", sampleConfigOptions);
+    expect(match).not.toBeNull();
+    expect(match?.configOption.id).toBe("model");
+    expect(match?.choices.map((c) => c.value)).toEqual([
+      "lite/Kimi-K2.7-Code-Inceptron",
+    ]);
+
+    expect(
+      parseSlashArgAutocomplete("/compact handoff", sampleConfigOptions),
+    ).toBeNull();
+  });
+
+  it("filters and ranks resumable sessions and builds /resume command", () => {
+    const sessions: Session[] = [
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Current Session",
+        agent_connection_id: "a1",
+        acp_session_id: "",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-05T00:00:00Z",
+      },
+      {
+        id: "s2",
+        project_id: "p1",
+        title: "Auth Bugfix",
+        agent_connection_id: "a1",
+        acp_session_id: "",
+        created_at: "2026-01-02T00:00:00Z",
+        updated_at: "2026-01-03T00:00:00Z",
+      },
+      {
+        id: "s3",
+        project_id: "p2",
+        title: "Refactor Auth",
+        agent_connection_id: "a1",
+        acp_session_id: "",
+        created_at: "2026-01-02T00:00:00Z",
+        updated_at: "2026-01-04T00:00:00Z",
+      },
+    ];
+
+    expect(filterResumeSessions(sessions, "s1", "").map((s) => s.id)).toEqual([
+      "s3",
+      "s2",
+    ]);
+    expect(
+      filterResumeSessions(sessions, "s1", "auth").map((s) => s.id),
+    ).toEqual(["s2", "s3"]);
+
+    const parsed = parseSlashResumeAutocomplete("/resume ref", sessions, "s1");
+    expect(parsed?.targets.map((t) => t.id)).toEqual(["s3"]);
+
+    const external: AcpListedSession[] = [
+      {
+        sessionId: "acp-ext-1",
+        cwd: "C:\\dev\\pinpongtest",
+        updatedAt: "2026-12-13T17:04:56Z",
+      },
+      {
+        sessionId: "acp-already-in-helix",
+        cwd: "C:\\dev\\helix-acp",
+        title: "Duplicate",
+        updatedAt: "2026-12-13T18:00:00Z",
+      },
+    ];
+    const sessionsWithAcp: Session[] = [
+      ...sessions,
+      {
+        id: "s4",
+        project_id: "p1",
+        title: "Already Imported",
+        agent_connection_id: "a1",
+        acp_session_id: "acp-already-in-helix",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+      },
+    ];
+    expect(formatExternalSessionTitle(external[0])).toBe("pinpongtest (acp-ext-)");
+    const merged = filterResumeTargets(sessionsWithAcp, external, "s1", "");
+    expect(merged.map((t) => t.id)).toEqual(["acp-ext-1", "s3", "s2", "s4"]);
+
+    const items = buildSlashCommands({
+      availableCommands: [{ name: "resume", description: "Agent resume" }],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      hasResume: true,
+    });
+    expect(items.find((i) => i.name === "resume")?.source).toBe("helix");
+  });
+});

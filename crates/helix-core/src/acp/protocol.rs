@@ -82,6 +82,15 @@ impl InitializeResult {
             )
     }
 
+    pub fn supports_session_list(&self) -> bool {
+        Self::cap_enabled(
+            self.agent_capabilities
+                .as_ref()
+                .and_then(|c| c.get("sessionCapabilities"))
+                .and_then(|sc| sc.get("list")),
+        )
+    }
+
     pub fn supports_image_prompts(&self) -> bool {
         Self::cap_enabled(
             self.agent_capabilities
@@ -120,6 +129,36 @@ pub struct SessionLoadParams {
     pub session_id: String,
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpListedSession {
+    pub session_id: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListResult {
+    #[serde(default)]
+    pub sessions: Vec<AcpListedSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -402,6 +441,9 @@ pub enum SessionUpdate {
     TextDelta {
         delta: String,
     },
+    UserTextDelta {
+        delta: String,
+    },
     ThoughtDelta {
         delta: String,
     },
@@ -543,6 +585,15 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     .and_then(|c| c.get("text"))
                     .and_then(|t| t.as_str())?;
                 Some(SessionUpdate::TextDelta {
+                    delta: text.to_string(),
+                })
+            }
+            "user_message_chunk" => {
+                let text = update
+                    .get("content")
+                    .and_then(|c| c.get("text"))
+                    .and_then(|t| t.as_str())?;
+                Some(SessionUpdate::UserTextDelta {
                     delta: text.to_string(),
                 })
             }

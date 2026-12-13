@@ -208,6 +208,13 @@ export interface AvailableCommand {
   inputHint?: string;
 }
 
+export interface AcpListedSession {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt?: string;
+}
+
 export interface PromptAttachment {
   kind: "image";
   data: string;

@@ -31,10 +31,12 @@ import {
 } from "lucide-react";
 import type {
   AcpConsoleEntry,
+  AcpListedSession,
   AcpLogEntry,
   AgentConnection,
   AvailableCommand,
   BrowserState,
+  ConfigOptionChoice,
   FileChangeEntry,
   McpServer,
   Message,
@@ -62,6 +64,16 @@ import {
   formatResponseDuration,
 } from "../lib/duration";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
+import {
+  buildSlashCommands,
+  filterResumeTargets,
+  matchConfigChoice,
+  parseSlashArgAutocomplete,
+  parseSlashResumeAutocomplete,
+  resolveConfigOptionForCommand,
+  type ResumeTarget,
+  type SlashCommandItem,
+} from "../utils/slashCommands";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -76,6 +88,8 @@ import {
   getProject,
   listMessagesForSession,
   listAgentConnections,
+  listAgentAcpSessions,
+  importAcpSession,
   listMcpServers,
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
@@ -128,6 +142,9 @@ interface SessionViewProps {
     context?: string;
     quote?: string;
   }) => Promise<void> | void;
+  onNewSession?: () => void | Promise<void>;
+  resumableSessions?: Session[];
+  onResumeSession?: (session: Session) => void;
   initialQuote?: string | null;
   initialParentContext?: { title: string; context: string } | null;
   onConsumeInitialDraft?: () => void;
@@ -213,6 +230,9 @@ export default function SessionView({
   settings,
   onDelegateToAgent,
   onBtwQuestion,
+  onNewSession,
+  resumableSessions = [],
+  onResumeSession,
   initialQuote,
   initialParentContext,
   onConsumeInitialDraft,
@@ -226,6 +246,7 @@ export default function SessionView({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(session.title);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [configMenuSearch, setConfigMenuSearch] = useState("");
   const composerMenuRef = useRef<HTMLDivElement>(null);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
@@ -259,6 +280,9 @@ export default function SessionView({
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
+  const [externalAcpSessions, setExternalAcpSessions] = useState<
+    AcpListedSession[]
+  >([]);
   const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -531,6 +555,7 @@ export default function SessionView({
     if (!selectedAgentId) {
       setConfigOptions([]);
       setAvailableCommands([]);
+      setExternalAcpSessions([]);
       setSupportsImages(true);
       setIsConnectingAgent(false);
       return;
@@ -598,6 +623,26 @@ export default function SessionView({
       cancelled = true;
     };
   }, [session.id, selectedAgentId]);
+
+  const isResumeTyping = /^\/resume(?:\s|$)/i.test(input);
+  useEffect(() => {
+    setExternalAcpSessions([]);
+  }, [session.id, selectedAgentId]);
+
+  useEffect(() => {
+    if (!selectedAgentId || isConnectingAgent || !isResumeTyping) return;
+    let cancelled = false;
+    listAgentAcpSessions(session.id)
+      .then((list) => {
+        if (!cancelled) setExternalAcpSessions(list);
+      })
+      .catch(() => {
+        // Ignore unsupported session/list errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, selectedAgentId, isConnectingAgent, isResumeTyping]);
 
   const loadMessages = async (): Promise<Message[]> => {
     const data = await listMessagesForSession(session.id);
@@ -701,6 +746,127 @@ export default function SessionView({
       return;
     }
 
+    const renameMatch = text.match(/^\/rename(?:\s+([\s\S]+))?$/i);
+    if (renameMatch) {
+      if (!usingOverride) {
+        setInput("");
+        setFileResults([]);
+        setSlashDismissed(false);
+      }
+      setError(null);
+      const nextTitle = (renameMatch[1] ?? "").trim();
+      if (!nextTitle) {
+        setDraftTitle(title);
+        setIsEditingTitle(true);
+        return;
+      }
+      try {
+        const updated = await updateSessionTitle(session.id, nextTitle);
+        setTitle(updated.title);
+        setDraftTitle(updated.title);
+        onSessionUpdated?.(updated);
+      } catch (err) {
+        setError(String(err));
+      }
+      return;
+    }
+
+    const newMatch = text.match(/^\/(helix:new|new)$/i);
+    if (newMatch && onNewSession) {
+      const cmdName = newMatch[1].toLowerCase();
+      const agentHasNew = availableCommands.some(
+        (c) => c.name.toLowerCase() === "new",
+      );
+      if (cmdName === "helix:new" || !agentHasNew) {
+        if (!usingOverride) {
+          setInput("");
+          setFileResults([]);
+          setSlashDismissed(false);
+        }
+        setError(null);
+        try {
+          await onNewSession();
+        } catch (err) {
+          setError(String(err));
+        }
+        return;
+      }
+    }
+
+    const copyMatch = text.match(/^\/(helix:copy|copy)$/i);
+    if (copyMatch) {
+      const cmdName = copyMatch[1].toLowerCase();
+      const agentHasCopy = availableCommands.some(
+        (c) => c.name.toLowerCase() === "copy",
+      );
+      if (cmdName === "helix:copy" || !agentHasCopy) {
+        if (!usingOverride) {
+          setInput("");
+          setFileResults([]);
+          setSlashDismissed(false);
+        }
+        setError(null);
+        const lastAssistant = [...messages]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.content.trim().length > 0);
+        if (!lastAssistant) {
+          setError("No assistant reply to copy yet.");
+          return;
+        }
+        try {
+          await navigator.clipboard?.writeText(lastAssistant.content);
+        } catch (err) {
+          setError(String(err));
+        }
+        return;
+      }
+    }
+
+    const resumeMatch = text.match(/^\/resume(?:\s+([\s\S]+))?$/i);
+    if (resumeMatch && onResumeSession) {
+      const arg = (resumeMatch[1] ?? "").trim();
+      setError(null);
+      if (!arg) {
+        const candidates = filterResumeTargets(
+          resumableSessions,
+          externalAcpSessions,
+          session.id,
+          "",
+        );
+        if (candidates.length === 0) {
+          if (!usingOverride) {
+            setInput("");
+            setFileResults([]);
+            setSlashDismissed(false);
+          }
+          setError("No previous sessions to resume.");
+          return;
+        }
+        setInput("/resume ");
+        setSlashDismissed(false);
+        setSelectedSlashIndex(0);
+        composerInputRef.current?.focus();
+        return;
+      }
+      if (!usingOverride) {
+        setInput("");
+        setFileResults([]);
+        setSlashDismissed(false);
+      }
+      const target = filterResumeTargets(
+        resumableSessions,
+        externalAcpSessions,
+        session.id,
+        arg,
+      )[0];
+      if (target) {
+        await selectResumeTarget(target);
+      } else {
+        setError(`No previous session matching "${arg}".`);
+      }
+      return;
+    }
+
     if ((!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isLoading) {
       return;
     }
@@ -713,6 +879,36 @@ export default function SessionView({
     setError(null);
     setStreamingThought("");
     setShowThought(false);
+
+    const configCmdMatch = text.match(/^\/([a-zA-Z0-9:_-]+)(?:\s+([\s\S]+))?$/);
+    if (configCmdMatch) {
+      const [, cmdName, rawArg = ""] = configCmdMatch;
+      const matchedConfigOpt = resolveConfigOptionForCommand(
+        cmdName,
+        configOptions,
+      );
+      if (matchedConfigOpt) {
+        const trimmedArg = rawArg.trim();
+        if (!trimmedArg) {
+          setOpenMenu(matchedConfigOpt.id);
+          return;
+        }
+        const choice = matchConfigChoice(matchedConfigOpt, trimmedArg);
+        if (choice) {
+          await changeConfigOption(matchedConfigOpt.id, choice.value);
+          return;
+        }
+        const availableNames = matchedConfigOpt.options
+          .slice(0, 6)
+          .map((c) => c.name)
+          .join(", ");
+        setError(
+          `No ${matchedConfigOpt.name.toLowerCase()} matching "${trimmedArg}".${availableNames ? ` Available: ${availableNames}` : ""}`,
+        );
+        setOpenMenu(matchedConfigOpt.id);
+        return;
+      }
+    }
 
     const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
     const combinedText = quoteBlock
@@ -850,38 +1046,58 @@ export default function SessionView({
   };
 
   const slashMatch = input.match(/^\/([^\s]*)$/);
-  const agentHasBrowse = availableCommands.some(
-    (cmd) => cmd.name.toLowerCase() === "browse",
-  );
-  const allSlashCommands: Array<AvailableCommand & { isBuiltin?: boolean }> = [
-    ...availableCommands,
-    {
-      name: agentHasBrowse ? "helix:browse" : "browse",
-      description: "Open URL in integrated browser (<url>)",
-      isBuiltin: true,
-    },
-    ...(onBtwQuestion
-      ? [
-          {
-            name: agentHasBtw ? "helix:btw" : "btw",
-            description:
-              "Ask a quick question in a new side session without interrupting this chat (<question>)",
-            isBuiltin: true,
-          },
-        ]
-      : []),
-  ];
+  const allSlashCommands = buildSlashCommands({
+    availableCommands,
+    configOptions,
+    hasBtw: Boolean(onBtwQuestion),
+    hasNewSession: Boolean(onNewSession),
+    hasResume: Boolean(onResumeSession),
+  });
   const matchingSlashCommands = slashMatch
     ? allSlashCommands.filter((cmd) =>
         cmd.name.toLowerCase().includes(slashMatch[1].toLowerCase()),
       )
     : [];
+  const slashArgMatch = parseSlashArgAutocomplete(input, configOptions);
+  const slashResumeMatch = onResumeSession
+    ? parseSlashResumeAutocomplete(
+        input,
+        resumableSessions,
+        session.id,
+        externalAcpSessions,
+      )
+    : null;
+  const isSlashArgOpen =
+    slashArgMatch !== null &&
+    !slashDismissed &&
+    slashArgMatch.choices.length > 0;
+  const isSlashResumeOpen =
+    slashResumeMatch !== null &&
+    !slashDismissed &&
+    slashResumeMatch.targets.length > 0;
+  const isSlashCommandOpen =
+    slashMatch !== null &&
+    !slashDismissed &&
+    matchingSlashCommands.length > 0;
   const isSlashOpen =
-    slashMatch !== null && !slashDismissed && matchingSlashCommands.length > 0;
+    isSlashCommandOpen || isSlashArgOpen || isSlashResumeOpen;
+  const activeSlashCount = isSlashArgOpen
+    ? slashArgMatch.choices.length
+    : isSlashResumeOpen
+      ? slashResumeMatch.targets.length
+      : matchingSlashCommands.length;
 
   useEffect(() => {
     setSelectedSlashIndex(0);
-  }, [matchingSlashCommands.length, slashMatch?.[1]]);
+  }, [
+    matchingSlashCommands.length,
+    slashMatch?.[1],
+    slashArgMatch?.commandName,
+    slashArgMatch?.query,
+    slashArgMatch?.choices.length,
+    slashResumeMatch?.query,
+    slashResumeMatch?.targets.length,
+  ]);
 
   useEffect(() => {
     if (!isSlashOpen) return;
@@ -890,10 +1106,50 @@ export default function SessionView({
     });
   }, [isSlashOpen, selectedSlashIndex]);
 
-  const selectSlashCommand = (cmd: AvailableCommand) => {
+  const selectSlashCommand = (cmd: SlashCommandItem) => {
     setInput(`/${cmd.name} `);
     setSelectedSlashIndex(0);
+    setSlashDismissed(
+      cmd.source !== "config" && cmd.localAction !== "resume",
+    );
+    composerInputRef.current?.focus();
+  };
+
+  const selectResumeTarget = async (target: ResumeTarget) => {
+    setInput("");
+    setSelectedSlashIndex(0);
     setSlashDismissed(true);
+    composerInputRef.current?.focus();
+    if (target.kind === "helix") {
+      onResumeSession?.(target.session);
+      return;
+    }
+    if (!selectedAgentId) {
+      setError("Select an ACP agent before resuming an external session.");
+      return;
+    }
+    try {
+      const imported = await importAcpSession({
+        projectId: session.project_id,
+        agentConnectionId: selectedAgentId,
+        acpSessionId: target.acpSession.sessionId,
+        title: target.acpSession.title ?? null,
+        cwd: target.acpSession.cwd || null,
+      });
+      onResumeSession?.(imported);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const selectSlashConfigChoice = (
+    configOption: SessionConfigOption,
+    choice: ConfigOptionChoice,
+  ) => {
+    setInput("");
+    setSelectedSlashIndex(0);
+    setSlashDismissed(true);
+    void changeConfigOption(configOption.id, choice.value);
     composerInputRef.current?.focus();
   };
 
@@ -977,19 +1233,35 @@ export default function SessionView({
     if (isSlashOpen) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setSelectedSlashIndex((prev) => (prev + 1) % matchingSlashCommands.length);
+        setSelectedSlashIndex((prev) => (prev + 1) % activeSlashCount);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedSlashIndex(
-          (prev) =>
-            (prev - 1 + matchingSlashCommands.length) %
-            matchingSlashCommands.length,
+          (prev) => (prev - 1 + activeSlashCount) % activeSlashCount,
         );
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
+        if (isSlashArgOpen && slashArgMatch) {
+          const targetChoice =
+            slashArgMatch.choices[selectedSlashIndex] ??
+            slashArgMatch.choices[0];
+          if (!targetChoice) return;
+          e.preventDefault();
+          selectSlashConfigChoice(slashArgMatch.configOption, targetChoice);
+          return;
+        }
+        if (isSlashResumeOpen && slashResumeMatch) {
+          const target =
+            slashResumeMatch.targets[selectedSlashIndex] ??
+            slashResumeMatch.targets[0];
+          if (!target) return;
+          e.preventDefault();
+          void selectResumeTarget(target);
+          return;
+        }
         const target =
           matchingSlashCommands[selectedSlashIndex] ?? matchingSlashCommands[0];
         if (!target) return;
@@ -1031,6 +1303,7 @@ export default function SessionView({
   }, [session.id, session.title]);
 
   useEffect(() => {
+    setConfigMenuSearch("");
     if (!openMenu) return;
     const onMouseDown = (e: MouseEvent) => {
       if (
@@ -2110,56 +2383,196 @@ export default function SessionView({
         )}
         {isSlashOpen && (
           <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
-            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Slash Commands
-              </span>
-              <span className="text-[10px] font-mono text-muted-foreground">
-                ({matchingSlashCommands.length})
-              </span>
-            </div>
-            <div
-              role="listbox"
-              aria-label="Slash commands"
-              className="max-h-56 overflow-y-auto p-1"
-            >
-              {matchingSlashCommands.map((cmd, idx) => {
-                const isSelected = idx === selectedSlashIndex;
-                return (
-                  <button
-                    key={cmd.name}
-                    ref={(el) => {
-                      slashItemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    onMouseEnter={() => setSelectedSlashIndex(idx)}
-                    onClick={() => selectSlashCommand(cmd)}
-                    className={cn(
-                      "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
-                      isSelected
-                        ? "bg-accent text-accent-foreground"
-                        : "hover:bg-accent/60",
-                    )}
-                  >
-                    <span className="font-mono font-medium flex items-center gap-1.5">
-                      /{cmd.name}
-                      {cmd.isBuiltin && (
-                        <span className="px-1 py-0.5 rounded bg-primary/15 text-primary text-[9px] font-sans font-semibold">
-                          Helix
+            {isSlashArgOpen && slashArgMatch ? (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    {slashArgMatch.configOption.name}
+                  </span>
+                  <span className="text-[10px] font-mono text-muted-foreground">
+                    ({slashArgMatch.choices.length})
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  aria-label={`${slashArgMatch.configOption.name} options`}
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {slashArgMatch.choices.map((choice, idx) => {
+                    const isSelected = idx === selectedSlashIndex;
+                    const isCurrent =
+                      choice.value === slashArgMatch.configOption.currentValue;
+                    return (
+                      <button
+                        key={choice.value}
+                        ref={(el) => {
+                          slashItemRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setSelectedSlashIndex(idx)}
+                        onClick={() =>
+                          selectSlashConfigChoice(
+                            slashArgMatch.configOption,
+                            choice,
+                          )
+                        }
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                          isSelected
+                            ? "bg-accent text-accent-foreground"
+                            : "hover:bg-accent/60",
+                        )}
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className="font-medium truncate">
+                            {choice.name}
+                          </span>
+                          {isCurrent && (
+                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-semibold shrink-0">
+                              Current
+                            </span>
+                          )}
+                        </div>
+                        {choice.description && (
+                          <span className="text-[11px] text-muted-foreground truncate">
+                            {choice.description}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : isSlashResumeOpen && slashResumeMatch ? (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Resume Session
+                  </span>
+                  <span className="text-[10px] font-mono text-muted-foreground">
+                    ({slashResumeMatch.targets.length})
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  aria-label="Resume sessions"
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {slashResumeMatch.targets.map((target, idx) => {
+                    const isSelected = idx === selectedSlashIndex;
+                    const isSameProject =
+                      target.kind === "helix" &&
+                      Boolean(session.project_id) &&
+                      target.session.project_id === session.project_id;
+                    return (
+                      <button
+                        key={`${target.kind}:${target.id}`}
+                        ref={(el) => {
+                          slashItemRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setSelectedSlashIndex(idx)}
+                        onClick={() => void selectResumeTarget(target)}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                          isSelected
+                            ? "bg-accent text-accent-foreground"
+                            : "hover:bg-accent/60",
+                        )}
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className="font-medium truncate">
+                            {target.title}
+                          </span>
+                          {isSameProject && (
+                            <span className="px-1 py-0.5 rounded bg-primary/15 text-primary text-[9px] font-semibold shrink-0">
+                              Current project
+                            </span>
+                          )}
+                          {target.kind === "external" && (
+                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-semibold shrink-0">
+                              {activeAgent?.name ?? "Agent"}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-mono text-muted-foreground shrink-0 truncate max-w-[140px]">
+                          {target.kind === "external" && target.cwdLabel
+                            ? `${target.cwdLabel}${target.updatedAt ? ` · ${target.updatedAt.slice(0, 10)}` : ""}`
+                            : target.updatedAt.slice(0, 10)}
                         </span>
-                      )}
-                    </span>
-                    {cmd.description && (
-                      <span className="text-[11px] text-muted-foreground truncate">
-                        {cmd.description}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Slash Commands
+                  </span>
+                  <span className="text-[10px] font-mono text-muted-foreground">
+                    ({matchingSlashCommands.length})
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  aria-label="Slash commands"
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {matchingSlashCommands.map((cmd, idx) => {
+                    const isSelected = idx === selectedSlashIndex;
+                    return (
+                      <button
+                        key={cmd.name}
+                        ref={(el) => {
+                          slashItemRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setSelectedSlashIndex(idx)}
+                        onClick={() => selectSlashCommand(cmd)}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                          isSelected
+                            ? "bg-accent text-accent-foreground"
+                            : "hover:bg-accent/60",
+                        )}
+                      >
+                        <span className="font-mono font-medium flex items-center gap-1.5">
+                          /{cmd.name}
+                          {cmd.source === "config" && (
+                            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-sans font-semibold">
+                              Config
+                            </span>
+                          )}
+                          {cmd.source === "helix" && (
+                            <span className="px-1 py-0.5 rounded bg-primary/15 text-primary text-[9px] font-sans font-semibold">
+                              Helix
+                            </span>
+                          )}
+                          {cmd.source === "agent" && (
+                            <span className="px-1 py-0.5 rounded bg-muted text-muted-foreground text-[9px] font-sans font-semibold">
+                              Agent
+                            </span>
+                          )}
+                        </span>
+                        {cmd.description && (
+                          <span className="text-[11px] text-muted-foreground truncate">
+                            {cmd.description}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -2491,56 +2904,121 @@ export default function SessionView({
                       <ChevronUp className="h-3 w-3 opacity-60" />
                     </button>
 
-                    {openMenu === opt.id && (
-                      <div className="absolute bottom-full left-0 mb-1.5 w-60 max-h-64 overflow-auto rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
-                        <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                          {opt.name}
-                        </div>
-                        {opt.options.map((choice, idx) => {
-                          const prevGroup =
-                            idx > 0 ? opt.options[idx - 1]?.group : undefined;
-                          const showGroupHeader =
-                            Boolean(choice.group) && choice.group !== prevGroup;
+                    {openMenu === opt.id && (() => {
+                      const showSearch =
+                        opt.category === "model" ||
+                        opt.id.toLowerCase() === "model" ||
+                        opt.options.length > 6;
+                      const query = showSearch
+                        ? configMenuSearch.trim().toLowerCase()
+                        : "";
+                      const filteredChoices = query
+                        ? opt.options.filter(
+                            (c) =>
+                              c.name.toLowerCase().includes(query) ||
+                              c.value.toLowerCase().includes(query) ||
+                              (c.description &&
+                                c.description.toLowerCase().includes(query)) ||
+                              (c.group && c.group.toLowerCase().includes(query)),
+                          )
+                        : opt.options;
 
-                          return (
-                            <div key={choice.value}>
-                              {showGroupHeader && (
-                                <div
-                                  className={cn(
-                                    "px-2.5 pt-1.5 pb-0.5 text-[10px] font-semibold text-muted-foreground/80",
-                                    idx > 0 &&
-                                      "mt-1 border-t border-border/60 pt-2",
-                                  )}
-                                >
-                                  {choice.group}
-                                </div>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  changeConfigOption(opt.id, choice.value)
-                                }
-                                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
-                              >
-                                <div className="min-w-0">
-                                  <div className="truncate font-medium">
-                                    {choice.name}
-                                  </div>
-                                  {choice.description && (
-                                    <div className="text-[10px] text-muted-foreground truncate">
-                                      {choice.description}
-                                    </div>
-                                  )}
-                                </div>
-                                {opt.currentValue === choice.value && (
-                                  <Check className="h-3 w-3 shrink-0" />
-                                )}
-                              </button>
+                      return (
+                        <div className="absolute bottom-full left-0 mb-1.5 w-64 max-h-72 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 flex flex-col overflow-hidden">
+                          <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                            {opt.name}
+                          </div>
+                          {showSearch && (
+                            <div className="px-1.5 pb-1.5 border-b border-border/60 shrink-0">
+                              <div className="relative">
+                                <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  aria-label={`Filter ${opt.name.toLowerCase()} options`}
+                                  placeholder={`Search ${opt.name.toLowerCase()}...`}
+                                  value={configMenuSearch}
+                                  onChange={(e) =>
+                                    setConfigMenuSearch(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if (filteredChoices.length > 0) {
+                                        void changeConfigOption(
+                                          opt.id,
+                                          filteredChoices[0].value,
+                                        );
+                                      }
+                                    } else if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setOpenMenu(null);
+                                    }
+                                  }}
+                                  className="w-full h-7 pl-6 pr-2 rounded border border-border bg-background text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                                />
+                              </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          )}
+                          <div className="overflow-y-auto flex-1 p-1">
+                            {filteredChoices.length === 0 ? (
+                              <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                                No matching options
+                              </div>
+                            ) : (
+                              filteredChoices.map((choice, idx) => {
+                                const prevGroup =
+                                  idx > 0
+                                    ? filteredChoices[idx - 1]?.group
+                                    : undefined;
+                                const showGroupHeader =
+                                  Boolean(choice.group) &&
+                                  choice.group !== prevGroup;
+
+                                return (
+                                  <div key={choice.value}>
+                                    {showGroupHeader && (
+                                      <div
+                                        className={cn(
+                                          "px-2.5 pt-1.5 pb-0.5 text-[10px] font-semibold text-muted-foreground/80",
+                                          idx > 0 &&
+                                            "mt-1 border-t border-border/60 pt-2",
+                                        )}
+                                      >
+                                        {choice.group}
+                                      </div>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        changeConfigOption(opt.id, choice.value)
+                                      }
+                                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="truncate font-medium">
+                                          {choice.name}
+                                        </div>
+                                        {choice.description && (
+                                          <div className="text-[10px] text-muted-foreground truncate">
+                                            {choice.description}
+                                          </div>
+                                        )}
+                                      </div>
+                                      {opt.currentValue === choice.value && (
+                                        <Check className="h-3 w-3 shrink-0" />
+                                      )}
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
