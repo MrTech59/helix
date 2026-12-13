@@ -1315,14 +1315,6 @@ export default function SessionView({
         {isMentionOpen && (
           <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
             <div className="px-2.5 py-2 border-b border-border/70 flex items-center justify-between gap-2 bg-muted/30">
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Workspace Files
-                </span>
-                <span className="text-[10px] font-mono text-muted-foreground">
-                  ({displayedFiles.length})
-                </span>
-              </div>
               <div className="relative flex-1 max-w-xs">
                 <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1334,6 +1326,14 @@ export default function SessionView({
                   onKeyDown={handleMentionKeyDown}
                   className="w-full h-6 pl-6 pr-2 rounded border border-border bg-background text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                 />
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Workspace Files
+                </span>
+                <span className="text-[10px] font-mono text-muted-foreground">
+                  ({displayedFiles.length})
+                </span>
               </div>
             </div>
             <div
