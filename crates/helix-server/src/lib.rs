@@ -8,6 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures::{SinkExt, StreamExt};
+use qrcode::render::{svg, unicode};
+use qrcode::QrCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -148,13 +150,62 @@ async fn require_auth(headers: &HeaderMap, state: &ServerState) -> Result<(), (S
     }
 }
 
+pub fn render_qr_unicode(data: &str) -> Result<String, String> {
+    let code = QrCode::new(data.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(code
+        .render::<unicode::Dense1x2>()
+        .dark_color(unicode::Dense1x2::Light)
+        .light_color(unicode::Dense1x2::Dark)
+        .build())
+}
+
+pub fn render_qr_svg(data: &str) -> Result<String, String> {
+    let code = QrCode::new(data.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(200, 200)
+        .dark_color(svg::Color("#000000"))
+        .light_color(svg::Color("#ffffff"))
+        .build())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PairingCodeRequest {
+    base_url: Option<String>,
+}
+
 async fn create_pairing_code(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
+    body: Option<Json<PairingCodeRequest>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_auth(&headers, &state).await?;
     let info = state.auth.generate_pairing_code().await;
-    Ok(Json(serde_json::to_value(info).unwrap()))
+
+    let origin = body
+        .and_then(|b| b.0.base_url)
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("host")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(|h| format!("http://{}", h))
+        });
+
+    let pairing_url = origin.map(|base| format!("{}/?pair={}", base, info.code));
+    let qr_target = pairing_url.as_deref().unwrap_or(&info.code);
+    let qr_svg = render_qr_svg(qr_target).ok();
+
+    Ok(Json(json!({
+        "code": info.code,
+        "expiresAt": info.expires_at,
+        "pairingUrl": pairing_url,
+        "qrSvg": qr_svg,
+    })))
 }
 
 async fn get_devices(
@@ -246,6 +297,64 @@ fn str_arg(args: &Value, key: &str) -> Result<String, String> {
 
 fn opt_str_arg(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(String::from)
+}
+
+fn bool_arg(args: &Value, key: &str) -> Result<bool, String> {
+    args.get(key)
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| format!("missing required boolean key {}", key))
+}
+
+fn opt_bool_arg(args: &Value, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| format!("invalid boolean key {}", key)),
+    }
+}
+
+fn opt_usize_arg(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("invalid integer key {}", key)),
+    }
+}
+
+fn i64_arg(args: &Value, key: &str) -> Result<i64, String> {
+    args.get(key)
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| format!("missing required integer key {}", key))
+}
+
+fn f64_arg(args: &Value, key: &str) -> Result<f64, String> {
+    args.get(key)
+        .and_then(|v| v.as_f64())
+        .ok_or_else(|| format!("missing required number key {}", key))
+}
+
+fn json_arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
+    let val = args
+        .get(key)
+        .ok_or_else(|| format!("missing required key {}", key))?;
+    serde_json::from_value(val.clone()).map_err(|e| format!("invalid {}: {}", key, e))
+}
+
+fn opt_json_arg<T: serde::de::DeserializeOwned>(
+    args: &Value,
+    key: &str,
+) -> Result<Option<T>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => serde_json::from_value(val.clone())
+            .map(Some)
+            .map_err(|e| format!("invalid {}: {}", key, e)),
+    }
 }
 
 async fn rpc_dispatch(
@@ -546,6 +655,254 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(Value::Null)
         }
+        "list_session_available_commands" => {
+            let res =
+                service::list_session_available_commands(acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "read_subagent_activity" => {
+            let res = service::read_subagent_activity(str_arg(args, "conversationId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_session_worktree" => {
+            let res = service::create_session_worktree(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "branchName"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "commit_session_changes" => {
+            let res = service::commit_session_changes(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "message")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Memory
+        "get_memory_config" => {
+            let res = service::get_memory_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_memory_config" => {
+            let res = service::update_memory_config(db, json_arg(args, "config")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "test_memory_connection" => {
+            let res = service::test_memory_connection(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_memories" => {
+            let res = service::list_memories(
+                db,
+                json_arg(args, "scope")?,
+                opt_str_arg(args, "query"),
+                opt_usize_arg(args, "limit")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "retain_memory" => {
+            let res = service::retain_memory(
+                db,
+                json_arg(args, "scope")?,
+                str_arg(args, "content")?,
+                json_arg(args, "tags")?,
+                opt_str_arg(args, "source"),
+                opt_bool_arg(args, "pinned")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "recall_memories" => {
+            let res = service::recall_memories(
+                db,
+                json_arg(args, "scope")?,
+                str_arg(args, "query")?,
+                opt_usize_arg(args, "limit")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "reflect_memories" => {
+            let res = service::reflect_memories(
+                db,
+                json_arg(args, "scope")?,
+                str_arg(args, "query")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_memory_pinned" => {
+            let res = service::set_memory_pinned(
+                db,
+                str_arg(args, "id")?,
+                bool_arg(args, "pinned")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "forget_memory" => {
+            service::forget_memory(db, json_arg(args, "scope")?, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "clear_memories" => {
+            let res = service::clear_memories(db, json_arg(args, "scope")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // MCP servers
+        "create_mcp_server" => {
+            let res = service::create_mcp_server(
+                db,
+                str_arg(args, "name")?,
+                str_arg(args, "transport")?,
+                str_arg(args, "config")?,
+                bool_arg(args, "enabledByDefault")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_mcp_servers" => {
+            let res = service::list_mcp_servers(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_mcp_server" => {
+            let res = service::update_mcp_server(
+                db,
+                str_arg(args, "id")?,
+                str_arg(args, "name")?,
+                str_arg(args, "transport")?,
+                str_arg(args, "config")?,
+                bool_arg(args, "enabledByDefault")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_mcp_server" => {
+            service::delete_mcp_server(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "update_project_mcp_servers" => {
+            let res = service::update_project_mcp_servers(
+                db,
+                str_arg(args, "projectId")?,
+                json_arg(args, "serverIds")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_memory" => {
+            let res = service::update_project_memory(
+                db,
+                str_arg(args, "projectId")?,
+                opt_str_arg(args, "memoryProvider"),
+                opt_str_arg(args, "memoryBankId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_session_mcp_servers" => {
+            let res = service::update_session_mcp_servers(
+                db,
+                str_arg(args, "sessionId")?,
+                opt_json_arg(args, "serverIds")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Browser
+        "get_browser_config" => {
+            let res = service::get_browser_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_browser_config" => {
+            let res = service::update_browser_config(db, json_arg(args, "config")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "detect_browser_executable" => {
+            let res = service::detect_browser_executable();
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_get_state" => {
+            let res = service::browser_get_state(acp).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_open" => {
+            let res =
+                service::browser_open(db, acp, &state.event_sink, str_arg(args, "url")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_back" => {
+            let res = service::browser_back(db, acp, &state.event_sink).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_forward" => {
+            let res = service::browser_forward(db, acp, &state.event_sink).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_reload" => {
+            let res = service::browser_reload(db, acp, &state.event_sink).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_screenshot" => {
+            let res = service::browser_screenshot(db, acp, &state.event_sink).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_scroll" => {
+            let res = service::browser_scroll(
+                db,
+                acp,
+                &state.event_sink,
+                str_arg(args, "direction")?,
+                i64_arg(args, "amount")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_click_at" => {
+            let res = service::browser_click_at(
+                db,
+                acp,
+                &state.event_sink,
+                f64_arg(args, "xRatio")?,
+                f64_arg(args, "yRatio")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_send_key" => {
+            let res = service::browser_send_key(
+                db,
+                acp,
+                &state.event_sink,
+                str_arg(args, "key")?,
+                opt_str_arg(args, "text"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_manual_login" => {
+            let res = service::browser_manual_login(
+                db,
+                acp,
+                &state.event_sink,
+                opt_str_arg(args, "url"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "browser_close" => {
+            service::browser_close(acp, &state.event_sink).await?;
+            Ok(Value::Null)
+        }
+        "open_file_link" | "browser_popout_window" => {
+            Err("This action is only available in the desktop app".to_string())
+        }
+        "pick_executable_file" | "pick_directory" => Ok(Value::Null),
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

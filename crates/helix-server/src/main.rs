@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use helix_core::db::init_db_at;
-use helix_server::{build_router, ServerState};
+use helix_server::{build_router, render_qr_unicode, ServerState};
 
 fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -38,6 +38,7 @@ async fn main() {
         .parse()
         .expect("invalid host:port address");
 
+    let pairing_url = format!("http://{}/?pair={}", addr, pairing.code);
     println!("============================================================");
     println!("Helix ACP Server ({} / {})", std::env::consts::OS, std::env::consts::ARCH);
     println!("Listening on:  http://{}", addr);
@@ -46,6 +47,10 @@ async fn main() {
         println!("Web UI dir:    {}", dir.display());
     }
     println!("Pairing code:  {}  (expires at {})", pairing.code, pairing.expires_at.format("%H:%M:%S UTC"));
+    println!("Pairing URL:   {}", pairing_url);
+    if let Ok(qr) = render_qr_unicode(&pairing_url) {
+        println!("\n{}", qr);
+    }
     println!("============================================================");
 
     let router = build_router(state, static_dir);

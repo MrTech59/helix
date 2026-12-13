@@ -18,6 +18,23 @@ export interface PairedDeviceInfo {
   last_seen_at: string;
 }
 
+export interface PairingCodeResponse {
+  code: string;
+  expiresAt: string;
+  pairingUrl?: string | null;
+  qrSvg?: string | null;
+}
+
+export function extractPairingParams(
+  search: string,
+): { code: string; url?: string } | null {
+  const params = new URLSearchParams(search);
+  const code = params.get("pair")?.trim();
+  if (!code) return null;
+  const url = params.get("url")?.trim();
+  return url ? { code, url } : { code };
+}
+
 const DEVICE_ID_KEY = "helix_device_id";
 const BACKENDS_KEY = "helix_remote_backends";
 const ACTIVE_BACKEND_KEY = "helix_active_backend";
@@ -131,10 +148,11 @@ export async function pairRemoteBackend(
 
 export async function generateRemotePairingCode(
   backend: RemoteBackend,
-): Promise<{ code: string; expiresAt: string }> {
+): Promise<PairingCodeResponse> {
   const resp = await fetch(`${backend.url}/api/auth/pairing-code`, {
     method: "POST",
     headers: authHeaders(backend),
+    body: JSON.stringify({ baseUrl: backend.url }),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {

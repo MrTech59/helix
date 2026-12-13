@@ -4,7 +4,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 
 use helix_core::db::init_memory_db;
-use helix_server::{build_router, ServerState};
+use helix_server::{build_router, render_qr_svg, render_qr_unicode, ServerState};
 
 async fn start_test_server() -> (String, std::sync::Arc<ServerState>) {
     let db = init_memory_db().await.expect("init memory db");
@@ -150,4 +150,124 @@ async fn server_health_pair_auth_rpc_and_websocket_events() {
         .await
         .unwrap();
     assert_eq!(after_revoke.status(), reqwest::StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn server_supports_extended_rpc_commands_and_qr_pairing_url() {
+    let (base_url, state) = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    let code = state.auth.generate_pairing_code().await.code;
+    let pair_resp: Value = client
+        .post(format!("{}/api/auth/pair", base_url))
+        .json(&json!({
+            "code": code,
+            "deviceId": "phone-2",
+            "deviceName": "Pixel"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = pair_resp["token"].as_str().unwrap().to_string();
+
+    // 1. Pairing code endpoint returns pairingUrl & qrSvg
+    let code_resp: Value = client
+        .post(format!("{}/api/auth/pairing-code", base_url))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "phone-2")
+        .json(&json!({ "baseUrl": "https://my-host.ts.net/" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let generated_code = code_resp["code"].as_str().unwrap();
+    let pairing_url = code_resp["pairingUrl"].as_str().unwrap();
+    let qr_svg = code_resp["qrSvg"].as_str().unwrap();
+    assert_eq!(
+        pairing_url,
+        format!("https://my-host.ts.net/?pair={}", generated_code)
+    );
+    assert!(qr_svg.contains("<svg"));
+
+    // 2. QR render helpers succeed
+    let unicode_qr = render_qr_unicode(pairing_url).expect("unicode qr");
+    assert!(!unicode_qr.trim().is_empty());
+    let svg_qr = render_qr_svg(pairing_url).expect("svg qr");
+    assert!(svg_qr.contains("<svg"));
+
+    // 3. Extended RPC parity checks (memory, MCP, browser, commands)
+    let rpc = |cmd: &str, body: Value| {
+        client
+            .post(format!("{}/api/rpc/{}", base_url, cmd))
+            .header("Authorization", format!("Bearer {}", token))
+            .header("X-Helix-Device-Id", "phone-2")
+            .json(&body)
+            .send()
+    };
+
+    let mem_cfg = rpc("get_memory_config", json!({})).await.unwrap();
+    assert_eq!(mem_cfg.status(), reqwest::StatusCode::OK);
+
+    let retained = rpc(
+        "retain_memory",
+        json!({
+            "scope": { "scope": "global" },
+            "content": "Prefer pnpm over npm",
+            "tags": ["tooling"]
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retained.status(), reqwest::StatusCode::OK);
+
+    let listed_mem: Value = rpc(
+        "list_memories",
+        json!({ "scope": { "scope": "global" } }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(listed_mem.as_array().unwrap().len(), 1);
+
+    let mcp_created = rpc(
+        "create_mcp_server",
+        json!({
+            "name": "github",
+            "transport": "stdio",
+            "config": "{\"command\":\"npx\"}",
+            "enabledByDefault": true
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mcp_created.status(), reqwest::StatusCode::OK);
+
+    let mcp_list: Value = rpc("list_mcp_servers", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mcp_list.as_array().unwrap().len(), 1);
+
+    let browser_cfg = rpc("get_browser_config", json!({})).await.unwrap();
+    assert_eq!(browser_cfg.status(), reqwest::StatusCode::OK);
+
+    let browser_state = rpc("browser_get_state", json!({})).await.unwrap();
+    assert_eq!(browser_state.status(), reqwest::StatusCode::OK);
+
+    let cmds = rpc(
+        "list_session_available_commands",
+        json!({ "sessionId": "nonexistent" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cmds.status(), reqwest::StatusCode::OK);
 }

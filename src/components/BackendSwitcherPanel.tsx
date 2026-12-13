@@ -11,6 +11,7 @@ import {
   revokeRemoteDevice,
   setActiveBackendId,
   type PairedDeviceInfo,
+  type PairingCodeResponse,
   type RemoteBackend,
 } from "../backend";
 
@@ -38,7 +39,8 @@ export default function BackendSwitcherPanel({
   const [error, setError] = useState<string | null>(null);
   const [isPairing, setIsPairing] = useState(false);
 
-  const [newCode, setNewCode] = useState<string | null>(null);
+  const [pairingInfo, setPairingInfo] = useState<PairingCodeResponse | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([]);
 
   const activeRemote = getActiveRemoteBackend();
@@ -61,7 +63,8 @@ export default function BackendSwitcherPanel({
   const selectBackend = (id: string) => {
     setActiveBackendId(id);
     setActiveId(id);
-    setNewCode(null);
+    setPairingInfo(null);
+    setCopiedUrl(false);
     onBackendChanged();
   };
 
@@ -89,11 +92,23 @@ export default function BackendSwitcherPanel({
   const handleGenerateCode = async () => {
     if (!activeRemote) return;
     setError(null);
+    setCopiedUrl(false);
     try {
       const info = await generateRemotePairingCode(activeRemote);
-      setNewCode(info.code);
+      setPairingInfo(info);
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const handleCopyPairingUrl = async () => {
+    if (!pairingInfo?.pairingUrl) return;
+    try {
+      await navigator.clipboard.writeText(pairingInfo.pairingUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -249,9 +264,37 @@ export default function BackendSwitcherPanel({
                 Generate pairing code
               </button>
             </div>
-            {newCode && (
-              <div className="p-2.5 rounded bg-neutral-100 dark:bg-neutral-800 text-sm font-mono">
-                New pairing code (10 min): <strong>{newCode}</strong>
+            {pairingInfo && (
+              <div className="p-3 rounded bg-neutral-100 dark:bg-neutral-800 space-y-3">
+                <div className="text-sm font-mono">
+                  New pairing code (10 min): <strong>{pairingInfo.code}</strong>
+                </div>
+                {pairingInfo.pairingUrl && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      readOnly
+                      value={pairingInfo.pairingUrl}
+                      aria-label="Pairing URL"
+                      className="flex-1 px-2 py-1 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCopyPairingUrl}
+                      className="px-2.5 py-1 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                    >
+                      {copiedUrl ? "Copied" : "Copy link"}
+                    </button>
+                  </div>
+                )}
+                {pairingInfo.qrSvg && (
+                  <div className="flex justify-center p-2 bg-white rounded border border-neutral-200 w-fit">
+                    <img
+                      alt="Pairing QR code"
+                      src={`data:image/svg+xml;utf8,${encodeURIComponent(pairingInfo.qrSvg)}`}
+                      className="w-40 h-40"
+                    />
+                  </div>
+                )}
               </div>
             )}
             <div className="space-y-1.5">

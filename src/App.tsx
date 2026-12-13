@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   createMessage,
@@ -14,6 +14,7 @@ import {
 } from "./api";
 import {
   backendListen,
+  extractPairingParams,
   getActiveBackendId,
   getActiveRemoteBackend,
   isTauriEnv,
@@ -68,7 +69,13 @@ function App() {
   const [showMemory, setShowMemory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [isMobile, setIsMobile] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(max-width: 767px)").matches;
+  });
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobile);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     if (typeof window === "undefined") return 288;
     const saved = Number(localStorage.getItem("helix_sidebar_width"));
@@ -87,8 +94,51 @@ function App() {
   const [pairDeviceName, setPairDeviceName] = useState("Mobile / Web Browser");
   const [pairError, setPairError] = useState<string | null>(null);
   const [isPairing, setIsPairing] = useState(false);
+  const autoPairAttemptedRef = useRef(false);
 
   const needsWebPairing = !isTauriEnv() && !getActiveRemoteBackend();
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 767px)");
+    const update = (matches: boolean) => {
+      setIsMobile(matches);
+      if (matches) {
+        setSidebarOpen(false);
+      }
+    };
+    const handler = (e: MediaQueryListEvent) => update(e.matches);
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, []);
+
+  useEffect(() => {
+    if (!needsWebPairing || autoPairAttemptedRef.current) return;
+    const params = extractPairingParams(window.location.search);
+    if (!params) return;
+    autoPairAttemptedRef.current = true;
+    setPairCode(params.code);
+    window.history.replaceState({}, "", window.location.pathname);
+    setPairError(null);
+    setIsPairing(true);
+    pairRemoteBackend(
+      params.url || window.location.origin,
+      params.code,
+      pairDeviceName,
+    )
+      .then(() => {
+        setPairCode("");
+        setActiveBackendState(getActiveBackendId());
+      })
+      .catch((err) => {
+        setPairError(String(err));
+      })
+      .finally(() => {
+        setIsPairing(false);
+      });
+  }, [needsWebPairing]);
 
   useEffect(() => {
     localStorage.setItem("helix_sidebar_width", String(sidebarWidth));
@@ -311,6 +361,9 @@ function App() {
       return next;
     });
     setFocusedSessionId(session.id);
+    if (isMobile) {
+      setSidebarOpen(false);
+    }
   };
 
   const handleQuickCreateSession = async (projectId: string) => {
@@ -376,7 +429,7 @@ function App() {
 
   const visibleSessions: Session[] = (() => {
     if (openSessions.length === 0) return [];
-    if (layoutMode === "single") {
+    if (isMobile || layoutMode === "single") {
       const focused = openSessions.find((s) => s.id === focusedSessionId);
       return focused ? [focused] : [];
     }
@@ -396,7 +449,7 @@ function App() {
 
   if (needsWebPairing) {
     return (
-      <div className="h-screen w-screen flex flex-col overflow-hidden bg-background text-foreground">
+      <div className="h-dvh w-screen flex flex-col overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
         <TitleBar showWorkspaceControls={false} />
         <div className="flex-1 flex items-center justify-center p-4">
           <Card className="w-full max-w-md">
@@ -446,58 +499,95 @@ function App() {
     );
   }
 
+  const closeSidebarOnMobile = () => {
+    if (isMobile) setSidebarOpen(false);
+  };
+
+  const sidebarNode = (
+    <ProjectSidebar
+      width={isMobile ? 288 : sidebarWidth}
+      projects={projects}
+      sessionsByProject={sessionsByProject}
+      standaloneSessions={standaloneSessions}
+      selectedProjectId={selectedProjectId}
+      openSessionIds={openSessions.map((s) => s.id)}
+      focusedSessionId={focusedSessionId}
+      sessionActivity={sessionActivity}
+      onSelectProject={(id) => {
+        setSelectedProjectId(id);
+        setFocusedSessionId(null);
+        refreshProjectSessions(id);
+        closeSidebarOnMobile();
+      }}
+      onCreateProject={handleCreateProject}
+      onCreateSession={handleQuickCreateSession}
+      onCreateStandaloneSession={handleCreateStandaloneSession}
+      onDeleteSession={handleDeleteSession}
+      onOpenSession={openSession}
+      onRenameSession={async (sess, newTitle) => {
+        const updated = await updateSessionTitle(sess.id, newTitle);
+        handleSessionUpdated(updated);
+      }}
+      onOpenAgents={() => {
+        closeSidebarOnMobile();
+        setShowAgents(true);
+      }}
+      onOpenBackends={() => {
+        closeSidebarOnMobile();
+        setShowBackends(true);
+      }}
+      onOpenMcpServers={() => {
+        closeSidebarOnMobile();
+        setShowMcpServers(true);
+      }}
+      onOpenMemory={() => {
+        closeSidebarOnMobile();
+        setShowMemory(true);
+      }}
+      onOpenSettings={() => {
+        closeSidebarOnMobile();
+        setShowSettings(true);
+      }}
+      activeBackendLabel={activeBackendLabel}
+      darkMode={darkMode}
+      onToggleDarkMode={() => setDarkMode((d) => !d)}
+    />
+  );
+
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="flex flex-col h-dvh w-screen overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
       <TitleBar
         layoutMode={layoutMode}
         onChangeLayoutMode={setLayoutMode}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenCommandPalette={() => setShowPalette(true)}
       />
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {sidebarOpen && (
-          <>
-            <ProjectSidebar
-              width={sidebarWidth}
-              projects={projects}
-          sessionsByProject={sessionsByProject}
-          standaloneSessions={standaloneSessions}
-          selectedProjectId={selectedProjectId}
-          openSessionIds={openSessions.map((s) => s.id)}
-          focusedSessionId={focusedSessionId}
-          sessionActivity={sessionActivity}
-          onSelectProject={(id) => {
-            setSelectedProjectId(id);
-            setFocusedSessionId(null);
-            refreshProjectSessions(id);
-          }}
-          onCreateProject={handleCreateProject}
-          onCreateSession={handleQuickCreateSession}
-          onCreateStandaloneSession={handleCreateStandaloneSession}
-          onDeleteSession={handleDeleteSession}
-          onOpenSession={openSession}
-          onRenameSession={async (sess, newTitle) => {
-            const updated = await updateSessionTitle(sess.id, newTitle);
-            handleSessionUpdated(updated);
-          }}
-          onOpenAgents={() => setShowAgents(true)}
-          onOpenBackends={() => setShowBackends(true)}
-          onOpenMcpServers={() => setShowMcpServers(true)}
-          onOpenMemory={() => setShowMemory(true)}
-          onOpenSettings={() => setShowSettings(true)}
-          activeBackendLabel={activeBackendLabel}
-          darkMode={darkMode}
-          onToggleDarkMode={() => setDarkMode((d) => !d)}
-        />
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize workspace sidebar"
-              onMouseDown={startSidebarResize}
-              className="w-1 cursor-col-resize hover:bg-primary/50 active:bg-primary transition-colors shrink-0"
-            />
-          </>
-        )}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {sidebarOpen &&
+          (isMobile ? (
+            <div className="fixed inset-0 z-40 flex">
+              <div className="relative z-10 h-full shadow-2xl">
+                {sidebarNode}
+              </div>
+              <button
+                type="button"
+                aria-label="Close sidebar backdrop"
+                onClick={() => setSidebarOpen(false)}
+                className="flex-1 bg-black/50 backdrop-blur-[1px]"
+              />
+            </div>
+          ) : (
+            <>
+              {sidebarNode}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize workspace sidebar"
+                onMouseDown={startSidebarResize}
+                className="w-1 cursor-col-resize hover:bg-primary/50 active:bg-primary transition-colors shrink-0"
+              />
+            </>
+          ))}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {openSessions.length > 0 && (

@@ -63,4 +63,47 @@ describe("BackendSwitcherPanel", () => {
     });
     expect(onBackendChanged).toHaveBeenCalled();
   });
+
+  it("generates and displays a pairing URL and QR code for the active remote backend", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878",
+          token: "tok",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    vi.mocked(backend.generateRemotePairingCode).mockResolvedValue({
+      code: "ZXCV-5678",
+      expiresAt: "2026-12-13T12:10:00Z",
+      pairingUrl: "http://100.64.0.10:7878/?pair=ZXCV-5678",
+      qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("ZXCV-5678")).toBeInTheDocument();
+      expect(screen.getByLabelText("Pairing URL")).toHaveValue(
+        "http://100.64.0.10:7878/?pair=ZXCV-5678",
+      );
+      expect(screen.getByAltText("Pairing QR code")).toBeInTheDocument();
+    });
+  });
 });

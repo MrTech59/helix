@@ -142,7 +142,7 @@ export default function TitleBar({
 
       <div className="flex items-center gap-1 shrink-0">
         {showWorkspaceControls && onChangeLayoutMode && (
-          <div className="flex items-center gap-0.5">
+          <div className="hidden md:flex items-center gap-0.5">
             <Button
               variant={layoutMode === "single" ? "secondary" : "ghost"}
               size="xs"

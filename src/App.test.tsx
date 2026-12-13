@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import * as api from "./api";
+import * as backend from "./backend";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -13,9 +14,10 @@ vi.mock("./backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./backend")>();
   return {
     ...actual,
-    isTauriEnv: () => true,
-    getActiveBackendId: () => "local",
-    getActiveRemoteBackend: () => null,
+    isTauriEnv: vi.fn(() => true),
+    getActiveBackendId: vi.fn(() => "local"),
+    getActiveRemoteBackend: vi.fn(() => null),
+    pairRemoteBackend: vi.fn(),
   };
 });
 
@@ -86,6 +88,9 @@ vi.mock("./api", () => ({
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("local");
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
     vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.listProjects).mockResolvedValue([]);
     vi.mocked(api.listAgentConnections).mockResolvedValue([]);
@@ -266,5 +271,75 @@ describe("App", () => {
 
     expect(sidebar.style.width).toBe("360px");
     expect(localStorage.getItem("helix_sidebar_width")).toBe("360");
+  });
+
+  it("renders sidebar as a slide-over drawer with backdrop on mobile viewports", async () => {
+    const user = userEvent.setup();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(api.listProjects).toHaveBeenCalled();
+      });
+
+      expect(
+        screen.queryByRole("button", { name: "ACP Agents" }),
+      ).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Toggle sidebar" }));
+      expect(
+        screen.getByRole("button", { name: "ACP Agents" }),
+      ).toBeInTheDocument();
+      const backdrop = screen.getByRole("button", {
+        name: "Close sidebar backdrop",
+      });
+
+      await user.click(backdrop);
+      expect(
+        screen.queryByRole("button", { name: "ACP Agents" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("auto-pairs once when ?pair=CODE is present in web mode", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("");
+    vi.mocked(backend.pairRemoteBackend).mockResolvedValue({
+      id: "remote-1",
+      name: "Remote",
+      url: "http://localhost:3000",
+      token: "tok",
+    });
+
+    const originalUrl = window.location.href;
+    window.history.replaceState({}, "", "/?pair=AUTO-1234");
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(backend.pairRemoteBackend).toHaveBeenCalledTimes(1);
+      });
+      expect(backend.pairRemoteBackend).toHaveBeenCalledWith(
+        window.location.origin,
+        "AUTO-1234",
+        "Mobile / Web Browser",
+      );
+      expect(window.location.search).toBe("");
+    } finally {
+      window.history.replaceState({}, "", originalUrl);
+    }
   });
 });

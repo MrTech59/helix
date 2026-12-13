@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   backendInvoke,
+  extractPairingParams,
   getActiveRemoteBackend,
   getDeviceId,
   pairRemoteBackend,
@@ -67,5 +68,19 @@ describe("backend transport & device pairing", () => {
 
     removeRemoteBackend(backend.id);
     expect(getActiveRemoteBackend()).toBeNull();
+  });
+
+  it("extracts pairing code and optional server url from query string", () => {
+    expect(extractPairingParams("")).toBeNull();
+    expect(extractPairingParams("?foo=bar")).toBeNull();
+    expect(extractPairingParams("?pair=ABCD-1234")).toEqual({
+      code: "ABCD-1234",
+    });
+    expect(
+      extractPairingParams("?pair=WXYZ-9999&url=https%3A%2F%2Fhost.ts.net"),
+    ).toEqual({
+      code: "WXYZ-9999",
+      url: "https://host.ts.net",
+    });
   });
 });

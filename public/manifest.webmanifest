@@ -1,0 +1,17 @@
+{
+  "name": "Helix",
+  "short_name": "Helix",
+  "description": "Control ACP coding agents from desktop or mobile.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/helix-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
