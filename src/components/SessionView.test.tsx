@@ -30,6 +30,7 @@ vi.mock("../api", () => ({
   listSessionWorkspaceFiles: vi.fn(),
   respondPermission: vi.fn(),
   sendPrompt: vi.fn(),
+  sessionSupportsImages: vi.fn(),
   setSessionConfigOption: vi.fn(),
   updateSessionAgent: vi.fn(),
   updateSessionTitle: vi.fn(),
@@ -86,6 +87,7 @@ describe("SessionView", () => {
     ]);
     vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
     vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(false);
+    vi.mocked(api.sessionSupportsImages).mockResolvedValue(true);
   });
 
   it("loads ACP config options and updates them on selection", async () => {
@@ -654,5 +656,50 @@ describe("SessionView", () => {
         screen.queryByRole("status", { name: "Agent is working" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("disables image attach when agent does not support images and renders persisted tool/error messages", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.sessionSupportsImages).mockResolvedValue(false);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-tool",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-saved",
+          name: "read_file",
+          title: "Read Cargo.toml",
+          status: "completed",
+          command: "Cargo.toml",
+          output: "[package]",
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-err",
+        session_id: "s1",
+        role: "error",
+        content: "agent error: sandbox blocked",
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      const attachBtn = screen.getByRole("button", { name: "Attach image" });
+      expect(attachBtn).toBeDisabled();
+      expect(attachBtn).toHaveAttribute(
+        "title",
+        "This ACP agent does not support image attachments",
+      );
+    });
+
+    expect(screen.getByText("agent error: sandbox blocked")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /read_file: Read Cargo\.toml/i }),
+    );
+    expect(screen.getByText("[package]")).toBeInTheDocument();
   });
 });

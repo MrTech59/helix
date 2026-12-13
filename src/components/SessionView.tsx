@@ -47,6 +47,7 @@ import {
   listSessionWorkspaceFiles,
   respondPermission,
   sendPrompt,
+  sessionSupportsImages,
   setSessionConfigOption,
   updateSessionAgent,
   updateSessionTitle,
@@ -122,6 +123,18 @@ function parseMessageAttachments(raw?: string): PromptAttachment[] {
   return [];
 }
 
+function parsePersistedToolCall(raw: string): ToolCallState | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.toolCallId === "string") {
+      return parsed as ToolCallState;
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return null;
+}
+
 export default function SessionView({
   session,
   projectName,
@@ -146,6 +159,7 @@ export default function SessionView({
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
+  const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
   const [pendingPermissions, setPendingPermissions] = useState<
     PermissionRequestEvent[]
@@ -316,6 +330,7 @@ export default function SessionView({
     let cancelled = false;
     if (!selectedAgentId) {
       setConfigOptions([]);
+      setSupportsImages(true);
       setIsConnectingAgent(false);
       return;
     }
@@ -325,6 +340,11 @@ export default function SessionView({
     connectAcpSession(session.id)
       .then((opts) => {
         if (!cancelled) setConfigOptions(opts);
+        sessionSupportsImages(session.id)
+          .then((supported) => {
+            if (!cancelled) setSupportsImages(supported);
+          })
+          .catch(() => {});
         const key = `${session.id}:${selectedAgentId}`;
         if (autoLoginTriggeredRef.current !== key) {
           checkSessionAgentAuth(session.id)
@@ -438,8 +458,21 @@ export default function SessionView({
       );
       // Streaming updates append live; once stopped we persist happened on the backend.
       await loadMessages();
+      setToolCalls([]);
     } catch (e) {
-      setError(String(e));
+      try {
+        const refreshed = await listMessagesForSession(session.id);
+        setMessages(refreshed);
+        const last = refreshed[refreshed.length - 1];
+        if (last && last.role === "error") {
+          setToolCalls([]);
+          setError(null);
+        } else {
+          setError(String(e));
+        }
+      } catch {
+        setError(String(e));
+      }
     } finally {
       setIsLoading(false);
       setPendingPermissions([]);
@@ -575,6 +608,99 @@ export default function SessionView({
 
   const activeAgent = agentConnections.find((c) => c.id === selectedAgentId);
 
+  const renderToolCallCard = (tc: ToolCallState, key: string) => {
+    const isExpanded = !!expandedToolCalls[key];
+    const statusLower = tc.status.toLowerCase();
+    const isSuccess = statusLower === "completed";
+    const isFailure =
+      statusLower === "failed" ||
+      statusLower === "error" ||
+      statusLower === "cancelled";
+    const isActive =
+      statusLower === "pending" ||
+      statusLower === "in_progress" ||
+      statusLower === "running";
+    const badgeClass = isSuccess
+      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+      : isFailure
+        ? "bg-destructive/15 text-destructive border-destructive/30"
+        : isActive
+          ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30 animate-pulse"
+          : "bg-muted text-muted-foreground border-border";
+    const label =
+      tc.name && tc.name !== tc.title ? `${tc.name}: ${tc.title}` : tc.title;
+
+    return (
+      <div
+        key={key}
+        className="rounded-lg border border-border bg-card/60 text-xs overflow-hidden"
+      >
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          onClick={() =>
+            setExpandedToolCalls((prev) => ({
+              ...prev,
+              [key]: !prev[key],
+            }))
+          }
+          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent/50 transition-colors text-left"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            {isExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            )}
+            <span className="font-mono truncate">{label}</span>
+            {tc.kind && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                {tc.kind}
+              </span>
+            )}
+          </span>
+          <span
+            className={cn(
+              "px-2 py-0.5 rounded border text-[11px] font-medium shrink-0",
+              badgeClass,
+            )}
+          >
+            {tc.status}
+          </span>
+        </button>
+        {isExpanded && (
+          <div className="px-3 py-2 border-t border-border/60 bg-muted/20 space-y-2">
+            {tc.command && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Input / Command
+                </div>
+                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
+                  {tc.command}
+                </pre>
+              </div>
+            )}
+            {tc.output && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Output
+                </div>
+                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-48 overflow-auto whitespace-pre-wrap break-words">
+                  {tc.output}
+                </pre>
+              </div>
+            )}
+            {!tc.command && !tc.output && (
+              <p className="text-[11px] text-muted-foreground">
+                No additional details recorded.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex-1 h-full flex flex-col bg-background">
       <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-card/50 gap-2">
@@ -670,65 +796,82 @@ export default function SessionView({
             Start the conversation.
           </p>
         )}
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`flex ${
-              msg.role === "user" ? "justify-end" : "justify-start"
-            }`}
-          >
-            {msg.role === "user" ? (
-              (() => {
-                const msgAttachments = parseMessageAttachments(msg.attachments);
-                return (
-                  <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2">
-                    {msgAttachments.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {msgAttachments.map((att, idx) => {
-                          const src = `data:${att.mimeType};base64,${att.data}`;
-                          const alt = att.name ?? "Attached image";
-                          return (
-                            <img
-                              key={`${alt}-${idx}`}
-                              src={src}
-                              alt={alt}
-                              onClick={() => setPreviewImage({ src, alt })}
-                              className="max-h-56 rounded-lg object-contain bg-black/20 cursor-pointer hover:opacity-90 transition-opacity"
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
-                    {msg.content && <div>{msg.content}</div>}
-                  </div>
-                );
-              })()
-            ) : (
-              <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
-                <button
-                  type="button"
-                  aria-label="Copy message"
-                  title="Copy message"
-                  onClick={() => {
-                    if (navigator.clipboard) {
-                      navigator.clipboard.writeText(msg.content).catch(() => {});
-                    }
-                    setCopiedMessageId(msg.id);
-                    setTimeout(() => setCopiedMessageId(null), 1500);
-                  }}
-                  className="absolute right-2.5 top-2.5 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                >
-                  {copiedMessageId === msg.id ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                <MarkdownMessage content={msg.content} />
+        {messages.map((msg) => {
+          if (msg.role === "tool") {
+            const parsedTc = parsePersistedToolCall(msg.content);
+            if (!parsedTc) return null;
+            return renderToolCallCard(parsedTc, `msg-${msg.id}`);
+          }
+          if (msg.role === "error") {
+            return (
+              <div
+                key={msg.id}
+                className="p-3 rounded-lg bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-200 border border-red-300 dark:border-red-800 text-xs whitespace-pre-wrap"
+              >
+                {msg.content}
               </div>
-            )}
-          </div>
-        ))}
+            );
+          }
+          return (
+            <div
+              key={msg.id}
+              className={`flex ${
+                msg.role === "user" ? "justify-end" : "justify-start"
+              }`}
+            >
+              {msg.role === "user" ? (
+                (() => {
+                  const msgAttachments = parseMessageAttachments(msg.attachments);
+                  return (
+                    <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2">
+                      {msgAttachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {msgAttachments.map((att, idx) => {
+                            const src = `data:${att.mimeType};base64,${att.data}`;
+                            const alt = att.name ?? "Attached image";
+                            return (
+                              <img
+                                key={`${alt}-${idx}`}
+                                src={src}
+                                alt={alt}
+                                onClick={() => setPreviewImage({ src, alt })}
+                                className="max-h-56 rounded-lg object-contain bg-black/20 cursor-pointer hover:opacity-90 transition-opacity"
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                      {msg.content && <div>{msg.content}</div>}
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
+                  <button
+                    type="button"
+                    aria-label="Copy message"
+                    title="Copy message"
+                    onClick={() => {
+                      if (navigator.clipboard) {
+                        navigator.clipboard.writeText(msg.content).catch(() => {});
+                      }
+                      setCopiedMessageId(msg.id);
+                      setTimeout(() => setCopiedMessageId(null), 1500);
+                    }}
+                    className="absolute right-2.5 top-2.5 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                  >
+                    {copiedMessageId === msg.id ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <MarkdownMessage content={msg.content} />
+                </div>
+              )}
+            </div>
+          );
+        })}
         {streamingThought && (
           <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
             <button
@@ -754,100 +897,7 @@ export default function SessionView({
         )}
         {toolCalls.length > 0 && (
           <div className="space-y-1.5">
-            {toolCalls.map((tc) => {
-              const isExpanded = !!expandedToolCalls[tc.toolCallId];
-              const statusLower = tc.status.toLowerCase();
-              const isSuccess = statusLower === "completed";
-              const isFailure =
-                statusLower === "failed" ||
-                statusLower === "error" ||
-                statusLower === "cancelled";
-              const isActive =
-                statusLower === "pending" ||
-                statusLower === "in_progress" ||
-                statusLower === "running";
-              const badgeClass = isSuccess
-                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                : isFailure
-                  ? "bg-destructive/15 text-destructive border-destructive/30"
-                  : isActive
-                    ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30 animate-pulse"
-                    : "bg-muted text-muted-foreground border-border";
-              const label =
-                tc.name && tc.name !== tc.title
-                  ? `${tc.name}: ${tc.title}`
-                  : tc.title;
-
-              return (
-                <div
-                  key={tc.toolCallId}
-                  className="rounded-lg border border-border bg-card/60 text-xs overflow-hidden"
-                >
-                  <button
-                    type="button"
-                    aria-expanded={isExpanded}
-                    onClick={() =>
-                      setExpandedToolCalls((prev) => ({
-                        ...prev,
-                        [tc.toolCallId]: !prev[tc.toolCallId],
-                      }))
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent/50 transition-colors text-left"
-                  >
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      {isExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      )}
-                      <span className="font-mono truncate">{label}</span>
-                      {tc.kind && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
-                          {tc.kind}
-                        </span>
-                      )}
-                    </span>
-                    <span
-                      className={cn(
-                        "px-2 py-0.5 rounded border text-[11px] font-medium shrink-0",
-                        badgeClass,
-                      )}
-                    >
-                      {tc.status}
-                    </span>
-                  </button>
-                  {isExpanded && (
-                    <div className="px-3 py-2 border-t border-border/60 bg-muted/20 space-y-2">
-                      {tc.command && (
-                        <div className="space-y-1">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Input / Command
-                          </div>
-                          <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
-                            {tc.command}
-                          </pre>
-                        </div>
-                      )}
-                      {tc.output && (
-                        <div className="space-y-1">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Output
-                          </div>
-                          <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-48 overflow-auto whitespace-pre-wrap break-words">
-                            {tc.output}
-                          </pre>
-                        </div>
-                      )}
-                      {!tc.command && !tc.output && (
-                        <p className="text-[11px] text-muted-foreground">
-                          No additional details recorded.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {toolCalls.map((tc) => renderToolCallCard(tc, tc.toolCallId))}
           </div>
         )}
         {pendingPermissions.map((perm) => (
@@ -1138,10 +1188,14 @@ export default function SessionView({
             <button
               type="button"
               aria-label="Attach image"
-              title="Attach image"
+              title={
+                supportsImages
+                  ? "Attach image"
+                  : "This ACP agent does not support image attachments"
+              }
               onClick={() => fileInputRef.current?.click()}
-              disabled={isLoading}
-              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50"
+              disabled={isLoading || !supportsImages}
+              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <ImagePlus className="h-4 w-4" />
             </button>
@@ -1162,6 +1216,12 @@ export default function SessionView({
                 }
                 if (files.length > 0) {
                   e.preventDefault();
+                  if (!supportsImages) {
+                    setError(
+                      "This ACP agent does not support image attachments.",
+                    );
+                    return;
+                  }
                   handleAttachFiles(files);
                 }
               }}

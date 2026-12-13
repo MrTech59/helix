@@ -39,6 +39,7 @@ vi.mock("./api", () => ({
   pickExecutableFile: vi.fn(),
   testAgentConnection: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
+  sessionSupportsImages: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   cancelPrompt: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),

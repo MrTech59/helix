@@ -32,6 +32,7 @@ pub struct CachedAcpSession {
     pub acp_session_id: String,
     pub config_options: Vec<SessionConfigOption>,
     pub context_sent: bool,
+    pub supports_images: bool,
 }
 
 #[derive(Default)]
@@ -944,6 +945,7 @@ async fn ensure_acp_session(
 
     let client = Arc::new(build_acp_client(&agent, Some(cwd.clone()), on_stderr).await?);
     let init_res = client.initialize().await.map_err(|e| e.to_string())?;
+    let supports_images = init_res.supports_image_prompts();
 
     let mut context_sent = false;
     let new_res = if let Some(existing_id) = session
@@ -1075,6 +1077,7 @@ async fn ensure_acp_session(
         acp_session_id,
         config_options,
         context_sent,
+        supports_images,
     };
 
     acp_manager
@@ -1309,6 +1312,85 @@ pub async fn cancel_prompt(
     Ok(())
 }
 
+pub async fn session_supports_images(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<bool, String> {
+    let map = acp_manager.sessions.lock().await;
+    Ok(map
+        .get(&session_id)
+        .map(|c| c.supports_images)
+        .unwrap_or(true))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedToolCall {
+    tool_call_id: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+}
+
+async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
+    for tc in calls {
+        if let Ok(json) = serde_json::to_string(tc) {
+            let _ = create_message_internal(db, session_id, "tool", &json).await;
+        }
+    }
+}
+
+pub fn build_history_context(messages: &[Message], current_user_prompt: &str) -> String {
+    let mut chat_msgs: Vec<&Message> = messages
+        .iter()
+        .filter(|m| (m.role == "user" || m.role == "assistant") && !m.content.trim().is_empty())
+        .collect();
+
+    if let Some(last) = chat_msgs.last() {
+        if last.role == "user" && last.content.trim() == current_user_prompt.trim() {
+            chat_msgs.pop();
+        }
+    }
+
+    if chat_msgs.is_empty() {
+        return String::new();
+    }
+
+    const MAX_MESSAGES: usize = 30;
+    const MAX_CHARS: usize = 24_000;
+    let start = chat_msgs.len().saturating_sub(MAX_MESSAGES);
+    let slice = &chat_msgs[start..];
+
+    let mut lines = Vec::new();
+    let mut total_chars = 0usize;
+    for msg in slice.iter().rev() {
+        let speaker = if msg.role == "user" {
+            "User"
+        } else {
+            "Assistant"
+        };
+        let entry = format!("{}: {}", speaker, msg.content.trim());
+        if total_chars + entry.len() > MAX_CHARS && !lines.is_empty() {
+            break;
+        }
+        total_chars += entry.len();
+        lines.push(entry);
+    }
+    lines.reverse();
+
+    format!(
+        "[Conversation History]\n{}\n\n[Current Message]\n",
+        lines.join("\n\n")
+    )
+}
+
 pub async fn send_prompt(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -1322,14 +1404,18 @@ pub async fn send_prompt(
     let original_content = content.clone();
 
     let full_content = if !cached.context_sent {
-        if let Some(ref pid) = session.project_id {
+        let proj_context = if let Some(ref pid) = session.project_id {
             let project = fetch_project(db, pid).await?;
             let skills = fetch_skills(db, pid).await?;
-            let context = build_context(&project, &skills);
-            format!("{}{}", context, content)
+            build_context(&project, &skills)
         } else {
-            content
-        }
+            String::new()
+        };
+        let prior_msgs = list_messages_for_session(db, session_id.clone())
+            .await
+            .unwrap_or_default();
+        let history_context = build_history_context(&prior_msgs, &original_content);
+        format!("{}{}{}", proj_context, history_context, content)
     } else {
         content
     };
@@ -1567,6 +1653,8 @@ pub async fn send_prompt(
     });
 
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
+    let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
+    let turn_tool_calls_cb = turn_tool_calls.clone();
     let acp_title = Arc::new(StdMutex::new(None::<String>));
     let acp_title_cb = acp_title.clone();
     let latest_config_options = Arc::new(StdMutex::new(None::<Vec<SessionConfigOption>>));
@@ -1657,6 +1745,38 @@ pub async fn send_prompt(
                     command,
                     output,
                 } => {
+                    if let Ok(mut calls) = turn_tool_calls_cb.lock() {
+                        if let Some(existing) =
+                            calls.iter_mut().find(|c| c.tool_call_id == tool_call_id)
+                        {
+                            if title != "Tool call" || existing.title.is_empty() {
+                                existing.title = title.clone();
+                            }
+                            if name.is_some() {
+                                existing.name = name.clone();
+                            }
+                            existing.status = status.clone();
+                            if kind.is_some() {
+                                existing.kind = kind.clone();
+                            }
+                            if command.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+                                existing.command = command.clone();
+                            }
+                            if output.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+                                existing.output = output.clone();
+                            }
+                        } else {
+                            calls.push(PersistedToolCall {
+                                tool_call_id: tool_call_id.clone(),
+                                title: title.clone(),
+                                name: name.clone(),
+                                status: status.clone(),
+                                kind: kind.clone(),
+                                command: command.clone(),
+                                output: output.clone(),
+                            });
+                        }
+                    }
                     let should_log = logged_commands
                         .lock()
                         .map(|mut set| set.insert(tool_call_id.clone()))
@@ -1739,13 +1859,20 @@ pub async fn send_prompt(
     {
         Ok(res) => res,
         Err(e) => {
+            let err_msg = e.to_string();
             emit_console(
                 sink.as_ref(),
                 &session_id,
                 "stderr",
                 None,
-                format!("Error: {}", e),
+                format!("Error: {}", err_msg),
             );
+            let recorded_calls = turn_tool_calls
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
+            let _ = create_message_internal(db, &session_id, "error", &err_msg).await;
             if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
             }
@@ -1753,7 +1880,7 @@ pub async fn send_prompt(
                 .bind(&session_id)
                 .execute(db)
                 .await;
-            return Err(e.to_string());
+            return Err(err_msg);
         }
     };
 
@@ -1852,6 +1979,12 @@ pub async fn send_prompt(
             );
         }
     }
+
+    let recorded_calls = turn_tool_calls
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;

@@ -313,6 +313,14 @@ pub async fn check_session_agent_auth(
 }
 
 #[tauri::command]
+pub async fn session_supports_images(
+    acp_manager: State<'_, AcpSessionManager>,
+    session_id: String,
+) -> Result<bool, String> {
+    service::session_supports_images(&acp_manager, session_id).await
+}
+
+#[tauri::command]
 pub async fn pick_executable_file() -> Result<Option<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
     #[cfg(target_os = "windows")]

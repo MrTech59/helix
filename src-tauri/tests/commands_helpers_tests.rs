@@ -206,6 +206,34 @@ fn merge_default_config_options_lets_project_override_agent() {
 }
 
 #[test]
+fn build_history_context_includes_prior_turns_and_skips_current_and_non_chat_roles() {
+    let now = chrono::Utc::now();
+    let mk = |role: &str, content: &str| helix_core::models::Message {
+        id: "m".to_string(),
+        session_id: "s1".to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        attachments: "[]".to_string(),
+        created_at: now,
+    };
+    let msgs = vec![
+        mk("user", "Hello"),
+        mk("tool", r#"{"toolCallId":"1"}"#),
+        mk("error", "old err"),
+        mk("assistant", "Hi there"),
+        mk("user", "Current question"),
+    ];
+
+    let ctx = helix_core::service::build_history_context(&msgs, "Current question");
+    assert!(ctx.contains("User: Hello"));
+    assert!(ctx.contains("Assistant: Hi there"));
+    assert!(!ctx.contains("Current question"));
+    assert!(!ctx.contains("toolCallId"));
+    assert!(!ctx.contains("old err"));
+    assert!(ctx.ends_with("[Current Message]\n"));
+}
+
+#[test]
 fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "helix-dsh-patch-test-{}",

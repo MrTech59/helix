@@ -222,5 +222,10 @@ describe("api Tauri invoke wrappers", () => {
         { kind: "image", data: "AQID", mimeType: "image/png", name: "shot.png" },
       ],
     });
+
+    await api.sessionSupportsImages("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("session_supports_images", {
+      sessionId: "s1",
+    });
   });
 });

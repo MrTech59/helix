@@ -260,5 +260,8 @@ export const testAgentConnection = (
 export const checkSessionAgentAuth = (sessionId: string): Promise<boolean> =>
   invoke("check_session_agent_auth", { sessionId });
 
+export const sessionSupportsImages = (sessionId: string): Promise<boolean> =>
+  invoke("session_supports_images", { sessionId });
+
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

@@ -464,6 +464,11 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::check_session_agent_auth(db, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "session_supports_images" => {
+            let res =
+                service::session_supports_images(acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "probe_agent_config_options" => {
             let res = service::probe_agent_config_options(
                 db,
