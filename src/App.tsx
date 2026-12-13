@@ -1,12 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  Columns2,
-  LayoutGrid,
-  Menu,
-  Search,
-  Square,
-  X,
-} from "lucide-react";
+import { X } from "lucide-react";
 import {
   createProject,
   createSession,
@@ -33,11 +26,10 @@ import ProjectSidebar, {
   type SessionActivity,
 } from "./components/ProjectSidebar";
 import SessionView from "./components/SessionView";
+import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { Input } from "./components/ui/input";
-
-type LayoutMode = "single" | "split" | "grid";
 
 function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -62,8 +54,8 @@ function App() {
   const [showPalette, setShowPalette] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    return localStorage.getItem("helix_theme") === "dark";
+    if (typeof window === "undefined") return true;
+    return localStorage.getItem("helix_theme") !== "light";
   });
   const [activeBackendId, setActiveBackendState] = useState<string>(() =>
     getActiveBackendId(),
@@ -331,8 +323,10 @@ function App() {
 
   if (needsWebPairing) {
     return (
-      <div className="min-h-screen w-screen flex items-center justify-center bg-background text-foreground p-4">
-        <Card className="w-full max-w-md">
+      <div className="h-screen w-screen flex flex-col overflow-hidden bg-background text-foreground">
+        <TitleBar showWorkspaceControls={false} />
+        <div className="flex-1 flex items-center justify-center p-4">
+          <Card className="w-full max-w-md">
           <CardHeader>
             <CardTitle className="text-2xl">Pair with Helix Server</CardTitle>
             <p className="text-sm text-muted-foreground">
@@ -374,13 +368,21 @@ function App() {
             </form>
           </CardContent>
         </Card>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
-      {sidebarOpen && (
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-background text-foreground">
+      <TitleBar
+        layoutMode={layoutMode}
+        onChangeLayoutMode={setLayoutMode}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onOpenCommandPalette={() => setShowPalette(true)}
+      />
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {sidebarOpen && (
         <ProjectSidebar
           projects={projects}
           sessionsByProject={sessionsByProject}
@@ -412,18 +414,8 @@ function App() {
       )}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        <header className="h-11 px-3 border-b border-border bg-card/50 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Toggle sidebar"
-              onClick={() => setSidebarOpen((v) => !v)}
-              className="shrink-0"
-            >
-              <Menu className="h-4 w-4" />
-            </Button>
-
+        {openSessions.length > 0 && (
+          <header className="h-9 px-3 border-b border-border bg-card/40 flex items-center gap-1.5 min-w-0 overflow-x-auto shrink-0">
             {openSessions.map((s) => {
               const isFocused = focusedSessionId === s.id;
               const act = sessionActivity[s.id];
@@ -468,47 +460,8 @@ function App() {
                 </div>
               );
             })}
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-label="Command palette"
-              title="Command palette (Ctrl+K)"
-              onClick={() => setShowPalette(true)}
-            >
-              <Search className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant={layoutMode === "single" ? "secondary" : "ghost"}
-              size="xs"
-              aria-label="Single view"
-              title="Single view"
-              onClick={() => setLayoutMode("single")}
-            >
-              <Square className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant={layoutMode === "split" ? "secondary" : "ghost"}
-              size="xs"
-              aria-label="Split view"
-              title="Split view (2 tiles)"
-              onClick={() => setLayoutMode("split")}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant={layoutMode === "grid" ? "secondary" : "ghost"}
-              size="xs"
-              aria-label="Grid view"
-              title="Grid view (up to 4 tiles)"
-              onClick={() => setLayoutMode("grid")}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </header>
+          </header>
+        )}
 
         <main className="flex-1 min-h-0 overflow-hidden">
           {showProjectDetail && selectedProject ? (
@@ -603,6 +556,7 @@ function App() {
             </div>
           )}
         </main>
+      </div>
       </div>
 
       {showAgents && (

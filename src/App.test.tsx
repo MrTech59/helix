@@ -190,5 +190,6 @@ describe("App", () => {
     expect(
       screen.getByRole("dialog", { name: "Command palette" }),
     ).toBeInTheDocument();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 });

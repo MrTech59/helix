@@ -1,0 +1,180 @@
+import {
+  Columns2,
+  LayoutGrid,
+  Menu,
+  Minus,
+  Search,
+  Square,
+  X,
+} from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauriEnv } from "../backend";
+import { Button } from "./ui/button";
+
+export type LayoutMode = "single" | "split" | "grid";
+
+interface TitleBarProps {
+  showWorkspaceControls?: boolean;
+  layoutMode?: LayoutMode;
+  onChangeLayoutMode?: (mode: LayoutMode) => void;
+  onToggleSidebar?: () => void;
+  onOpenCommandPalette?: () => void;
+}
+
+export default function TitleBar({
+  showWorkspaceControls = true,
+  layoutMode = "single",
+  onChangeLayoutMode,
+  onToggleSidebar,
+  onOpenCommandPalette,
+}: TitleBarProps) {
+  const isTauri = isTauriEnv();
+
+  const runWindowAction = (action: "minimize" | "maximize" | "close") => {
+    try {
+      const win = getCurrentWindow();
+      if (action === "minimize") {
+        void win.minimize();
+      } else if (action === "maximize") {
+        void win.toggleMaximize();
+      } else {
+        void win.close();
+      }
+    } catch {
+      // ignore in non-Tauri / test environments
+    }
+  };
+
+  return (
+    <div
+      data-tauri-drag-region
+      onDoubleClick={(e) => {
+        if (
+          isTauri &&
+          (e.target as HTMLElement).closest("button") === null
+        ) {
+          runWindowAction("maximize");
+        }
+      }}
+      className="h-10 px-2 border-b border-border bg-card/85 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0 select-none"
+    >
+      <div className="flex items-center gap-2 shrink-0">
+        {showWorkspaceControls && onToggleSidebar && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Toggle sidebar"
+            onClick={onToggleSidebar}
+            className="h-7 w-7"
+          >
+            <Menu className="h-4 w-4" />
+          </Button>
+        )}
+        <div
+          data-tauri-drag-region
+          className="flex items-center gap-2 pl-1 pr-2"
+        >
+          <div className="h-5 w-5 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs shadow-sm">
+            H
+          </div>
+          <h2 className="font-semibold text-sm tracking-tight">Helix</h2>
+        </div>
+      </div>
+
+      <div
+        data-tauri-drag-region
+        className="flex-1 flex items-center justify-center min-w-0"
+      >
+        {showWorkspaceControls && onOpenCommandPalette && (
+          <button
+            type="button"
+            aria-label="Command palette"
+            title="Search projects, chats, or commands (Ctrl+K)"
+            onClick={onOpenCommandPalette}
+            className="w-full max-w-md h-7 px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-between gap-2 transition-colors"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                Search projects, chats, or commands…
+              </span>
+            </span>
+            <kbd className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded border border-border bg-background/70 text-muted-foreground shrink-0">
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0">
+        {showWorkspaceControls && onChangeLayoutMode && (
+          <div className="flex items-center gap-0.5">
+            <Button
+              variant={layoutMode === "single" ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Single view"
+              title="Single view"
+              onClick={() => onChangeLayoutMode("single")}
+              className="h-7 w-7 p-0"
+            >
+              <Square className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant={layoutMode === "split" ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Split view"
+              title="Split view (2 tiles)"
+              onClick={() => onChangeLayoutMode("split")}
+              className="h-7 w-7 p-0"
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant={layoutMode === "grid" ? "secondary" : "ghost"}
+              size="xs"
+              aria-label="Grid view"
+              title="Grid view (up to 4 tiles)"
+              onClick={() => onChangeLayoutMode("grid")}
+              className="h-7 w-7 p-0"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        )}
+
+        {isTauri && (
+          <div className="flex items-center gap-0.5 pl-1.5 ml-1 border-l border-border/70">
+            <button
+              type="button"
+              aria-label="Minimize window"
+              title="Minimize"
+              onClick={() => runWindowAction("minimize")}
+              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              id="titlebar-maximize-btn"
+              type="button"
+              aria-label="Maximize window"
+              title="Maximize / Restore"
+              onClick={() => runWindowAction("maximize")}
+              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <Square className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              aria-label="Close window"
+              title="Close"
+              onClick={() => runWindowAction("close")}
+              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-destructive hover:text-destructive-foreground text-muted-foreground transition-colors"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

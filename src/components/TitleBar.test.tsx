@@ -1,0 +1,46 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import TitleBar from "./TitleBar";
+
+vi.mock("../backend", () => ({
+  isTauriEnv: () => true,
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: vi.fn(),
+    toggleMaximize: vi.fn(),
+    close: vi.fn(),
+  }),
+}));
+
+describe("TitleBar", () => {
+  it("renders centered search, layout controls, sidebar toggle, and snap-layout maximize button", async () => {
+    const user = userEvent.setup();
+    const onToggleSidebar = vi.fn();
+    const onOpenCommandPalette = vi.fn();
+    const onChangeLayoutMode = vi.fn();
+
+    render(
+      <TitleBar
+        layoutMode="single"
+        onToggleSidebar={onToggleSidebar}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onChangeLayoutMode={onChangeLayoutMode}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Command palette" }));
+    expect(onOpenCommandPalette).toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Split view" }));
+    expect(onChangeLayoutMode).toHaveBeenCalledWith("split");
+
+    await user.click(screen.getByRole("button", { name: "Toggle sidebar" }));
+    expect(onToggleSidebar).toHaveBeenCalled();
+
+    const maxBtn = screen.getByRole("button", { name: "Maximize window" });
+    expect(maxBtn).toHaveAttribute("id", "titlebar-maximize-btn");
+  });
+});

@@ -221,13 +221,10 @@ export default function ProjectSidebar({
 
   return (
     <aside className="w-72 h-full border-r border-border bg-muted/30 flex flex-col shrink-0">
-      <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="h-7 w-7 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm">
-            H
-          </div>
-          <h2 className="font-semibold text-base tracking-tight">Helix</h2>
-        </div>
+      <div className="px-3 py-2.5 border-b border-border flex items-center justify-between">
+        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Workspace
+        </span>
         <Button size="xs" onClick={() => setIsCreating(true)}>
           <Plus className="h-3.5 w-3.5" />
           Project
