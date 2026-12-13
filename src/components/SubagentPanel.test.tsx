@@ -48,6 +48,61 @@ describe("extractSubagentRuns", () => {
       },
     ]);
   });
+
+  it("resolves conversationId from parent assistant reply when tool output omits it", () => {
+    const messages: Message[] = [
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-a",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "completed",
+          command: JSON.stringify({
+            Role: "Worker A",
+            TypeName: "self",
+            Prompt: "Run loop A",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m2",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-b",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "completed",
+          command: JSON.stringify({
+            Role: "Worker B",
+            TypeName: "self",
+            Prompt: "Run loop B",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m3",
+        session_id: "s1",
+        role: "assistant",
+        content:
+          "Started **Worker A** (`9c88b18a-4aed-4d4b-87e5-073e1ca421b6`) and **Worker B** (`804395af-c880-4beb-b110-b639f0390701`) in parallel.",
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, []);
+    expect(runs[0].conversationId).toBe(
+      "9c88b18a-4aed-4d4b-87e5-073e1ca421b6",
+    );
+    expect(runs[1].conversationId).toBe(
+      "804395af-c880-4beb-b110-b639f0390701",
+    );
+  });
 });
 
 describe("SubagentPanel", () => {

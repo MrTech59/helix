@@ -2944,7 +2944,7 @@ pub fn parse_subagent_transcript_jsonl(
             .unwrap_or("")
             .to_string();
 
-        if step_type == "USER_INPUT" {
+        if step_type == "USER_INPUT" || step_type == "SYSTEM_MESSAGE" {
             last_planner_has_tools = false;
             last_step_is_final_response = false;
             continue;
@@ -3066,21 +3066,69 @@ pub async fn read_subagent_activity(
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map_err(|_| "Could not resolve home directory".to_string())?;
-    let transcript_path = std::path::PathBuf::from(home)
+    let home_path = std::path::PathBuf::from(&home);
+    let cli_brain = home_path
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(trimmed);
+    let ide_brain = home_path
         .join(".gemini")
         .join("antigravity")
         .join("brain")
-        .join(trimmed)
+        .join(trimmed);
+
+    let brain_dir = if cli_brain.exists() {
+        cli_brain
+    } else {
+        ide_brain
+    };
+
+    let transcript_path = brain_dir
         .join(".system_generated")
         .join("logs")
         .join("transcript.jsonl");
 
-    match tokio::fs::read_to_string(&transcript_path).await {
-        Ok(raw) => Ok(parse_subagent_transcript_jsonl(trimmed, &raw)),
-        Err(_) => Ok(SubagentActivitySnapshot {
+    let mut snapshot = match tokio::fs::read_to_string(&transcript_path).await {
+        Ok(raw) => parse_subagent_transcript_jsonl(trimmed, &raw),
+        Err(_) => SubagentActivitySnapshot {
             conversation_id: trimmed.to_string(),
             status: "running".to_string(),
             entries: Vec::new(),
-        }),
+        },
+    };
+
+    let tasks_dir = brain_dir.join(".system_generated").join("tasks");
+    if let Ok(mut dir_entries) = tokio::fs::read_dir(&tasks_dir).await {
+        let mut log_paths = Vec::new();
+        while let Ok(Some(entry)) = dir_entries.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("log") {
+                log_paths.push(path);
+            }
+        }
+        log_paths.sort();
+        for path in log_paths {
+            if let Ok(content) = tokio::fs::read_to_string(&path).await {
+                let text = content.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("task.log");
+                snapshot.entries.push(SubagentTranscriptEntry {
+                    step_index: snapshot.entries.len(),
+                    kind: "output".to_string(),
+                    status: "LIVE".to_string(),
+                    timestamp: String::new(),
+                    title: format!("Task log ({})", file_name),
+                    text: text.to_string(),
+                });
+            }
+        }
     }
+
+    Ok(snapshot)
 }

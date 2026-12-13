@@ -81,13 +81,22 @@ function parseSubagentFromToolCall(tc: ToolCallState): SubagentRun | null {
   };
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function extractSubagentRuns(
   messages: Message[],
   liveToolCalls: ToolCallState[],
 ): SubagentRun[] {
   const byId = new Map<string, SubagentRun>();
+  const assistantTexts: string[] = [];
 
   for (const msg of messages) {
+    if (msg.role === "assistant" && msg.content) {
+      assistantTexts.push(msg.content);
+      continue;
+    }
     if (msg.role !== "tool") continue;
     try {
       const tc = JSON.parse(msg.content) as ToolCallState;
@@ -103,7 +112,41 @@ export function extractSubagentRuns(
     if (run) byId.set(run.toolCallId, run);
   }
 
-  return Array.from(byId.values());
+  const runs = Array.from(byId.values());
+  if (runs.some((r) => !r.conversationId) && assistantTexts.length > 0) {
+    const combined = assistantTexts.join("\n");
+    const uuidPattern =
+      "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+    const usedIds = new Set(
+      runs.map((r) => r.conversationId).filter((v): v is string => Boolean(v)),
+    );
+
+    for (const run of runs) {
+      if (run.conversationId) continue;
+      const roleRegex = new RegExp(
+        `${escapeRegExp(run.role)}[^\\n]{0,40}?${uuidPattern}`,
+        "i",
+      );
+      const match = combined.match(roleRegex);
+      if (match?.[1] && !usedIds.has(match[1])) {
+        run.conversationId = match[1];
+        usedIds.add(match[1]);
+      }
+    }
+
+    const allUuids = Array.from(
+      combined.matchAll(new RegExp(uuidPattern, "gi")),
+      (m) => m[1],
+    ).filter((id) => !usedIds.has(id));
+    let fallbackIdx = 0;
+    for (const run of runs) {
+      if (!run.conversationId && fallbackIdx < allUuids.length) {
+        run.conversationId = allUuids[fallbackIdx++];
+      }
+    }
+  }
+
+  return runs;
 }
 
 interface SubagentPanelProps {

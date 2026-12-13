@@ -439,9 +439,10 @@ fn compute_turn_file_changes_works_in_non_git_directory() {
 #[test]
 fn parse_subagent_transcript_jsonl_extracts_steps_and_status() {
     let running_jsonl = r#"
-{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-13T03:00:00Z","content":"Do work"}
-{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-13T03:00:01Z","thinking":"Checking files","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo hi"}}]}
-{"step_index":2,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-13T03:00:02Z","content":"Worker step 1"}
+{"step_index":0,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-13T03:00:00Z","content":"<SYSTEM_MESSAGE>internal</SYSTEM_MESSAGE>"}
+{"step_index":1,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-13T03:00:00Z","content":"Do work"}
+{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-13T03:00:01Z","thinking":"Checking files","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo hi"}}]}
+{"step_index":3,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-13T03:00:02Z","content":"Worker step 1"}
 "#;
     let snap = helix_core::service::parse_subagent_transcript_jsonl("conv-1", running_jsonl);
     assert_eq!(snap.conversation_id, "conv-1");
