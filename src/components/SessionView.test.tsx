@@ -537,7 +537,8 @@ describe("SessionView", () => {
     expect(screen.getByText("Devin Opus")).toBeInTheDocument();
   });
 
-  it("renders attached images on sent user messages in chat history", async () => {
+  it("renders attached images as compact clickable badges that open preview lightbox", async () => {
+    const user = userEvent.setup();
     vi.mocked(api.listMessagesForSession).mockResolvedValue([
       {
         id: "m-img",
@@ -564,11 +565,18 @@ describe("SessionView", () => {
     );
 
     await waitFor(() => {
-      const img = screen.getByAltText("taskmgr.png") as HTMLImageElement;
-      expect(img).toBeInTheDocument();
-      expect(img.src).toContain("data:image/png;base64,AQID");
+      expect(
+        screen.getByRole("button", { name: "Preview taskmgr.png" }),
+      ).toBeInTheDocument();
       expect(screen.getByText("what in the task manager")).toBeInTheDocument();
     });
+
+    await user.click(
+      screen.getByRole("button", { name: "Preview taskmgr.png" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "taskmgr.png" }),
+    ).toBeInTheDocument();
   });
 
   it("shows busy indicator while loading and expands merged tool call details with color-coded status", async () => {

@@ -825,18 +825,26 @@ export default function SessionView({
                   return (
                     <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2">
                       {msgAttachments.length > 0 && (
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-1.5">
                           {msgAttachments.map((att, idx) => {
                             const src = `data:${att.mimeType};base64,${att.data}`;
                             const alt = att.name ?? "Attached image";
                             return (
-                              <img
+                              <button
                                 key={`${alt}-${idx}`}
-                                src={src}
-                                alt={alt}
+                                type="button"
                                 onClick={() => setPreviewImage({ src, alt })}
-                                className="max-h-56 rounded-lg object-contain bg-black/20 cursor-pointer hover:opacity-90 transition-opacity"
-                              />
+                                title={`Preview ${alt}`}
+                                aria-label={`Preview ${alt}`}
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs border border-white/20 transition-colors max-w-[200px]"
+                              >
+                                <img
+                                  src={src}
+                                  alt={alt}
+                                  className="h-5 w-5 rounded object-cover shrink-0 bg-black/20"
+                                />
+                                <span className="truncate">{alt}</span>
+                              </button>
                             );
                           })}
                         </div>
@@ -1562,12 +1570,26 @@ export default function SessionView({
       )}
       {previewImage && (
         <div
+          role="dialog"
+          aria-label={previewImage.alt}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
           onClick={() => setPreviewImage(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setPreviewImage(null);
+          }}
         >
+          <button
+            type="button"
+            aria-label="Close image preview"
+            onClick={() => setPreviewImage(null)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-black/60 text-white hover:bg-black/80"
+          >
+            <X className="h-5 w-5" />
+          </button>
           <img
             src={previewImage.src}
             alt={previewImage.alt}
+            onClick={(e) => e.stopPropagation()}
             className="max-h-[90vh] max-w-[90vw] rounded-lg shadow-2xl object-contain"
           />
         </div>
