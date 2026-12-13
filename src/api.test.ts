@@ -165,5 +165,18 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
       content: "hello",
     });
+
+    await api.setDefaultAgentConnection("a2");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_default_agent_connection", {
+      id: "a2",
+    });
+
+    await api.detectAgentExecutable("deepseek-harness");
+    expect(mockedInvoke).toHaveBeenCalledWith("detect_agent_executable", {
+      presetId: "deepseek-harness",
+    });
+
+    await api.pickExecutableFile();
+    expect(mockedInvoke).toHaveBeenCalledWith("pick_executable_file");
   });
 });

@@ -270,6 +270,32 @@ pub async fn delete_agent_connection(
     service::delete_agent_connection(&db, &acp_manager, id).await
 }
 
+#[tauri::command]
+pub async fn set_default_agent_connection(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<AgentConnection, String> {
+    service::set_default_agent_connection(&db, id).await
+}
+
+#[tauri::command]
+pub async fn detect_agent_executable(preset_id: String) -> Result<Option<String>, String> {
+    Ok(service::detect_agent_executable(&preset_id))
+}
+
+#[tauri::command]
+pub async fn pick_executable_file() -> Result<Option<String>, String> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
+    #[cfg(target_os = "windows")]
+    {
+        dialog = dialog.add_filter("Executables", &["exe", "cmd", "bat", "ps1"]);
+    }
+    Ok(dialog
+        .pick_file()
+        .await
+        .map(|f| f.path().to_string_lossy().to_string()))
+}
+
 // ACP & permissions
 #[tauri::command]
 pub async fn probe_agent_config_options(

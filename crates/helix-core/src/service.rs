@@ -68,6 +68,10 @@ pub async fn create_project(
 ) -> Result<Project, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    let resolved_default_agent_id = match default_agent_connection_id {
+        Some(agent_id) => Some(agent_id),
+        None => fetch_default_agent_id(db).await,
+    };
     let config_opts_json = default_config_options.unwrap_or_else(|| "{}".to_string());
     let policy = permission_policy.unwrap_or_else(|| "ask".to_string());
     query(
@@ -78,7 +82,7 @@ pub async fn create_project(
     .bind(&description)
     .bind(&instructions)
     .bind(&working_dir)
-    .bind(&default_agent_connection_id)
+    .bind(&resolved_default_agent_id)
     .bind(&config_opts_json)
     .bind(&policy)
     .bind(&now)
@@ -265,11 +269,15 @@ pub async fn create_session(
     let resolved_agent_id = match agent_connection_id {
         Some(id) => Some(id),
         None => match project_id.as_deref() {
-            Some(pid) => fetch_project(db, pid)
+            Some(pid) => match fetch_project(db, pid)
                 .await
                 .ok()
-                .and_then(|p| p.default_agent_connection_id),
-            None => None,
+                .and_then(|p| p.default_agent_connection_id)
+            {
+                Some(id) => Some(id),
+                None => fetch_default_agent_id(db).await,
+            },
+            None => fetch_default_agent_id(db).await,
         },
     };
     let id = Uuid::new_v4().to_string();
@@ -422,21 +430,36 @@ pub async fn delete_message(db: &Db, id: String) -> Result<(), String> {
 // Agent connections
 // ---------------------------------------------------------------------------
 
+async fn fetch_default_agent_id(db: &Db) -> Option<String> {
+    query_as::<_, (String,)>("SELECT id FROM agent_connections WHERE is_default = 1 LIMIT 1")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|(id,)| id)
+}
+
 pub async fn create_agent_connection(
     db: &Db,
     name: String,
     transport: String,
     config: String,
 ) -> Result<AgentConnection, String> {
+    let (count,): (i64,) = query_as("SELECT COUNT(*) FROM agent_connections")
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let is_default = count == 0;
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
-        "INSERT INTO agent_connections (id, name, transport, config, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO agent_connections (id, name, transport, config, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
     .bind(&transport)
     .bind(&config)
+    .bind(is_default)
     .bind(&now)
     .execute(db)
     .await
@@ -450,8 +473,32 @@ pub async fn create_agent_connection(
 }
 
 pub async fn list_agent_connections(db: &Db) -> Result<Vec<AgentConnection>, String> {
-    query_as::<_, AgentConnection>("SELECT * FROM agent_connections ORDER BY created_at DESC")
-        .fetch_all(db)
+    query_as::<_, AgentConnection>(
+        "SELECT * FROM agent_connections ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn set_default_agent_connection(
+    db: &Db,
+    id: String,
+) -> Result<AgentConnection, String> {
+    fetch_agent_connection(db, &id).await?;
+    query("UPDATE agent_connections SET is_default = 0")
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    query("UPDATE agent_connections SET is_default = 1 WHERE id = ?")
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    query_as::<_, AgentConnection>("SELECT * FROM agent_connections WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())
 }
@@ -526,6 +573,15 @@ pub async fn delete_agent_connection(
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+
+    if fetch_default_agent_id(db).await.is_none() {
+        query(
+            "UPDATE agent_connections SET is_default = 1 WHERE id = (SELECT id FROM agent_connections ORDER BY created_at ASC LIMIT 1)",
+        )
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -1594,6 +1650,48 @@ pub fn extract_working_dir_opt(project: Option<&Project>, config_str: &str) -> S
         .unwrap_or_else(|_| ".".to_string())
 }
 
+fn default_dsh_desktop_patch_path() -> Option<std::path::PathBuf> {
+    let dsh_home = std::env::var("DSH_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".dsh"))
+        })?;
+    Some(
+        dsh_home
+            .join("profiles")
+            .join("desktop")
+            .join("cordis.patch.yml"),
+    )
+}
+
+pub fn augment_stdio_args(
+    command: &str,
+    mut args: Vec<String>,
+    dsh_desktop_patch: Option<std::path::PathBuf>,
+) -> Vec<String> {
+    let file_name = std::path::Path::new(command)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_dsh = matches!(file_name.as_str(), "dsh" | "dsh.cmd" | "dsh.exe");
+    let has_patch = args.iter().any(|a| a == "--patch");
+    if is_dsh && !has_patch {
+        if let Some(patch_path) = dsh_desktop_patch {
+            if patch_path.is_file() {
+                args.push("--patch".to_string());
+                args.push(patch_path.to_string_lossy().to_string());
+            }
+        }
+    }
+    args
+}
+
 async fn build_acp_client(
     agent: &AgentConnection,
     working_dir: Option<String>,
@@ -1616,6 +1714,7 @@ async fn build_acp_client(
                         .collect()
                 })
                 .unwrap_or_default();
+            let args = augment_stdio_args(&command, args, default_dsh_desktop_patch_path());
             let resolved_dir = working_dir.or_else(|| {
                 config
                     .get("working_dir")
@@ -1707,4 +1806,51 @@ async fn create_message_internal(
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())
+}
+
+pub fn detect_executable_from_candidates(candidates: &[std::path::PathBuf]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if preset_id == "deepseek-harness" {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                std::path::PathBuf::from(local_app_data)
+                    .join("Programs")
+                    .join("DeepSeek Harness")
+                    .join("resources")
+                    .join("runtime")
+                    .join("cli")
+                    .join("bin")
+                    .join("dsh.cmd"),
+            );
+        }
+        if let Ok(program_files) = std::env::var("PROGRAMFILES") {
+            candidates.push(
+                std::path::PathBuf::from(program_files)
+                    .join("DeepSeek Harness")
+                    .join("resources")
+                    .join("runtime")
+                    .join("cli")
+                    .join("bin")
+                    .join("dsh.cmd"),
+            );
+        }
+        candidates.push(std::path::PathBuf::from(
+            "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+        ));
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                candidates.push(dir.join("dsh.cmd"));
+                candidates.push(dir.join("dsh.exe"));
+                candidates.push(dir.join("dsh"));
+            }
+        }
+    }
+    detect_executable_from_candidates(&candidates)
 }

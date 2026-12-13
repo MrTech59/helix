@@ -193,3 +193,69 @@ async fn migrations_and_crud_work_across_all_tables() {
     assert_eq!(remaining_sessions.len(), 1);
     assert_eq!(remaining_sessions[0].id, standalone.id);
 }
+
+#[tokio::test]
+async fn default_agent_auto_assigned_switched_and_inherited() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = helix_core::service::AcpSessionManager::default();
+
+    let first = helix_core::service::create_agent_connection(
+        &db,
+        "Antigravity".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"agy","args":["acp"]}"#.to_string(),
+    )
+    .await
+    .unwrap();
+    assert!(first.is_default);
+
+    let second = helix_core::service::create_agent_connection(
+        &db,
+        "Claude Code".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"npx","args":["-y","@agentclientprotocol/claude-agent-acp"]}"#.to_string(),
+    )
+    .await
+    .unwrap();
+    assert!(!second.is_default);
+
+    let switched = helix_core::service::set_default_agent_connection(&db, second.id.clone())
+        .await
+        .unwrap();
+    assert!(switched.is_default);
+
+    let proj = helix_core::service::create_project(
+        &db,
+        "AutoProj".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        proj.default_agent_connection_id.as_deref(),
+        Some(second.id.as_str())
+    );
+
+    let quick = helix_core::service::create_session(&db, None, "Quick chat".to_string(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        quick.agent_connection_id.as_deref(),
+        Some(second.id.as_str())
+    );
+
+    helix_core::service::delete_agent_connection(&db, &acp, second.id.clone())
+        .await
+        .unwrap();
+    let remaining = helix_core::service::list_agent_connections(&db)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, first.id);
+    assert!(remaining[0].is_default);
+}

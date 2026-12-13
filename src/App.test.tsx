@@ -34,6 +34,9 @@ vi.mock("./api", () => ({
   createAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
+  setDefaultAgentConnection: vi.fn(),
+  detectAgentExecutable: vi.fn(),
+  pickExecutableFile: vi.fn(),
   updateSessionTitle: vi.fn(),
   connectAcpSession: vi.fn(),
 }));

@@ -1,23 +1,132 @@
 import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  Pencil,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { AgentConnection, Transport } from "../types";
 import {
   createAgentConnection,
   deleteAgentConnection,
+  detectAgentExecutable,
   listAgentConnections,
+  pickExecutableFile,
+  setDefaultAgentConnection,
   updateAgentConnection,
 } from "../api";
+import { getActiveRemoteBackend, isTauriEnv } from "../backend";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 
 interface AgentConnectionPanelProps {
   onClose: () => void;
+}
+
+interface AcpPreset {
+  id: string;
+  label: string;
+  transport: Transport;
+  config: Record<string, unknown>;
+  requiresLocalBinary?: boolean;
+}
+
+const ACP_PRESETS: AcpPreset[] = [
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    transport: "stdio",
+    config: { command: "agy", args: ["acp"] },
+  },
+  {
+    id: "claude-code",
+    label: "Claude Code",
+    transport: "stdio",
+    config: { command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp"] },
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    transport: "stdio",
+    config: { command: "npx", args: ["-y", "@zed-industries/codex-acp"] },
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    transport: "stdio",
+    config: { command: "npx", args: ["-y", "opencode-ai", "acp"] },
+  },
+  {
+    id: "omp",
+    label: "Oh My Pi (OMP)",
+    transport: "stdio",
+    config: { command: "omp", args: ["acp"] },
+  },
+  {
+    id: "devin",
+    label: "Devin",
+    transport: "stdio",
+    config: { command: "devin", args: ["acp"] },
+  },
+  {
+    id: "gemini-cli",
+    label: "Gemini CLI",
+    transport: "stdio",
+    config: { command: "npx", args: ["-y", "@google/gemini-cli", "--acp"] },
+  },
+  {
+    id: "deepseek-harness",
+    label: "DeepSeek Harness",
+    transport: "stdio",
+    config: { command: "", args: ["--profile", "acp"] },
+    requiresLocalBinary: true,
+  },
+];
+
+function parseArgs(raw: string): string[] {
+  return raw
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function summarizeConfig(transport: Transport, rawConfig: string): string {
+  try {
+    const parsed = JSON.parse(rawConfig) as Record<string, unknown>;
+    if (transport === "stdio" && typeof parsed.command === "string") {
+      const args = Array.isArray(parsed.args)
+        ? parsed.args.filter((a): a is string => typeof a === "string").join(" ")
+        : "";
+      return args ? `${parsed.command} ${args}` : parsed.command;
+    }
+    if (typeof parsed.url === "string") {
+      return parsed.url;
+    }
+  } catch {
+    // ignore invalid JSON in summary
+  }
+  return "";
 }
 
 export default function AgentConnectionPanel({
   onClose,
 }: AgentConnectionPanelProps) {
   const [connections, setConnections] = useState<AgentConnection[]>([]);
+  const [presetId, setPresetId] = useState<string>("");
   const [name, setName] = useState("");
   const [transport, setTransport] = useState<Transport>("stdio");
   const [config, setConfig] = useState("");
+  const [executablePath, setExecutablePath] = useState("");
+  const [argsText, setArgsText] = useState("acp");
+  const [detectWarning, setDetectWarning] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<AgentConnection | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,6 +139,78 @@ export default function AgentConnectionPanel({
     setConnections(data);
   };
 
+  const exampleFor = (t: Transport) => {
+    if (t === "stdio") {
+      return JSON.stringify({ command: "agy", args: ["acp"] }, null, 2);
+    }
+    return JSON.stringify({ url: "http://localhost:3000/acp" }, null, 2);
+  };
+
+  const syncBinaryConfig = (path: string, argsRaw: string) => {
+    setConfig(
+      JSON.stringify(
+        { command: path.trim(), args: parseArgs(argsRaw) },
+        null,
+        2,
+      ),
+    );
+  };
+
+  const handlePresetChange = async (selectedId: string) => {
+    setPresetId(selectedId);
+    setError(null);
+    setDetectWarning(null);
+
+    if (selectedId === "custom") {
+      setExecutablePath("");
+      setShowAdvanced(true);
+      if (!config.trim()) {
+        setConfig(exampleFor(transport));
+      }
+      return;
+    }
+
+    const preset = ACP_PRESETS.find((p) => p.id === selectedId);
+    if (!preset) return;
+
+    const isDefaultOrPresetName =
+      !name.trim() || ACP_PRESETS.some((p) => p.label === name.trim());
+    if (isDefaultOrPresetName) {
+      setName(preset.label);
+    }
+    setTransport(preset.transport);
+    setShowAdvanced(false);
+
+    if (preset.requiresLocalBinary) {
+      const defaultArgs = Array.isArray(preset.config.args)
+        ? preset.config.args.join(" ")
+        : "acp";
+      setArgsText(defaultArgs);
+      setExecutablePath("");
+      setConfig(JSON.stringify(preset.config, null, 2));
+      try {
+        const detected = await detectAgentExecutable(preset.id);
+        if (detected) {
+          setExecutablePath(detected);
+          syncBinaryConfig(detected, defaultArgs);
+          setDetectWarning(null);
+        } else {
+          setDetectWarning(
+            `Could not find ${preset.label} automatically. Please select the executable file or enter its path.`,
+          );
+        }
+      } catch {
+        setDetectWarning(
+          `Could not find ${preset.label} automatically. Please select the executable file or enter its path.`,
+        );
+      }
+      return;
+    }
+
+    setExecutablePath("");
+    setConfig(JSON.stringify(preset.config, null, 2));
+  };
+
   const save = async () => {
     setError(null);
     if (!name.trim()) {
@@ -37,7 +218,7 @@ export default function AgentConnectionPanel({
       return;
     }
     if (!config.trim()) {
-      setError("Config JSON is required.");
+      setError("Config JSON is required. Select a preset or expand Advanced JSON config.");
       return;
     }
 
@@ -73,19 +254,15 @@ export default function AgentConnectionPanel({
   };
 
   const reset = () => {
+    setPresetId("");
     setName("");
     setTransport("stdio");
     setConfig("");
+    setExecutablePath("");
+    setArgsText("acp");
+    setDetectWarning(null);
+    setShowAdvanced(false);
     setEditing(null);
-    setError(null);
-  };
-
-  const applyAntigravityPreset = () => {
-    if (!name.trim()) {
-      setName("Antigravity");
-    }
-    setTransport("stdio");
-    setConfig(JSON.stringify({ command: "agy", args: ["acp"] }, null, 2));
     setError(null);
   };
 
@@ -94,134 +271,315 @@ export default function AgentConnectionPanel({
     await load();
   };
 
-  const exampleFor = (t: Transport) => {
-    if (t === "stdio") {
-      return JSON.stringify({ command: "agy", args: ["acp"] }, null, 2);
-    }
-    return JSON.stringify({ url: "http://localhost:3000/acp" }, null, 2);
+  const makeDefault = async (id: string) => {
+    await setDefaultAgentConnection(id);
+    await load();
   };
 
+  const selectedPreset = ACP_PRESETS.find((p) => p.id === presetId);
+  const canBrowseLocal = isTauriEnv() && !getActiveRemoteBackend();
+  const configSummary = summarizeConfig(transport, config);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-auto bg-white dark:bg-neutral-900 rounded-xl shadow-xl p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl font-bold">ACP Agents</h2>
-          <button
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+              <Bot className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold leading-tight">ACP Agents</h2>
+              <p className="text-xs text-muted-foreground">
+                Pick a preset or customize your agent connection
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Close ACP Agents"
             onClick={onClose}
-            className="text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
           >
-            ✕
-          </button>
+            <X className="h-4 w-4" />
+          </Button>
         </div>
 
-        <div className="space-y-4 mb-6">
-          {editing && (
-            <div className="text-sm font-medium text-blue-600 dark:text-blue-400">
-              Editing: {editing.name}
-            </div>
-          )}
-          {error && (
-            <div className="p-2 text-sm rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
-              {error}
-            </div>
-          )}
-          <input
-            className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-            placeholder="Agent name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <div className="flex gap-2">
-            <select
-              className="flex-1 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-              value={transport}
-              onChange={(e) => {
-                const t = e.target.value as Transport;
-                setTransport(t);
-                if (!editing) setConfig(exampleFor(t));
-              }}
-            >
-              <option value="stdio">stdio (subprocess)</option>
-              <option value="http">HTTP / SSE</option>
-              <option value="websocket">WebSocket</option>
-            </select>
-            {transport === "stdio" && (
-              <button
-                type="button"
-                onClick={applyAntigravityPreset}
-                className="px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-              >
-                Antigravity ACP preset
-              </button>
-            )}
-          </div>
-          <textarea
-            className="w-full h-32 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-sm"
-            placeholder={exampleFor(transport)}
-            value={config}
-            onChange={(e) => setConfig(e.target.value)}
-          />
-          <div className="flex gap-2">
-            <button
-              onClick={save}
-              className="px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700"
-            >
-              {editing ? "Update" : "Add"} agent
-            </button>
+        <div className="p-5 overflow-auto space-y-6">
+          <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
             {editing && (
-              <button
-                onClick={reset}
-                className="px-4 py-2 rounded bg-neutral-300 dark:bg-neutral-700"
-              >
-                Cancel
-              </button>
+              <div className="text-xs font-medium text-primary">
+                Editing: {editing.name}
+              </div>
             )}
-          </div>
-        </div>
+            {error && (
+              <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+                {error}
+              </div>
+            )}
 
-        <h3 className="font-semibold mb-2">Saved agents</h3>
-        {connections.length === 0 && (
-          <p className="text-sm text-neutral-500">No agents configured.</p>
-        )}
-        <div className="space-y-2">
-          {connections.map((conn) => (
-            <div
-              key={conn.id}
-              className="p-3 rounded border border-neutral-200 dark:border-neutral-800"
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-medium">
-                  {conn.name}{" "}
-                  <span className="text-xs font-normal text-neutral-500">
-                    ({conn.transport})
-                  </span>
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => {
-                      setEditing(conn);
-                      setName(conn.name);
-                      setTransport(conn.transport);
-                      setConfig(conn.config);
-                      setError(null);
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">
+                  Preset
+                </label>
+                <select
+                  aria-label="Agent preset"
+                  className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  value={presetId}
+                  onChange={(e) => handlePresetChange(e.target.value)}
+                >
+                  <option value="">Select a preset...</option>
+                  {ACP_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom (manual config)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">
+                  Agent name
+                </label>
+                <Input
+                  placeholder="Agent name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {selectedPreset?.requiresLocalBinary && (
+              <div className="space-y-2.5 pt-1 border-t border-border/60">
+                {detectWarning && (
+                  <div className="flex items-start gap-2 p-2.5 text-xs rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{detectWarning}</span>
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Executable path
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
+                      aria-label="Executable path"
+                      className="font-mono text-xs flex-1"
+                      placeholder="Path to executable..."
+                      value={executablePath}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setExecutablePath(next);
+                        syncBinaryConfig(next, argsText);
+                        if (next.trim()) setDetectWarning(null);
+                      }}
+                    />
+                    {canBrowseLocal && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          const picked = await pickExecutableFile();
+                          if (picked) {
+                            setExecutablePath(picked);
+                            syncBinaryConfig(picked, argsText);
+                            setDetectWarning(null);
+                          }
+                        }}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        Browse...
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Arguments
+                  </label>
+                  <Input
+                    aria-label="Arguments"
+                    className="font-mono text-xs"
+                    placeholder="acp"
+                    value={argsText}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setArgsText(next);
+                      syncBinaryConfig(executablePath, next);
                     }}
-                    className="text-xs text-blue-600 hover:underline"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => remove(conn.id)}
-                    className="text-xs text-red-600 hover:underline"
-                  >
-                    Delete
-                  </button>
+                  />
                 </div>
               </div>
-              <pre className="text-xs text-neutral-600 dark:text-neutral-400 overflow-auto bg-neutral-100 dark:bg-neutral-800 p-2 rounded">
-                {conn.config}
-              </pre>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                aria-expanded={showAdvanced}
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+              >
+                {showAdvanced ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                Advanced JSON config
+              </button>
+              {configSummary && (
+                <code className="text-[11px] font-mono text-muted-foreground truncate max-w-[280px] bg-background px-2 py-0.5 rounded border border-border">
+                  {configSummary}
+                </code>
+              )}
             </div>
-          ))}
+
+            {showAdvanced && (
+              <div className="space-y-2.5 pt-1 border-t border-border/60">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Transport
+                  </label>
+                  <select
+                    aria-label="Transport"
+                    className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                    value={transport}
+                    onChange={(e) => {
+                      const t = e.target.value as Transport;
+                      setTransport(t);
+                      if (!editing && !config.trim()) setConfig(exampleFor(t));
+                    }}
+                  >
+                    <option value="stdio">stdio (subprocess)</option>
+                    <option value="http">HTTP / SSE</option>
+                    <option value="websocket">WebSocket</option>
+                  </select>
+                </div>
+                <textarea
+                  className="w-full h-28 px-3 py-2 rounded-md border border-input bg-background font-mono text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                  placeholder={exampleFor(transport)}
+                  value={config}
+                  onChange={(e) => setConfig(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <Button size="sm" onClick={save}>
+                {editing ? "Update agent" : "Add agent"}
+              </Button>
+              {editing && (
+                <Button size="sm" variant="secondary" onClick={reset}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <h3 className="text-sm font-semibold">Saved agents</h3>
+            {connections.length === 0 ? (
+              <p className="text-xs text-muted-foreground py-2">
+                No agents configured yet. Pick a preset above to get started.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {connections.map((conn) => {
+                  const summary = summarizeConfig(conn.transport, conn.config);
+                  const isExpanded = !!expandedCards[conn.id];
+                  return (
+                    <div
+                      key={conn.id}
+                      className="rounded-lg border border-border bg-background p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-medium text-sm truncate">
+                            {conn.name}
+                          </span>
+                          <Badge variant="secondary">{conn.transport}</Badge>
+                          {conn.is_default && (
+                            <Badge variant="default" className="gap-1">
+                              <Star className="h-3 w-3 fill-current" />
+                              Default
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {!conn.is_default && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => makeDefault(conn.id)}
+                            >
+                              Set default
+                            </Button>
+                          )}
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditing(conn);
+                              setPresetId("custom");
+                              setName(conn.name);
+                              setTransport(conn.transport);
+                              setConfig(conn.config);
+                              setShowAdvanced(false);
+                              setError(null);
+                            }}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => remove(conn.id)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        {summary ? (
+                          <code className="text-xs font-mono text-muted-foreground truncate">
+                            {summary}
+                          </code>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            Custom configuration
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedCards((prev) => ({
+                              ...prev,
+                              [conn.id]: !prev[conn.id],
+                            }))
+                          }
+                          className="text-[11px] text-muted-foreground hover:text-foreground shrink-0"
+                        >
+                          {isExpanded ? "Hide JSON" : "Show JSON"}
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <pre className="text-xs font-mono text-muted-foreground overflow-auto bg-muted/40 p-2 rounded border border-border">
+                          {conn.config}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

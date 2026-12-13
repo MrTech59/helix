@@ -8,8 +8,16 @@ import type { AgentConnection } from "../types";
 vi.mock("../api", () => ({
   createAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
+  detectAgentExecutable: vi.fn(),
   listAgentConnections: vi.fn(),
+  pickExecutableFile: vi.fn(),
+  setDefaultAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
+}));
+
+vi.mock("../backend", () => ({
+  isTauriEnv: () => true,
+  getActiveRemoteBackend: () => null,
 }));
 
 const savedAgent: AgentConnection = {
@@ -17,18 +25,35 @@ const savedAgent: AgentConnection = {
   name: "Antigravity",
   transport: "stdio",
   config: JSON.stringify({ command: "agy", args: ["acp"] }, null, 2),
+  is_default: true,
   created_at: "2026-01-01T00:00:00Z",
+};
+
+const secondaryAgent: AgentConnection = {
+  id: "a2",
+  name: "Claude Code",
+  transport: "stdio",
+  config: JSON.stringify(
+    { command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp"] },
+    null,
+    2,
+  ),
+  is_default: false,
+  created_at: "2026-01-02T00:00:00Z",
 };
 
 describe("AgentConnectionPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listAgentConnections).mockResolvedValue([savedAgent]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      savedAgent,
+      secondaryAgent,
+    ]);
   });
 
-  it("validates JSON config and supports Antigravity ACP preset", async () => {
+  it("uses preset dropdown with collapsed JSON config by default and validates expanded JSON", async () => {
     const user = userEvent.setup();
-    vi.mocked(api.createAgentConnection).mockResolvedValue(savedAgent);
+    vi.mocked(api.createAgentConnection).mockResolvedValue(secondaryAgent);
 
     render(<AgentConnectionPanel onClose={vi.fn()} />);
 
@@ -36,27 +61,46 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
-    await user.type(screen.getByPlaceholderText("Agent name"), "BadAgent");
-    await user.type(
-      screen.getByPlaceholderText(/"command": "agy"/),
-      "not-valid-json",
-    );
-    await user.click(screen.getByRole("button", { name: "Add agent" }));
-    expect(screen.getByText("Config must be valid JSON.")).toBeInTheDocument();
+    // JSON editor is collapsed by default
+    expect(screen.queryByPlaceholderText(/"command": "agy"/)).not.toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("button", { name: "Antigravity ACP preset" }),
+    // Selecting a preset populates name and config while keeping JSON collapsed
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "claude-code",
     );
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue("Claude Code");
+    expect(screen.queryByPlaceholderText(/"command": "agy"/)).not.toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "Add agent" }));
     expect(api.createAgentConnection).toHaveBeenCalledWith(
-      "BadAgent",
+      "Claude Code",
       "stdio",
-      JSON.stringify({ command: "agy", args: ["acp"] }, null, 2),
+      JSON.stringify(
+        { command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp"] },
+        null,
+        2,
+      ),
     );
+
+    // Expanding Advanced JSON config allows manual editing & validation
+    await user.click(
+      screen.getByRole("button", { name: /Advanced JSON config/i }),
+    );
+    const textarea = screen.getByPlaceholderText(/"command": "agy"/);
+    await user.type(screen.getByPlaceholderText("Agent name"), "BadAgent");
+    await user.clear(textarea);
+    await user.type(textarea, "not-valid-json");
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(screen.getByText("Config must be valid JSON.")).toBeInTheDocument();
   });
 
-  it("supports editing and deleting an existing agent", async () => {
+  it("supports setting default, editing, and deleting an existing agent", async () => {
     const user = userEvent.setup();
+    vi.mocked(api.setDefaultAgentConnection).mockResolvedValue({
+      ...secondaryAgent,
+      is_default: true,
+    });
     vi.mocked(api.updateAgentConnection).mockResolvedValue({
       ...savedAgent,
       name: "Antigravity Updated",
@@ -68,7 +112,16 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByText("Default")).toBeInTheDocument();
+    const setDefaultButtons = screen.getAllByRole("button", {
+      name: "Set default",
+    });
+    expect(setDefaultButtons).toHaveLength(1);
+    await user.click(setDefaultButtons[0]);
+    expect(api.setDefaultAgentConnection).toHaveBeenCalledWith("a2");
+
+    const editButtons = screen.getAllByRole("button", { name: "Edit" });
+    await user.click(editButtons[0]);
     expect(screen.getByText("Editing: Antigravity")).toBeInTheDocument();
 
     const nameInput = screen.getByPlaceholderText("Agent name");
@@ -83,7 +136,86 @@ describe("AgentConnectionPanel", () => {
       savedAgent.config,
     );
 
-    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
+    await user.click(deleteButtons[0]);
     expect(api.deleteAgentConnection).toHaveBeenCalledWith("a1");
+  });
+
+  it("shows warning when DeepSeek Harness is not detected and allows browsing for executable", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.detectAgentExecutable).mockResolvedValue(null);
+    vi.mocked(api.pickExecutableFile).mockResolvedValue(
+      "D:\\Tools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+    );
+    vi.mocked(api.createAgentConnection).mockResolvedValue(secondaryAgent);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "deepseek-harness",
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Could not find DeepSeek Harness automatically/i),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Browse/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Executable path")).toHaveValue(
+        "D:\\Tools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+      );
+    });
+    expect(
+      screen.queryByText(/Could not find DeepSeek Harness automatically/i),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(api.createAgentConnection).toHaveBeenCalledWith(
+      "DeepSeek Harness",
+      "stdio",
+      JSON.stringify(
+        {
+          command:
+            "D:\\Tools\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+          args: ["--profile", "acp"],
+        },
+        null,
+        2,
+      ),
+    );
+  });
+
+  it("auto-fills DeepSeek Harness executable path when detected", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.detectAgentExecutable).mockResolvedValue(
+      "C:\\Users\\justi\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+    );
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "deepseek-harness",
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Executable path")).toHaveValue(
+        "C:\\Users\\justi\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+      );
+    });
+    expect(
+      screen.queryByText(/Could not find DeepSeek Harness automatically/i),
+    ).not.toBeInTheDocument();
   });
 });

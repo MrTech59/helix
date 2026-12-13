@@ -201,3 +201,15 @@ export const updateAgentConnection = (
 
 export const deleteAgentConnection = (id: string): Promise<void> =>
   invoke("delete_agent_connection", { id });
+
+export const setDefaultAgentConnection = (
+  id: string,
+): Promise<AgentConnection> => invoke("set_default_agent_connection", { id });
+
+export const detectAgentExecutable = (
+  presetId: string,
+): Promise<string | null> =>
+  invoke("detect_agent_executable", { presetId });
+
+export const pickExecutableFile = (): Promise<string | null> =>
+  invoke("pick_executable_file");

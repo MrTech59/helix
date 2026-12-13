@@ -77,6 +77,36 @@ fn default_select_type() -> String {
     "select".to_string()
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ConfigOptionEntry {
+    Choice(ConfigOptionChoice),
+    Group {
+        #[allow(dead_code)]
+        group: String,
+        #[allow(dead_code)]
+        name: Option<String>,
+        options: Vec<ConfigOptionChoice>,
+    },
+}
+
+fn deserialize_config_option_choices<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ConfigOptionChoice>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = Vec::<ConfigOptionEntry>::deserialize(deserializer)?;
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            ConfigOptionEntry::Choice(choice) => out.push(choice),
+            ConfigOptionEntry::Group { options, .. } => out.extend(options),
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigOption {
@@ -87,7 +117,7 @@ pub struct SessionConfigOption {
     #[serde(rename = "type", default = "default_select_type")]
     pub kind: String,
     pub current_value: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_config_option_choices")]
     pub options: Vec<ConfigOptionChoice>,
 }
 

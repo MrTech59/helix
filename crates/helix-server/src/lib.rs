@@ -434,6 +434,14 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::delete_agent_connection(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        "set_default_agent_connection" => {
+            let res = service::set_default_agent_connection(db, str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "detect_agent_executable" => {
+            let res = service::detect_agent_executable(&str_arg(args, "presetId")?);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "probe_agent_config_options" => {
             let res = service::probe_agent_config_options(
                 db,

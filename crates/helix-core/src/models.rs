@@ -50,6 +50,7 @@ pub struct AgentConnection {
     pub name: String,
     pub transport: String,
     pub config: String,
+    pub is_default: bool,
     pub created_at: DateTime<Utc>,
 }
 

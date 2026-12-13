@@ -230,3 +230,59 @@ fn parses_tool_call_updates_and_permission_request_params() {
     assert_eq!(perm.options.len(), 2);
     assert_eq!(perm.options[0].option_id, "allow");
 }
+
+#[test]
+fn parses_grouped_session_new_config_options() {
+    let raw = r#"{
+        "sessionId": "8f445c1b-2d45-437e-82bf-5bf28bd4fae8",
+        "configOptions": [
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "[\"deepseek-official\",\"deepseek-v4-flash\"]",
+                "options": [
+                    {
+                        "group": "deepseek-official",
+                        "name": "DeepSeek",
+                        "options": [
+                            {"value": "[\"deepseek-official\",\"deepseek-v4-flash\"]", "name": "deepseek-v4-flash"}
+                        ]
+                    },
+                    {
+                        "group": "deepseek-account",
+                        "name": "DeepSeek Account",
+                        "options": [
+                            {"value": "[\"deepseek-account\",\"deepseek-flash\"]", "name": "DeepSeek-V4.1-Flash"},
+                            {"value": "[\"deepseek-account\",\"deepseek-v4-pro\"]", "name": "DeepSeek-V4-Pro", "description": "Stronger reasoning"}
+                        ]
+                    }
+                ]
+            },
+            {
+                "id": "reasoning_effort",
+                "name": "Reasoning effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                    {"value": "off", "name": "Off"},
+                    {"value": "low", "name": "Low"},
+                    {"value": "high", "name": "High"},
+                    {"value": "max", "name": "Max"}
+                ]
+            }
+        ]
+    }"#;
+
+    let res: SessionNewResult = serde_json::from_str(raw).unwrap();
+    let opts = res.resolved_config_options();
+    assert_eq!(opts.len(), 2);
+    assert_eq!(opts[0].id, "model");
+    assert_eq!(opts[0].options.len(), 3);
+    assert_eq!(opts[0].options[0].name, "deepseek-v4-flash");
+    assert_eq!(opts[0].options[2].name, "DeepSeek-V4-Pro");
+    assert_eq!(opts[1].id, "reasoning_effort");
+    assert_eq!(opts[1].options.len(), 4);
+}

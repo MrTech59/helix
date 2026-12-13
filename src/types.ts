@@ -62,6 +62,7 @@ export interface AgentConnection {
   name: string;
   transport: Transport;
   config: string;
+  is_default: boolean;
   created_at: string;
 }
 

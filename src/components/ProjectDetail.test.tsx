@@ -68,6 +68,7 @@ describe("ProjectDetail", () => {
         name: "Antigravity",
         transport: "stdio",
         config: '{"command":"agy","args":["acp"]}',
+        is_default: true,
         created_at: "2026-01-01T00:00:00Z",
       },
     ]);

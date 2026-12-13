@@ -126,3 +126,81 @@ fn is_default_session_title_matches_new_and_quick_chat() {
     assert!(helix_core::service::is_default_session_title("Quick chat"));
     assert!(!helix_core::service::is_default_session_title("Debug auth"));
 }
+
+#[test]
+fn detect_executable_from_candidates_finds_existing_file() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-detect-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let existing = tmp_dir.join("DeepSeek Harness.exe");
+    std::fs::write(&existing, b"stub").unwrap();
+    let missing = tmp_dir.join("missing.exe");
+
+    let found = helix_core::service::detect_executable_from_candidates(&[
+        missing,
+        existing.clone(),
+    ]);
+    assert_eq!(found, Some(existing.to_string_lossy().to_string()));
+
+    let none_found = helix_core::service::detect_executable_from_candidates(&[
+        tmp_dir.join("other-missing.exe"),
+    ]);
+    assert_eq!(none_found, None);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-dsh-patch-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let patch_file = tmp_dir.join("cordis.patch.yml");
+    std::fs::write(&patch_file, b"[]").unwrap();
+
+    let base_args = vec!["--profile".to_string(), "acp".to_string()];
+
+    // Appends --patch when command is dsh.cmd and --patch is not present
+    let augmented = helix_core::service::augment_stdio_args(
+        "C:\\Tools\\dsh.cmd",
+        base_args.clone(),
+        Some(patch_file.clone()),
+    );
+    assert_eq!(
+        augmented,
+        vec![
+            "--profile",
+            "acp",
+            "--patch",
+            &patch_file.to_string_lossy().to_string(),
+        ]
+    );
+
+    // Does not append when --patch is already specified
+    let with_patch = vec![
+        "--profile".to_string(),
+        "acp".to_string(),
+        "--patch".to_string(),
+        "custom.yml".to_string(),
+    ];
+    let unchanged = helix_core::service::augment_stdio_args(
+        "dsh.cmd",
+        with_patch.clone(),
+        Some(patch_file.clone()),
+    );
+    assert_eq!(unchanged, with_patch);
+
+    // Does not append for non-dsh commands
+    let other = helix_core::service::augment_stdio_args(
+        "agy",
+        vec!["acp".to_string()],
+        Some(patch_file),
+    );
+    assert_eq!(other, vec!["acp"]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
