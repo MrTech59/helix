@@ -1649,7 +1649,8 @@ export default function SessionView({
                 })()
               ) : (
                 <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
-                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <MarkdownMessage content={msg.content} />
+                  <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-end gap-1 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                     <button
                       type="button"
                       aria-label="Remember message"
@@ -1713,7 +1714,6 @@ export default function SessionView({
                       )}
                     </button>
                   </div>
-                  <MarkdownMessage content={msg.content} />
                 </div>
               )}
             </div>
