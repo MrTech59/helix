@@ -533,4 +533,38 @@ describe("SessionView", () => {
 
     expect(screen.getByText("Devin Opus")).toBeInTheDocument();
   });
+
+  it("renders attached images on sent user messages in chat history", async () => {
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-img",
+        session_id: "s1",
+        role: "user",
+        content: "what in the task manager",
+        attachments: JSON.stringify([
+          {
+            kind: "image",
+            data: "AQID",
+            mimeType: "image/png",
+            name: "taskmgr.png",
+          },
+        ]),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: null }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const img = screen.getByAltText("taskmgr.png") as HTMLImageElement;
+      expect(img).toBeInTheDocument();
+      expect(img.src).toContain("data:image/png;base64,AQID");
+      expect(screen.getByText("what in the task manager")).toBeInTheDocument();
+    });
+  });
 });

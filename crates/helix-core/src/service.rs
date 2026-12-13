@@ -403,8 +403,14 @@ pub async fn create_message(
     session_id: String,
     role: String,
     content: String,
+    attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<Message, String> {
-    create_message_internal(db, &session_id, &role, &content).await
+    let attachments_json = match attachments {
+        Some(list) if !list.is_empty() => serde_json::to_string(&list).map_err(|e| e.to_string())?,
+        _ => "[]".to_string(),
+    };
+    create_message_internal_with_attachments(db, &session_id, &role, &content, &attachments_json)
+        .await
 }
 
 pub async fn list_messages_for_session(
@@ -2069,6 +2075,16 @@ async fn create_message_internal(
     role: &str,
     content: &str,
 ) -> Result<Message, String> {
+    create_message_internal_with_attachments(db, session_id, role, content, "[]").await
+}
+
+async fn create_message_internal_with_attachments(
+    db: &Db,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    attachments: &str,
+) -> Result<Message, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query("UPDATE sessions SET updated_at = ? WHERE id = ?")
@@ -2077,11 +2093,12 @@ async fn create_message_internal(
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    query("INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)")
+    query("INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(&id)
         .bind(session_id)
         .bind(role)
         .bind(content)
+        .bind(attachments)
         .bind(&now)
         .execute(db)
         .await

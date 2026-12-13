@@ -101,6 +101,25 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function parseMessageAttachments(raw?: string): PromptAttachment[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (item): item is PromptAttachment =>
+          Boolean(item) &&
+          item.kind === "image" &&
+          typeof item.data === "string" &&
+          typeof item.mimeType === "string",
+      );
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return [];
+}
+
 export default function SessionView({
   session,
   projectName,
@@ -135,6 +154,10 @@ export default function SessionView({
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [previewImage, setPreviewImage] = useState<{
+    src: string;
+    alt: string;
+  } | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoLoginTriggeredRef = useRef<string | null>(null);
@@ -366,7 +389,11 @@ export default function SessionView({
         .map((a) => `[Image: ${a.name ?? a.mimeType}]`)
         .join(" ");
 
-    await createMessage(session.id, "user", displayText);
+    if (pendingAttachments.length > 0) {
+      await createMessage(session.id, "user", displayText, pendingAttachments);
+    } else {
+      await createMessage(session.id, "user", displayText);
+    }
     await loadMessages();
 
     if (!selectedAgentId) {
@@ -629,9 +656,31 @@ export default function SessionView({
             }`}
           >
             {msg.role === "user" ? (
-              <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none">
-                {msg.content}
-              </div>
+              (() => {
+                const msgAttachments = parseMessageAttachments(msg.attachments);
+                return (
+                  <div className="max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2">
+                    {msgAttachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {msgAttachments.map((att, idx) => {
+                          const src = `data:${att.mimeType};base64,${att.data}`;
+                          const alt = att.name ?? "Attached image";
+                          return (
+                            <img
+                              key={`${alt}-${idx}`}
+                              src={src}
+                              alt={alt}
+                              onClick={() => setPreviewImage({ src, alt })}
+                              className="max-h-56 rounded-lg object-contain bg-black/20 cursor-pointer hover:opacity-90 transition-opacity"
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                    {msg.content && <div>{msg.content}</div>}
+                  </div>
+                );
+              })()
             ) : (
               <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
                 <button
@@ -1318,6 +1367,18 @@ export default function SessionView({
             }
           }}
         />
+      )}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+          onClick={() => setPreviewImage(null)}
+        >
+          <img
+            src={previewImage.src}
+            alt={previewImage.alt}
+            className="max-h-[90vh] max-w-[90vw] rounded-lg shadow-2xl object-contain"
+          />
+        </div>
       )}
     </div>
   );

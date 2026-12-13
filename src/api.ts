@@ -126,8 +126,14 @@ export const createMessage = (
   sessionId: string,
   role: string,
   content: string,
+  attachments?: PromptAttachment[],
 ): Promise<Message> =>
-  invoke("create_message", { sessionId, role, content });
+  invoke(
+    "create_message",
+    attachments && attachments.length > 0
+      ? { sessionId, role, content, attachments }
+      : { sessionId, role, content },
+  );
 
 export const listMessagesForSession = (sessionId: string): Promise<Message[]> =>
   invoke("list_messages_for_session", { sessionId });

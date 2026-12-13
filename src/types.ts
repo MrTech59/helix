@@ -52,6 +52,7 @@ export interface Message {
   session_id: string;
   role: string;
   content: string;
+  attachments?: string;
   created_at: string;
 }
 

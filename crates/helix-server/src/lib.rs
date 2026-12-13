@@ -383,11 +383,18 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(Value::Null)
         }
         "create_message" => {
+            let attachments: Option<Vec<service::PromptAttachment>> = args
+                .get("attachments")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| e.to_string())?;
             let res = service::create_message(
                 db,
                 str_arg(args, "sessionId")?,
                 str_arg(args, "role")?,
                 str_arg(args, "content")?,
+                attachments,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

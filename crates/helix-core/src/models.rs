@@ -41,6 +41,7 @@ pub struct Message {
     pub session_id: String,
     pub role: String,
     pub content: String,
+    pub attachments: String,
     pub created_at: DateTime<Utc>,
 }
 

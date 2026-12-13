@@ -210,5 +210,17 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("check_session_agent_auth", {
       sessionId: "s1",
     });
+
+    await api.createMessage("s1", "user", "look", [
+      { kind: "image", data: "AQID", mimeType: "image/png", name: "shot.png" },
+    ]);
+    expect(mockedInvoke).toHaveBeenCalledWith("create_message", {
+      sessionId: "s1",
+      role: "user",
+      content: "look",
+      attachments: [
+        { kind: "image", data: "AQID", mimeType: "image/png", name: "shot.png" },
+      ],
+    });
   });
 });

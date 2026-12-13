@@ -208,8 +208,9 @@ pub async fn create_message(
     session_id: String,
     role: String,
     content: String,
+    attachments: Option<Vec<service::PromptAttachment>>,
 ) -> Result<Message, String> {
-    service::create_message(&db, session_id, role, content).await
+    service::create_message(&db, session_id, role, content, attachments).await
 }
 
 #[tauri::command]

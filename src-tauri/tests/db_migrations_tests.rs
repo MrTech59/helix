@@ -161,6 +161,24 @@ async fn migrations_and_crud_work_across_all_tables() {
         .unwrap();
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].content, "Hello");
+    assert_eq!(msgs[0].attachments, "[]");
+
+    // Message with image attachment
+    let msg_with_att = helix_core::service::create_message(
+        &db,
+        "s1".to_string(),
+        "user".to_string(),
+        "what is this".to_string(),
+        Some(vec![helix_core::service::PromptAttachment {
+            kind: "image".to_string(),
+            data: "AQID".to_string(),
+            mime_type: "image/png".to_string(),
+            name: Some("shot.png".to_string()),
+        }]),
+    )
+    .await
+    .unwrap();
+    assert!(msg_with_att.attachments.contains("shot.png"));
 
     // Standalone session (project_id IS NULL)
     let standalone = helix_core::service::create_session(
