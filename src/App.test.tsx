@@ -192,4 +192,21 @@ describe("App", () => {
     ).toBeInTheDocument();
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
+
+  it("opens Settings modal from sidebar button", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByRole("dialog", { name: "Settings" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Show thinking process" }),
+    ).toBeInTheDocument();
+  });
 });

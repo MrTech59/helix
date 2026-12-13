@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
+import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import type { Session, SessionConfigOption } from "../types";
 
@@ -748,5 +749,84 @@ describe("SessionView", () => {
       expect(screen.getByText("-const a = 1;")).toBeInTheDocument();
       expect(screen.getByText("+const b = 3;")).toBeInTheDocument();
     });
+  });
+
+  it("respects settings to hide tool calls, file diffs, and thinking blocks", async () => {
+    let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "prompt-update") {
+        promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-tool",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-hidden",
+          name: "read_file",
+          title: "Read hidden.txt",
+          status: "completed",
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-changes",
+        session_id: "s1",
+        role: "changes",
+        content: JSON.stringify([
+          {
+            path: "src/hidden.ts",
+            status: "modified",
+            added: 1,
+            removed: 0,
+            diff: "@@ -1,0 +1,1 @@\n+export const x = 1;",
+          },
+        ]),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m-assistant",
+        session_id: "s1",
+        role: "assistant",
+        content: "All done",
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        settings={{
+          ...DEFAULT_SETTINGS,
+          showThinking: false,
+          showToolCalls: false,
+          showFileDiffs: false,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("All done")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/Read hidden\.txt/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("1 file changed")).not.toBeInTheDocument();
+
+    act(() => {
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "thoughtDelta",
+          delta: "Secret reasoning",
+        },
+      });
+    });
+
+    expect(screen.queryByText(/Thought process/i)).not.toBeInTheDocument();
   });
 });

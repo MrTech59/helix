@@ -26,7 +26,14 @@ import ProjectSidebar, {
   type SessionActivity,
 } from "./components/ProjectSidebar";
 import SessionView from "./components/SessionView";
+import SettingsModal from "./components/SettingsModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
+import {
+  DEFAULT_SETTINGS,
+  loadSettings,
+  saveSettings,
+  type AppSettings,
+} from "./settings";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { Input } from "./components/ui/input";
@@ -52,6 +59,8 @@ function App() {
   const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
@@ -75,10 +84,17 @@ function App() {
   }, [darkMode]);
 
   useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setShowPalette((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setShowSettings((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -407,6 +423,7 @@ function App() {
           }}
           onOpenAgents={() => setShowAgents(true)}
           onOpenBackends={() => setShowBackends(true)}
+          onOpenSettings={() => setShowSettings(true)}
           activeBackendLabel={activeBackendLabel}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -523,6 +540,7 @@ function App() {
                       }
                       onSessionUpdated={handleSessionUpdated}
                       compact={visibleSessions.length > 1}
+                      settings={settings}
                       onClose={() => closeSession(sess.id)}
                       onActivityChange={(status) =>
                         setSessionActivity((prev) => ({
@@ -561,6 +579,19 @@ function App() {
 
       {showAgents && (
         <AgentConnectionPanel onClose={() => setShowAgents(false)} />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          darkMode={darkMode}
+          onUpdateSettings={(patch) =>
+            setSettings((prev) => ({ ...prev, ...patch }))
+          }
+          onResetSettings={() => setSettings({ ...DEFAULT_SETTINGS })}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          onClose={() => setShowSettings(false)}
+        />
       )}
 
       {showBackends && (

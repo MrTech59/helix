@@ -38,6 +38,7 @@ import AgentConnectionPanel from "./AgentConnectionPanel";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
 import { cn } from "../lib/utils";
+import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -68,6 +69,7 @@ interface SessionViewProps {
     hasPendingPermission: boolean;
   }) => void;
   compact?: boolean;
+  settings?: AppSettings;
 }
 
 interface PromptUpdatePayload {
@@ -146,7 +148,9 @@ export default function SessionView({
   onBack,
   onClose,
   onActivityChange,
+  settings,
 }: SessionViewProps) {
+  const activeSettings = settings ?? DEFAULT_SETTINGS;
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [title, setTitle] = useState(session.title);
@@ -318,8 +322,10 @@ export default function SessionView({
   }, [session.id]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    if (activeSettings.autoScrollChat) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, activeSettings.autoScrollChat]);
 
   useEffect(() => {
     onActivityChange?.({
@@ -798,7 +804,12 @@ export default function SessionView({
 
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex flex-col min-w-0">
-          <div className="flex-1 overflow-auto p-4 space-y-4">
+          <div
+            className={cn(
+              "flex-1 overflow-auto",
+              activeSettings.compactMessages ? "p-2.5 space-y-2.5" : "p-4 space-y-4",
+            )}
+          >
         {messages.length === 0 && (
           <p className="text-center text-neutral-500 mt-8">
             Start the conversation.
@@ -806,11 +817,13 @@ export default function SessionView({
         )}
         {messages.map((msg) => {
           if (msg.role === "tool") {
+            if (!activeSettings.showToolCalls) return null;
             const parsedTc = parsePersistedToolCall(msg.content);
             if (!parsedTc) return null;
             return renderToolCallCard(parsedTc, `msg-${msg.id}`);
           }
           if (msg.role === "changes") {
+            if (!activeSettings.showFileDiffs) return null;
             let parsedChanges: FileChangeEntry[] = [];
             try {
               const raw = JSON.parse(msg.content);
@@ -823,7 +836,8 @@ export default function SessionView({
             if (parsedChanges.length === 0) return null;
             const totalAdded = parsedChanges.reduce((s, c) => s + (c.added ?? 0), 0);
             const totalRemoved = parsedChanges.reduce((s, c) => s + (c.removed ?? 0), 0);
-            const isExpanded = expandedChangeCards[msg.id] ?? false;
+            const isExpanded =
+              expandedChangeCards[msg.id] ?? activeSettings.expandFileDiffsByDefault;
             const openReview = (focusPath?: string) => {
               setReviewChanges(parsedChanges);
               setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
@@ -998,7 +1012,7 @@ export default function SessionView({
             </div>
           );
         })}
-        {streamingThought && (
+        {activeSettings.showThinking && streamingThought && (
           <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
             <button
               type="button"
@@ -1021,7 +1035,7 @@ export default function SessionView({
             )}
           </div>
         )}
-        {toolCalls.length > 0 && (
+        {activeSettings.showToolCalls && toolCalls.length > 0 && (
           <div className="space-y-1.5">
             {toolCalls.map((tc) => renderToolCallCard(tc, tc.toolCallId))}
           </div>

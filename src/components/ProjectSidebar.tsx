@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Server,
+  Settings,
   Sun,
   Trash2,
 } from "lucide-react";
@@ -42,6 +43,7 @@ interface ProjectSidebarProps {
   onRenameSession: (session: Session, newTitle: string) => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
+  onOpenSettings?: () => void;
   activeBackendLabel: string;
   darkMode: boolean;
   onToggleDarkMode: () => void;
@@ -64,6 +66,7 @@ export default function ProjectSidebar({
   onRenameSession,
   onOpenAgents,
   onOpenBackends,
+  onOpenSettings,
   activeBackendLabel,
   darkMode,
   onToggleDarkMode,
@@ -423,6 +426,17 @@ export default function ProjectSidebar({
               <Moon className="h-4 w-4" />
             )}
           </Button>
+          {onOpenSettings && (
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Settings"
+              title="Settings (Ctrl+,)"
+              onClick={onOpenSettings}
+            >
+              <Settings className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </div>
     </aside>
