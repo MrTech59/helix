@@ -443,6 +443,59 @@ pub async fn clear_memories(
 }
 
 #[tauri::command]
+pub async fn create_mcp_server(
+    db: State<'_, Db>,
+    name: String,
+    transport: String,
+    config: String,
+    enabled_by_default: bool,
+) -> Result<helix_core::models::McpServer, String> {
+    service::create_mcp_server(&db, name, transport, config, enabled_by_default).await
+}
+
+#[tauri::command]
+pub async fn list_mcp_servers(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::models::McpServer>, String> {
+    service::list_mcp_servers(&db).await
+}
+
+#[tauri::command]
+pub async fn update_mcp_server(
+    db: State<'_, Db>,
+    id: String,
+    name: String,
+    transport: String,
+    config: String,
+    enabled_by_default: bool,
+) -> Result<helix_core::models::McpServer, String> {
+    service::update_mcp_server(&db, id, name, transport, config, enabled_by_default).await
+}
+
+#[tauri::command]
+pub async fn delete_mcp_server(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_mcp_server(&db, id).await
+}
+
+#[tauri::command]
+pub async fn update_project_mcp_servers(
+    db: State<'_, Db>,
+    project_id: String,
+    server_ids: Vec<String>,
+) -> Result<helix_core::models::Project, String> {
+    service::update_project_mcp_servers(&db, project_id, server_ids).await
+}
+
+#[tauri::command]
+pub async fn update_session_mcp_servers(
+    db: State<'_, Db>,
+    session_id: String,
+    server_ids: Option<Vec<String>>,
+) -> Result<helix_core::models::Session, String> {
+    service::update_session_mcp_servers(&db, session_id, server_ids).await
+}
+
+#[tauri::command]
 pub async fn pick_executable_file() -> Result<Option<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
     #[cfg(target_os = "windows")]

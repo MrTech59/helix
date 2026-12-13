@@ -2,6 +2,7 @@ pub mod hindsight;
 pub mod local;
 pub mod mcp;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,6 +15,16 @@ use hindsight::HindsightMemoryProvider;
 use local::LocalSqliteMemoryProvider;
 
 pub const MEMORY_CONFIG_KEY: &str = "memory_config";
+
+static MEMORY_VERSION: AtomicU64 = AtomicU64::new(0);
+
+pub fn current_memory_version() -> u64 {
+    MEMORY_VERSION.load(Ordering::SeqCst)
+}
+
+pub fn bump_memory_version() -> u64 {
+    MEMORY_VERSION.fetch_add(1, Ordering::SeqCst) + 1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

@@ -13,12 +13,14 @@ vi.mock("../api", () => ({
   deleteSession: vi.fn(),
   deleteSkill: vi.fn(),
   listAgentConnections: vi.fn(),
+  listMcpServers: vi.fn(),
   listPermissionRules: vi.fn(),
   listSessionsForProject: vi.fn(),
   listSkillsForProject: vi.fn(),
   pickDirectory: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   updateProject: vi.fn(),
+  updateProjectMcpServers: vi.fn(),
   updateSkill: vi.fn(),
 }));
 
@@ -41,6 +43,8 @@ describe("ProjectDetail", () => {
     vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
     vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
     vi.mocked(api.listPermissionRules).mockResolvedValue([]);
+    vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    vi.mocked(api.updateProjectMcpServers).mockResolvedValue(project);
     vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
       {
         id: "model",

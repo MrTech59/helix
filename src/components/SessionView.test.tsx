@@ -28,7 +28,9 @@ vi.mock("../api", () => ({
   connectAcpSession: vi.fn(),
   createMessage: vi.fn(),
   createSessionWorktree: vi.fn(),
+  getProject: vi.fn(),
   listAgentConnections: vi.fn(),
+  listMcpServers: vi.fn(),
   listMessagesForSession: vi.fn(),
   listSessionAvailableCommands: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
@@ -39,6 +41,7 @@ vi.mock("../api", () => ({
   sessionSupportsImages: vi.fn(),
   setSessionConfigOption: vi.fn(),
   updateSessionAgent: vi.fn(),
+  updateSessionMcpServers: vi.fn(),
   updateSessionTitle: vi.fn(),
 }));
 
@@ -80,6 +83,20 @@ describe("SessionView", () => {
     vi.clearAllMocks();
     vi.mocked(listen).mockResolvedValue(() => {});
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    vi.mocked(api.getProject).mockResolvedValue({
+      id: "p1",
+      name: "Project",
+      description: "",
+      instructions: "",
+      working_dir: "",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask",
+      enabled_mcp_server_ids: "[]",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       {
         id: "a1",
@@ -1151,5 +1168,45 @@ describe("SessionView", () => {
       "chat",
       false,
     );
+  });
+
+  it("allows toggling MCP servers per session and resetting to default", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMcpServers).mockResolvedValue([
+      {
+        id: "m1",
+        name: "filesystem",
+        transport: "stdio",
+        config: '{"command":"npx"}',
+        enabled_by_default: true,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.updateSessionMcpServers).mockResolvedValue({
+      ...baseSession,
+      enabled_mcp_server_ids: '["m1"]',
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const mcpBtn = await screen.findByRole("button", {
+      name: "Session MCP servers",
+    });
+    expect(mcpBtn).toHaveTextContent("MCP (0)");
+
+    await user.click(mcpBtn);
+    const checkbox = screen.getByRole("checkbox");
+    await user.click(checkbox);
+
+    await waitFor(() => {
+      expect(api.updateSessionMcpServers).toHaveBeenCalledWith("s1", ["m1"]);
+    });
+    expect(mcpBtn).toHaveTextContent("MCP (1)");
+
+    await user.click(screen.getByRole("button", { name: "Reset to default" }));
+    await waitFor(() => {
+      expect(api.updateSessionMcpServers).toHaveBeenCalledWith("s1", null);
+    });
   });
 });

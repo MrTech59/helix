@@ -17,6 +17,7 @@ import {
   GitFork,
   ImagePlus,
   Pencil,
+  Plug,
   Search,
   Send,
   Settings2,
@@ -30,6 +31,7 @@ import type {
   AgentConnection,
   AvailableCommand,
   FileChangeEntry,
+  McpServer,
   Message,
   PermissionRequestEvent,
   PermissionScope,
@@ -58,8 +60,10 @@ import {
   connectAcpSession,
   createMessage,
   createSessionWorktree,
+  getProject,
   listMessagesForSession,
   listAgentConnections,
+  listMcpServers,
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
   respondPermission,
@@ -68,8 +72,22 @@ import {
   sessionSupportsImages,
   setSessionConfigOption,
   updateSessionAgent,
+  updateSessionMcpServers,
   updateSessionTitle,
 } from "../api";
+
+function parseMcpIdList(raw?: string | null): string[] | null {
+  if (raw === undefined || raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return [];
+}
 
 interface SessionViewProps {
   session: Session;
@@ -185,6 +203,11 @@ export default function SessionView({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
+  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
+  const [projectMcpIds, setProjectMcpIds] = useState<string[] | null>(null);
+  const [sessionMcpOverride, setSessionMcpOverride] = useState<string[] | null>(
+    () => parseMcpIdList(session.enabled_mcp_server_ids),
+  );
   const [showDelegateModal, setShowDelegateModal] = useState(false);
   const [isCreatingWorktree, setIsCreatingWorktree] = useState(false);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
@@ -241,6 +264,19 @@ export default function SessionView({
   useEffect(() => {
     loadMessages();
     loadAgents();
+    setSessionMcpOverride(parseMcpIdList(session.enabled_mcp_server_ids));
+    listMcpServers()
+      .then(setMcpServers)
+      .catch(() => setMcpServers([]));
+    if (session.project_id) {
+      getProject(session.project_id)
+        .then((proj) =>
+          setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids)),
+        )
+        .catch(() => setProjectMcpIds(null));
+    } else {
+      setProjectMcpIds(null);
+    }
 
     let active = true;
     let unlistenPrompt: UnlistenFn | undefined;
@@ -1897,6 +1933,117 @@ export default function SessionView({
                   </div>
                 );
               })}
+
+            {(() => {
+              const validIds = new Set(mcpServers.map((s) => s.id));
+              const effectiveMcpIds =
+                sessionMcpOverride !== null
+                  ? sessionMcpOverride.filter((id) => validIds.has(id))
+                  : projectMcpIds !== null
+                    ? projectMcpIds.filter((id) => validIds.has(id))
+                    : mcpServers
+                        .filter((s) => s.enabled_by_default)
+                        .map((s) => s.id);
+
+              const toggleSessionMcp = async (serverId: string) => {
+                const next = effectiveMcpIds.includes(serverId)
+                  ? effectiveMcpIds.filter((id) => id !== serverId)
+                  : [...effectiveMcpIds, serverId];
+                setSessionMcpOverride(next);
+                try {
+                  const updated = await updateSessionMcpServers(
+                    session.id,
+                    next,
+                  );
+                  onSessionUpdated?.(updated);
+                } catch (err) {
+                  setError(String(err));
+                }
+              };
+
+              const resetSessionMcp = async () => {
+                setSessionMcpOverride(null);
+                try {
+                  const updated = await updateSessionMcpServers(
+                    session.id,
+                    null,
+                  );
+                  onSessionUpdated?.(updated);
+                } catch (err) {
+                  setError(String(err));
+                }
+              };
+
+              return (
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-label="Session MCP servers"
+                    onClick={() =>
+                      setOpenMenu((prev) => (prev === "mcp" ? null : "mcp"))
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <Plug className="h-3 w-3" />
+                    <span>MCP ({effectiveMcpIds.length})</span>
+                    {sessionMcpOverride !== null && (
+                      <span className="text-[10px] text-primary">•</span>
+                    )}
+                    <ChevronUp className="h-3 w-3 opacity-60" />
+                  </button>
+
+                  {openMenu === "mcp" && (
+                    <div className="absolute bottom-full left-0 mb-1.5 w-64 rounded-lg border border-border bg-card text-card-foreground shadow-lg p-2 z-50 space-y-1.5">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          Chat MCP Servers
+                        </span>
+                        {sessionMcpOverride !== null && (
+                          <button
+                            type="button"
+                            onClick={resetSessionMcp}
+                            className="text-[11px] text-primary hover:underline"
+                          >
+                            Reset to default
+                          </button>
+                        )}
+                      </div>
+                      {mcpServers.length === 0 ? (
+                        <p className="px-1 py-1.5 text-[11px] text-muted-foreground">
+                          No global MCP servers configured.
+                        </p>
+                      ) : (
+                        <div className="max-h-48 overflow-y-auto space-y-1">
+                          {mcpServers.map((srv) => {
+                            const checked = effectiveMcpIds.includes(srv.id);
+                            return (
+                              <label
+                                key={srv.id}
+                                className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-accent cursor-pointer text-xs"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleSessionMcp(srv.id)}
+                                  />
+                                  <span className="truncate font-medium">
+                                    {srv.name}
+                                  </span>
+                                </span>
+                                <span className="text-[10px] text-muted-foreground shrink-0">
+                                  {srv.transport}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </form>
       </div>

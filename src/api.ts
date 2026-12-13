@@ -3,6 +3,7 @@ import type {
   AgentConnection,
   AgentTestResult,
   AvailableCommand,
+  McpServer,
   MemoryConfig,
   MemoryHealth,
   MemoryItem,
@@ -348,6 +349,48 @@ export const forgetMemory = (scope: MemoryScope, id: string): Promise<void> =>
 
 export const clearMemories = (scope: MemoryScope): Promise<number> =>
   invoke("clear_memories", { scope });
+
+// MCP Servers
+export const createMcpServer = (
+  name: string,
+  transport: string,
+  config: string,
+  enabledByDefault = false,
+): Promise<McpServer> =>
+  invoke("create_mcp_server", { name, transport, config, enabledByDefault });
+
+export const listMcpServers = (): Promise<McpServer[]> =>
+  invoke("list_mcp_servers");
+
+export const updateMcpServer = (
+  id: string,
+  name: string,
+  transport: string,
+  config: string,
+  enabledByDefault = false,
+): Promise<McpServer> =>
+  invoke("update_mcp_server", {
+    id,
+    name,
+    transport,
+    config,
+    enabledByDefault,
+  });
+
+export const deleteMcpServer = (id: string): Promise<void> =>
+  invoke("delete_mcp_server", { id });
+
+export const updateProjectMcpServers = (
+  projectId: string,
+  serverIds: string[],
+): Promise<Project> =>
+  invoke("update_project_mcp_servers", { projectId, serverIds });
+
+export const updateSessionMcpServers = (
+  sessionId: string,
+  serverIds: string[] | null,
+): Promise<Session> =>
+  invoke("update_session_mcp_servers", { sessionId, serverIds });
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

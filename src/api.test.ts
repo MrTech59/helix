@@ -271,5 +271,40 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
       initialDir: null,
     });
+
+    await api.createMcpServer("fs", "stdio", '{"command":"npx"}', true);
+    expect(mockedInvoke).toHaveBeenCalledWith("create_mcp_server", {
+      name: "fs",
+      transport: "stdio",
+      config: '{"command":"npx"}',
+      enabledByDefault: true,
+    });
+
+    await api.listMcpServers();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_mcp_servers");
+
+    await api.updateMcpServer("m1", "fs", "http", '{"url":"http://localhost"}', false);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_mcp_server", {
+      id: "m1",
+      name: "fs",
+      transport: "http",
+      config: '{"url":"http://localhost"}',
+      enabledByDefault: false,
+    });
+
+    await api.deleteMcpServer("m1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_mcp_server", { id: "m1" });
+
+    await api.updateProjectMcpServers("p1", ["m1"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_mcp_servers", {
+      projectId: "p1",
+      serverIds: ["m1"],
+    });
+
+    await api.updateSessionMcpServers("s1", null);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_session_mcp_servers", {
+      sessionId: "s1",
+      serverIds: null,
+    });
   });
 });

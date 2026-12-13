@@ -140,7 +140,7 @@ async fn handle_jsonrpc(db: &Db, scope: &MemoryScope, body: &[u8]) -> String {
                 "tools": [
                     {
                         "name": "memory_recall",
-                        "description": "Search long-term memory for facts, preferences, or past decisions relevant to a query.",
+                        "description": "Search live-shared long-term memory across all open chats for facts, preferences, or past decisions. Always re-query when asked about personal details or past context.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -235,7 +235,10 @@ async fn handle_jsonrpc(db: &Db, scope: &MemoryScope, body: &[u8]) -> String {
                         .retain(scope, content, tags, "mcp".to_string(), false)
                         .await
                     {
-                        Ok(item) => serde_json::to_string_pretty(&item).unwrap_or_default(),
+                        Ok(item) => {
+                            super::bump_memory_version();
+                            serde_json::to_string_pretty(&item).unwrap_or_default()
+                        }
                         Err(e) => format!("Error: {}", e),
                     }
                 }
@@ -257,7 +260,10 @@ async fn handle_jsonrpc(db: &Db, scope: &MemoryScope, body: &[u8]) -> String {
                 "memory_forget" => {
                     let mem_id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     match provider.forget(scope, mem_id).await {
-                        Ok(_) => format!("Forgot memory {}", mem_id),
+                        Ok(_) => {
+                            super::bump_memory_version();
+                            format!("Forgot memory {}", mem_id)
+                        }
                         Err(e) => format!("Error: {}", e),
                     }
                 }

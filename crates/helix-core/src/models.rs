@@ -13,6 +13,7 @@ pub struct Project {
     pub permission_policy: String,
     pub memory_provider: Option<String>,
     pub memory_bank_id: Option<String>,
+    pub enabled_mcp_server_ids: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -36,6 +37,18 @@ pub struct Session {
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
     pub parent_session_id: Option<String>,
+    pub enabled_mcp_server_ids: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct McpServer {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    pub config: String,
+    pub enabled_by_default: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

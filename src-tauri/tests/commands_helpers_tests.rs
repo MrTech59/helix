@@ -19,6 +19,7 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         permission_policy: "ask".to_string(),
         memory_provider: None,
         memory_bank_id: None,
+        enabled_mcp_server_ids: "[]".to_string(),
         created_at: now,
         updated_at: now,
     }
@@ -516,4 +517,91 @@ fn create_git_worktree_and_commit_changes_work_end_to_end() {
     assert!(!tmp_dir.join("feature.txt").exists());
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn resolve_effective_mcp_server_ids_respects_session_project_and_default_precedence() {
+    let now = Utc::now();
+    let servers = vec![
+        helix_core::models::McpServer {
+            id: "m1".to_string(),
+            name: "filesystem".to_string(),
+            transport: "stdio".to_string(),
+            config: r#"{"command":"npx","args":["-y","@mcp/fs"]}"#.to_string(),
+            enabled_by_default: true,
+            created_at: now,
+            updated_at: now,
+        },
+        helix_core::models::McpServer {
+            id: "m2".to_string(),
+            name: "github".to_string(),
+            transport: "stdio".to_string(),
+            config: r#"{"command":"npx","args":["-y","@mcp/gh"]}"#.to_string(),
+            enabled_by_default: false,
+            created_at: now,
+            updated_at: now,
+        },
+    ];
+
+    // Quick chat (no project, no session override) uses enabled_by_default
+    assert_eq!(
+        helix_core::service::resolve_effective_mcp_server_ids(None, None, &servers),
+        vec!["m1".to_string()]
+    );
+
+    // Project overrides defaults
+    assert_eq!(
+        helix_core::service::resolve_effective_mcp_server_ids(None, Some(r#"["m2"]"#), &servers),
+        vec!["m2".to_string()]
+    );
+
+    // Session overrides project and filters out deleted server IDs
+    assert_eq!(
+        helix_core::service::resolve_effective_mcp_server_ids(
+            Some(r#"["m1","deleted"]"#),
+            Some(r#"["m2"]"#),
+            &servers
+        ),
+        vec!["m1".to_string()]
+    );
+}
+
+#[test]
+fn build_acp_mcp_server_descriptor_formats_stdio_and_http() {
+    let now = Utc::now();
+    let stdio_srv = helix_core::models::McpServer {
+        id: "m1".to_string(),
+        name: "fs".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"npx","args":["-y","fs-mcp"],"env":{"TOKEN":"abc"}}"#.to_string(),
+        enabled_by_default: false,
+        created_at: now,
+        updated_at: now,
+    };
+    let stdio_desc = helix_core::service::build_acp_mcp_server_descriptor(&stdio_srv)
+        .expect("stdio descriptor should build");
+    assert_eq!(stdio_desc["type"], "stdio");
+    assert_eq!(stdio_desc["name"], "fs");
+    assert_eq!(stdio_desc["command"], "npx");
+    assert_eq!(stdio_desc["args"][1], "fs-mcp");
+    assert_eq!(stdio_desc["env"][0]["name"], "TOKEN");
+    assert_eq!(stdio_desc["env"][0]["value"], "abc");
+
+    let http_srv = helix_core::models::McpServer {
+        id: "m2".to_string(),
+        name: "remote".to_string(),
+        transport: "http".to_string(),
+        config: r#"{"url":"http://127.0.0.1:3000/mcp","headers":{"Authorization":"Bearer x"}}"#
+            .to_string(),
+        enabled_by_default: true,
+        created_at: now,
+        updated_at: now,
+    };
+    let http_desc = helix_core::service::build_acp_mcp_server_descriptor(&http_srv)
+        .expect("http descriptor should build");
+    assert_eq!(http_desc["type"], "http");
+    assert_eq!(http_desc["name"], "remote");
+    assert_eq!(http_desc["url"], "http://127.0.0.1:3000/mcp");
+    assert_eq!(http_desc["headers"][0]["name"], "Authorization");
+    assert_eq!(http_desc["headers"][0]["value"], "Bearer x");
 }

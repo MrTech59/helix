@@ -27,6 +27,7 @@ export interface Project {
   permission_policy: PermissionPolicy;
   memory_provider?: string | null;
   memory_bank_id?: string | null;
+  enabled_mcp_server_ids?: string;
   created_at: string;
   updated_at: string;
 }
@@ -48,6 +49,19 @@ export interface Session {
   worktree_path?: string | null;
   worktree_branch?: string | null;
   parent_session_id?: string | null;
+  enabled_mcp_server_ids?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type McpTransport = "stdio" | "http";
+
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: McpTransport | string;
+  config: string;
+  enabled_by_default: boolean;
   created_at: string;
   updated_at: string;
 }

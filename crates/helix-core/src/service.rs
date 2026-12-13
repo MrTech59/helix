@@ -34,6 +34,7 @@ pub struct CachedAcpSession {
     pub context_sent: bool,
     pub supports_images: bool,
     pub working_dir: String,
+    pub last_seen_memory_version: u64,
 }
 
 #[derive(Default)]
@@ -975,6 +976,22 @@ async fn ensure_acp_session(
         }
     }
 
+    if let Ok(all_mcp) = list_mcp_servers(db).await {
+        let proj_ids = project.as_ref().map(|p| p.enabled_mcp_server_ids.as_str());
+        let effective_ids = resolve_effective_mcp_server_ids(
+            session.enabled_mcp_server_ids.as_deref(),
+            proj_ids,
+            &all_mcp,
+        );
+        for srv in all_mcp {
+            if effective_ids.iter().any(|id| id == &srv.id) {
+                if let Ok(desc) = build_acp_mcp_server_descriptor(&srv) {
+                    mcp_servers.push(desc);
+                }
+            }
+        }
+    }
+
     let mut context_sent = false;
     let new_res = if let Some(existing_id) = session
         .acp_session_id
@@ -1118,6 +1135,7 @@ async fn ensure_acp_session(
         context_sent,
         supports_images,
         working_dir: cwd.clone(),
+        last_seen_memory_version: crate::memory::current_memory_version(),
     };
 
     acp_manager
@@ -1488,6 +1506,14 @@ pub async fn send_prompt(
 
     let mut memory_prefix = String::new();
     if let Some(ref provider) = mem_provider {
+        if cached.context_sent
+            && (mem_cfg.retrieval_mode == "mcp" || mem_cfg.retrieval_mode == "both")
+            && crate::memory::current_memory_version() > cached.last_seen_memory_version
+        {
+            memory_prefix.push_str(
+                "[Note: Shared memory was updated in another chat since your last turn; call memory_recall or memory_list if needed.]\n\n",
+            );
+        }
         let mut recalled: Vec<crate::memory::MemoryItem> = Vec::new();
         let should_auto_recall =
             mem_cfg.retrieval_mode == "auto_recall" || mem_cfg.retrieval_mode == "both";
@@ -1517,7 +1543,7 @@ pub async fn send_prompt(
                 block.push_str(&line);
             }
             block.push('\n');
-            memory_prefix = block;
+            memory_prefix.push_str(&block);
             emit_console(
                 sink.as_ref(),
                 &session_id,
@@ -2015,6 +2041,7 @@ pub async fn send_prompt(
 
     if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
         entry.context_sent = true;
+        entry.last_seen_memory_version = crate::memory::current_memory_version();
     }
 
     let mut final_content = assistant_content
@@ -2124,9 +2151,13 @@ pub async fn send_prompt(
                 let asst_snippet: String = final_content.chars().take(1200).collect();
                 let turn_text = format!("User: {}\nAssistant: {}", user_snippet, asst_snippet);
                 tokio::spawn(async move {
-                    let _ = provider_bg
+                    if provider_bg
                         .retain(&scope_bg, turn_text, vec![], "auto".to_string(), false)
-                        .await;
+                        .await
+                        .is_ok()
+                    {
+                        crate::memory::bump_memory_version();
+                    }
                 });
             }
         }
@@ -3509,7 +3540,7 @@ pub async fn retain_memory(
     pinned: Option<bool>,
 ) -> Result<crate::memory::MemoryItem, String> {
     let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
-    provider
+    let item = provider
         .retain(
             &eff_scope,
             content,
@@ -3517,7 +3548,9 @@ pub async fn retain_memory(
             source.unwrap_or_else(|| "manual".to_string()),
             pinned.unwrap_or(false),
         )
-        .await
+        .await?;
+    crate::memory::bump_memory_version();
+    Ok(item)
 }
 
 pub async fn recall_memories(
@@ -3549,7 +3582,9 @@ pub async fn set_memory_pinned(
     let cfg = crate::memory::load_memory_config(db).await;
     let provider = crate::memory::resolve_provider(db.clone(), &cfg, None)
         .ok_or_else(|| "Memory provider is disabled".to_string())?;
-    provider.set_pinned(&id, pinned).await
+    let item = provider.set_pinned(&id, pinned).await?;
+    crate::memory::bump_memory_version();
+    Ok(item)
 }
 
 pub async fn forget_memory(
@@ -3558,7 +3593,9 @@ pub async fn forget_memory(
     id: String,
 ) -> Result<(), String> {
     let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
-    provider.forget(&eff_scope, &id).await
+    provider.forget(&eff_scope, &id).await?;
+    crate::memory::bump_memory_version();
+    Ok(())
 }
 
 pub async fn clear_memories(
@@ -3566,5 +3603,237 @@ pub async fn clear_memories(
     scope: crate::memory::MemoryScope,
 ) -> Result<usize, String> {
     let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
-    provider.clear(&eff_scope).await
+    let count = provider.clear(&eff_scope).await?;
+    crate::memory::bump_memory_version();
+    Ok(count)
+}
+
+// ---------------------------------------------------------------------------
+// MCP Servers
+// ---------------------------------------------------------------------------
+
+pub fn parse_mcp_id_list(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+pub fn resolve_effective_mcp_server_ids(
+    session_override: Option<&str>,
+    project_ids: Option<&str>,
+    servers: &[crate::models::McpServer],
+) -> Vec<String> {
+    let valid: std::collections::HashSet<&str> = servers.iter().map(|s| s.id.as_str()).collect();
+    if let Some(raw) = session_override {
+        return parse_mcp_id_list(raw)
+            .into_iter()
+            .filter(|id| valid.contains(id.as_str()))
+            .collect();
+    }
+    if let Some(raw) = project_ids {
+        return parse_mcp_id_list(raw)
+            .into_iter()
+            .filter(|id| valid.contains(id.as_str()))
+            .collect();
+    }
+    servers
+        .iter()
+        .filter(|s| s.enabled_by_default)
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+fn json_kv_to_acp_pairs(val: Option<&Value>) -> Vec<Value> {
+    match val {
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(k, v)| {
+                let s = v
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| v.to_string());
+                serde_json::json!({ "name": k, "value": s })
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn build_acp_mcp_server_descriptor(srv: &crate::models::McpServer) -> Result<Value, String> {
+    let cfg: Value = serde_json::from_str(&srv.config)
+        .map_err(|e| format!("Invalid MCP config JSON for '{}': {}", srv.name, e))?;
+    let transport = srv.transport.trim().to_ascii_lowercase();
+    if transport == "http" {
+        let url = cfg
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("MCP server '{}' (http) is missing 'url'", srv.name))?;
+        let headers = json_kv_to_acp_pairs(cfg.get("headers"));
+        Ok(serde_json::json!({
+            "type": "http",
+            "name": srv.name,
+            "url": url,
+            "headers": headers,
+        }))
+    } else {
+        let command = cfg
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("MCP server '{}' (stdio) is missing 'command'", srv.name))?;
+        let args: Vec<String> = cfg
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let env = json_kv_to_acp_pairs(cfg.get("env"));
+        Ok(serde_json::json!({
+            "type": "stdio",
+            "name": srv.name,
+            "command": command,
+            "args": args,
+            "env": env,
+        }))
+    }
+}
+
+pub async fn create_mcp_server(
+    db: &Db,
+    name: String,
+    transport: String,
+    config: String,
+    enabled_by_default: bool,
+) -> Result<crate::models::McpServer, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let norm_transport = if transport.trim().eq_ignore_ascii_case("http") {
+        "http".to_string()
+    } else {
+        "stdio".to_string()
+    };
+    let cfg = if config.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        config
+    };
+    sqlx::query(
+        "INSERT INTO mcp_servers (id, name, transport, config, enabled_by_default, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(name.trim())
+    .bind(&norm_transport)
+    .bind(&cfg)
+    .bind(enabled_by_default)
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query_as::<_, crate::models::McpServer>("SELECT * FROM mcp_servers WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_mcp_servers(db: &Db) -> Result<Vec<crate::models::McpServer>, String> {
+    sqlx::query_as::<_, crate::models::McpServer>(
+        "SELECT * FROM mcp_servers ORDER BY name COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn update_mcp_server(
+    db: &Db,
+    id: String,
+    name: String,
+    transport: String,
+    config: String,
+    enabled_by_default: bool,
+) -> Result<crate::models::McpServer, String> {
+    let now = chrono::Utc::now();
+    let norm_transport = if transport.trim().eq_ignore_ascii_case("http") {
+        "http".to_string()
+    } else {
+        "stdio".to_string()
+    };
+    let cfg = if config.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        config
+    };
+    sqlx::query(
+        "UPDATE mcp_servers SET name = ?, transport = ?, config = ?, enabled_by_default = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(name.trim())
+    .bind(&norm_transport)
+    .bind(&cfg)
+    .bind(enabled_by_default)
+    .bind(now)
+    .bind(&id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query_as::<_, crate::models::McpServer>("SELECT * FROM mcp_servers WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn delete_mcp_server(db: &Db, id: String) -> Result<(), String> {
+    sqlx::query("DELETE FROM mcp_servers WHERE id = ?")
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn update_project_mcp_servers(
+    db: &Db,
+    project_id: String,
+    server_ids: Vec<String>,
+) -> Result<crate::models::Project, String> {
+    let json = serde_json::to_string(&server_ids).map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now();
+    sqlx::query("UPDATE projects SET enabled_mcp_server_ids = ?, updated_at = ? WHERE id = ?")
+        .bind(&json)
+        .bind(now)
+        .bind(&project_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_project(db, project_id).await
+}
+
+pub async fn update_session_mcp_servers(
+    db: &Db,
+    session_id: String,
+    server_ids: Option<Vec<String>>,
+) -> Result<crate::models::Session, String> {
+    let json_opt = match server_ids {
+        Some(ids) => Some(serde_json::to_string(&ids).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let now = chrono::Utc::now();
+    sqlx::query("UPDATE sessions SET enabled_mcp_server_ids = ?, updated_at = ? WHERE id = ?")
+        .bind(json_opt)
+        .bind(now)
+        .bind(&session_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_session(db, session_id).await
 }

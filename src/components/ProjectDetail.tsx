@@ -3,6 +3,7 @@ import { Columns2, FolderOpen } from "lucide-react";
 import type {
   AgentConnection,
   ConfigOptionChoice,
+  McpServer,
   PermissionPolicy,
   PermissionRule,
   Project,
@@ -20,14 +21,29 @@ import {
   deleteSession,
   deleteSkill,
   listAgentConnections,
+  listMcpServers,
   listPermissionRules,
   listSessionsForProject,
   listSkillsForProject,
   pickDirectory,
   probeAgentConfigOptions,
   updateProject,
+  updateProjectMcpServers,
   updateSkill,
 } from "../api";
+
+function parseMcpServerIds(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return [];
+}
 
 function parseDefaultConfigOptions(raw: string): Record<string, string> {
   try {
@@ -97,6 +113,10 @@ export default function ProjectDetail({
     project.permission_policy,
   );
   const [permissionRules, setPermissionRules] = useState<PermissionRule[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
+  const [enabledMcpIds, setEnabledMcpIds] = useState<string[]>(() =>
+    parseMcpServerIds(project.enabled_mcp_server_ids),
+  );
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [agentConfigOptions, setAgentConfigOptions] = useState<
     SessionConfigOption[]
@@ -121,12 +141,16 @@ export default function ProjectDetail({
       parseDefaultConfigOptions(project.default_config_options),
     );
     setPermissionPolicy(project.permission_policy);
+    setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
     setIsEditingProject(false);
     setProjectError(null);
     loadSkills();
     loadSessions();
     loadAgents();
     loadPermissionRules();
+    listMcpServers()
+      .then(setMcpServers)
+      .catch(() => setMcpServers([]));
   }, [project.id]);
 
   useEffect(() => {
@@ -191,7 +215,7 @@ export default function ProjectDetail({
     }
     setProjectError(null);
     try {
-      const updated = await updateProject(
+      let updated = await updateProject(
         project.id,
         name.trim(),
         description.trim(),
@@ -201,6 +225,13 @@ export default function ProjectDetail({
         JSON.stringify(defaultConfigOptions),
         permissionPolicy,
       );
+      const prevIds = parseMcpServerIds(project.enabled_mcp_server_ids);
+      if (
+        prevIds.length !== enabledMcpIds.length ||
+        prevIds.some((id, idx) => id !== enabledMcpIds[idx])
+      ) {
+        updated = await updateProjectMcpServers(project.id, enabledMcpIds);
+      }
       onProjectUpdated(updated);
       setIsEditingProject(false);
     } catch (err) {
@@ -218,6 +249,7 @@ export default function ProjectDetail({
       parseDefaultConfigOptions(project.default_config_options),
     );
     setPermissionPolicy(project.permission_policy);
+    setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
     setProjectError(null);
     setIsEditingProject(false);
   };
@@ -451,6 +483,42 @@ export default function ProjectDetail({
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">
+                Project MCP Servers
+              </label>
+              {mcpServers.length === 0 ? (
+                <p className="text-xs text-neutral-500">
+                  No global MCP servers configured. Use the MCP Servers button in the sidebar to add some.
+                </p>
+              ) : (
+                <div className="space-y-1.5 rounded border border-neutral-300 dark:border-neutral-700 p-2.5 bg-white dark:bg-neutral-800">
+                  {mcpServers.map((srv) => {
+                    const checked = enabledMcpIds.includes(srv.id);
+                    return (
+                      <label
+                        key={srv.id}
+                        className="flex items-center gap-2 text-xs cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEnabledMcpIds((prev) =>
+                              prev.includes(srv.id)
+                                ? prev.filter((id) => id !== srv.id)
+                                : [...prev, srv.id],
+                            )
+                          }
+                        />
+                        <span className="font-medium">{srv.name}</span>
+                        <span className="text-neutral-500">({srv.transport})</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
                 Instructions
               </label>
               <textarea
@@ -557,6 +625,23 @@ export default function ProjectDetail({
                     ))}
                   </div>
                 )}
+                {(() => {
+                  const projIds = parseMcpServerIds(project.enabled_mcp_server_ids);
+                  const activeServers = mcpServers.filter((s) =>
+                    projIds.includes(s.id),
+                  );
+                  if (activeServers.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-xs text-neutral-500">MCP:</span>
+                      {activeServers.map((srv) => (
+                        <Badge key={srv.id} variant="outline" className="text-xs">
+                          {srv.name}
+                        </Badge>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex gap-2">
                 <button

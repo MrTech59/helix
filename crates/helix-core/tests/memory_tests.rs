@@ -3,7 +3,8 @@ use helix_core::memory::hindsight::HindsightMemoryProvider;
 use helix_core::memory::local::LocalSqliteMemoryProvider;
 use helix_core::memory::mcp::MemoryMcpServer;
 use helix_core::memory::{
-    load_memory_config, save_memory_config, MemoryConfig, MemoryProvider, MemoryScope,
+    current_memory_version, load_memory_config, save_memory_config, MemoryConfig, MemoryProvider,
+    MemoryScope,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -101,8 +102,14 @@ async fn memory_mcp_server_handles_initialize_list_and_tool_calls() {
         .await
         .unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|t| t["name"] == "memory_recall"));
+    let recall_tool = tools.iter().find(|t| t["name"] == "memory_recall").unwrap();
+    assert!(recall_tool["description"]
+        .as_str()
+        .unwrap()
+        .contains("live-shared"));
     assert!(tools.iter().any(|t| t["name"] == "memory_retain"));
+
+    let version_before = current_memory_version();
 
     let retain_resp: Value = client
         .post(&url)
@@ -123,6 +130,7 @@ async fn memory_mcp_server_handles_initialize_list_and_tool_calls() {
         .unwrap();
     let retain_text = retain_resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(retain_text.contains("Always run cargo test"));
+    assert!(current_memory_version() > version_before);
 
     let recall_resp: Value = client
         .post(&url)

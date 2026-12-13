@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Moon,
   Pencil,
+  Plug,
   Plus,
   Server,
   Settings,
@@ -44,6 +45,7 @@ interface ProjectSidebarProps {
   onRenameSession: (session: Session, newTitle: string) => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
+  onOpenMcpServers?: () => void;
   onOpenMemory?: () => void;
   onOpenSettings?: () => void;
   activeBackendLabel: string;
@@ -68,6 +70,7 @@ export default function ProjectSidebar({
   onRenameSession,
   onOpenAgents,
   onOpenBackends,
+  onOpenMcpServers,
   onOpenMemory,
   onOpenSettings,
   activeBackendLabel,
@@ -429,6 +432,17 @@ export default function ProjectSidebar({
               <Moon className="h-4 w-4" />
             )}
           </Button>
+          {onOpenMcpServers && (
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="MCP Servers"
+              title="MCP Servers"
+              onClick={onOpenMcpServers}
+            >
+              <Plug className="h-4 w-4" />
+            </Button>
+          )}
           {onOpenMemory && (
             <Button
               variant="outline"

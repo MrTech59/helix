@@ -24,6 +24,7 @@ import { cn } from "./lib/utils";
 import AgentConnectionPanel from "./components/AgentConnectionPanel";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import CommandPalette from "./components/CommandPalette";
+import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
 import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
@@ -63,6 +64,7 @@ function App() {
   const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showMcpServers, setShowMcpServers] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -453,6 +455,7 @@ function App() {
           }}
           onOpenAgents={() => setShowAgents(true)}
           onOpenBackends={() => setShowBackends(true)}
+          onOpenMcpServers={() => setShowMcpServers(true)}
           onOpenMemory={() => setShowMemory(true)}
           onOpenSettings={() => setShowSettings(true)}
           activeBackendLabel={activeBackendLabel}
@@ -638,6 +641,10 @@ function App() {
           initialProjectId={selectedProjectId}
           onClose={() => setShowMemory(false)}
         />
+      )}
+
+      {showMcpServers && (
+        <McpServerPanel onClose={() => setShowMcpServers(false)} />
       )}
 
       {showBackends && (
