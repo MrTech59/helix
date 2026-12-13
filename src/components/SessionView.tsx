@@ -49,6 +49,7 @@ import {
   createMessage,
   listMessagesForSession,
   listAgentConnections,
+  listSessionAvailableCommands,
   listSessionWorkspaceFiles,
   respondPermission,
   sendPrompt,
@@ -179,6 +180,9 @@ export default function SessionView({
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
+  const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
   const [fileSearchFilter, setFileSearchFilter] = useState("");
@@ -350,6 +354,7 @@ export default function SessionView({
     let cancelled = false;
     if (!selectedAgentId) {
       setConfigOptions([]);
+      setAvailableCommands([]);
       setSupportsImages(true);
       setIsConnectingAgent(false);
       return;
@@ -363,6 +368,11 @@ export default function SessionView({
         sessionSupportsImages(session.id)
           .then((supported) => {
             if (!cancelled) setSupportsImages(supported);
+          })
+          .catch(() => {});
+        listSessionAvailableCommands(session.id)
+          .then((cmds) => {
+            if (!cancelled && cmds.length > 0) setAvailableCommands(cmds);
           })
           .catch(() => {});
         const key = `${session.id}:${selectedAgentId}`;
@@ -527,6 +537,26 @@ export default function SessionView({
         cmd.name.toLowerCase().includes(slashMatch[1].toLowerCase()),
       )
     : [];
+  const isSlashOpen =
+    slashMatch !== null && !slashDismissed && matchingSlashCommands.length > 0;
+
+  useEffect(() => {
+    setSelectedSlashIndex(0);
+  }, [matchingSlashCommands.length, slashMatch?.[1]]);
+
+  useEffect(() => {
+    if (!isSlashOpen) return;
+    slashItemRefs.current[selectedSlashIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isSlashOpen, selectedSlashIndex]);
+
+  const selectSlashCommand = (cmd: AvailableCommand) => {
+    setInput(`/${cmd.name} `);
+    setSelectedSlashIndex(0);
+    setSlashDismissed(true);
+    composerInputRef.current?.focus();
+  };
 
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
   const mentionQuery = mentionMatch ? mentionMatch[1] : null;
@@ -602,6 +632,40 @@ export default function SessionView({
       setMentionDismissed(true);
       composerInputRef.current?.focus();
     }
+  };
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent) => {
+    if (isSlashOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedSlashIndex((prev) => (prev + 1) % matchingSlashCommands.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedSlashIndex(
+          (prev) =>
+            (prev - 1 + matchingSlashCommands.length) %
+            matchingSlashCommands.length,
+        );
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        const target =
+          matchingSlashCommands[selectedSlashIndex] ?? matchingSlashCommands[0];
+        if (!target) return;
+        e.preventDefault();
+        selectSlashCommand(target);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSlashDismissed(true);
+        composerInputRef.current?.focus();
+        return;
+      }
+    }
+    handleMentionKeyDown(e);
   };
 
   const pickAgent = async (id: string) => {
@@ -1289,26 +1353,51 @@ export default function SessionView({
       </div>
 
       <div className="p-3 border-t border-border bg-card/30 relative">
-        {matchingSlashCommands.length > 0 && (
-          <div className="absolute bottom-full left-3 right-3 mb-1.5 max-h-52 overflow-auto rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
-            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Slash Commands
+        {isSlashOpen && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
+            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Slash Commands
+              </span>
+              <span className="text-[10px] font-mono text-muted-foreground">
+                ({matchingSlashCommands.length})
+              </span>
             </div>
-            {matchingSlashCommands.map((cmd) => (
-              <button
-                key={cmd.name}
-                type="button"
-                onClick={() => setInput(`/${cmd.name} `)}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
-              >
-                <span className="font-mono font-medium">/{cmd.name}</span>
-                {cmd.description && (
-                  <span className="text-[11px] text-muted-foreground truncate">
-                    {cmd.description}
-                  </span>
-                )}
-              </button>
-            ))}
+            <div
+              role="listbox"
+              aria-label="Slash commands"
+              className="max-h-56 overflow-y-auto p-1"
+            >
+              {matchingSlashCommands.map((cmd, idx) => {
+                const isSelected = idx === selectedSlashIndex;
+                return (
+                  <button
+                    key={cmd.name}
+                    ref={(el) => {
+                      slashItemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setSelectedSlashIndex(idx)}
+                    onClick={() => selectSlashCommand(cmd)}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                      isSelected
+                        ? "bg-accent text-accent-foreground"
+                        : "hover:bg-accent/60",
+                    )}
+                  >
+                    <span className="font-mono font-medium">/{cmd.name}</span>
+                    {cmd.description && (
+                      <span className="text-[11px] text-muted-foreground truncate">
+                        {cmd.description}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -1448,8 +1537,9 @@ export default function SessionView({
               onChange={(e) => {
                 setInput(e.target.value);
                 setMentionDismissed(false);
+                setSlashDismissed(false);
               }}
-              onKeyDown={handleMentionKeyDown}
+              onKeyDown={handleComposerKeyDown}
               onPaste={(e) => {
                 const items = e.clipboardData?.items;
                 if (!items) return;

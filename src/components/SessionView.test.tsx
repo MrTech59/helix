@@ -28,6 +28,7 @@ vi.mock("../api", () => ({
   createMessage: vi.fn(),
   listAgentConnections: vi.fn(),
   listMessagesForSession: vi.fn(),
+  listSessionAvailableCommands: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
   respondPermission: vi.fn(),
   sendPrompt: vi.fn(),
@@ -89,6 +90,7 @@ describe("SessionView", () => {
     vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
     vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(false);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(true);
+    vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([]);
   });
 
   it("loads ACP config options and updates them on selection", async () => {
@@ -877,5 +879,67 @@ describe("SessionView", () => {
     await user.keyboard("{Enter}");
     expect(input).toHaveValue("Check @src/settings.ts and @README.md ");
     expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("supports keyboard navigation in / slash command popup without submitting form", async () => {
+    const user = userEvent.setup();
+    let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "prompt-update") {
+        promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(promptUpdateHandler).toBeDefined();
+    });
+
+    act(() => {
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "availableCommands",
+          commands: [
+            { name: "plan", description: "Create a plan" },
+            { name: "review", description: "Review code" },
+          ],
+        },
+      });
+    });
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "/");
+
+    expect(screen.getByRole("option", { name: /\/plan/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(input).toHaveValue("/review ");
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("populates slash commands via listSessionAvailableCommands on connect", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([
+      { name: "goal", description: "Run until finished" },
+      { name: "compact", description: "Compact conversation" },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.listSessionAvailableCommands).toHaveBeenCalledWith("s1");
+    });
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "/");
+
+    expect(screen.getByRole("option", { name: /\/goal/i })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /\/compact/i })).toBeInTheDocument();
   });
 });

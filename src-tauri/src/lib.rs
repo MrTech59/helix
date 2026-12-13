@@ -55,6 +55,7 @@ pub fn run() {
             commands::test_agent_connection,
             commands::check_session_agent_auth,
             commands::session_supports_images,
+            commands::list_session_available_commands,
             commands::pick_executable_file,
             commands::pick_directory,
             commands::connect_acp_session,

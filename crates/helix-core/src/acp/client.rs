@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use crate::acp::protocol::*;
 use crate::acp::transports::{
@@ -10,6 +11,7 @@ use crate::acp::transports::{
 pub struct AcpClient {
     transport: Arc<dyn Transport>,
     next_id: AtomicU64,
+    available_commands: Arc<StdMutex<Vec<AvailableCommand>>>,
 }
 
 impl AcpClient {
@@ -46,6 +48,39 @@ impl AcpClient {
         Self {
             transport,
             next_id: AtomicU64::new(1),
+            available_commands: Arc::new(StdMutex::new(Vec::new())),
+        }
+    }
+
+    fn capture_update_line(
+        available_commands: &Arc<StdMutex<Vec<AvailableCommand>>>,
+        line: &str,
+    ) {
+        if let Some(SessionUpdate::AvailableCommands { commands }) =
+            parse_session_update_notification(line)
+        {
+            if let Ok(mut guard) = available_commands.lock() {
+                *guard = commands;
+            }
+        }
+    }
+
+    pub fn available_commands(&self) -> Vec<AvailableCommand> {
+        self.available_commands
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub async fn drain_notifications(&self, initial_timeout_ms: u64) {
+        for idx in 0..16 {
+            let ms = if idx == 0 { initial_timeout_ms } else { 40 };
+            match tokio::time::timeout(Duration::from_millis(ms), self.transport.recv()).await {
+                Ok(Ok(Some(line))) => {
+                    Self::capture_update_line(&self.available_commands, &line);
+                }
+                _ => break,
+            }
         }
     }
 
@@ -83,7 +118,16 @@ impl AcpClient {
             }),
         };
         let request = serde_json::to_string(&req)?;
-        let response = self.transport.request_response(request).await?;
+        let cmds_ref = self.available_commands.clone();
+        let response = self
+            .transport
+            .request_response_with_notifications(
+                request,
+                Box::new(move |line| {
+                    Self::capture_update_line(&cmds_ref, &line);
+                }),
+            )
+            .await?;
         let resp: JsonRpcResponse<SessionNewResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r),
@@ -110,7 +154,16 @@ impl AcpClient {
             }),
         };
         let request = serde_json::to_string(&req)?;
-        let response = self.transport.request_response(request).await?;
+        let cmds_ref = self.available_commands.clone();
+        let response = self
+            .transport
+            .request_response_with_notifications(
+                request,
+                Box::new(move |line| {
+                    Self::capture_update_line(&cmds_ref, &line);
+                }),
+            )
+            .await?;
         let resp: JsonRpcResponse<serde_json::Value> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(mut val), _) => {
@@ -166,7 +219,16 @@ impl AcpClient {
             }),
         };
         let request = serde_json::to_string(&req)?;
-        let response = self.transport.request_response(request).await?;
+        let cmds_ref = self.available_commands.clone();
+        let response = self
+            .transport
+            .request_response_with_notifications(
+                request,
+                Box::new(move |line| {
+                    Self::capture_update_line(&cmds_ref, &line);
+                }),
+            )
+            .await?;
         let resp: JsonRpcResponse<SetConfigOptionResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r.config_options),
@@ -191,12 +253,18 @@ impl AcpClient {
             params: Some(SessionPromptParams { session_id, prompt }),
         };
         let request = serde_json::to_string(&req)?;
+        let cmds_ref = self.available_commands.clone();
         let response = self
             .transport
             .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     if let Some(u) = parse_session_update_notification(&line) {
+                        if let SessionUpdate::AvailableCommands { ref commands } = u {
+                            if let Ok(mut guard) = cmds_ref.lock() {
+                                *guard = commands.clone();
+                            }
+                        }
                         on_update(u);
                     }
                 }),

@@ -2,6 +2,7 @@ import { backendInvoke as invoke } from "./backend";
 import type {
   AgentConnection,
   AgentTestResult,
+  AvailableCommand,
   Message,
   PermissionPolicy,
   PermissionRule,
@@ -262,6 +263,11 @@ export const checkSessionAgentAuth = (sessionId: string): Promise<boolean> =>
 
 export const sessionSupportsImages = (sessionId: string): Promise<boolean> =>
   invoke("session_supports_images", { sessionId });
+
+export const listSessionAvailableCommands = (
+  sessionId: string,
+): Promise<AvailableCommand[]> =>
+  invoke("list_session_available_commands", { sessionId });
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

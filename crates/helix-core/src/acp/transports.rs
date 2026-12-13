@@ -7,8 +7,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::process::{Child, ChildStderr, ChildStdin, Command};
+use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 pub type Result<T> = std::result::Result<T, TransportError>;
@@ -130,7 +130,7 @@ fn unsupported_client_method_error(id: Value) -> String {
 pub struct StdioTransport {
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<ChildStdin>>,
-    stdout: Arc<Mutex<BufReader<ChildStdout>>>,
+    stdout_rx: Arc<Mutex<mpsc::UnboundedReceiver<std::io::Result<String>>>>,
     stderr_lines: Arc<Mutex<Vec<String>>>,
 }
 
@@ -173,6 +173,27 @@ impl StdioTransport {
         let stdout = child.stdout.take().ok_or(TransportError::Closed)?;
         let stderr_lines = Arc::new(Mutex::new(Vec::new()));
 
+        let (stdout_tx, stdout_rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        line.truncate(line.trim_end().len());
+                        if stdout_tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = stdout_tx.send(Err(e));
+                        break;
+                    }
+                }
+            }
+        });
+
         // Forward stderr to the Tauri log and keep recent lines for error diagnostics.
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(log_stderr(stderr, stderr_lines.clone(), on_stderr));
@@ -181,7 +202,7 @@ impl StdioTransport {
         Ok(Self {
             child: Arc::new(Mutex::new(child)),
             stdin: Arc::new(Mutex::new(stdin)),
-            stdout: Arc::new(Mutex::new(BufReader::new(stdout))),
+            stdout_rx: Arc::new(Mutex::new(stdout_rx)),
             stderr_lines,
         })
     }
@@ -218,14 +239,11 @@ impl Transport for StdioTransport {
     }
 
     async fn recv(&self) -> Result<Option<String>> {
-        let mut stdout = self.stdout.lock().await;
-        let mut line = String::new();
-        match stdout.read_line(&mut line).await? {
-            0 => Ok(None),
-            _ => {
-                line.truncate(line.trim_end().len());
-                Ok(Some(line))
-            }
+        let mut rx = self.stdout_rx.lock().await;
+        match rx.recv().await {
+            Some(Ok(line)) => Ok(Some(line)),
+            Some(Err(e)) => Err(TransportError::Io(e)),
+            None => Ok(None),
         }
     }
 

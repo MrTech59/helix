@@ -1065,6 +1065,8 @@ async fn ensure_acp_session(
         }
     }
 
+    client.drain_notifications(500).await;
+
     query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
         .bind(&acp_session_id)
         .bind(session_id)
@@ -1098,7 +1100,35 @@ pub async fn connect_acp_session(
     session_id: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
     let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
+    let cmds = cached.client.available_commands();
+    if !cmds.is_empty() {
+        emit_event(
+            sink.as_ref(),
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id,
+                update: PromptUpdate::AvailableCommands { commands: cmds },
+            },
+        );
+    }
     Ok(cached.config_options)
+}
+
+pub async fn list_session_available_commands(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<Vec<AvailableCommand>, String> {
+    let client = {
+        let map = acp_manager.sessions.lock().await;
+        map.get(&session_id).map(|entry| entry.client.clone())
+    };
+    let Some(client) = client else {
+        return Ok(Vec::new());
+    };
+    if client.available_commands().is_empty() {
+        client.drain_notifications(150).await;
+    }
+    Ok(client.available_commands())
 }
 
 pub async fn set_session_config_option(

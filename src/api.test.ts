@@ -228,6 +228,11 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
     });
 
+    await api.listSessionAvailableCommands("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_session_available_commands", {
+      sessionId: "s1",
+    });
+
     await api.pickDirectory("C:\\dev");
     expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
       initialDir: "C:\\dev",

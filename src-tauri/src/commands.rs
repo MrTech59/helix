@@ -4,7 +4,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
-use helix_core::acp::protocol::SessionConfigOption;
+use helix_core::acp::protocol::{AvailableCommand, SessionConfigOption};
 use helix_core::db::Db;
 use helix_core::events::EventSink;
 use helix_core::models::{
@@ -318,6 +318,14 @@ pub async fn session_supports_images(
     session_id: String,
 ) -> Result<bool, String> {
     service::session_supports_images(&acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn list_session_available_commands(
+    acp_manager: State<'_, AcpSessionManager>,
+    session_id: String,
+) -> Result<Vec<AvailableCommand>, String> {
+    service::list_session_available_commands(&acp_manager, session_id).await
 }
 
 #[tauri::command]

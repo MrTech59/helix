@@ -295,3 +295,64 @@ async fn acp_client_reports_stderr_on_early_exit() {
     }
     let _ = client.close().await;
 }
+
+const MOCK_COMMANDS_SERVER: &str = r#"
+import sys, json
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "sess-cmds"}})
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-cmds",
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [
+                        {"name": "plan", "description": "Create a plan"},
+                        {"name": "review", "description": "Review changes"}
+                    ]
+                }
+            }
+        })
+"#;
+
+#[tokio::test]
+async fn acp_client_captures_available_commands_sent_after_session_new() {
+    let client = AcpClient::stdio(
+        "python".to_string(),
+        vec![
+            "-u".to_string(),
+            "-c".to_string(),
+            MOCK_COMMANDS_SERVER.to_string(),
+        ],
+        None,
+    )
+    .await
+    .expect("spawn mock commands server");
+
+    client.initialize().await.expect("initialize");
+    let sess = client.session_new("C:\\temp".to_string()).await.unwrap();
+    assert_eq!(sess.session_id, "sess-cmds");
+
+    client.drain_notifications(250).await;
+    let cmds = client.available_commands();
+    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds[0].name, "plan");
+    assert_eq!(cmds[1].name, "review");
+
+    let _ = client.close().await;
+}
