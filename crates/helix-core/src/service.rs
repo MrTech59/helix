@@ -658,8 +658,17 @@ enum PromptUpdate {
     Usage {
         usage: Value,
     },
+    #[serde(rename_all = "camelCase")]
     Stop {
         stop_reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        steps: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        llm_ms: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_ms: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ttft_ms: Option<i64>,
     },
     Error {
         message: String,
@@ -2485,6 +2494,11 @@ pub async fn send_prompt(
         );
     }
 
+    let mut stop_steps: Option<i64> = None;
+    let mut stop_llm_ms: Option<i64> = None;
+    let mut stop_tool_ms: Option<i64> = None;
+    let mut stop_ttft_ms: Option<i64> = None;
+
     {
         let total_ms = turn_started.elapsed().as_millis() as i64;
         let snapshot = metric_tracker.lock().ok().map(|mut tr| {
@@ -2503,6 +2517,10 @@ pub async fn send_prompt(
         if let Some((steps, llm_ms, tool_ms, ttft_ms, in_tok, out_tok, cache_tok, total_tok)) =
             snapshot
         {
+            stop_steps = Some(steps);
+            stop_llm_ms = Some(llm_ms);
+            stop_tool_ms = Some(tool_ms);
+            stop_ttft_ms = ttft_ms;
             let active_model_id = cached
                 .config_options
                 .iter()
@@ -2557,7 +2575,13 @@ pub async fn send_prompt(
         "prompt-update",
         PromptUpdateEvent {
             session_id: session_id.clone(),
-            update: PromptUpdate::Stop { stop_reason },
+            update: PromptUpdate::Stop {
+                stop_reason,
+                steps: stop_steps,
+                llm_ms: stop_llm_ms,
+                tool_ms: stop_tool_ms,
+                ttft_ms: stop_ttft_ms,
+            },
         },
     );
 

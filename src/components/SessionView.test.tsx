@@ -2419,6 +2419,10 @@ describe("SessionView", () => {
           session_id: "s1",
           type: "stop",
           stop_reason: "end_turn",
+          steps: 2,
+          llmMs: 2000,
+          toolMs: 500,
+          ttftMs: 300,
         },
       });
     });
@@ -2428,16 +2432,19 @@ describe("SessionView", () => {
     const statsBtn = await screen.findByRole("button", {
       name: "Session statistics",
     });
-    expect(statsBtn).toHaveTextContent("1 turn 2 steps");
+    expect(statsBtn).toHaveTextContent("1 turn 2 steps · 100 tok/s");
     expect(screen.getByText(/1\.2K tok/)).toBeInTheDocument();
     expect(screen.getByText(/Cache hit 95%/)).toBeInTheDocument();
     expect(screen.getByText("4%")).toBeInTheDocument();
 
     await user.click(statsBtn);
     expect(screen.getByText("LLM time")).toBeInTheDocument();
+    expect(screen.getByText("2.0s")).toBeInTheDocument();
     expect(screen.getByText("Tool time")).toBeInTheDocument();
+    expect(screen.getByText("0.5s")).toBeInTheDocument();
     expect(
       screen.getByText("Avg time to first token (TTFT)"),
     ).toBeInTheDocument();
+    expect(screen.getByText("0.3s")).toBeInTheDocument();
   });
 });

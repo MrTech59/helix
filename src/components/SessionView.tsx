@@ -175,6 +175,10 @@ interface PromptUpdatePayload {
   commands?: AvailableCommand[];
   configOptions?: SessionConfigOption[];
   usage?: Record<string, unknown>;
+  steps?: number;
+  llmMs?: number;
+  toolMs?: number;
+  ttftMs?: number;
   toolCallId?: string;
   title?: string;
   name?: string;
@@ -276,12 +280,16 @@ export default function SessionView({
   const turnTimingRef = useRef<{
     turnStartMs: number | null;
     firstTokenRecorded: boolean;
+    turnTtftMs: number | null;
+    turnSteps: number;
     turnToolMs: number;
     activeToolStarts: Map<string, number>;
     seenToolIds: Set<string>;
   }>({
     turnStartMs: null,
     firstTokenRecorded: false,
+    turnTtftMs: null,
+    turnSteps: 0,
     turnToolMs: 0,
     activeToolStarts: new Map(),
     seenToolIds: new Set(),
@@ -382,6 +390,8 @@ export default function SessionView({
     turnTimingRef.current = {
       turnStartMs: null,
       firstTokenRecorded: false,
+      turnTtftMs: null,
+      turnSteps: 0,
       turnToolMs: 0,
       activeToolStarts: new Map(),
       seenToolIds: new Set(),
@@ -417,6 +427,8 @@ export default function SessionView({
         if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
           timing.firstTokenRecorded = true;
           const ttft = Math.max(0, Date.now() - timing.turnStartMs);
+          timing.turnTtftMs = ttft;
+          timing.turnSteps += 1;
           setSessionStats((prev) => ({
             ...prev,
             steps: prev.steps + 1,
@@ -430,6 +442,8 @@ export default function SessionView({
         if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
           timing.firstTokenRecorded = true;
           const ttft = Math.max(0, Date.now() - timing.turnStartMs);
+          timing.turnTtftMs = ttft;
+          timing.turnSteps += 1;
           setSessionStats((prev) => ({
             ...prev,
             steps: prev.steps + 1,
@@ -457,6 +471,7 @@ export default function SessionView({
         const now = Date.now();
         if (!timing.seenToolIds.has(callId)) {
           timing.seenToolIds.add(callId);
+          timing.turnSteps += 1;
           setSessionStats((prev) => ({ ...prev, steps: prev.steps + 1 }));
         }
         if (
@@ -524,16 +539,54 @@ export default function SessionView({
           }
           timing.activeToolStarts.clear();
           const totalTurnMs = Math.max(0, now - timing.turnStartMs);
-          const llmDelta = Math.max(0, totalTurnMs - timing.turnToolMs);
-          const toolDelta = timing.turnToolMs;
+          const fallbackToolMs = timing.turnToolMs;
+          const fallbackLlmMs = Math.max(0, totalTurnMs - fallbackToolMs);
+          const llmDelta =
+            typeof event.payload.llmMs === "number"
+              ? Math.max(0, event.payload.llmMs)
+              : fallbackLlmMs;
+          const toolDelta =
+            typeof event.payload.toolMs === "number"
+              ? Math.max(0, event.payload.toolMs)
+              : fallbackToolMs;
+          const exactSteps =
+            typeof event.payload.steps === "number"
+              ? Math.max(1, event.payload.steps)
+              : null;
+          const stepsDelta =
+            exactSteps !== null ? exactSteps - timing.turnSteps : 0;
+          const exactTtft =
+            typeof event.payload.ttftMs === "number"
+              ? Math.max(0, event.payload.ttftMs)
+              : null;
+          const prevTurnTtft = timing.turnTtftMs;
+
           timing.turnStartMs = null;
           timing.turnToolMs = 0;
-          setSessionStats((prev) => ({
-            ...prev,
-            turns: prev.turns + 1,
-            llmMs: prev.llmMs + llmDelta,
-            toolMs: prev.toolMs + toolDelta,
-          }));
+          timing.turnTtftMs = null;
+          timing.turnSteps = 0;
+
+          setSessionStats((prev) => {
+            let nextTtftSum = prev.ttftSumMs;
+            let nextTtftCount = prev.ttftCount;
+            if (exactTtft !== null) {
+              if (prevTurnTtft !== null) {
+                nextTtftSum = Math.max(0, nextTtftSum - prevTurnTtft) + exactTtft;
+              } else {
+                nextTtftSum += exactTtft;
+                nextTtftCount += 1;
+              }
+            }
+            return {
+              ...prev,
+              turns: prev.turns + 1,
+              steps: Math.max(1, prev.steps + stepsDelta),
+              llmMs: prev.llmMs + llmDelta,
+              toolMs: prev.toolMs + toolDelta,
+              ttftSumMs: nextTtftSum,
+              ttftCount: nextTtftCount,
+            };
+          });
         }
         setIsLoading(false);
       }
@@ -1092,6 +1145,8 @@ export default function SessionView({
     turnTimingRef.current = {
       turnStartMs: Date.now(),
       firstTokenRecorded: false,
+      turnTtftMs: null,
+      turnSteps: 0,
       turnToolMs: 0,
       activeToolStarts: new Map(),
       seenToolIds: new Set(),
