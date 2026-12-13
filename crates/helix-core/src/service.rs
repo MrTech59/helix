@@ -4772,6 +4772,30 @@ pub async fn update_session_mcp_servers(
 
 const QUICK_CHAT_PERMISSION_POLICY_KEY: &str = "quick_chat_permission_policy";
 
+pub async fn get_app_setting(db: &Db, key: &str) -> Option<String> {
+    let row: Option<(String,)> = query_as("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    row.map(|(v,)| v)
+}
+
+pub async fn set_app_setting(db: &Db, key: &str, value: &str) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub async fn get_quick_chat_permission_policy(db: &Db) -> String {
     let row: Option<(String,)> = query_as("SELECT value FROM app_settings WHERE key = ?")
         .bind(QUICK_CHAT_PERMISSION_POLICY_KEY)

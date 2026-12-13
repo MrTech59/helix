@@ -4,6 +4,15 @@ import userEvent from "@testing-library/user-event";
 import SettingsModal from "./SettingsModal";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
+import * as backend from "../backend";
+
+vi.mock("../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../backend")>();
+  return {
+    ...actual,
+    isTauriEnv: vi.fn().mockReturnValue(true),
+  };
+});
 
 vi.mock("../api", () => ({
   getMemoryConfig: vi.fn().mockResolvedValue({
@@ -43,6 +52,8 @@ vi.mock("../api", () => ({
   updateBrowserConfig: vi.fn().mockImplementation(async (cfg) => cfg),
   detectBrowserExecutable: vi.fn().mockResolvedValue("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"),
   pickExecutableFile: vi.fn().mockResolvedValue(null),
+  getAutostartEnabled: vi.fn().mockResolvedValue(true),
+  setAutostartEnabled: vi.fn().mockImplementation(async (enabled: boolean) => enabled),
 }));
 
 describe("SettingsModal", () => {
@@ -210,5 +221,34 @@ describe("SettingsModal", () => {
     expect(api.updateMemoryConfig).toHaveBeenCalledWith(
       expect.objectContaining({ hindsightDefaultBank: "existing-bank" }),
     );
+  });
+
+  it("loads and toggles Start with Windows setting in Tauri desktop environment", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.getAutostartEnabled).mockResolvedValue(true);
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const autostartSwitch = await screen.findByRole("switch", {
+      name: "Start with Windows",
+    });
+    await waitFor(() => {
+      expect(autostartSwitch).toHaveAttribute("aria-checked", "true");
+    });
+
+    await user.click(autostartSwitch);
+    await waitFor(() => {
+      expect(api.setAutostartEnabled).toHaveBeenCalledWith(false);
+    });
   });
 });

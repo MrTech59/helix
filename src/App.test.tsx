@@ -96,6 +96,8 @@ vi.mock("./api", () => ({
   listSessionWorkspaceFiles: vi.fn(),
   sendPrompt: vi.fn(),
   getSessionStats: vi.fn(),
+  getAutostartEnabled: vi.fn(),
+  setAutostartEnabled: vi.fn(),
   updateSessionTitle: vi.fn(),
   connectAcpSession: vi.fn(),
 }));
@@ -117,6 +119,8 @@ describe("App", () => {
     vi.mocked(api.deleteSession).mockResolvedValue(undefined);
     vi.mocked(api.connectAcpSession).mockResolvedValue([]);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(false);
+    vi.mocked(api.getAutostartEnabled).mockResolvedValue(false);
+    vi.mocked(api.setAutostartEnabled).mockImplementation(async (v) => v);
     vi.mocked(api.getSessionStats).mockResolvedValue({
       turns: 0,
       steps: 0,

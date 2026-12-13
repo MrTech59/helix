@@ -4,9 +4,49 @@ pub mod db;
 
 use tauri::Manager;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    Open,
+    Quit,
+}
+
+pub fn should_hide_to_tray_on_close(window_label: &str) -> bool {
+    window_label == "main"
+}
+
+pub fn resolve_tray_menu_action(menu_id: &str) -> Option<TrayAction> {
+    match menu_id {
+        "open" => Some(TrayAction::Open),
+        "quit" => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
+
+fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                show_main_window(app);
+            }))
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                None,
+            ));
+    }
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -16,13 +56,84 @@ pub fn run() {
                 .cursor(tauri_plugin_snap_layout::SnapCursor::Hand)
                 .build(),
         )
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if should_hide_to_tray_on_close(window.label()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             let handle = app.handle().clone();
-            tauri::async_runtime::block_on(async move {
+            let pool = tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(&handle).await.expect("failed to init db");
-                handle.manage(pool);
+                handle.manage(pool.clone());
                 handle.manage(commands::AcpSessionManager::default());
+                pool
             });
+
+            #[cfg(desktop)]
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+
+                let open_item =
+                    MenuItem::with_id(app, "open", "Open Helix", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+
+                let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                    .tooltip("Helix")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| {
+                        match resolve_tray_menu_action(event.id.as_ref()) {
+                            Some(TrayAction::Open) => show_main_window(app),
+                            Some(TrayAction::Quit) => app.exit(0),
+                            None => {}
+                        }
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    });
+
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+                tray_builder.build(app)?;
+
+                #[cfg(not(debug_assertions))]
+                {
+                    use tauri_plugin_autostart::ManagerExt;
+                    let autostart_handle = app.handle().clone();
+                    tauri::async_runtime::block_on(async move {
+                        if helix_core::service::get_app_setting(&pool, "autostart_initialized")
+                            .await
+                            .is_none()
+                        {
+                            let _ = autostart_handle.autolaunch().enable();
+                            let _ = helix_core::service::set_app_setting(
+                                &pool,
+                                "autostart_initialized",
+                                "true",
+                            )
+                            .await;
+                        }
+                    });
+                }
+                #[cfg(debug_assertions)]
+                let _ = pool;
+            }
+            #[cfg(not(desktop))]
+            let _ = pool;
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -115,6 +226,8 @@ pub fn run() {
             commands::cancel_prompt,
             commands::list_session_workspace_files,
             commands::send_prompt,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

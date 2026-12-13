@@ -321,3 +321,32 @@ async fn init_db_at_self_heals_crlf_migration_checksums() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn app_settings_round_trip_and_overwrite() {
+    let db = helix_core::db::init_memory_db().await.unwrap();
+    assert_eq!(
+        helix_core::service::get_app_setting(&db, "autostart_initialized").await,
+        None
+    );
+
+    helix_core::service::set_app_setting(&db, "autostart_initialized", "true")
+        .await
+        .unwrap();
+    assert_eq!(
+        helix_core::service::get_app_setting(&db, "autostart_initialized")
+            .await
+            .as_deref(),
+        Some("true")
+    );
+
+    helix_core::service::set_app_setting(&db, "autostart_initialized", "false")
+        .await
+        .unwrap();
+    assert_eq!(
+        helix_core::service::get_app_setting(&db, "autostart_initialized")
+            .await
+            .as_deref(),
+        Some("false")
+    );
+}

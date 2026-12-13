@@ -533,3 +533,9 @@ export const pickExecutableFile = (): Promise<string | null> =>
 
 export const pickDirectory = (initialDir?: string): Promise<string | null> =>
   invoke("pick_directory", { initialDir: initialDir?.trim() || null });
+
+export const getAutostartEnabled = (): Promise<boolean> =>
+  invoke("get_autostart_enabled");
+
+export const setAutostartEnabled = (enabled: boolean): Promise<boolean> =>
+  invoke("set_autostart_enabled", { enabled });

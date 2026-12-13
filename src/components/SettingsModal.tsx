@@ -20,6 +20,7 @@ import {
 } from "../updater";
 import {
   detectBrowserExecutable,
+  getAutostartEnabled,
   getBrowserConfig,
   getMemoryConfig,
   getQuickChatPermissionPolicy,
@@ -28,6 +29,7 @@ import {
   listHindsightBanks,
   ensureHindsightBank,
   pickExecutableFile,
+  setAutostartEnabled,
   testMemoryConnection,
   updateBrowserConfig,
   updateMemoryConfig,
@@ -181,6 +183,7 @@ export default function SettingsModal({
     preferredShell: "auto",
   });
   const [availableShells, setAvailableShells] = useState<DetectedShell[]>([]);
+  const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [upToDateMessage, setUpToDateMessage] = useState<string | null>(null);
   const [foundUpdate, setFoundUpdate] = useState<UpdateInfo | null>(null);
@@ -279,6 +282,13 @@ export default function SettingsModal({
         if (!cancelled && Array.isArray(shells)) setAvailableShells(shells);
       })
       .catch(() => {});
+    if (isTauriEnv()) {
+      getAutostartEnabled()
+        .then((enabled) => {
+          if (!cancelled) setAutostartEnabledState(Boolean(enabled));
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
@@ -525,6 +535,32 @@ export default function SettingsModal({
                     )}
                   </div>
                 </div>
+
+                {isTauriEnv() && (
+                  <div className="pt-2 space-y-2">
+                    <div>
+                      <h3 className="text-sm font-semibold">Desktop</h3>
+                      <p className="text-xs text-muted-foreground">
+                        Startup and system tray behavior for the desktop app.
+                      </p>
+                    </div>
+                    <ToggleRow
+                      id="setting-autostart"
+                      label="Start with Windows"
+                      description="Automatically launch Helix when you sign in. Closing the window keeps Helix running in the system tray."
+                      checked={autostartEnabled}
+                      onChange={async (next) => {
+                        setAutostartEnabledState(next);
+                        try {
+                          const actual = await setAutostartEnabled(next);
+                          setAutostartEnabledState(Boolean(actual));
+                        } catch {
+                          // ignore in mocked/test environments
+                        }
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             )}
 

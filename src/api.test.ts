@@ -380,5 +380,13 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("get_session_stats", {
       sessionId: "s1",
     });
+
+    await api.getAutostartEnabled();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_autostart_enabled");
+
+    await api.setAutostartEnabled(true);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_autostart_enabled", {
+      enabled: true,
+    });
   });
 });
