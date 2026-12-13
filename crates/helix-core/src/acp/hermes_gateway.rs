@@ -1,15 +1,17 @@
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::stream::{SplitSink, SplitStream};
+use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
@@ -28,21 +30,141 @@ pub struct HermesGatewayConfig {
     pub password: Option<String>,
     #[serde(default)]
     pub token: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub resume_bot_chat: bool,
 }
 
 type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, WsMessage>;
-type WsStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
+
+struct LiveConnection {
+    sink: Arc<Mutex<WsSink>>,
+    frames_tx: broadcast::Sender<Value>,
+    closed: Arc<AtomicBool>,
+    reader_task: JoinHandle<()>,
+    heartbeat_task: JoinHandle<()>,
+}
+
+impl LiveConnection {
+    async fn open(config: &HermesGatewayConfig) -> Result<Self> {
+        let base_url = normalize_base_url(&config.url)?;
+        let auth_param = resolve_ws_auth_param(&base_url, config).await?;
+        let ws_base = to_ws_base(&base_url);
+
+        let mut ws_url = reqwest::Url::parse(&format!("{}/api/ws", ws_base))
+            .map_err(|e| TransportError::Agent(format!("Invalid WebSocket URL: {}", e)))?;
+        if let Some((k, v)) = auth_param {
+            ws_url.query_pairs_mut().append_pair(&k, &v);
+        }
+
+        let (ws_stream, _) = connect_async(ws_url.as_str()).await?;
+        let (sink, mut stream) = ws_stream.split();
+        let sink = Arc::new(Mutex::new(sink));
+        let (frames_tx, _) = broadcast::channel::<Value>(256);
+        let closed = Arc::new(AtomicBool::new(false));
+
+        let reader_sink = sink.clone();
+        let reader_tx = frames_tx.clone();
+        let reader_closed = closed.clone();
+        let reader_task = tokio::spawn(async move {
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(WsMessage::Ping(data)) => {
+                        let mut guard = reader_sink.lock().await;
+                        if guard.send(WsMessage::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(WsMessage::Text(text)) => {
+                        if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                            let _ = reader_tx.send(val);
+                        }
+                    }
+                    Ok(WsMessage::Close(_)) | Err(_) => break,
+                    Ok(WsMessage::Pong(_)) | Ok(WsMessage::Binary(_)) | Ok(WsMessage::Frame(_)) => {}
+                }
+            }
+            reader_closed.store(true, Ordering::SeqCst);
+        });
+
+        let hb_sink = sink.clone();
+        let hb_closed = closed.clone();
+        let heartbeat_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Skip immediate first tick.
+            interval.tick().await;
+            let mut seq: u64 = 1;
+            loop {
+                interval.tick().await;
+                if hb_closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                let ping_msg = json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("hx-ping-{}", seq),
+                    "method": "gateway.ping",
+                    "params": {},
+                })
+                .to_string();
+                seq += 1;
+                let mut guard = hb_sink.lock().await;
+                if guard.send(WsMessage::Text(ping_msg.into())).await.is_err() {
+                    hb_closed.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+
+        Ok(Self {
+            sink,
+            frames_tx,
+            closed,
+            reader_task,
+            heartbeat_task,
+        })
+    }
+
+    async fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.heartbeat_task.abort();
+        self.reader_task.abort();
+        let mut guard = self.sink.lock().await;
+        let _ = guard.close().await;
+    }
+}
+
+impl Drop for LiveConnection {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.heartbeat_task.abort();
+        self.reader_task.abort();
+    }
+}
 
 pub struct HermesGatewayTransport {
-    sink: Mutex<WsSink>,
-    stream: Mutex<WsStream>,
+    config: HermesGatewayConfig,
+    conn: Mutex<LiveConnection>,
     next_gw_id: AtomicU64,
+    active_profile: Mutex<Option<String>>,
+    session_map: Mutex<HashMap<String, String>>,
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
 fn normalize_base_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err(TransportError::Agent("Hermes Gateway URL is required".to_string()));
+        return Err(TransportError::Agent(
+            "Hermes Gateway URL is required".to_string(),
+        ));
     }
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err(TransportError::Agent(
@@ -107,7 +229,12 @@ async fn resolve_ws_auth_param(
     base_url: &str,
     config: &HermesGatewayConfig,
 ) -> Result<Option<(String, String)>> {
-    if let Some(tok) = config.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(tok) = config
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return Ok(Some(("token".to_string(), tok.to_string())));
     }
 
@@ -290,24 +417,31 @@ async fn resolve_ws_auth_param(
     Ok(None)
 }
 
+async fn recv_frame(rx: &mut broadcast::Receiver<Value>) -> Option<Value> {
+    loop {
+        match rx.recv().await {
+            Ok(val) => return Some(val),
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
+}
+
 impl HermesGatewayTransport {
     pub async fn connect(config: HermesGatewayConfig) -> Result<Self> {
-        let base_url = normalize_base_url(&config.url)?;
-        let auth_param = resolve_ws_auth_param(&base_url, &config).await?;
-        let ws_base = to_ws_base(&base_url);
-
-        let mut ws_url = reqwest::Url::parse(&format!("{}/api/ws", ws_base))
-            .map_err(|e| TransportError::Agent(format!("Invalid WebSocket URL: {}", e)))?;
-        if let Some((k, v)) = auth_param {
-            ws_url.query_pairs_mut().append_pair(&k, &v);
-        }
-
-        let (ws_stream, _) = connect_async(ws_url.as_str()).await?;
-        let (sink, stream) = ws_stream.split();
+        let live = LiveConnection::open(&config).await?;
+        let initial_profile = config
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         Ok(Self {
-            sink: Mutex::new(sink),
-            stream: Mutex::new(stream),
+            config,
+            conn: Mutex::new(live),
             next_gw_id: AtomicU64::new(1),
+            active_profile: Mutex::new(initial_profile),
+            session_map: Mutex::new(HashMap::new()),
         })
     }
 
@@ -315,38 +449,278 @@ impl HermesGatewayTransport {
         format!("hx-{}", self.next_gw_id.fetch_add(1, Ordering::SeqCst))
     }
 
-    async fn send_gw_json(&self, value: &Value, on_traffic: Option<&TrafficLogger>) -> Result<()> {
+    async fn resolve_hermes_sid(&self, acp_sid: &str) -> String {
+        self.session_map
+            .lock()
+            .await
+            .get(acp_sid)
+            .cloned()
+            .unwrap_or_else(|| acp_sid.to_string())
+    }
+
+    async fn ensure_connected(
+        &self,
+        acp_sid: Option<&str>,
+    ) -> Result<(Arc<Mutex<WsSink>>, broadcast::Receiver<Value>)> {
+        let mut conn_guard = self.conn.lock().await;
+        if !conn_guard.closed.load(Ordering::SeqCst) {
+            let rx = conn_guard.frames_tx.subscribe();
+            return Ok((conn_guard.sink.clone(), rx));
+        }
+
+        // Reconnect seamlessly and best-effort resume the active Hermes session.
+        conn_guard.shutdown().await;
+        let fresh = LiveConnection::open(&self.config).await?;
+        let sink = fresh.sink.clone();
+        let mut rx = fresh.frames_tx.subscribe();
+        *conn_guard = fresh;
+        drop(conn_guard);
+
+        if let Some(sid) = acp_sid.filter(|s| !s.is_empty()) {
+            let hermes_sid = self.resolve_hermes_sid(sid).await;
+            let active_prof = self.active_profile.lock().await.clone();
+            let gw_id = self.next_id();
+            let mut resume_params = json!({
+                "session_id": hermes_sid,
+                "omit_messages": true,
+            });
+            if let Some(prof) = active_prof {
+                resume_params["profile"] = json!(prof);
+            }
+            let gw_req = json!({
+                "jsonrpc": "2.0",
+                "id": gw_id,
+                "method": "session.resume",
+                "params": resume_params,
+            });
+            let _ = self.send_on_sink(&sink, &gw_req, None).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(frame) = recv_frame(&mut rx).await {
+                    if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                        break;
+                    }
+                }
+            })
+            .await;
+        }
+
+        Ok((sink, rx))
+    }
+
+    async fn send_on_sink(
+        &self,
+        sink: &Arc<Mutex<WsSink>>,
+        value: &Value,
+        on_traffic: Option<&TrafficLogger>,
+    ) -> Result<()> {
         let raw = value.to_string();
         if let Some(logger) = on_traffic {
             logger("outgoing", &raw);
         }
-        let mut guard = self.sink.lock().await;
+        let mut guard = sink.lock().await;
         guard.send(WsMessage::Text(raw.into())).await?;
         Ok(())
+    }
+
+    async fn fetch_profiles(&self, on_traffic: Option<&TrafficLogger>) -> Vec<Value> {
+        let Ok((sink, mut rx)) = self.ensure_connected(None).await else {
+            return Vec::new();
+        };
+        let gw_id = self.next_id();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": gw_id,
+            "method": "profiles.list",
+            "params": { "include_sessions": true }
+        });
+        if self.send_on_sink(&sink, &req, on_traffic).await.is_err() {
+            return Vec::new();
+        }
+        let resp = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(frame) = recv_frame(&mut rx).await {
+                if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                    if let Some(logger) = on_traffic {
+                        logger("incoming", &frame.to_string());
+                    }
+                    return Some(frame);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+
+        resp.and_then(|f| {
+            if f.get("error").is_some() {
+                return None;
+            }
+            f.get("result")
+                .and_then(|r| r.get("profiles"))
+                .and_then(|v| v.as_array())
+                .cloned()
+        })
+        .unwrap_or_default()
+    }
+
+    async fn open_hermes_session(
+        &self,
+        cwd: Option<&str>,
+        profile: Option<&str>,
+        profiles: &[Value],
+        on_traffic: Option<&TrafficLogger>,
+    ) -> Result<(String, Option<String>)> {
+        let (sink, mut rx) = self.ensure_connected(None).await?;
+
+        if self.config.resume_bot_chat {
+            let target_row = profiles
+                .iter()
+                .find(|p| match profile {
+                    Some(name) => p.get("name").and_then(|v| v.as_str()) == Some(name),
+                    None => p.get("is_default").and_then(|v| v.as_bool()).unwrap_or(false),
+                })
+                .or_else(|| profiles.first());
+
+            let canonical_id = target_row
+                .and_then(|p| p.get("canonical_session"))
+                .and_then(|cs| {
+                    cs.get("resolved_id")
+                        .or_else(|| cs.get("id"))
+                        .and_then(|v| v.as_str())
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            if let Some(cid) = canonical_id {
+                let gw_id = self.next_id();
+                let mut resume_params = json!({
+                    "session_id": cid,
+                    "omit_messages": true,
+                });
+                if let Some(prof) = profile {
+                    resume_params["profile"] = json!(prof);
+                }
+                let gw_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": gw_id,
+                    "method": "session.resume",
+                    "params": resume_params,
+                });
+                if self.send_on_sink(&sink, &gw_req, on_traffic).await.is_ok() {
+                    while let Some(frame) = recv_frame(&mut rx).await {
+                        if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                            if let Some(logger) = on_traffic {
+                                logger("incoming", &frame.to_string());
+                            }
+                            if frame.get("error").is_none() {
+                                let result = frame.get("result").cloned().unwrap_or(Value::Null);
+                                if let Some(sid) = result
+                                    .get("session_id")
+                                    .or_else(|| result.get("sessionId"))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let model = result
+                                        .get("info")
+                                        .and_then(|i| i.get("model"))
+                                        .and_then(|v| v.as_str())
+                                        .map(String::from);
+                                    return Ok((sid.to_string(), model));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let gw_id = self.next_id();
+        let mut create_params = serde_json::Map::new();
+        if let Some(dir) = cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_windows_drive_path(s))
+        {
+            create_params.insert("cwd".to_string(), json!(dir));
+        }
+        if let Some(prof) = profile {
+            create_params.insert("profile".to_string(), json!(prof));
+        }
+        let gw_req = json!({
+            "jsonrpc": "2.0",
+            "id": gw_id,
+            "method": "session.create",
+            "params": Value::Object(create_params),
+        });
+        self.send_on_sink(&sink, &gw_req, on_traffic).await?;
+
+        while let Some(frame) = recv_frame(&mut rx).await {
+            if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                if let Some(logger) = on_traffic {
+                    logger("incoming", &frame.to_string());
+                }
+                if let Some(err) = frame.get("error") {
+                    let msg = err
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("session.create failed");
+                    return Err(TransportError::Agent(msg.to_string()));
+                }
+                let result = frame.get("result").cloned().unwrap_or(Value::Null);
+                let sid = result
+                    .get("session_id")
+                    .or_else(|| result.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        TransportError::Agent(
+                            "Hermes Gateway session.create missing session_id".to_string(),
+                        )
+                    })?
+                    .to_string();
+                let model = result
+                    .get("info")
+                    .and_then(|i| i.get("model"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                return Ok((sid, model));
+            }
+        }
+        Err(TransportError::NoResponse)
     }
 
     async fn fetch_config_options(
         &self,
         session_id: &str,
+        active_profile: Option<&str>,
+        profiles: &[Value],
         fallback_model: Option<&str>,
         on_traffic: Option<&TrafficLogger>,
     ) -> Vec<Value> {
+        let Ok((sink, mut rx)) = self.ensure_connected(None).await else {
+            return Vec::new();
+        };
         let gw_id = self.next_id();
+        let mut req_params = serde_json::Map::new();
+        req_params.insert("session_id".to_string(), json!(session_id));
+        if let Some(prof) = active_profile {
+            req_params.insert("profile".to_string(), json!(prof));
+        }
         let req = json!({
             "jsonrpc": "2.0",
             "id": gw_id,
             "method": "model.options",
-            "params": {
-                "session_id": session_id,
-            }
+            "params": Value::Object(req_params),
         });
-        if self.send_gw_json(&req, on_traffic).await.is_err() {
+        if self.send_on_sink(&sink, &req, on_traffic).await.is_err() {
             return Vec::new();
         }
 
         let resp = tokio::time::timeout(Duration::from_secs(5), async {
-            while let Ok(Some(frame)) = self.read_gw_frame(on_traffic).await {
+            while let Some(frame) = recv_frame(&mut rx).await {
                 if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                    if let Some(logger) = on_traffic {
+                        logger("incoming", &frame.to_string());
+                    }
                     return Some(frame);
                 }
             }
@@ -433,47 +807,80 @@ impl HermesGatewayTransport {
             }
         }
 
-        if choices.is_empty() {
-            return Vec::new();
+        let mut config_options: Vec<Value> = Vec::new();
+        if !choices.is_empty() {
+            let current_val = current_model
+                .or_else(|| {
+                    choices
+                        .first()
+                        .and_then(|c| c.get("value").and_then(|v| v.as_str()))
+                        .map(String::from)
+                })
+                .unwrap_or_default();
+
+            config_options.push(json!({
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": current_val,
+                "options": choices,
+            }));
         }
 
-        let current_val = current_model
-            .or_else(|| {
-                choices
-                    .first()
-                    .and_then(|c| c.get("value").and_then(|v| v.as_str()))
-                    .map(String::from)
-            })
-            .unwrap_or_default();
-
-        vec![json!({
-            "id": "model",
-            "name": "Model",
-            "category": "model",
-            "type": "select",
-            "currentValue": current_val,
-            "options": choices,
-        })]
-    }
-
-    async fn read_gw_frame(&self, on_traffic: Option<&TrafficLogger>) -> Result<Option<Value>> {
-        let mut guard = self.stream.lock().await;
-        while let Some(item) = guard.next().await {
-            match item? {
-                WsMessage::Text(text) => {
-                    let s = text.to_string();
-                    if let Some(logger) = on_traffic {
-                        logger("incoming", &s);
-                    }
-                    if let Ok(val) = serde_json::from_str::<Value>(&s) {
-                        return Ok(Some(val));
-                    }
+        if !profiles.is_empty() {
+            let mut profile_choices = Vec::new();
+            let mut default_name: Option<String> = None;
+            for p in profiles {
+                let Some(name) = p
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if p.get("is_default")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    && default_name.is_none()
+                {
+                    default_name = Some(name.to_string());
                 }
-                WsMessage::Close(_) => return Ok(None),
-                WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Binary(_) | WsMessage::Frame(_) => {}
+                let display = p
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
+                profile_choices.push(json!({
+                    "value": name,
+                    "name": display,
+                }));
+            }
+            if !profile_choices.is_empty() {
+                let cur_prof = active_profile
+                    .map(String::from)
+                    .or(default_name)
+                    .or_else(|| {
+                        profile_choices
+                            .first()
+                            .and_then(|c| c.get("value").and_then(|v| v.as_str()))
+                            .map(String::from)
+                    })
+                    .unwrap_or_default();
+                config_options.push(json!({
+                    "id": "profile",
+                    "name": "Profile",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": cur_prof,
+                    "options": profile_choices,
+                }));
             }
         }
-        Ok(None)
+
+        config_options
     }
 }
 
@@ -532,34 +939,36 @@ impl Transport for HermesGatewayTransport {
             return Ok(());
         };
         if val.get("method").and_then(|v| v.as_str()) == Some("session/cancel") {
-            let sid = val
+            let acp_sid = val
                 .get("params")
                 .and_then(|p| p.get("sessionId"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !sid.is_empty() {
+            if !acp_sid.is_empty() {
+                let (sink, _) = self.ensure_connected(Some(acp_sid)).await?;
+                let hermes_sid = self.resolve_hermes_sid(acp_sid).await;
+                let active_prof = self.active_profile.lock().await.clone();
+                let mut interrupt_params = json!({ "session_id": hermes_sid });
+                if let Some(prof) = active_prof {
+                    interrupt_params["profile"] = json!(prof);
+                }
                 let gw_req = json!({
                     "jsonrpc": "2.0",
                     "id": self.next_id(),
                     "method": "session.interrupt",
-                    "params": { "session_id": sid },
+                    "params": interrupt_params,
                 });
-                self.send_gw_json(&gw_req, None).await?;
+                self.send_on_sink(&sink, &gw_req, None).await?;
             }
         }
         Ok(())
     }
 
     async fn recv(&self) -> Result<Option<String>> {
-        let mut guard = self.stream.lock().await;
-        while let Some(item) = guard.next().await {
-            match item? {
-                WsMessage::Text(text) => return Ok(Some(text.to_string())),
-                WsMessage::Close(_) => return Ok(None),
-                WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Binary(_) | WsMessage::Frame(_) => {}
-            }
-        }
-        Ok(None)
+        let Ok((_, mut rx)) = self.ensure_connected(None).await else {
+            return Ok(None);
+        };
+        Ok(recv_frame(&mut rx).await.map(|v| v.to_string()))
     }
 
     async fn request_response(&self, request: String) -> Result<String> {
@@ -603,7 +1012,7 @@ impl Transport for HermesGatewayTransport {
                 }),
             )),
             "session/set_config_option" => {
-                let sid = params
+                let acp_sid = params
                     .get("sessionId")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
@@ -619,21 +1028,70 @@ impl Transport for HermesGatewayTransport {
                     .unwrap_or("")
                     .to_string();
 
+                let profiles = self.fetch_profiles(on_traffic.as_ref()).await;
+
+                if config_id == "profile" {
+                    let next_prof = if value.trim().is_empty() {
+                        None
+                    } else {
+                        Some(value.trim().to_string())
+                    };
+                    *self.active_profile.lock().await = next_prof.clone();
+                    match self
+                        .open_hermes_session(
+                            None,
+                            next_prof.as_deref(),
+                            &profiles,
+                            on_traffic.as_ref(),
+                        )
+                        .await
+                    {
+                        Ok((new_hermes_sid, fallback_model)) => {
+                            self.session_map
+                                .lock()
+                                .await
+                                .insert(acp_sid.clone(), new_hermes_sid.clone());
+                            let opts = self
+                                .fetch_config_options(
+                                    &new_hermes_sid,
+                                    next_prof.as_deref(),
+                                    &profiles,
+                                    fallback_model.as_deref(),
+                                    on_traffic.as_ref(),
+                                )
+                                .await;
+                            return Ok(acp_result(&acp_id, json!({ "configOptions": opts })));
+                        }
+                        Err(e) => return Ok(acp_error(&acp_id, -32000, e.to_string())),
+                    }
+                }
+
+                let (sink, mut rx) = self.ensure_connected(Some(&acp_sid)).await?;
+                let hermes_sid = self.resolve_hermes_sid(&acp_sid).await;
+                let active_prof = self.active_profile.lock().await.clone();
+
                 if config_id == "model" || config_id == "reasoning" {
                     let gw_id = self.next_id();
+                    let mut set_params = json!({
+                        "key": config_id,
+                        "value": value,
+                        "session_id": hermes_sid,
+                    });
+                    if let Some(ref prof) = active_prof {
+                        set_params["profile"] = json!(prof);
+                    }
                     let gw_req = json!({
                         "jsonrpc": "2.0",
                         "id": gw_id,
                         "method": "config.set",
-                        "params": {
-                            "key": config_id,
-                            "value": value,
-                            "session_id": sid,
-                        }
+                        "params": set_params,
                     });
-                    self.send_gw_json(&gw_req, on_traffic.as_ref()).await?;
-                    while let Some(frame) = self.read_gw_frame(on_traffic.as_ref()).await? {
+                    self.send_on_sink(&sink, &gw_req, on_traffic.as_ref()).await?;
+                    while let Some(frame) = recv_frame(&mut rx).await {
                         if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                            if let Some(logger) = on_traffic.as_ref() {
+                                logger("incoming", &frame.to_string());
+                            }
                             if let Some(err) = frame.get("error") {
                                 let msg = err
                                     .get("message")
@@ -647,71 +1105,65 @@ impl Transport for HermesGatewayTransport {
                 }
 
                 let opts = self
-                    .fetch_config_options(&sid, Some(&value), on_traffic.as_ref())
+                    .fetch_config_options(
+                        &hermes_sid,
+                        active_prof.as_deref(),
+                        &profiles,
+                        Some(&value),
+                        on_traffic.as_ref(),
+                    )
                     .await;
                 Ok(acp_result(&acp_id, json!({ "configOptions": opts })))
             }
             "session/new" => {
-                let gw_id = self.next_id();
-                let cwd = params
-                    .get("cwd")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let create_params = match cwd {
-                    Some(dir) => json!({ "cwd": dir }),
-                    None => json!({}),
-                };
-                let gw_req = json!({
-                    "jsonrpc": "2.0",
-                    "id": gw_id,
-                    "method": "session.create",
-                    "params": create_params,
-                });
-                self.send_gw_json(&gw_req, on_traffic.as_ref()).await?;
+                let cwd = params.get("cwd").and_then(|v| v.as_str());
+                let profiles = self.fetch_profiles(on_traffic.as_ref()).await;
+                let mut active_prof = self.active_profile.lock().await.clone();
+                if active_prof.is_none() {
+                    active_prof = profiles
+                        .iter()
+                        .find(|p| p.get("is_default").and_then(|v| v.as_bool()).unwrap_or(false))
+                        .and_then(|p| p.get("name").and_then(|v| v.as_str()))
+                        .map(String::from);
+                    if active_prof.is_some() {
+                        *self.active_profile.lock().await = active_prof.clone();
+                    }
+                }
 
-                while let Some(frame) = self.read_gw_frame(on_traffic.as_ref()).await? {
-                    if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
-                        if let Some(err) = frame.get("error") {
-                            let msg = err
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("session.create failed");
-                            return Ok(acp_error(&acp_id, -32000, msg));
-                        }
-                        let result = frame.get("result").cloned().unwrap_or(Value::Null);
-                        let sid = result
-                            .get("session_id")
-                            .or_else(|| result.get("sessionId"))
-                            .and_then(|v| v.as_str())
-                            .ok_or_else(|| {
-                                TransportError::Agent(
-                                    "Hermes Gateway session.create missing session_id".to_string(),
-                                )
-                            })?
-                            .to_string();
-                        let fallback_model = result
-                            .get("info")
-                            .and_then(|i| i.get("model"))
-                            .and_then(|v| v.as_str())
-                            .map(String::from);
+                match self
+                    .open_hermes_session(
+                        cwd,
+                        active_prof.as_deref(),
+                        &profiles,
+                        on_traffic.as_ref(),
+                    )
+                    .await
+                {
+                    Ok((sid, fallback_model)) => {
+                        self.session_map
+                            .lock()
+                            .await
+                            .insert(sid.clone(), sid.clone());
                         let config_options = self
                             .fetch_config_options(
                                 &sid,
+                                active_prof.as_deref(),
+                                &profiles,
                                 fallback_model.as_deref(),
                                 on_traffic.as_ref(),
                             )
                             .await;
-                        return Ok(acp_result(
+                        Ok(acp_result(
                             &acp_id,
                             json!({
                                 "sessionId": sid,
                                 "configOptions": config_options,
                             }),
-                        ));
+                        ))
                     }
+                    Err(TransportError::Agent(msg)) => Ok(acp_error(&acp_id, -32000, msg)),
+                    Err(e) => Err(e),
                 }
-                Err(TransportError::NoResponse)
             }
             "session/prompt" => {
                 let sid = params
@@ -719,22 +1171,32 @@ impl Transport for HermesGatewayTransport {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let (sink, mut rx) = self.ensure_connected(Some(&sid)).await?;
+                let hermes_sid = self.resolve_hermes_sid(&sid).await;
+                let active_prof = self.active_profile.lock().await.clone();
                 let text = extract_prompt_text(&params);
                 let gw_id = self.next_id();
+                let mut submit_params = json!({
+                    "session_id": hermes_sid,
+                    "text": text,
+                });
+                if let Some(prof) = active_prof {
+                    submit_params["profile"] = json!(prof);
+                }
                 let gw_req = json!({
                     "jsonrpc": "2.0",
                     "id": gw_id,
                     "method": "prompt.submit",
-                    "params": {
-                        "session_id": sid,
-                        "text": text,
-                    }
+                    "params": submit_params,
                 });
-                self.send_gw_json(&gw_req, on_traffic.as_ref()).await?;
+                self.send_on_sink(&sink, &gw_req, on_traffic.as_ref()).await?;
 
                 let mut saw_delta = false;
-                while let Some(frame) = self.read_gw_frame(on_traffic.as_ref()).await? {
+                while let Some(frame) = recv_frame(&mut rx).await {
                     if frame.get("id").and_then(|v| v.as_str()) == Some(gw_id.as_str()) {
+                        if let Some(logger) = on_traffic.as_ref() {
+                            logger("incoming", &frame.to_string());
+                        }
                         if let Some(err) = frame.get("error") {
                             let msg = err
                                 .get("message")
@@ -755,9 +1217,13 @@ impl Transport for HermesGatewayTransport {
                         .get("session_id")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    if !ev_sid.is_empty() && ev_sid != sid {
+                    if !ev_sid.is_empty() && ev_sid != hermes_sid {
                         continue;
                     }
+                    if let Some(logger) = on_traffic.as_ref() {
+                        logger("incoming", &frame.to_string());
+                    }
+
                     let ev_type = ev_params
                         .get("type")
                         .and_then(|v| v.as_str())
@@ -887,8 +1353,8 @@ impl Transport for HermesGatewayTransport {
     }
 
     async fn close(&self) -> Result<()> {
-        let mut guard = self.sink.lock().await;
-        let _ = guard.close().await;
+        let guard = self.conn.lock().await;
+        guard.shutdown().await;
         Ok(())
     }
 }

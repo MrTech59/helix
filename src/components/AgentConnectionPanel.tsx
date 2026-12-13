@@ -205,6 +205,8 @@ export default function AgentConnectionPanel({
   const [gatewayUsername, setGatewayUsername] = useState("");
   const [gatewayPassword, setGatewayPassword] = useState("");
   const [gatewayToken, setGatewayToken] = useState("");
+  const [gatewayProfile, setGatewayProfile] = useState("");
+  const [gatewayResumeBotChat, setGatewayResumeBotChat] = useState(false);
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
@@ -271,11 +273,15 @@ export default function AgentConnectionPanel({
     username: string,
     password: string,
     token: string,
+    profile = gatewayProfile,
+    resumeBotChat = gatewayResumeBotChat,
   ) => {
-    const obj: Record<string, string> = { url: url.trim() };
+    const obj: Record<string, unknown> = { url: url.trim() };
     if (username.trim()) obj.username = username.trim();
     if (password) obj.password = password;
     if (token.trim()) obj.token = token.trim();
+    if (profile.trim()) obj.profile = profile.trim();
+    if (resumeBotChat) obj.resumeBotChat = true;
     setConfig(JSON.stringify(obj, null, 2));
   };
 
@@ -345,7 +351,9 @@ export default function AgentConnectionPanel({
       setGatewayUsername("");
       setGatewayPassword("");
       setGatewayToken("");
-      syncGatewayConfig("", "", "", "");
+      setGatewayProfile("");
+      setGatewayResumeBotChat(false);
+      syncGatewayConfig("", "", "", "", "", false);
       return;
     }
 
@@ -422,6 +430,8 @@ export default function AgentConnectionPanel({
     setGatewayUsername("");
     setGatewayPassword("");
     setGatewayToken("");
+    setGatewayProfile("");
+    setGatewayResumeBotChat(false);
     setDetectWarning(null);
     setShowAdvanced(false);
     setEditing(null);
@@ -474,11 +484,17 @@ export default function AgentConnectionPanel({
           typeof parsed.password === "string" ? parsed.password : "",
         );
         setGatewayToken(typeof parsed.token === "string" ? parsed.token : "");
+        setGatewayProfile(
+          typeof parsed.profile === "string" ? parsed.profile : "",
+        );
+        setGatewayResumeBotChat(Boolean(parsed.resumeBotChat));
       } catch {
         setGatewayUrl("");
         setGatewayUsername("");
         setGatewayPassword("");
         setGatewayToken("");
+        setGatewayProfile("");
+        setGatewayResumeBotChat(false);
       }
     } else {
       setPresetId("custom");
@@ -781,6 +797,51 @@ export default function AgentConnectionPanel({
                       );
                     }}
                   />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Profile / Bot (optional)
+                    </label>
+                    <Input
+                      aria-label="Hermes Gateway profile"
+                      className="font-mono text-xs"
+                      placeholder="Optional (e.g. default or bot profile)"
+                      value={gatewayProfile}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setGatewayProfile(next);
+                        syncGatewayConfig(
+                          gatewayUrl,
+                          gatewayUsername,
+                          gatewayPassword,
+                          gatewayToken,
+                          next,
+                          gatewayResumeBotChat,
+                        );
+                      }}
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-foreground pb-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      aria-label="Resume Hermes Bot Chat"
+                      checked={gatewayResumeBotChat}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setGatewayResumeBotChat(next);
+                        syncGatewayConfig(
+                          gatewayUrl,
+                          gatewayUsername,
+                          gatewayPassword,
+                          gatewayToken,
+                          gatewayProfile,
+                          next,
+                        );
+                      }}
+                    />
+                    <span>Resume canonical Bot Chat</span>
+                  </label>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
                   Connects directly to your Hermes dashboard/gateway (e.g.{" "}

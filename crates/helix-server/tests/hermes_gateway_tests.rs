@@ -18,6 +18,8 @@ use helix_core::acp::protocol::SessionUpdate;
 struct MockGatewayState {
     interrupted_sessions: Mutex<Vec<String>>,
     current_model: Mutex<String>,
+    resumed_sessions: Mutex<Vec<String>>,
+    last_create_cwd: Mutex<Option<String>>,
 }
 
 impl Default for MockGatewayState {
@@ -25,6 +27,8 @@ impl Default for MockGatewayState {
         Self {
             interrupted_sessions: Mutex::new(Vec::new()),
             current_model: Mutex::new("openai/DeepSeek-V4-Flash".to_string()),
+            resumed_sessions: Mutex::new(Vec::new()),
+            last_create_cwd: Mutex::new(None),
         }
     }
 }
@@ -115,7 +119,58 @@ async fn handle_ws(socket: WebSocket, state: Arc<MockGatewayState>) {
         let params = req.get("params").cloned().unwrap_or(Value::Null);
 
         match method {
-            "session.create" => {
+            "gateway.ping" => {
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "ok": true }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            "profiles.list" => {
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "profiles": [
+                                    {
+                                        "name": "default",
+                                        "display_name": "Default",
+                                        "path": "/home/user/.hermes",
+                                        "is_default": true
+                                    },
+                                    {
+                                        "name": "proxmox-bot",
+                                        "display_name": "Proxmox Bot",
+                                        "path": "/home/user/.hermes/profiles/proxmox-bot",
+                                        "is_default": false,
+                                        "canonical_session": {
+                                            "id": "bot-chat-stored-1",
+                                            "resolved_id": "bot-chat-live-1"
+                                        }
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            "session.resume" => {
+                let sid = params
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bot-chat-live-1")
+                    .to_string();
+                state.resumed_sessions.lock().unwrap().push(sid.clone());
                 let current_model = state.current_model.lock().unwrap().clone();
                 let _ = sender
                     .send(WsMessage::Text(
@@ -123,7 +178,37 @@ async fn handle_ws(socket: WebSocket, state: Arc<MockGatewayState>) {
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": {
-                                "session_id": "hermes-sess-1",
+                                "session_id": sid,
+                                "info": { "model": current_model }
+                            }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            "session.create" => {
+                *state.last_create_cwd.lock().unwrap() = params
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let prof = params
+                    .get("profile")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default");
+                let sid = if prof == "proxmox-bot" {
+                    "hermes-proxmox-1"
+                } else {
+                    "hermes-sess-1"
+                };
+                let current_model = state.current_model.lock().unwrap().clone();
+                let _ = sender
+                    .send(WsMessage::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "session_id": sid,
                                 "info": { "model": current_model }
                             }
                         })
@@ -287,6 +372,8 @@ async fn hermes_gateway_authenticates_streams_and_cancels() {
         username: Some("justin".to_string()),
         password: Some("wrong".to_string()),
         token: None,
+        profile: None,
+        resume_bot_chat: false,
     })
     .await
     .err()
@@ -295,10 +382,12 @@ async fn hermes_gateway_authenticates_streams_and_cancels() {
 
     // 2. Valid login connects and translates ACP initialize, session/new, prompt, and cancel
     let client = AcpClient::hermes_gateway(HermesGatewayConfig {
-        url: base_url,
+        url: base_url.clone(),
         username: Some("justin".to_string()),
         password: Some("secret".to_string()),
         token: None,
+        profile: None,
+        resume_bot_chat: false,
     })
     .await
     .expect("connect hermes gateway");
@@ -309,14 +398,22 @@ async fn hermes_gateway_authenticates_streams_and_cancels() {
         Some("Hermes Gateway")
     );
 
-    let sess = client.session_new("/workspace".to_string()).await.expect("session_new");
+    // Passing a Windows drive path as cwd is stripped for remote Linux gateways
+    let sess = client
+        .session_new("C:\\dev\\helix-acp".to_string())
+        .await
+        .expect("session_new");
     assert_eq!(sess.session_id, "hermes-sess-1");
+    assert_eq!(*state.last_create_cwd.lock().unwrap(), None);
 
     let opts = sess.resolved_config_options();
-    assert_eq!(opts.len(), 1);
+    assert_eq!(opts.len(), 2);
     assert_eq!(opts[0].id, "model");
     assert_eq!(opts[0].current_value, "openai/DeepSeek-V4-Flash");
     assert_eq!(opts[0].options.len(), 2);
+    assert_eq!(opts[1].id, "profile");
+    assert_eq!(opts[1].current_value, "default");
+    assert_eq!(opts[1].options.len(), 2);
 
     let updated_opts = client
         .set_config_option(
@@ -326,8 +423,19 @@ async fn hermes_gateway_authenticates_streams_and_cancels() {
         )
         .await
         .expect("set_config_option");
-    assert_eq!(updated_opts.len(), 1);
+    assert_eq!(updated_opts.len(), 2);
     assert_eq!(updated_opts[0].current_value, "anthropic/claude-opus-4.6");
+
+    // Switching profile opens a session on proxmox-bot and routes prompts there
+    let prof_opts = client
+        .set_config_option(
+            sess.session_id.clone(),
+            "profile".to_string(),
+            "proxmox-bot".to_string(),
+        )
+        .await
+        .expect("switch profile");
+    assert_eq!(prof_opts[1].current_value, "proxmox-bot");
 
     let updates = Arc::new(Mutex::new(Vec::new()));
     let updates_cb = updates.clone();
@@ -367,10 +475,33 @@ async fn hermes_gateway_authenticates_streams_and_cancels() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         state.interrupted_sessions.lock().unwrap().as_slice(),
-        &["hermes-sess-1".to_string()]
+        &["hermes-proxmox-1".to_string()]
     );
 
     let _ = client.close().await;
+
+    // 3. resume_bot_chat: true attaches to canonical_session.resolved_id via session.resume
+    let resume_client = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: base_url,
+        username: Some("justin".to_string()),
+        password: Some("secret".to_string()),
+        token: None,
+        profile: Some("proxmox-bot".to_string()),
+        resume_bot_chat: true,
+    })
+    .await
+    .expect("connect resume bot chat");
+    resume_client.initialize().await.expect("init");
+    let resumed_sess = resume_client
+        .session_new("/workspace".to_string())
+        .await
+        .expect("resume session_new");
+    assert_eq!(resumed_sess.session_id, "bot-chat-live-1");
+    assert_eq!(
+        state.resumed_sessions.lock().unwrap().as_slice(),
+        &["bot-chat-live-1".to_string()]
+    );
+    let _ = resume_client.close().await;
 }
 
 #[derive(Deserialize)]
@@ -548,6 +679,8 @@ async fn hermes_gateway_supports_headless_native_pkce_login() {
         username: Some("justim".to_string()),
         password: Some("secret".to_string()),
         token: None,
+        profile: None,
+        resume_bot_chat: false,
     })
     .await
     .expect("connect headless native PKCE gateway");
@@ -561,10 +694,11 @@ async fn hermes_gateway_supports_headless_native_pkce_login() {
     assert_eq!(sess.session_id, "hermes-sess-1");
 
     let opts = sess.resolved_config_options();
-    assert_eq!(opts.len(), 1);
+    assert_eq!(opts.len(), 2);
     assert_eq!(opts[0].id, "model");
     assert_eq!(opts[0].current_value, "openai/DeepSeek-V4-Flash");
     assert_eq!(opts[0].options.len(), 2);
+    assert_eq!(opts[1].id, "profile");
 
     let updated_opts = client
         .set_config_option(
@@ -574,7 +708,206 @@ async fn hermes_gateway_supports_headless_native_pkce_login() {
         )
         .await
         .expect("set_config_option");
-    assert_eq!(updated_opts.len(), 1);
+    assert_eq!(updated_opts.len(), 2);
     assert_eq!(updated_opts[0].current_value, "anthropic/claude-opus-4.6");
+    let _ = client.close().await;
+}
+
+#[tokio::test]
+async fn hermes_gateway_answers_pings_and_auto_reconnects_after_drop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let conn_count = Arc::new(AtomicUsize::new(0));
+    let resumed_sessions = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let conn_count_ws = conn_count.clone();
+    let resumed_ws = resumed_sessions.clone();
+
+    let router = Router::new().route(
+        "/api/ws",
+        get(move |ws: WebSocketUpgrade| {
+            let conn_num = conn_count_ws.fetch_add(1, Ordering::SeqCst) + 1;
+            let resumed_ws = resumed_ws.clone();
+            async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (mut sender, mut receiver) = socket.split();
+                    if conn_num == 1 {
+                        // Send a WS Ping + 50 background noise events for an unrelated session
+                        let _ = sender.send(WsMessage::Ping(vec![1, 2, 3].into())).await;
+                        for i in 0..50 {
+                            let noise = json!({
+                                "jsonrpc": "2.0",
+                                "method": "event",
+                                "params": {
+                                    "type": "message.delta",
+                                    "session_id": "other-session",
+                                    "payload": { "text": format!("noise-{}", i) }
+                                }
+                            });
+                            let _ = sender.send(WsMessage::Text(noise.to_string().into())).await;
+                        }
+                    }
+
+                    while let Some(Ok(msg)) = receiver.next().await {
+                        let WsMessage::Text(text) = msg else {
+                            continue;
+                        };
+                        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+                        match method {
+                            "profiles.list" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "profiles": [] }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "session.create" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "session_id": "sess-reconn-1" }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                                // Forcibly drop the first socket right after session.create
+                                // (and model.options) or after a short moment: drop on model.options!
+                            }
+                            "model.options" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "model": "m1", "providers": [] }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                                if conn_num == 1 {
+                                    // Drop connection #1 to simulate network/host abort
+                                    let _ = sender.close().await;
+                                    break;
+                                }
+                            }
+                            "session.resume" => {
+                                let sid = params
+                                    .get("session_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                resumed_ws.lock().unwrap().push(sid.clone());
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "session_id": sid }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "prompt.submit" => {
+                                let sid = params
+                                    .get("session_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("sess-reconn-1");
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "method": "event",
+                                            "params": {
+                                                "type": "message.complete",
+                                                "session_id": sid,
+                                                "payload": { "text": "Recovered!" }
+                                            }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let client = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: format!("http://{}", addr),
+        username: None,
+        password: None,
+        token: Some("tok".to_string()),
+        profile: None,
+        resume_bot_chat: false,
+    })
+    .await
+    .expect("connect");
+
+    client.initialize().await.expect("init");
+    let sess = client.session_new("/workspace".to_string()).await.expect("session_new");
+    assert_eq!(sess.session_id, "sess-reconn-1");
+
+    // Wait briefly for connection #1 to close on the server side
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    // Next prompt should transparently reconnect, resume sess-reconn-1, and succeed
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = updates.clone();
+    let res = client
+        .prompt_streaming_with_handlers(
+            sess.session_id.clone(),
+            "hello after drop".to_string(),
+            move |u| updates_cb.lock().unwrap().push(u),
+            None,
+            None,
+        )
+        .await
+        .expect("prompt after reconnect");
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+    assert_eq!(conn_count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        resumed_sessions.lock().unwrap().as_slice(),
+        &["sess-reconn-1".to_string()]
+    );
+    assert!(updates.lock().unwrap().iter().any(|u| matches!(
+        u,
+        SessionUpdate::TextDelta { delta } if delta == "Recovered!"
+    )));
+
     let _ = client.close().await;
 }

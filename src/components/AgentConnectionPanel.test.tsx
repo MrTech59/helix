@@ -398,6 +398,11 @@ describe("AgentConnectionPanel", () => {
     );
     await user.type(screen.getByLabelText("Hermes Gateway username"), "justin");
     await user.type(screen.getByLabelText("Hermes Gateway password"), "secret");
+    await user.type(
+      screen.getByLabelText("Hermes Gateway profile"),
+      "proxmox-bot",
+    );
+    await user.click(screen.getByLabelText("Resume Hermes Bot Chat"));
     await user.click(screen.getByRole("button", { name: "Add agent" }));
 
     expect(api.createAgentConnection).toHaveBeenLastCalledWith(
@@ -408,6 +413,8 @@ describe("AgentConnectionPanel", () => {
           url: "http://192.168.1.189:9119",
           username: "justin",
           password: "secret",
+          profile: "proxmox-bot",
+          resumeBotChat: true,
         },
         null,
         2,
