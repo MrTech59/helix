@@ -1,142 +1,112 @@
 # Helix — ACP Agent Harness
 
-A local-first desktop harness for chatting with and orchestrating ACP (Agent Client Protocol) agents. Built with Tauri v2, React + TypeScript, Tailwind CSS, and SQLite.
+A local-first desktop and mobile/web harness for orchestrating **ACP (Agent Client Protocol)** coding agents. Built with **Tauri v2**, **React + TypeScript**, **Tailwind CSS**, **Rust** (`helix-core` / `helix-server`), and **SQLite**.
 
-## What it does
+---
 
-Helix lets you:
+## Features
 
-- Create **projects** that group related work.
-- Attach **skills** and **instructions** to a project so every session inherits context.
-- Start multiple **chat sessions** inside a project.
-- Connect any ACP-compatible agent over **stdio**, **WebSocket**, or **HTTP + SSE**.
-- Stream agent responses live into the chat view.
+### Multi-Agent ACP Orchestration
+- **Multiple Transports**: Connect to any ACP-compatible agent over `stdio` (local subprocess or SSH), `WebSocket`, `HTTP + SSE`, or `Hermes Gateway` (HTTP/WS with login/token support).
+- **Built-in Presets & Testing**: Configure agents under **Settings → ACP Agents** with presets (Antigravity, Claude Code, OMP, Hermes Local/SSH/Gateway, or custom JSON), test connections, and set default models/options.
+- **Live Session Controls**: Switch models, reasoning effort, and modes dynamically via ACP `configOptions`, and browse or resume external agent sessions via `/resume` (`session/list`, `session/resume`, `session/load`).
 
-## Project status
+### Rich Chat Experience
+- **Streaming & Tool Feedback**: Live Markdown rendering, collapsible **Thinking** blocks, expandable tool call cards with terminal stdout/stderr, and live **ACP `plan` task checklists** (`Tasks x/y completed`) persisted in chat history.
+- **Any-File Attachments**: Upload, paste, or drag-and-drop images, code/text files, audio, PDFs, and binaries (up to 20 MB per file). Native image/audio blocks are sent when supported by the agent, with automatic staged file / embedded resource fallbacks.
+- **Mentions, Quotes & Side Questions**:
+  - `@file` workspace file autocomplete.
+  - Highlight any text to **Quote** (`Ctrl+L`) into the composer or open a tiled **Side Question** (`Ctrl+E` or `/btw`) with parent conversation context.
+- **Slash Commands**: `/model`, `/effort`, `/resume`, `/btw`, `/browse`, `/rename`, `/new`, `/copy`, plus agent-advertised ACP commands.
+- **Git Worktrees, Diffs & Delegation**: Create per-session git worktrees, review & commit file changes from the **Changes** panel, and delegate tasks to another agent.
 
-### Implemented ✅
+### Workspace & Navigation
+- **Projects & Quick Chats**: Organize sessions under projects with dedicated working directories, custom instructions, and reusable skills, or spin up standalone **Quick Chats**.
+- **Tiled Layouts**: View sessions in **Single**, **Split** (2 panes), or **Grid** (up to 4 panes) mode with draggable resize splitters.
+- **Sidebar & Command Palette**: Switch between **Grouped** and **Recent** views, pin chats, filter by status (`All`, `Working`, `Needs approval`), search across projects/chats, or jump anywhere with **Command Palette** (`Ctrl+K`).
+- **Dark & Light Themes**: Full theme toggle with responsive desktop and mobile layouts.
 
-- [x] Tauri v2 + React/TS desktop shell
-- [x] Tailwind CSS theming
-- [x] SQLite schema & migrations (`projects`, `skills`, `sessions`, `messages`, `agent_connections`)
-- [x] Project CRUD
-- [x] Skill CRUD (per-project)
-- [x] Session CRUD (per-project)
-- [x] Message persistence (per-session)
-- [x] Agent connection config panel (name, transport, JSON config)
-- [x] ACP transport layer: stdio, WebSocket, HTTP+SSE
-- [x] `initialize` / `sessions/new` / `sessions/prompt` JSON-RPC flow
-- [x] Streaming prompt responses via Tauri events (`prompt-update`)
-- [x] Session-agent assignment
-- [x] GitHub Actions CI producing Ubuntu (`.deb`, `.AppImage`) and Windows (`.msi`, `.exe`) artifacts
+### Memory, MCP, Browser & Permissions
+- **Cross-Session Memory**: Built-in **Local (SQLite)** memory or **Hindsight** integration with auto-recall, auto-retain, MCP memory server, and a **Memory Explorer** modal.
+- **MCP Servers**: Manage global, per-project, and per-session MCP servers.
+- **Integrated Browser**: Built-in headless/popout browser panel exposing `helix-browser` MCP tools to agents, plus `/browse <url>` support.
+- **Granular Permissions & Shell**: Approve tool calls once, per session, per project, or globally; configure default Quick Chat policies and preferred host shell in **Settings**.
 
-### In progress / known gaps 🚧
+### Usage & Performance Statistics
+- **Per-Session Stats Bar**: Persistent turns, steps, tokens/sec (TPS), time-to-first-token (TTFT), token counts, cache hit %, and context window % — retained across chat switches and restarts.
+- **Global Usage Report**: Breakdown by timeframe (`24h`, `7d`, `30d`, `All`), daily activity, agent/model averages, and top sessions.
 
-- [ ] Debug and harden the "New chat" flow (error handling improved; needs runtime verification)
-- [ ] Actually exercise ACP protocol against a real agent
-- [ ] Graceful transport shutdown & reconnection
-- [ ] Cancel in-flight prompts
-- [ ] Edit/delete messages
-- [ ] Memory / Hindsight integration
-- [ ] Project-level default agent selection
-- [ ] Import/export projects
-- [ ] Auto-update / releases page
-- [ ] macOS CI target
+### Desktop, Remote Access & Mobile PWA
+- **Desktop Integration**: Windows auto-start (**Settings → Chat → Start with Windows**), single-instance window focus, close-to-tray with double-click / right-click **Open Helix** & **Quit**, and built-in GitHub Releases auto-updater.
+- **Embedded Remote Access Server**: Toggle the HTTP/WebSocket server directly inside the desktop app under **Backends & Paired Devices → Remote Access (This Machine)**, configure bind address (`0.0.0.0` / `127.0.0.1`) and port (`7878`), and pair browsers or phones via a one-click link or QR code.
+- **Headless Server (`helix-server`)**: Run Helix standalone on Linux, macOS, or Windows for remote desktop or mobile access.
+- **Installable Mobile PWA**: Includes a web app manifest, service worker, and icons so phones/tablets can install Helix to the home screen with a sticky header and compact mobile composer.
 
-### Not started yet 📋
+---
 
-- [ ] Tool calling support (ACP `tools/list`, `tools/call`)
-- [ ] File / resource attachments
-- [ ] Persistent user preferences
-- [ ] Search across sessions
-- [ ] Theming / dark mode polish
-- [ ] Keyboard shortcuts
+## Architecture
 
-## Local development
+- [`src/`](src/) — React 19 + TypeScript + Vite + Tailwind CSS frontend (`src/backend.ts` abstracts Tauri IPC vs. remote HTTP/WebSocket transport; `src/api.ts` wraps RPC calls; `src/components/` holds UI panels).
+- [`crates/helix-core/`](crates/helix-core/) — Shared Rust library (ACP client & transports, SQLite DB & migrations, auth/pairing, memory providers, browser/terminal managers, and session services).
+- [`crates/helix-server/`](crates/helix-server/) — Multi-OS Axum HTTP/WebSocket server library & headless binary (`--host`, `--port`, `--db`, `--static-dir`).
+- [`src-tauri/`](src-tauri/) — Tauri v2 desktop wrapper (tray, single-instance, autostart, updater, and embedded remote server).
 
-### Prerequisites (Ubuntu/Debian)
+---
 
-```bash
-sudo apt update
-sudo apt install -y \
-  libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev \
-  librsvg2-dev \
-  patchelf \
-  pkg-config \
-  libssl-dev \
-  libgtk-3-dev
-```
+## Local Development
 
-Install Rust stable:
+### Prerequisites
+- **Node.js** (v20+) & **npm**
+- **Rust** (stable toolchain via [rustup](https://rustup.rs/))
+- On **Ubuntu/Debian** (for Tauri desktop builds):
+  ```bash
+  sudo apt update && sudo apt install -y \
+    libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+    patchelf pkg-config libssl-dev libgtk-3-dev
+  ```
 
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-### Install dependencies
-
+### Install & Run Desktop App
 ```bash
 npm install
-```
-
-### Run in dev mode
-
-```bash
 npm run tauri dev
 ```
 
-### Build release bundles
-
+### Build Desktop Bundles
 ```bash
 npm run tauri build
 ```
 
-## Adding an ACP agent
+### Run Standalone Headless Server
+```bash
+npm run build
+cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist
+```
+Open the printed pairing URL (`http://<host>:7878/?pair=<CODE>`) or scan the terminal QR code to pair a browser or mobile device.
 
-In the app, open **Configure ACP agents**, then create a connection:
+---
 
-- **Transport**: `stdio`, `websocket`, or `http`
-- **Config JSON** examples:
+## Testing & Verification
 
-### stdio
+```bash
+# Frontend unit & component tests (Vitest)
+npm test
 
-```json
-{
-  "command": "C:\\Users\\justi\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe",
-  "args": []
-}
+# Frontend TypeScript check & production build
+npm run build
+
+# Rust workspace tests (helix-core, helix-server, src-tauri)
+cargo test --workspace
 ```
 
-### WebSocket
+---
 
-```json
-{
-  "url": "ws://localhost:3000/ws"
-}
-```
+## CI & Releases
 
-### HTTP + SSE
+- **CI (`.github/workflows/ci.yml`)**: Runs frontend tests/build and `cargo test --workspace` on pull requests and `main`.
+- **Release Builds (`.github/workflows/build.yml`)**: Triggered on `v*` tags (or manual `workflow_dispatch`), building Windows installers and publishing updater artifacts to GitHub Releases.
 
-```json
-{
-  "url": "http://localhost:3000/acp"
-}
-```
+---
 
-Then select that agent in a session and start chatting.
-
-## CI / artifacts
-
-The `.github/workflows/build.yml` workflow is currently **manual-only** (`workflow_dispatch`).
-
-To produce installable artifacts:
-
-1. Go to **Actions → Build** in the GitHub repo.
-2. Click **Run workflow**.
-3. Choose the branch and run.
-4. Download `helix-bundle-ubuntu-22.04` or `helix-bundle-windows-latest` from the run summary.
-
-## Repo
+## Repository
 
 https://github.com/jodendaal/helix-acp-harness
