@@ -238,6 +238,18 @@ describe("api Tauri invoke wrappers", () => {
       conversationId: "conv-123",
     });
 
+    await api.createSessionWorktree("s1", "feat/x");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_session_worktree", {
+      sessionId: "s1",
+      branchName: "feat/x",
+    });
+
+    await api.commitSessionChanges("s1", "Fix bug");
+    expect(mockedInvoke).toHaveBeenCalledWith("commit_session_changes", {
+      sessionId: "s1",
+      message: "Fix bug",
+    });
+
     await api.pickDirectory("C:\\dev");
     expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
       initialDir: "C:\\dev",

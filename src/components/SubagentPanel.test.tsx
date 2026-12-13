@@ -103,6 +103,75 @@ describe("extractSubagentRuns", () => {
       "804395af-c880-4beb-b110-b639f0390701",
     );
   });
+
+  it("normalizes OMP wait details.jobs and Claude/OMP task tool calls", () => {
+    const messages: Message[] = [
+      {
+        id: "m-wait",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-wait",
+          name: "wait",
+          title: "wait",
+          status: "in_progress",
+          output: JSON.stringify({
+            details: {
+              jobs: [
+                {
+                  agentUrlId: "workerA",
+                  status: "running",
+                  prompt: "Loop A",
+                },
+                {
+                  agentUrlId: "workerB",
+                  status: "completed",
+                  output: "Done B",
+                },
+              ],
+            },
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-claude",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-agent",
+          name: "Agent",
+          title: "Agent",
+          status: "completed",
+          command: JSON.stringify({
+            description: "Code Reviewer",
+            subagent_type: "research",
+            prompt: "Review diff",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, []);
+    expect(runs).toHaveLength(3);
+    expect(runs[0]).toMatchObject({
+      role: "workerA",
+      typeName: "omp",
+      status: "running",
+    });
+    expect(runs[1]).toMatchObject({
+      role: "workerB",
+      typeName: "omp",
+      status: "completed",
+      output: "Done B",
+    });
+    expect(runs[2]).toMatchObject({
+      role: "Code Reviewer",
+      typeName: "research",
+      prompt: "Review diff",
+    });
+  });
 });
 
 describe("SubagentPanel", () => {

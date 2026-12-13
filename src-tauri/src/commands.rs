@@ -336,6 +336,25 @@ pub async fn read_subagent_activity(
 }
 
 #[tauri::command]
+pub async fn create_session_worktree(
+    db: State<'_, Db>,
+    acp_manager: State<'_, AcpSessionManager>,
+    session_id: String,
+    branch_name: Option<String>,
+) -> Result<Session, String> {
+    service::create_session_worktree(&db, &acp_manager, session_id, branch_name).await
+}
+
+#[tauri::command]
+pub async fn commit_session_changes(
+    db: State<'_, Db>,
+    session_id: String,
+    message: String,
+) -> Result<String, String> {
+    service::commit_session_changes(&db, session_id, message).await
+}
+
+#[tauri::command]
 pub async fn pick_executable_file() -> Result<Option<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
     #[cfg(target_os = "windows")]

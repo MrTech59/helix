@@ -57,6 +57,8 @@ pub fn run() {
             commands::session_supports_images,
             commands::list_session_available_commands,
             commands::read_subagent_activity,
+            commands::create_session_worktree,
+            commands::commit_session_changes,
             commands::pick_executable_file,
             commands::pick_directory,
             commands::connect_acp_session,

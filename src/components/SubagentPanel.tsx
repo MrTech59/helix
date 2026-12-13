@@ -43,42 +43,104 @@ function extractConversationId(output?: string): string | null {
   return uuidMatch ? uuidMatch[0] : null;
 }
 
-function parseSubagentFromToolCall(tc: ToolCallState): SubagentRun | null {
-  const label = `${tc.name ?? ""} ${tc.title ?? ""}`;
-  if (!/invoke_subagent/i.test(label)) return null;
+function parseSubagentRunsFromToolCall(tc: ToolCallState): SubagentRun[] {
+  const nameLower = (tc.name ?? "").toLowerCase();
+  const titleLower = (tc.title ?? "").toLowerCase();
+  const label = `${nameLower} ${titleLower}`;
+
+  // 1. Oh My Pi (OMP) `wait` tool with `details.jobs`
+  if (nameLower === "wait" || titleLower === "wait") {
+    if (tc.output) {
+      try {
+        const parsed = JSON.parse(tc.output) as {
+          details?: { jobs?: Array<Record<string, unknown>> };
+        };
+        const jobs = parsed?.details?.jobs;
+        if (Array.isArray(jobs) && jobs.length > 0) {
+          return jobs.map((job, idx) => {
+            const agentUrlId =
+              typeof job.agentUrlId === "string"
+                ? job.agentUrlId
+                : typeof job.id === "string"
+                  ? job.id
+                  : undefined;
+            const role =
+              agentUrlId ||
+              (typeof job.name === "string" && job.name) ||
+              `OMP Worker ${idx + 1}`;
+            const prompt =
+              typeof job.prompt === "string"
+                ? job.prompt
+                : typeof job.task === "string"
+                  ? job.task
+                  : "";
+            const status =
+              typeof job.status === "string"
+                ? job.status
+                : tc.status || "running";
+            const output =
+              typeof job.output === "string"
+                ? job.output
+                : typeof job.result === "string"
+                  ? job.result
+                  : JSON.stringify(job, null, 2);
+            return {
+              toolCallId: `omp-job-${agentUrlId || `${tc.toolCallId}-${idx}`}`,
+              role,
+              typeName: "omp",
+              prompt,
+              conversationId: extractConversationId(output),
+              status,
+              output,
+            };
+          });
+        }
+      } catch {
+        // ignore invalid wait JSON
+      }
+    }
+    return [];
+  }
+
+  // 2. Antigravity `invoke_subagent`, OMP `task`, Claude/Codex `Task`/`Agent`/`spawn_agent`
+  const isSubagentTool =
+    /invoke_subagent/i.test(label) ||
+    nameLower === "task" ||
+    titleLower === "task" ||
+    nameLower === "agent" ||
+    nameLower === "spawn_agent";
+  if (!isSubagentTool) return [];
 
   let role = tc.title || "Subagent";
-  let typeName = "subagent";
+  let typeName = nameLower === "task" ? "omp" : "subagent";
   let prompt = "";
   if (tc.command) {
     try {
-      const parsed = JSON.parse(tc.command) as {
-        Role?: string;
-        role?: string;
-        TypeName?: string;
-        typeName?: string;
-        Prompt?: string;
-        prompt?: string;
-      };
-      if (parsed.Role || parsed.role) role = (parsed.Role ?? parsed.role)!;
-      if (parsed.TypeName || parsed.typeName) {
-        typeName = (parsed.TypeName ?? parsed.typeName)!;
-      }
-      if (parsed.Prompt || parsed.prompt) prompt = (parsed.Prompt ?? parsed.prompt)!;
+      const parsed = JSON.parse(tc.command) as Record<string, unknown>;
+      const r =
+        parsed.Role ?? parsed.role ?? parsed.description ?? parsed.name;
+      if (typeof r === "string" && r.trim()) role = r.trim();
+      const t =
+        parsed.TypeName ?? parsed.typeName ?? parsed.subagent_type ?? parsed.agent;
+      if (typeof t === "string" && t.trim()) typeName = t.trim();
+      const p = parsed.Prompt ?? parsed.prompt ?? parsed.task;
+      if (typeof p === "string") prompt = p;
     } catch {
       prompt = tc.command;
     }
   }
 
-  return {
-    toolCallId: tc.toolCallId,
-    role,
-    typeName,
-    prompt,
-    conversationId: extractConversationId(tc.output),
-    status: tc.status || "pending",
-    output: tc.output,
-  };
+  return [
+    {
+      toolCallId: tc.toolCallId,
+      role,
+      typeName,
+      prompt,
+      conversationId: extractConversationId(tc.output),
+      status: tc.status || "pending",
+      output: tc.output,
+    },
+  ];
 }
 
 function escapeRegExp(s: string): string {
@@ -100,16 +162,18 @@ export function extractSubagentRuns(
     if (msg.role !== "tool") continue;
     try {
       const tc = JSON.parse(msg.content) as ToolCallState;
-      const run = parseSubagentFromToolCall(tc);
-      if (run) byId.set(run.toolCallId, run);
+      for (const run of parseSubagentRunsFromToolCall(tc)) {
+        byId.set(run.toolCallId, run);
+      }
     } catch {
       // ignore invalid tool JSON
     }
   }
 
   for (const tc of liveToolCalls) {
-    const run = parseSubagentFromToolCall(tc);
-    if (run) byId.set(run.toolCallId, run);
+    for (const run of parseSubagentRunsFromToolCall(tc)) {
+      byId.set(run.toolCallId, run);
+    }
   }
 
   const runs = Array.from(byId.values());

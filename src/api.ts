@@ -275,6 +275,20 @@ export const readSubagentActivity = (
 ): Promise<SubagentActivitySnapshot> =>
   invoke("read_subagent_activity", { conversationId });
 
+export const createSessionWorktree = (
+  sessionId: string,
+  branchName?: string,
+): Promise<Session> =>
+  invoke("create_session_worktree", {
+    sessionId,
+    branchName: branchName?.trim() || null,
+  });
+
+export const commitSessionChanges = (
+  sessionId: string,
+  message: string,
+): Promise<string> => invoke("commit_session_changes", { sessionId, message });
+
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");
 

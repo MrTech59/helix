@@ -31,6 +31,9 @@ pub struct Session {
     pub title: String,
     pub agent_connection_id: Option<String>,
     pub acp_session_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub parent_session_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

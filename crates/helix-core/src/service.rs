@@ -914,6 +914,7 @@ async fn ensure_acp_session(
     let session = fetch_session(db, session_id).await?;
     let agent_id = session
         .agent_connection_id
+        .clone()
         .ok_or("No agent connection selected for this session")?;
 
     {
@@ -933,7 +934,7 @@ async fn ensure_acp_session(
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
     };
-    let cwd = extract_working_dir_opt(project.as_ref(), &agent.config);
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
     let on_stderr: Option<StderrCallback> = sink.map(|s| {
         let sink_err = s.clone();
@@ -2450,7 +2451,7 @@ pub async fn list_session_workspace_files(
             .unwrap_or_default(),
         None => String::new(),
     };
-    let cwd = extract_working_dir_opt(project.as_ref(), &agent_config);
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
     Ok(list_workspace_files(&cwd, query_str.as_deref()))
 }
 
@@ -3131,4 +3132,189 @@ pub async fn read_subagent_activity(
     }
 
     Ok(snapshot)
+}
+
+pub fn resolve_session_working_dir(
+    session: &Session,
+    project: Option<&Project>,
+    agent_config: &str,
+) -> String {
+    if let Some(wt) = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return wt.to_string();
+    }
+    extract_working_dir_opt(project, agent_config)
+}
+
+pub fn create_git_worktree(repo_dir: &str, branch_name: &str) -> Result<(String, String), String> {
+    let trimmed_dir = repo_dir.trim();
+    if trimmed_dir.is_empty() {
+        return Err("Working directory is not configured".to_string());
+    }
+    let trimmed_branch = branch_name.trim();
+    if trimmed_branch.is_empty() {
+        return Err("Branch name cannot be empty".to_string());
+    }
+
+    let root_out = git_command(trimmed_dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("Failed to run git: {}", e))?;
+    if !root_out.status.success() {
+        return Err("Working directory is not a git repository".to_string());
+    }
+    let repo_root = String::from_utf8_lossy(&root_out.stdout)
+        .trim()
+        .to_string();
+
+    let sanitized: String = trimmed_branch
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    let worktrees_parent = std::path::Path::new(&repo_root).join(".helix-worktrees");
+    std::fs::create_dir_all(&worktrees_parent)
+        .map_err(|e| format!("Failed to create .helix-worktrees dir: {}", e))?;
+
+    let wt_path = worktrees_parent.join(&sanitized);
+    let wt_path_str = wt_path.to_string_lossy().to_string();
+
+    let add_out = git_command(&repo_root)
+        .args(["worktree", "add", "-b", trimmed_branch, &wt_path_str])
+        .output()
+        .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "git worktree add failed".to_string()
+        } else {
+            stderr
+        });
+    }
+
+    Ok((wt_path_str, trimmed_branch.to_string()))
+}
+
+pub async fn create_session_worktree(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    branch_name: Option<String>,
+) -> Result<Session, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let base_dir = extract_working_dir_opt(project.as_ref(), &agent_config);
+    let short_id = &session_id[..8.min(session_id.len())];
+    let branch = branch_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("helix/{}", short_id));
+
+    let (wt_path, wt_branch) = create_git_worktree(&base_dir, &branch)?;
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET worktree_path = ?, worktree_branch = ?, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(&wt_path)
+    .bind(&wt_branch)
+    .bind(&now)
+    .bind(&session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+        let _ = stale.client.close().await;
+    }
+
+    fetch_session(db, &session_id).await
+}
+
+pub fn git_commit_all(dir: &str, message: &str) -> Result<String, String> {
+    let trimmed_dir = dir.trim();
+    if trimmed_dir.is_empty() {
+        return Err("Working directory is not configured".to_string());
+    }
+    let trimmed_msg = message.trim();
+    if trimmed_msg.is_empty() {
+        return Err("Commit message cannot be empty".to_string());
+    }
+
+    let add_out = git_command(trimmed_dir)
+        .args(["add", "-A"])
+        .output()
+        .map_err(|e| format!("Failed to run git add: {}", e))?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "git add failed".to_string()
+        } else {
+            stderr
+        });
+    }
+
+    let commit_out = git_command(trimmed_dir)
+        .args(["commit", "-m", trimmed_msg])
+        .output()
+        .map_err(|e| format!("Failed to run git commit: {}", e))?;
+    if !commit_out.status.success() {
+        let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "git commit failed".to_string()
+        });
+    }
+
+    let sha_out = git_command(trimmed_dir)
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .map_err(|e| format!("Failed to read commit SHA: {}", e))?;
+    Ok(String::from_utf8_lossy(&sha_out.stdout).trim().to_string())
+}
+
+pub async fn commit_session_changes(
+    db: &Db,
+    session_id: String,
+    message: String,
+) -> Result<String, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let dir = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    git_commit_all(&dir, &message)
 }

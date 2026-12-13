@@ -464,3 +464,54 @@ fn parse_subagent_transcript_jsonl_extracts_steps_and_status() {
     assert_eq!(done_snap.entries[0].kind, "response");
     assert_eq!(done_snap.entries[0].text, "All finished");
 }
+
+#[test]
+fn create_git_worktree_and_commit_changes_work_end_to_end() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-worktree-commit-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let run_git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    run_git(&tmp_dir, &["init"]);
+    run_git(&tmp_dir, &["config", "user.email", "test@example.com"]);
+    run_git(&tmp_dir, &["config", "user.name", "Test User"]);
+    std::fs::write(tmp_dir.join("README.md"), "# Helix\n").unwrap();
+    run_git(&tmp_dir, &["add", "README.md"]);
+    run_git(&tmp_dir, &["commit", "-m", "initial"]);
+
+    let (wt_path, wt_branch) =
+        helix_core::service::create_git_worktree(tmp_dir.to_str().unwrap(), "helix/worker-1")
+            .expect("create_git_worktree should succeed");
+    assert_eq!(wt_branch, "helix/worker-1");
+    let wt = std::path::PathBuf::from(&wt_path);
+    assert!(wt.is_dir());
+
+    std::fs::write(wt.join("feature.txt"), "isolated work\n").unwrap();
+    let sha = helix_core::service::git_commit_all(&wt_path, "Add feature in worktree")
+        .expect("git_commit_all should succeed");
+    assert!(!sha.is_empty());
+
+    let wt_status = run_git(&wt, &["status", "--porcelain"]);
+    assert!(wt_status.is_empty());
+    assert!(!tmp_dir.join("feature.txt").exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -12,6 +12,8 @@ import {
   FileCode2,
   FileDiff,
   FolderKanban,
+  GitBranch,
+  GitFork,
   ImagePlus,
   Pencil,
   Search,
@@ -36,6 +38,7 @@ import type {
   ToolCallState,
 } from "../types";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
 import {
@@ -50,8 +53,10 @@ import { Input } from "./ui/input";
 import {
   cancelPrompt,
   checkSessionAgentAuth,
+  commitSessionChanges,
   connectAcpSession,
   createMessage,
+  createSessionWorktree,
   listMessagesForSession,
   listAgentConnections,
   listSessionAvailableCommands,
@@ -77,6 +82,11 @@ interface SessionViewProps {
   }) => void;
   compact?: boolean;
   settings?: AppSettings;
+  onDelegateToAgent?: (opts: {
+    agentConnectionId: string;
+    prompt: string;
+    useWorktree: boolean;
+  }) => Promise<void>;
 }
 
 interface PromptUpdatePayload {
@@ -156,6 +166,7 @@ export default function SessionView({
   onClose,
   onActivityChange,
   settings,
+  onDelegateToAgent,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const [messages, setMessages] = useState<Message[]>([]);
@@ -172,6 +183,8 @@ export default function SessionView({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
+  const [showDelegateModal, setShowDelegateModal] = useState(false);
+  const [isCreatingWorktree, setIsCreatingWorktree] = useState(false);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
@@ -919,6 +932,54 @@ export default function SessionView({
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {session.worktree_branch ? (
+            <span
+              title={`Worktree: ${session.worktree_path ?? session.worktree_branch}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[11px] font-mono max-w-[140px] truncate"
+            >
+              <GitBranch className="h-3 w-3 shrink-0" />
+              <span className="truncate">{session.worktree_branch}</span>
+            </span>
+          ) : (
+            session.project_id && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label="Create git worktree"
+                title="Isolate session in a Git worktree"
+                disabled={isCreatingWorktree}
+                onClick={async () => {
+                  setIsCreatingWorktree(true);
+                  setError(null);
+                  try {
+                    const updated = await createSessionWorktree(session.id);
+                    onSessionUpdated?.(updated);
+                  } catch (err) {
+                    setError(String(err));
+                  } finally {
+                    setIsCreatingWorktree(false);
+                  }
+                }}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                {isCreatingWorktree ? "Creating…" : "Worktree"}
+              </Button>
+            )
+          )}
+          {onDelegateToAgent && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-label="Delegate to agent"
+              title="Delegate sub-task to another ACP agent"
+              onClick={() => setShowDelegateModal(true)}
+            >
+              <GitFork className="h-3.5 w-3.5" />
+              Delegate
+            </Button>
+          )}
           <Button
             variant={showSidePanel ? "secondary" : "outline"}
             size="xs"
@@ -1940,6 +2001,7 @@ export default function SessionView({
                 <DiffReviewPanel
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
+                  onCommit={(msg) => commitSessionChanges(session.id, msg)}
                 />
               </div>
             ) : sidePanelTab === "subagents" ? (
@@ -2030,6 +2092,15 @@ export default function SessionView({
             className="max-h-[90vh] max-w-[90vw] rounded-lg shadow-2xl object-contain"
           />
         </div>
+      )}
+      {showDelegateModal && onDelegateToAgent && (
+        <DelegateModal
+          agents={agentConnections}
+          defaultAgentId={selectedAgentId}
+          hasProject={Boolean(session.project_id)}
+          onDelegate={onDelegateToAgent}
+          onClose={() => setShowDelegateModal(false)}
+        />
       )}
     </div>
   );

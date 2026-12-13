@@ -24,8 +24,10 @@ vi.mock("../backend", async (importOriginal) => {
 vi.mock("../api", () => ({
   cancelPrompt: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
+  commitSessionChanges: vi.fn(),
   connectAcpSession: vi.fn(),
   createMessage: vi.fn(),
+  createSessionWorktree: vi.fn(),
   listAgentConnections: vi.fn(),
   listMessagesForSession: vi.fn(),
   listSessionAvailableCommands: vi.fn(),
@@ -1057,6 +1059,55 @@ describe("SessionView", () => {
     await waitFor(() => {
       expect(screen.getByText("Subagents (1)")).toBeInTheDocument();
       expect(screen.getByText("Worker A step 1")).toBeInTheDocument();
+    });
+  });
+
+  it("supports creating a git worktree and delegating to another agent", async () => {
+    const user = userEvent.setup();
+    const onSessionUpdated = vi.fn();
+    const onDelegateToAgent = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(api.createSessionWorktree).mockResolvedValue({
+      ...baseSession,
+      worktree_path: "C:\\dev\\.helix-worktrees\\helix-s1",
+      worktree_branch: "helix/s1",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        onSessionUpdated={onSessionUpdated}
+        onDelegateToAgent={onDelegateToAgent}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Create git worktree" }),
+    );
+    await waitFor(() => {
+      expect(api.createSessionWorktree).toHaveBeenCalledWith("s1");
+      expect(onSessionUpdated).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Delegate to agent" }));
+    expect(
+      screen.getByRole("dialog", { name: "Delegate task to agent" }),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText("Task Prompt"),
+      "Write unit tests in parallel",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Launch delegated session" }),
+    );
+
+    await waitFor(() => {
+      expect(onDelegateToAgent).toHaveBeenCalledWith({
+        agentConnectionId: "a1",
+        prompt: "Write unit tests in parallel",
+        useWorktree: true,
+      });
     });
   });
 });

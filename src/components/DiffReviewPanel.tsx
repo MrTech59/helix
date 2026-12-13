@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2, GitCommitHorizontal } from "lucide-react";
 import type { FileChangeEntry } from "../types";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 
 interface DiffReviewPanelProps {
   changes: FileChangeEntry[];
   focusedPath?: string | null;
+  onCommit?: (message: string) => Promise<string>;
 }
 
 function splitPath(fullPath: string): { name: string; dir: string } {
@@ -29,8 +32,11 @@ function StatusIcon({ status }: { status: string }) {
   return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />;
 }
 
-export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focusedPath }) => {
+export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focusedPath, onCommit }) => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [commitMessage, setCommitMessage] = useState("");
+  const [isCommitting, setIsCommitting] = useState(false);
+  const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (!focusedPath) return;
@@ -49,6 +55,22 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focus
   const totalAdded = changes.reduce((sum, c) => sum + c.added, 0);
   const totalRemoved = changes.reduce((sum, c) => sum + c.removed, 0);
 
+  const handleCommit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCommit || !commitMessage.trim() || isCommitting) return;
+    setIsCommitting(true);
+    setCommitStatus(null);
+    try {
+      const sha = await onCommit(commitMessage.trim());
+      setCommitMessage("");
+      setCommitStatus({ ok: true, text: `Committed ${sha}` });
+    } catch (err) {
+      setCommitStatus({ ok: false, text: String(err) });
+    } finally {
+      setIsCommitting(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-2.5 p-2.5 text-xs">
       <div className="flex items-center justify-between rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5">
@@ -60,6 +82,37 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focus
           <span className="text-rose-500">-{totalRemoved}</span>
         </span>
       </div>
+
+      {onCommit && (
+        <form onSubmit={handleCommit} className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <Input
+              placeholder="Commit message..."
+              value={commitMessage}
+              onChange={(e) => setCommitMessage(e.target.value)}
+              disabled={isCommitting}
+              className="h-7 text-xs flex-1"
+            />
+            <Button
+              type="submit"
+              size="xs"
+              disabled={!commitMessage.trim() || isCommitting}
+            >
+              <GitCommitHorizontal className="h-3.5 w-3.5" />
+              {isCommitting ? "Committing…" : "Commit"}
+            </Button>
+          </div>
+          {commitStatus && (
+            <p
+              className={`text-[11px] ${
+                commitStatus.ok ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {commitStatus.text}
+            </p>
+          )}
+        </form>
+      )}
 
       {changes.map((entry) => {
         const isCollapsed = collapsed[entry.path] ?? false;

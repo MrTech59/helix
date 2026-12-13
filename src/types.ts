@@ -43,6 +43,9 @@ export interface Session {
   title: string;
   agent_connection_id: string | null;
   acp_session_id: string | null;
+  worktree_path?: string | null;
+  worktree_branch?: string | null;
+  parent_session_id?: string | null;
   created_at: string;
   updated_at: string;
 }

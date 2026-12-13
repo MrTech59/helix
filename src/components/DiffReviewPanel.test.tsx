@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 
@@ -11,8 +11,9 @@ describe("DiffReviewPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders summary counts, file rows, and toggles diff sections", async () => {
+  it("renders summary counts, file rows, toggles diff sections, and commits changes", async () => {
     const user = userEvent.setup();
+    const onCommit = vi.fn().mockResolvedValue("abc1234");
     render(
       <DiffReviewPanel
         changes={[
@@ -32,6 +33,7 @@ describe("DiffReviewPanel", () => {
           },
         ]}
         focusedPath="src/components/App.tsx"
+        onCommit={onCommit}
       />,
     );
 
@@ -46,5 +48,16 @@ describe("DiffReviewPanel", () => {
 
     await user.click(screen.getByRole("button", { name: /App\.tsx/i }));
     expect(screen.queryByText("-old line")).not.toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText("Commit message..."),
+      "Update App",
+    );
+    await user.click(screen.getByRole("button", { name: "Commit" }));
+
+    await waitFor(() => {
+      expect(onCommit).toHaveBeenCalledWith("Update App");
+      expect(screen.getByText("Committed abc1234")).toBeInTheDocument();
+    });
   });
 });

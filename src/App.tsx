@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import {
+  createMessage,
   createProject,
   createSession,
+  createSessionWorktree,
   deleteSession,
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
+  sendPrompt,
   updateSessionTitle,
 } from "./api";
 import {
@@ -237,6 +240,31 @@ function App() {
       setSelectedProjectId(null);
       setFocusedSessionId(null);
     }
+  };
+
+  const handleDelegateToAgent = async (
+    parentSession: Session,
+    opts: { agentConnectionId: string; prompt: string; useWorktree: boolean },
+  ) => {
+    const words = opts.prompt.trim().split(/\s+/).slice(0, 5).join(" ");
+    const shortTitle =
+      words.length > 40 ? `${words.slice(0, 39)}…` : words || "Delegated task";
+    let child = await createSession(
+      parentSession.project_id,
+      shortTitle,
+      opts.agentConnectionId,
+    );
+    if (opts.useWorktree) {
+      child = await createSessionWorktree(child.id);
+    }
+    if (parentSession.project_id) {
+      await refreshProjectSessions(parentSession.project_id);
+    } else {
+      await loadProjects();
+    }
+    openSession(child, "tile");
+    await createMessage(child.id, "user", opts.prompt);
+    void sendPrompt(child.id, opts.prompt).catch(() => {});
   };
 
   const openSession = (session: Session, mode: "focus" | "tile") => {
@@ -541,6 +569,9 @@ function App() {
                       onSessionUpdated={handleSessionUpdated}
                       compact={visibleSessions.length > 1}
                       settings={settings}
+                      onDelegateToAgent={(opts) =>
+                        handleDelegateToAgent(sess, opts)
+                      }
                       onClose={() => closeSession(sess.id)}
                       onActivityChange={(status) =>
                         setSessionActivity((prev) => ({
