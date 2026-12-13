@@ -1,4 +1,4 @@
-import { backendInvoke as invoke } from "./backend";
+import { backendInvoke as invoke, isTauriEnv } from "./backend";
 import type {
   AcpListedSession,
   AgentConnection,
@@ -497,47 +497,123 @@ export const updateBrowserConfig = (
 export const detectBrowserExecutable = (): Promise<string | null> =>
   invoke("detect_browser_executable");
 
-export const browserGetState = (): Promise<BrowserState> =>
-  invoke("browser_get_state");
+export const browserGetState = (sessionId?: string): Promise<BrowserState> =>
+  invoke("browser_get_state", { sessionId: sessionId ?? null });
 
-export const browserOpen = (url: string): Promise<BrowserState> =>
-  invoke("browser_open", { url });
+export const browserOpen = (
+  url: string,
+  sessionId?: string,
+): Promise<BrowserState> =>
+  invoke("browser_open", { url, sessionId: sessionId ?? null });
 
-export const browserBack = (): Promise<BrowserState> => invoke("browser_back");
+export const browserBack = (sessionId?: string): Promise<BrowserState> =>
+  invoke("browser_back", { sessionId: sessionId ?? null });
 
-export const browserForward = (): Promise<BrowserState> =>
-  invoke("browser_forward");
+export const browserForward = (sessionId?: string): Promise<BrowserState> =>
+  invoke("browser_forward", { sessionId: sessionId ?? null });
 
-export const browserReload = (): Promise<BrowserState> =>
-  invoke("browser_reload");
+export const browserReload = (sessionId?: string): Promise<BrowserState> =>
+  invoke("browser_reload", { sessionId: sessionId ?? null });
 
-export const browserScreenshot = (): Promise<BrowserState> =>
-  invoke("browser_screenshot");
+export const browserScreenshot = (sessionId?: string): Promise<BrowserState> =>
+  invoke("browser_screenshot", { sessionId: sessionId ?? null });
 
 export const browserScroll = (
   direction: "up" | "down" | "left" | "right",
   amount = 300,
-): Promise<BrowserState> => invoke("browser_scroll", { direction, amount });
+  sessionId?: string,
+): Promise<BrowserState> =>
+  invoke("browser_scroll", { direction, amount, sessionId: sessionId ?? null });
 
 export const browserClickAt = (
   xRatio: number,
   yRatio: number,
+  sessionId?: string,
 ): Promise<BrowserState> =>
-  invoke("browser_click_at", { xRatio, yRatio });
+  invoke("browser_click_at", { xRatio, yRatio, sessionId: sessionId ?? null });
 
 export const browserSendKey = (
   key: string,
   text?: string,
+  sessionId?: string,
 ): Promise<BrowserState> =>
-  invoke("browser_send_key", { key, text: text ?? null });
+  invoke("browser_send_key", {
+    key,
+    text: text ?? null,
+    sessionId: sessionId ?? null,
+  });
 
-export const browserManualLogin = (url?: string): Promise<string> =>
-  invoke("browser_manual_login", { url: url ?? null });
+export const browserManualLogin = (
+  url?: string,
+  sessionId?: string,
+): Promise<string> =>
+  invoke("browser_manual_login", {
+    url: url ?? null,
+    sessionId: sessionId ?? null,
+  });
 
-export const browserClose = (): Promise<void> => invoke("browser_close");
+export const browserClose = (sessionId?: string): Promise<void> =>
+  invoke("browser_close", { sessionId: sessionId ?? null });
 
 export const browserPopoutWindow = (url: string): Promise<void> =>
   invoke("browser_popout_window", { url });
+
+export interface NativeBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export const nativeBrowserOpen = (
+  sessionId: string,
+  url: string,
+  bounds: NativeBrowserBounds,
+): Promise<void> =>
+  isTauriEnv()
+    ? invoke("native_browser_open", {
+        sessionId,
+        url,
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      })
+    : Promise.resolve();
+
+export const nativeBrowserSetBounds = (
+  sessionId: string,
+  bounds: NativeBrowserBounds,
+  visible: boolean,
+): Promise<void> =>
+  isTauriEnv()
+    ? invoke("native_browser_set_bounds", {
+        sessionId,
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        visible,
+      })
+    : Promise.resolve();
+
+export const nativeBrowserHide = (sessionId: string): Promise<void> =>
+  isTauriEnv()
+    ? invoke("native_browser_hide", { sessionId })
+    : Promise.resolve();
+
+export const nativeBrowserNav = (
+  sessionId: string,
+  action: "back" | "forward" | "reload",
+): Promise<void> =>
+  isTauriEnv()
+    ? invoke("native_browser_nav", { sessionId, action })
+    : Promise.resolve();
+
+export const nativeBrowserClose = (sessionId: string): Promise<void> =>
+  isTauriEnv()
+    ? invoke("native_browser_close", { sessionId })
+    : Promise.resolve();
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

@@ -18,12 +18,29 @@ use crate::db::Db;
 use crate::events::EventSink;
 
 use self::cdp::CdpClient;
+pub use self::cdp::NativeBrowserDriver;
 
 const BROWSER_CONFIG_KEY: &str = "browser_config";
 const HELIX_CDP_PORT_FILE: &str = "helix-cdp-port";
 
 pub fn is_profile_in_use_exit_code(code: Option<i32>) -> bool {
     code == Some(21)
+}
+
+pub fn build_manual_login_args(
+    port: u16,
+    profile_dir: &std::path::Path,
+    target_url: &str,
+) -> Vec<String> {
+    vec![
+        format!("--remote-debugging-port={}", port),
+        "--remote-debugging-address=127.0.0.1".to_string(),
+        "--remote-allow-origins=*".to_string(),
+        format!("--user-data-dir={}", profile_dir.to_string_lossy()),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        target_url.to_string(),
+    ]
 }
 
 pub fn parse_remote_debugging_port_from_cmdline(cmdline: &str) -> Option<u16> {
@@ -180,6 +197,8 @@ pub struct BrowserCursor {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub url: String,
     pub title: String,
     pub screenshot_base64: Option<String>,
@@ -267,13 +286,19 @@ pub fn detect_system_browser_executable() -> Option<String> {
     let mut candidates = Vec::new();
     #[cfg(target_os = "windows")]
     {
-        for env_var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
-            if let Ok(base) = std::env::var(env_var) {
-                let p = PathBuf::from(base);
-                candidates.push(p.join("Microsoft/Edge/Application/msedge.exe"));
-                candidates.push(p.join("Google/Chrome/Application/chrome.exe"));
-                candidates.push(p.join("BraveSoftware/Brave-Browser/Application/brave.exe"));
-                candidates.push(p.join("Chromium/Application/chrome.exe"));
+        let bases: Vec<PathBuf> = ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(|env_var| std::env::var(env_var).ok())
+            .map(PathBuf::from)
+            .collect();
+        for rel in [
+            "Microsoft/Edge/Application/msedge.exe",
+            "Google/Chrome/Application/chrome.exe",
+            "BraveSoftware/Brave-Browser/Application/brave.exe",
+            "Chromium/Application/chrome.exe",
+        ] {
+            for base in &bases {
+                candidates.push(base.join(rel));
             }
         }
     }
@@ -346,8 +371,12 @@ pub fn is_url_allowed(url: &str, allowed_domains: &[String]) -> Result<(), Strin
 }
 
 struct BrowserInner {
+    session_id: Option<String>,
+    cdp_port: Option<u16>,
+    target_id: Option<String>,
     child: Option<Child>,
     cdp: Option<Arc<CdpClient>>,
+    native_driver: Option<Arc<dyn NativeBrowserDriver>>,
     state: BrowserState,
     ref_map: HashMap<String, String>,
     event_sink: Option<Arc<dyn EventSink>>,
@@ -356,8 +385,12 @@ struct BrowserInner {
 impl Default for BrowserInner {
     fn default() -> Self {
         Self {
+            session_id: None,
+            cdp_port: None,
+            target_id: None,
             child: None,
             cdp: None,
+            native_driver: None,
             state: BrowserState::default(),
             ref_map: HashMap::new(),
             event_sink: None,
@@ -384,9 +417,23 @@ impl BrowserManager {
         Self::default()
     }
 
+    pub fn for_session(session_id: String) -> Self {
+        let mut inner = BrowserInner::default();
+        inner.state.session_id = Some(session_id.clone());
+        inner.session_id = Some(session_id);
+        Self {
+            inner: TokioMutex::new(inner),
+        }
+    }
+
     pub async fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
         let mut guard = self.inner.lock().await;
         guard.event_sink = Some(sink);
+    }
+
+    pub async fn set_native_driver(&self, driver: Arc<dyn NativeBrowserDriver>) {
+        let mut guard = self.inner.lock().await;
+        guard.native_driver = Some(driver);
     }
 
     pub async fn get_state(&self) -> BrowserState {
@@ -412,18 +459,12 @@ impl BrowserManager {
         headless: bool,
         profile_dir: &std::path::Path,
     ) -> Option<Arc<CdpClient>> {
-        let list_url = format!("http://127.0.0.1:{}/json/list", port);
-        let resp = http.get(&list_url).send().await.ok()?;
-        let targets = resp.json::<Vec<Value>>().await.ok()?;
-        let mut ws_url = targets
-            .iter()
-            .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
-            .or_else(|| targets.first())
-            .and_then(|t| t.get("webSocketDebuggerUrl"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        let is_session_scoped = self.inner.lock().await.session_id.is_some();
+        let mut ws_url: Option<String> = None;
+        let mut target_id: Option<String> = None;
 
-        if ws_url.is_none() && targets.is_empty() {
+        // Session-scoped managers allocate their own dedicated tab in the shared browser
+        if is_session_scoped {
             let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
             if let Ok(new_resp) = http.put(&new_url).send().await {
                 if let Ok(target) = new_resp.json::<Value>().await {
@@ -431,6 +472,44 @@ impl BrowserManager {
                         .get("webSocketDebuggerUrl")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
+                    target_id = target
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                }
+            }
+        }
+
+        if ws_url.is_none() {
+            let list_url = format!("http://127.0.0.1:{}/json/list", port);
+            let resp = http.get(&list_url).send().await.ok()?;
+            let targets = resp.json::<Vec<Value>>().await.ok()?;
+            let chosen = targets
+                .iter()
+                .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+                .or_else(|| targets.first());
+            ws_url = chosen
+                .and_then(|t| t.get("webSocketDebuggerUrl"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            target_id = chosen
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            if ws_url.is_none() && targets.is_empty() {
+                let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
+                if let Ok(new_resp) = http.put(&new_url).send().await {
+                    if let Ok(target) = new_resp.json::<Value>().await {
+                        ws_url = target
+                            .get("webSocketDebuggerUrl")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        target_id = target
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                    }
                 }
             }
         }
@@ -441,6 +520,8 @@ impl BrowserManager {
         let _ = std::fs::write(profile_dir.join(HELIX_CDP_PORT_FILE), port.to_string());
         let client = Arc::new(client);
         let mut guard = self.inner.lock().await;
+        guard.cdp_port = Some(port);
+        guard.target_id = target_id;
         guard.cdp = Some(client.clone());
         guard.state.is_open = true;
         guard.state.headless = headless;
@@ -469,6 +550,19 @@ impl BrowserManager {
         let cfg = load_browser_config(db).await;
         if !cfg.enabled {
             return Err("Browser integration is disabled in Settings → Browser".to_string());
+        }
+
+        // On desktop with a NativeBrowserDriver, route directly into the session's live WebView2
+        {
+            let mut guard = self.inner.lock().await;
+            if let (Some(driver), Some(sid)) = (guard.native_driver.clone(), guard.session_id.clone()) {
+                let client = Arc::new(CdpClient::from_native(driver, sid));
+                guard.cdp = Some(client.clone());
+                guard.state.is_open = true;
+                guard.state.headless = false;
+                Self::emit_state(&guard);
+                return Ok(client);
+            }
         }
         let exe = if !cfg.executable_path.trim().is_empty() {
             cfg.executable_path.trim().to_string()
@@ -879,16 +973,52 @@ impl BrowserManager {
     }
 
     pub async fn close(&self) -> Result<(), String> {
-        let mut guard = self.inner.lock().await;
-        guard.cdp = None;
-        if let Some(mut child) = guard.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        let (has_child, close_url, native_close) = {
+            let mut guard = self.inner.lock().await;
+            guard.cdp = None;
+            let native_close = match (guard.native_driver.clone(), guard.session_id.clone()) {
+                (Some(driver), Some(sid)) => Some((driver, sid)),
+                _ => None,
+            };
+            let has_child = if let Some(mut child) = guard.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(
+                    persistent_browser_profile_dir().join(HELIX_CDP_PORT_FILE),
+                );
+                true
+            } else {
+                false
+            };
+            let close_url = if !has_child {
+                match (guard.cdp_port, guard.target_id.take()) {
+                    (Some(port), Some(tid)) => {
+                        Some(format!("http://127.0.0.1:{}/json/close/{}", port, tid))
+                    }
+                    _ => None,
+                }
+            } else {
+                guard.target_id = None;
+                None
+            };
+            guard.cdp_port = None;
+            guard.state.is_open = false;
+            Self::push_log(&mut guard, "close", "Browser closed");
+            Self::emit_state(&guard);
+            (has_child, close_url, native_close)
+        };
+        let _ = has_child;
+        if let Some((driver, sid)) = native_close {
+            let _ = driver.close(sid).await;
         }
-        let _ = std::fs::remove_file(persistent_browser_profile_dir().join(HELIX_CDP_PORT_FILE));
-        guard.state.is_open = false;
-        Self::push_log(&mut guard, "close", "Browser closed");
-        Self::emit_state(&guard);
+        if let Some(url) = close_url {
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(1))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            let _ = http.get(&url).send().await;
+        }
         Ok(())
     }
 
@@ -919,6 +1049,33 @@ impl BrowserManager {
             is_url_allowed(&target, &cfg.allowed_domains)?;
         }
 
+        // If a NativeBrowserDriver is active for this session, open the URL right inside
+        // the live Browser panel so the user signs in directly in the shared WebView2.
+        let native_pair = {
+            let guard = self.inner.lock().await;
+            match (guard.native_driver.clone(), guard.session_id.clone()) {
+                (Some(driver), Some(sid)) => Some((driver, sid)),
+                _ => None,
+            }
+        };
+        if let Some((driver, sid)) = native_pair {
+            driver.ensure_open(sid, target.clone()).await?;
+            {
+                let mut guard = self.inner.lock().await;
+                guard.state.is_open = true;
+                guard.state.headless = false;
+                if target != "about:blank" {
+                    guard.state.url = target.clone();
+                }
+                Self::push_log(&mut guard, "manual-login", &target);
+                Self::emit_state(&guard);
+            }
+            return Ok(format!(
+                "Opened {} in the live Browser panel on the right. Please sign in directly in that panel and let me know when you're ready to continue.",
+                target
+            ));
+        }
+
         self.close().await?;
 
         let exe = if !cfg.executable_path.trim().is_empty() {
@@ -931,25 +1088,42 @@ impl BrowserManager {
 
         let profile_dir = persistent_browser_profile_dir();
         let _ = std::fs::create_dir_all(&profile_dir);
+
+        // Terminate any existing browser processes holding this profile so the visible
+        // sign-in window owns the profile lock and writes cookies cleanly.
+        let existing_procs = find_profile_browser_processes(&profile_dir);
+        if !existing_procs.is_empty() {
+            for proc_info in existing_procs {
+                terminate_process_by_pid(proc_info.pid);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
         for lock_name in [
             "SingletonLock",
             "SingletonCookie",
             "SingletonSocket",
             "DevToolsActivePort",
+            HELIX_CDP_PORT_FILE,
         ] {
             let _ = std::fs::remove_file(profile_dir.join(lock_name));
         }
 
-        Command::new(&exe)
-            .arg(format!("--user-data-dir={}", profile_dir.to_string_lossy()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg(&target)
+        let port = {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .map_err(|e| format!("Failed to allocate debugging port: {}", e))?;
+            listener.local_addr().map_err(|e| e.to_string())?.port()
+        };
+
+        let args = build_manual_login_args(port, &profile_dir, &target);
+        let mut cmd = Command::new(&exe);
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        cmd.spawn()
             .map_err(|e| format!("Failed to launch browser '{}': {}", exe, e))?;
+        let _ = std::fs::write(profile_dir.join(HELIX_CDP_PORT_FILE), port.to_string());
 
         {
             let mut guard = self.inner.lock().await;
@@ -958,7 +1132,7 @@ impl BrowserManager {
         }
 
         Ok(format!(
-            "Opened a real browser window at {} using Helix's persistent profile ({}). Please complete your sign-in in that window and close it when finished so Helix can reuse the saved cookies and session.",
+            "Opened a real browser window at {} using Helix's persistent profile ({}). Complete your sign-in in that window, then either leave it open (Helix will reuse its live session and cookies directly) or close it and ask the agent to continue.",
             target,
             profile_dir.to_string_lossy()
         ))
@@ -980,7 +1154,11 @@ impl BrowserManager {
         detail: &str,
     ) -> Result<Value, String> {
         let snap = cdp.snapshot_dom().await?;
-        let shot = cdp.capture_screenshot().await.ok();
+        let shot = if cdp.is_native() {
+            None
+        } else {
+            cdp.capture_screenshot().await.ok()
+        };
 
         let url = snap
             .get("url")
@@ -1031,5 +1209,50 @@ impl BrowserManager {
                 sink.emit("browser-update", payload);
             }
         }
+    }
+}
+
+#[derive(Default)]
+pub struct BrowserManagerPool {
+    default_manager: Arc<BrowserManager>,
+    sessions: TokioMutex<HashMap<String, Arc<BrowserManager>>>,
+    native_driver: TokioMutex<Option<Arc<dyn NativeBrowserDriver>>>,
+}
+
+impl BrowserManagerPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn default_manager(&self) -> Arc<BrowserManager> {
+        self.default_manager.clone()
+    }
+
+    pub async fn set_native_driver(&self, driver: Arc<dyn NativeBrowserDriver>) {
+        {
+            let mut guard = self.native_driver.lock().await;
+            *guard = Some(driver.clone());
+        }
+        let sessions = self.sessions.lock().await;
+        for mgr in sessions.values() {
+            mgr.set_native_driver(driver.clone()).await;
+        }
+    }
+
+    pub async fn for_session(&self, session_id: Option<&str>) -> Arc<BrowserManager> {
+        let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.default_manager.clone();
+        };
+        let native_driver = self.native_driver.lock().await.clone();
+        let mut guard = self.sessions.lock().await;
+        let mgr = guard
+            .entry(sid.to_string())
+            .or_insert_with(|| Arc::new(BrowserManager::for_session(sid.to_string())))
+            .clone();
+        drop(guard);
+        if let Some(driver) = native_driver {
+            mgr.set_native_driver(driver).await;
+        }
+        mgr
     }
 }

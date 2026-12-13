@@ -1,4 +1,7 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -10,9 +13,39 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+pub trait NativeBrowserDriver: Send + Sync {
+    fn ensure_open(
+        &self,
+        session_id: String,
+        url: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+    fn cdp_call(
+        &self,
+        session_id: String,
+        method: String,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+
+    fn close(
+        &self,
+        session_id: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+}
+
+enum CdpClientBackend {
+    WebSocket {
+        stream: TokioMutex<WsStream>,
+        next_id: AtomicU64,
+    },
+    Native {
+        driver: Arc<dyn NativeBrowserDriver>,
+        session_id: String,
+    },
+}
+
 pub struct CdpClient {
-    stream: TokioMutex<WsStream>,
-    next_id: AtomicU64,
+    backend: CdpClientBackend,
 }
 
 impl CdpClient {
@@ -21,56 +54,84 @@ impl CdpClient {
             .await
             .map_err(|e| format!("Failed to connect CDP WebSocket ({}): {}", ws_url, e))?;
         Ok(Self {
-            stream: TokioMutex::new(ws_stream),
-            next_id: AtomicU64::new(1),
+            backend: CdpClientBackend::WebSocket {
+                stream: TokioMutex::new(ws_stream),
+                next_id: AtomicU64::new(1),
+            },
         })
     }
 
-    pub async fn send(&self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let payload = json!({
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let mut ws = self.stream.lock().await;
-        ws.send(Message::Text(payload.to_string().into()))
-            .await
-            .map_err(|e| format!("CDP send error ({}): {}", method, e))?;
+    pub fn from_native(driver: Arc<dyn NativeBrowserDriver>, session_id: String) -> Self {
+        Self {
+            backend: CdpClientBackend::Native { driver, session_id },
+        }
+    }
 
-        let read_fut = async {
-            while let Some(frame) = ws.next().await {
-                let msg = frame.map_err(|e| format!("CDP read error ({}): {}", method, e))?;
-                match msg {
-                    Message::Text(txt) => {
-                        let parsed: Value = serde_json::from_str(&txt)
-                            .map_err(|e| format!("CDP JSON parse error: {}", e))?;
-                        if parsed.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                            if let Some(err) = parsed.get("error") {
-                                let err_msg = err
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("Unknown CDP error");
-                                return Err(format!("CDP {} failed: {}", method, err_msg));
+    pub fn is_native(&self) -> bool {
+        matches!(self.backend, CdpClientBackend::Native { .. })
+    }
+
+    pub async fn send(&self, method: &str, params: Value) -> Result<Value, String> {
+        match &self.backend {
+            CdpClientBackend::Native { driver, session_id } => {
+                driver
+                    .cdp_call(session_id.clone(), method.to_string(), params)
+                    .await
+            }
+            CdpClientBackend::WebSocket { stream, next_id } => {
+                let id = next_id.fetch_add(1, Ordering::SeqCst);
+                let payload = json!({
+                    "id": id,
+                    "method": method,
+                    "params": params,
+                });
+                let mut ws = stream.lock().await;
+                ws.send(Message::Text(payload.to_string().into()))
+                    .await
+                    .map_err(|e| format!("CDP send error ({}): {}", method, e))?;
+
+                let read_fut = async {
+                    while let Some(frame) = ws.next().await {
+                        let msg =
+                            frame.map_err(|e| format!("CDP read error ({}): {}", method, e))?;
+                        match msg {
+                            Message::Text(txt) => {
+                                let parsed: Value = serde_json::from_str(&txt)
+                                    .map_err(|e| format!("CDP JSON parse error: {}", e))?;
+                                if parsed.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                                    if let Some(err) = parsed.get("error") {
+                                        let err_msg = err
+                                            .get("message")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("Unknown CDP error");
+                                        return Err(format!("CDP {} failed: {}", method, err_msg));
+                                    }
+                                    return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
+                                }
                             }
-                            return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
+                            Message::Close(_) => {
+                                return Err(format!(
+                                    "CDP WebSocket closed while waiting for {}",
+                                    method
+                                ));
+                            }
+                            _ => {}
                         }
                     }
-                    Message::Close(_) => {
-                        return Err(format!("CDP WebSocket closed while waiting for {}", method));
-                    }
-                    _ => {}
-                }
-            }
-            Err(format!("CDP stream ended while waiting for {}", method))
-        };
+                    Err(format!("CDP stream ended while waiting for {}", method))
+                };
 
-        tokio::time::timeout(Duration::from_secs(15), read_fut)
-            .await
-            .map_err(|_| format!("CDP request timed out waiting for {}", method))?
+                tokio::time::timeout(Duration::from_secs(15), read_fut)
+                    .await
+                    .map_err(|_| format!("CDP request timed out waiting for {}", method))?
+            }
+        }
     }
 
     pub async fn enable(&self) -> Result<(), String> {
+        if self.is_native() {
+            return Ok(());
+        }
         let _ = self.send("Page.enable", json!({})).await?;
         let _ = self.send("Runtime.enable", json!({})).await?;
         let _ = self.send("DOM.enable", json!({})).await?;
@@ -78,7 +139,15 @@ impl CdpClient {
     }
 
     pub async fn navigate(&self, url: &str) -> Result<Value, String> {
-        self.send("Page.navigate", json!({ "url": url })).await
+        match &self.backend {
+            CdpClientBackend::Native { driver, session_id } => {
+                driver.ensure_open(session_id.clone(), url.to_string()).await?;
+                Ok(json!({ "url": url }))
+            }
+            CdpClientBackend::WebSocket { .. } => {
+                self.send("Page.navigate", json!({ "url": url })).await
+            }
+        }
     }
 
     pub async fn evaluate(&self, expression: &str) -> Result<Value, String> {

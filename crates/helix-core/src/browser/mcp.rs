@@ -5,8 +5,24 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::db::Db;
+use crate::events::EventSink;
 
-use super::BrowserManager;
+use super::{BrowserManager, BrowserManagerPool};
+
+pub fn extract_session_id_from_request_target(target: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k.trim() == "session_id" {
+                let decoded = v.trim();
+                if !decoded.is_empty() {
+                    return Some(decoded.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 
 pub struct BrowserMcpServer {
     pub port: u16,
@@ -14,6 +30,23 @@ pub struct BrowserMcpServer {
 
 impl BrowserMcpServer {
     pub async fn start(db: Db, manager: Arc<BrowserManager>) -> Result<Arc<Self>, String> {
+        Self::start_inner(db, Some(manager), None, None).await
+    }
+
+    pub async fn start_with_pool(
+        db: Db,
+        pool: Arc<BrowserManagerPool>,
+        sink: Option<Arc<dyn EventSink>>,
+    ) -> Result<Arc<Self>, String> {
+        Self::start_inner(db, None, Some(pool), sink).await
+    }
+
+    async fn start_inner(
+        db: Db,
+        fixed_manager: Option<Arc<BrowserManager>>,
+        pool: Option<Arc<BrowserManagerPool>>,
+        sink: Option<Arc<dyn EventSink>>,
+    ) -> Result<Arc<Self>, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| format!("Failed to bind Browser MCP server: {}", e))?;
@@ -28,9 +61,13 @@ impl BrowserMcpServer {
                     break;
                 };
                 let db_clone = db.clone();
-                let mgr_clone = manager.clone();
+                let mgr_clone = fixed_manager.clone();
+                let pool_clone = pool.clone();
+                let sink_clone = sink.clone();
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, db_clone, mgr_clone).await;
+                    let _ =
+                        handle_connection(stream, db_clone, mgr_clone, pool_clone, sink_clone)
+                            .await;
                 });
             }
         });
@@ -41,12 +78,23 @@ impl BrowserMcpServer {
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
+
+    pub fn url_for_session(&self, session_id: &str) -> String {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            self.url()
+        } else {
+            format!("http://127.0.0.1:{}/mcp?session_id={}", self.port, trimmed)
+        }
+    }
 }
 
 async fn handle_connection(
     mut stream: TcpStream,
     db: Db,
-    manager: Arc<BrowserManager>,
+    fixed_manager: Option<Arc<BrowserManager>>,
+    pool: Option<Arc<BrowserManagerPool>>,
+    sink: Option<Arc<dyn EventSink>>,
 ) -> Result<(), String> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -58,6 +106,7 @@ async fn handle_connection(
     if parts.len() < 2 {
         return Ok(());
     }
+    let session_id = extract_session_id_from_request_target(parts[1]);
 
     let mut content_length: usize = 0;
     loop {
@@ -83,6 +132,18 @@ async fn handle_connection(
             .await
             .map_err(|e| e.to_string())?;
     }
+
+    let manager = if let Some(ref p) = pool {
+        let mgr = p.for_session(session_id.as_deref()).await;
+        if let Some(ref s) = sink {
+            mgr.set_event_sink(Arc::clone(s)).await;
+        }
+        mgr
+    } else if let Some(m) = fixed_manager {
+        m
+    } else {
+        return Ok(());
+    };
 
     let response_json = handle_jsonrpc(&db, &manager, &body).await;
     let resp_bytes = response_json.as_bytes();

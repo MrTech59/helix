@@ -942,28 +942,58 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_get_state" => {
-            let res = service::browser_get_state(acp).await;
+            let res = service::browser_get_state(acp, opt_str_arg(args, "sessionId")).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_open" => {
-            let res =
-                service::browser_open(db, acp, &state.event_sink, str_arg(args, "url")?).await?;
+            let res = service::browser_open(
+                db,
+                acp,
+                &state.event_sink,
+                str_arg(args, "url")?,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_back" => {
-            let res = service::browser_back(db, acp, &state.event_sink).await?;
+            let res = service::browser_back(
+                db,
+                acp,
+                &state.event_sink,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_forward" => {
-            let res = service::browser_forward(db, acp, &state.event_sink).await?;
+            let res = service::browser_forward(
+                db,
+                acp,
+                &state.event_sink,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_reload" => {
-            let res = service::browser_reload(db, acp, &state.event_sink).await?;
+            let res = service::browser_reload(
+                db,
+                acp,
+                &state.event_sink,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_screenshot" => {
-            let res = service::browser_screenshot(db, acp, &state.event_sink).await?;
+            let res = service::browser_screenshot(
+                db,
+                acp,
+                &state.event_sink,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_scroll" => {
@@ -973,6 +1003,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 &state.event_sink,
                 str_arg(args, "direction")?,
                 i64_arg(args, "amount")?,
+                opt_str_arg(args, "sessionId"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -984,6 +1015,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 &state.event_sink,
                 f64_arg(args, "xRatio")?,
                 f64_arg(args, "yRatio")?,
+                opt_str_arg(args, "sessionId"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -995,6 +1027,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 &state.event_sink,
                 str_arg(args, "key")?,
                 opt_str_arg(args, "text"),
+                opt_str_arg(args, "sessionId"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -1005,12 +1038,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 acp,
                 &state.event_sink,
                 opt_str_arg(args, "url"),
+                opt_str_arg(args, "sessionId"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "browser_close" => {
-            service::browser_close(acp, &state.event_sink).await?;
+            service::browser_close(acp, &state.event_sink, opt_str_arg(args, "sessionId")).await?;
             Ok(Value::Null)
         }
         "open_file_link" | "browser_popout_window" => {

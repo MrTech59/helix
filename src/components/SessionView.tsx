@@ -516,7 +516,17 @@ export default function SessionView({
     listMcpServers()
       .then(setMcpServers)
       .catch(() => setMcpServers([]));
-    browserGetState()
+    setBrowserState({
+      url: "",
+      title: "",
+      screenshotBase64: null,
+      elements: [],
+      logs: [],
+      cursor: null,
+      isOpen: false,
+      headless: true,
+    });
+    browserGetState(session.id)
       .then(setBrowserState)
       .catch(() => {});
     if (session.project_id) {
@@ -534,6 +544,7 @@ export default function SessionView({
     let unlistenLog: UnlistenFn | undefined;
     let unlistenConsole: UnlistenFn | undefined;
     let unlistenBrowser: UnlistenFn | undefined;
+    let unlistenNativeAgentOpen: UnlistenFn | undefined;
 
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
@@ -764,6 +775,12 @@ export default function SessionView({
 
     listen<BrowserState>("browser-update", (event) => {
       if (event.payload) {
+        if (
+          event.payload.sessionId &&
+          event.payload.sessionId !== session.id
+        ) {
+          return;
+        }
         setBrowserState(event.payload);
         if (
           autoOpenBrowserRef.current &&
@@ -779,6 +796,31 @@ export default function SessionView({
         fn();
       } else {
         unlistenBrowser = fn;
+      }
+    });
+
+    listen<{ sessionId?: string; url?: string }>(
+      "native-browser-agent-open",
+      (event) => {
+        if (!event.payload || event.payload.sessionId !== session.id) return;
+        const navUrl = event.payload.url || "";
+        setBrowserState((prev) => ({
+          ...prev,
+          sessionId: session.id,
+          url: navUrl && navUrl !== "about:blank" ? navUrl : prev.url,
+          isOpen: true,
+          headless: false,
+        }));
+        if (autoOpenBrowserRef.current) {
+          setShowSidePanel(true);
+          setSidePanelTab("browser");
+        }
+      },
+    ).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenNativeAgentOpen = fn;
       }
     });
 
@@ -879,6 +921,7 @@ export default function SessionView({
       if (unlistenLog) unlistenLog();
       if (unlistenConsole) unlistenConsole();
       if (unlistenBrowser) unlistenBrowser();
+      if (unlistenNativeAgentOpen) unlistenNativeAgentOpen();
       if (unlistenTeamworkRun) unlistenTeamworkRun();
       if (unlistenTeamworkTask) unlistenTeamworkTask();
       if (unlistenTeamworkNote) unlistenTeamworkNote();
@@ -1349,7 +1392,7 @@ export default function SessionView({
             ? rawUrl
             : `https://${rawUrl}`;
           try {
-            const next = await browserOpen(target);
+            const next = await browserOpen(target, session.id);
             setBrowserState(next);
           } catch (err) {
             setError(String(err));
@@ -4398,6 +4441,7 @@ export default function SessionView({
               </div>
             ) : sidePanelTab === "browser" ? (
               <BrowserPanel
+                sessionId={session.id}
                 state={browserState}
                 onStateChange={setBrowserState}
               />

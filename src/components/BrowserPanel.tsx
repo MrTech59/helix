@@ -21,27 +21,42 @@ import {
   browserScreenshot,
   browserScroll,
   browserSendKey,
+  nativeBrowserClose,
+  nativeBrowserHide,
+  nativeBrowserNav,
+  nativeBrowserOpen,
+  nativeBrowserSetBounds,
 } from "../api";
+import { backendListen, isTauriEnv } from "../backend";
 import type { BrowserState } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 interface BrowserPanelProps {
+  sessionId?: string;
   state: BrowserState;
   onStateChange: (next: BrowserState) => void;
 }
 
 export default function BrowserPanel({
+  sessionId,
   state,
   onStateChange,
 }: BrowserPanelProps) {
+  const useNativeWebview = isTauriEnv() && Boolean(sessionId);
   const [urlInput, setUrlInput] = useState(state.url || "https://");
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [nativeOpenMap, setNativeOpenMap] = useState<Record<string, boolean>>({});
+  const nativeContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollBusyRef = useRef(false);
   const keyQueueRef = useRef<Array<{ key: string; text?: string }>>([]);
   const keyFlushingRef = useRef(false);
+
+  const isNativeOpen = Boolean(sessionId && nativeOpenMap[sessionId]);
+  const showNativeViewport =
+    useNativeWebview && (isNativeOpen || !state.screenshotBase64);
 
   const flushKeyQueue = async () => {
     if (keyFlushingRef.current) return;
@@ -57,10 +72,10 @@ export default function BrowserPanel({
           ) {
             merged += keyQueueRef.current.shift()!.text!;
           }
-          const next = await browserSendKey(merged, merged);
+          const next = await browserSendKey(merged, merged, sessionId);
           onStateChange(next);
         } else {
-          const next = await browserSendKey(first.key);
+          const next = await browserSendKey(first.key, undefined, sessionId);
           onStateChange(next);
         }
       }
@@ -72,10 +87,109 @@ export default function BrowserPanel({
   };
 
   useEffect(() => {
-    if (state.url) {
+    if (state.url && !showNativeViewport) {
       setUrlInput(state.url);
     }
-  }, [state.url]);
+  }, [state.url, showNativeViewport]);
+
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId) return;
+    if (state.isOpen && !state.screenshotBase64 && !isNativeOpen) {
+      setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+    }
+  }, [useNativeWebview, sessionId, state.isOpen, state.screenshotBase64, isNativeOpen]);
+
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId) return;
+    let cancelled = false;
+    let unlistenNav: (() => void) | undefined;
+    let unlistenAgentOpen: (() => void) | undefined;
+    void backendListen<{ sessionId?: string; url?: string }>(
+      "native-browser-navigated",
+      (event) => {
+        if (cancelled) return;
+        const payload = event.payload;
+        if (payload?.sessionId === sessionId && payload.url) {
+          setUrlInput(payload.url);
+        }
+      },
+    ).then((fn) => {
+      if (cancelled) fn();
+      else unlistenNav = fn;
+    });
+    void backendListen<{ sessionId?: string; url?: string }>(
+      "native-browser-agent-open",
+      (event) => {
+        if (cancelled) return;
+        const payload = event.payload;
+        if (payload?.sessionId === sessionId) {
+          setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+          if (payload.url && payload.url !== "about:blank") {
+            setUrlInput(payload.url);
+          }
+        }
+      },
+    ).then((fn) => {
+      if (cancelled) fn();
+      else unlistenAgentOpen = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlistenNav?.();
+      unlistenAgentOpen?.();
+    };
+  }, [useNativeWebview, sessionId]);
+
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId || !isNativeOpen) return;
+
+    const syncBounds = () => {
+      const el = nativeContainerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const hasModalOpen =
+        document.hidden || Boolean(document.querySelector('[role="dialog"]'));
+      void nativeBrowserSetBounds(
+        sessionId,
+        {
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+        },
+        !hasModalOpen && rect.width >= 2 && rect.height >= 2,
+      );
+    };
+
+    syncBounds();
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(syncBounds)
+        : null;
+    if (ro && nativeContainerRef.current) {
+      ro.observe(nativeContainerRef.current);
+    }
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(syncBounds)
+        : null;
+    mo?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["role"],
+    });
+    window.addEventListener("resize", syncBounds);
+    document.addEventListener("visibilitychange", syncBounds);
+
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener("resize", syncBounds);
+      document.removeEventListener("visibilitychange", syncBounds);
+      void nativeBrowserHide(sessionId);
+    };
+  }, [useNativeWebview, sessionId, isNativeOpen]);
 
   const runAction = async (fn: () => Promise<BrowserState>) => {
     setIsBusy(true);
@@ -97,7 +211,29 @@ export default function BrowserPanel({
     if (!/^https?:\/\//i.test(target)) {
       target = `https://${target}`;
     }
-    void runAction(() => browserOpen(target));
+    if (useNativeWebview && sessionId) {
+      setIsBusy(true);
+      setError(null);
+      const rect = nativeContainerRef.current?.getBoundingClientRect();
+      const bounds =
+        rect && rect.width >= 2 && rect.height >= 2
+          ? {
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+            }
+          : { x: 0, y: 120, width: 420, height: 500 };
+      void nativeBrowserOpen(sessionId, target, bounds)
+        .then(() => {
+          setUrlInput(target);
+          setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+        })
+        .catch((err) => setError(String(err)))
+        .finally(() => setIsBusy(false));
+      return;
+    }
+    void runAction(() => browserOpen(target, sessionId));
   };
 
   return (
@@ -125,8 +261,16 @@ export default function BrowserPanel({
               size="icon"
               aria-label="Browser back"
               title="Back"
-              disabled={isBusy}
-              onClick={() => void runAction(browserBack)}
+              disabled={isBusy || (useNativeWebview && !isNativeOpen)}
+              onClick={() => {
+                if (useNativeWebview && sessionId) {
+                  void nativeBrowserNav(sessionId, "back").catch((err) =>
+                    setError(String(err)),
+                  );
+                } else {
+                  void runAction(() => browserBack(sessionId));
+                }
+              }}
               className="h-6 w-6 text-neutral-300 hover:text-white"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
@@ -137,8 +281,16 @@ export default function BrowserPanel({
               size="icon"
               aria-label="Browser forward"
               title="Forward"
-              disabled={isBusy}
-              onClick={() => void runAction(browserForward)}
+              disabled={isBusy || (useNativeWebview && !isNativeOpen)}
+              onClick={() => {
+                if (useNativeWebview && sessionId) {
+                  void nativeBrowserNav(sessionId, "forward").catch((err) =>
+                    setError(String(err)),
+                  );
+                } else {
+                  void runAction(() => browserForward(sessionId));
+                }
+              }}
               className="h-6 w-6 text-neutral-300 hover:text-white"
             >
               <ArrowRight className="h-3.5 w-3.5" />
@@ -149,75 +301,97 @@ export default function BrowserPanel({
               size="icon"
               aria-label="Browser reload"
               title="Reload"
-              disabled={isBusy}
-              onClick={() => void runAction(browserReload)}
+              disabled={isBusy || (useNativeWebview && !isNativeOpen)}
+              onClick={() => {
+                if (useNativeWebview && sessionId) {
+                  void nativeBrowserNav(sessionId, "reload").catch((err) =>
+                    setError(String(err)),
+                  );
+                } else {
+                  void runAction(() => browserReload(sessionId));
+                }
+              }}
               className="h-6 w-6 text-neutral-300 hover:text-white"
             >
               <RotateCw className="h-3.5 w-3.5" />
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Browser screenshot"
-              title="Capture screenshot"
-              disabled={isBusy}
-              onClick={() => void runAction(browserScreenshot)}
-              className="h-6 w-6 text-neutral-300 hover:text-white"
-            >
-              <Camera className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Browser scroll up"
-              title="Scroll page up"
-              disabled={isBusy || !state.isOpen}
-              onClick={() => void runAction(() => browserScroll("up", 350))}
-              className="h-6 w-6 text-neutral-300 hover:text-white"
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Browser scroll down"
-              title="Scroll page down"
-              disabled={isBusy || !state.isOpen}
-              onClick={() => void runAction(() => browserScroll("down", 350))}
-              className="h-6 w-6 text-neutral-300 hover:text-white"
-            >
-              <ArrowDown className="h-3.5 w-3.5" />
-            </Button>
+            {!useNativeWebview && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Browser screenshot"
+                  title="Capture screenshot"
+                  disabled={isBusy}
+                  onClick={() => void runAction(() => browserScreenshot(sessionId))}
+                  className="h-6 w-6 text-neutral-300 hover:text-white"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Browser scroll up"
+                  title="Scroll page up"
+                  disabled={isBusy || !state.isOpen}
+                  onClick={() => void runAction(() => browserScroll("up", 350, sessionId))}
+                  className="h-6 w-6 text-neutral-300 hover:text-white"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Browser scroll down"
+                  title="Scroll page down"
+                  disabled={isBusy || !state.isOpen}
+                  onClick={() => void runAction(() => browserScroll("down", 350, sessionId))}
+                  className="h-6 w-6 text-neutral-300 hover:text-white"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </Button>
+              </>
+            )}
           </div>
           <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              aria-label="Manual browser sign in"
-              title="Open real Chrome/Edge window on Helix profile to sign in (saves cookies)"
-              disabled={isBusy}
-              onClick={() => {
-                const rawTarget = (state.url || urlInput).trim();
-                const target =
-                  rawTarget && rawTarget !== "https://" ? rawTarget : undefined;
-                setError(null);
-                void browserManualLogin(target)
-                  .then((msg) => {
-                    setInfoMessage(msg);
-                    onStateChange({ ...state, isOpen: false });
-                  })
-                  .catch((err) => setError(String(err)));
-              }}
-              className="h-6 text-[11px] border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
-            >
-              <LogIn className="h-3 w-3" />
-              Sign in
-            </Button>
-            {state.isOpen && (
+            {useNativeWebview ? (
+              <span
+                data-testid="native-webview-badge"
+                title="Native Edge WebView2 with OS Device PRT / SSO"
+                className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium"
+              >
+                Native WebView
+              </span>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label="Manual browser sign in"
+                title="Open real Chrome/Edge window on Helix profile to sign in (saves cookies)"
+                disabled={isBusy}
+                onClick={() => {
+                  const rawTarget = (state.url || urlInput).trim();
+                  const target =
+                    rawTarget && rawTarget !== "https://" ? rawTarget : undefined;
+                  setError(null);
+                  void browserManualLogin(target, sessionId)
+                    .then((msg) => {
+                      setInfoMessage(msg);
+                      onStateChange({ ...state, isOpen: false });
+                    })
+                    .catch((err) => setError(String(err)));
+                }}
+                className="h-6 text-[11px] border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
+              >
+                <LogIn className="h-3 w-3" />
+                Sign in
+              </Button>
+            )}
+            {(useNativeWebview ? isNativeOpen : state.isOpen) && (
               <Button
                 type="button"
                 variant="ghost"
@@ -225,11 +399,22 @@ export default function BrowserPanel({
                 aria-label="Close browser"
                 title="Close browser session"
                 onClick={() => {
-                  void browserClose()
-                    .then(() =>
-                      onStateChange({ ...state, isOpen: false }),
-                    )
-                    .catch((err) => setError(String(err)));
+                  if (useNativeWebview && sessionId) {
+                    void nativeBrowserClose(sessionId)
+                      .then(() =>
+                        setNativeOpenMap((prev) => ({
+                          ...prev,
+                          [sessionId]: false,
+                        })),
+                      )
+                      .catch((err) => setError(String(err)));
+                  } else {
+                    void browserClose(sessionId)
+                      .then(() =>
+                        onStateChange({ ...state, isOpen: false }),
+                      )
+                      .catch((err) => setError(String(err)));
+                  }
                 }}
                 className="h-6 w-6 text-neutral-400 hover:text-red-400"
               >
@@ -259,7 +444,21 @@ export default function BrowserPanel({
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-2.5 space-y-2">
+      {showNativeViewport ? (
+        <div
+          ref={nativeContainerRef}
+          data-testid="native-browser-host"
+          className="flex-1 relative min-h-0 flex items-center justify-center p-4"
+        >
+          {!isNativeOpen && (
+            <div className="rounded border border-dashed border-neutral-800 p-6 text-center text-xs text-neutral-500">
+              Enter a URL above to open an isolated Edge WebView2 browser for
+              this chat (supports native Windows SSO / Device PRT).
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-auto p-2.5 space-y-2">
         {state.title && (
           <div className="text-[11px] text-neutral-400 truncate">
             {state.title}
@@ -284,7 +483,7 @@ export default function BrowserPanel({
                   1,
                   Math.max(0, (e.clientY - rect.top) / rect.height),
                 );
-                void browserClickAt(xRatio, yRatio)
+                void browserClickAt(xRatio, yRatio, sessionId)
                   .then((next) => onStateChange(next))
                   .catch((err) => setError(String(err)));
               }}
@@ -320,7 +519,7 @@ export default function BrowserPanel({
                   Math.max(150, Math.abs(Math.round(e.deltaY)) * 2),
                 );
                 scrollBusyRef.current = true;
-                void browserScroll(dir, amount)
+                void browserScroll(dir, amount, sessionId)
                   .then((next) => onStateChange(next))
                   .catch((err) => setError(String(err)))
                   .finally(() => {
@@ -381,6 +580,7 @@ export default function BrowserPanel({
           </details>
         )}
       </div>
+      )}
     </div>
   );
 }

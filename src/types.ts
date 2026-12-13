@@ -106,6 +106,7 @@ export interface BrowserCursor {
 }
 
 export interface BrowserState {
+  sessionId?: string | null;
   url: string;
   title: string;
   screenshotBase64: string | null;

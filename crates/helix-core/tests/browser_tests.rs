@@ -7,11 +7,11 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
-use helix_core::browser::mcp::BrowserMcpServer;
+use helix_core::browser::mcp::{extract_session_id_from_request_target, BrowserMcpServer};
 use helix_core::browser::{
-    detect_browser_from_candidates, is_profile_in_use_exit_code, is_url_allowed,
-    parse_remote_debugging_port_from_cmdline, persistent_browser_profile_dir, read_saved_cdp_ports,
-    BrowserManager,
+    build_manual_login_args, detect_browser_from_candidates, is_profile_in_use_exit_code,
+    is_url_allowed, parse_remote_debugging_port_from_cmdline, persistent_browser_profile_dir,
+    read_saved_cdp_ports, BrowserManager, BrowserManagerPool, NativeBrowserDriver,
 };
 use helix_core::db::init_db_at;
 use helix_core::events::EventSink;
@@ -377,6 +377,148 @@ fn reads_and_deduplicates_saved_cdp_ports() {
     std::fs::write(tmp_dir.join("helix-cdp-port"), "not-a-port").unwrap();
     std::fs::write(tmp_dir.join("DevToolsActivePort"), "0\n").unwrap();
     assert!(read_saved_cdp_ports(&tmp_dir).is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn browser_manager_pool_isolates_sessions_and_parses_mcp_session_query() {
+    assert_eq!(
+        extract_session_id_from_request_target("/mcp?session_id=chat-1"),
+        Some("chat-1".to_string())
+    );
+    assert_eq!(
+        extract_session_id_from_request_target("/mcp?foo=bar&session_id=chat-2"),
+        Some("chat-2".to_string())
+    );
+    assert_eq!(extract_session_id_from_request_target("/mcp"), None);
+
+    let pool = BrowserManagerPool::new();
+    let m1 = pool.for_session(Some("chat-1")).await;
+    let m2 = pool.for_session(Some("chat-2")).await;
+    let m1_again = pool.for_session(Some("chat-1")).await;
+    let default_m = pool.for_session(None).await;
+
+    assert!(Arc::ptr_eq(&m1, &m1_again));
+    assert!(!Arc::ptr_eq(&m1, &m2));
+    assert!(!Arc::ptr_eq(&m1, &default_m));
+
+    assert_eq!(m1.get_state().await.session_id.as_deref(), Some("chat-1"));
+    assert_eq!(m2.get_state().await.session_id.as_deref(), Some("chat-2"));
+    assert_eq!(default_m.get_state().await.session_id, None);
+}
+
+#[test]
+fn manual_login_args_include_cdp_port_and_persistent_profile() {
+    let profile = std::path::Path::new(r"C:\Users\test\helix-browser-profile");
+    let args = build_manual_login_args(49152, profile, "https://partner.steamgames.com/");
+
+    assert!(args.contains(&"--remote-debugging-port=49152".to_string()));
+    assert!(args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
+    assert!(args.contains(&"--remote-allow-origins=*".to_string()));
+    assert!(args.iter().any(|a| a.starts_with("--user-data-dir=")));
+    assert!(!args.iter().any(|a| a.contains("--headless")));
+    assert_eq!(args.last().map(String::as_str), Some("https://partner.steamgames.com/"));
+}
+
+#[tokio::test]
+async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login() {
+    struct MockNativeDriver {
+        opened: Mutex<Vec<(String, String)>>,
+        cdp_calls: Mutex<Vec<(String, String)>>,
+        closed: Mutex<Vec<String>>,
+    }
+
+    impl NativeBrowserDriver for MockNativeDriver {
+        fn ensure_open(
+            &self,
+            session_id: String,
+            url: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            self.opened.lock().unwrap().push((session_id, url));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cdp_call(
+            &self,
+            session_id: String,
+            method: String,
+            _params: Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>> {
+            self.cdp_calls.lock().unwrap().push((session_id, method));
+            Box::pin(async {
+                Ok(json!({
+                    "result": {
+                        "value": {
+                            "url": "https://partner.steamgames.com/dashboard",
+                            "title": "Steamworks",
+                            "textExcerpt": "Welcome, justimodi",
+                            "elements": [
+                                {
+                                    "refId": "@e1",
+                                    "tag": "a",
+                                    "role": "",
+                                    "text": "View Dashboard",
+                                    "selector": "a.btn"
+                                }
+                            ]
+                        }
+                    }
+                }))
+            })
+        }
+
+        fn close(
+            &self,
+            session_id: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            self.closed.lock().unwrap().push(session_id);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("helix-native-drv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
+
+    let driver = Arc::new(MockNativeDriver {
+        opened: Mutex::new(Vec::new()),
+        cdp_calls: Mutex::new(Vec::new()),
+        closed: Mutex::new(Vec::new()),
+    });
+
+    let pool = BrowserManagerPool::new();
+    pool.set_native_driver(driver.clone()).await;
+
+    let mgr = pool.for_session(Some("steam-chat")).await;
+    let snap = mgr
+        .open_url(&db, "https://partner.steamgames.com/dashboard")
+        .await
+        .unwrap();
+    assert_eq!(snap["title"], "Steamworks");
+
+    let state = mgr.get_state().await;
+    assert_eq!(state.url, "https://partner.steamgames.com/dashboard");
+    assert_eq!(state.screenshot_base64, None);
+    assert!(state.is_open);
+    assert!(!state.headless);
+
+    let login_msg = mgr
+        .open_manual_login(&db, Some("https://partner.steamgames.com/"))
+        .await
+        .unwrap();
+    assert!(login_msg.contains("live Browser panel"));
+
+    mgr.close().await.unwrap();
+    assert_eq!(driver.opened.lock().unwrap().len(), 2);
+    assert!(driver
+        .cdp_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(sid, m)| sid == "steam-chat" && m == "Runtime.evaluate"));
+    assert_eq!(driver.closed.lock().unwrap().as_slice(), &["steam-chat"]);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

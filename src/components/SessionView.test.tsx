@@ -50,6 +50,11 @@ vi.mock("../api", () => ({
   browserScreenshot: vi.fn(),
   browserScroll: vi.fn(),
   browserSendKey: vi.fn(),
+  nativeBrowserClose: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserHide: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserNav: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserOpen: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserSetBounds: vi.fn().mockResolvedValue(undefined),
   cancelPrompt: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
   commitSessionChanges: vi.fn(),
@@ -1285,10 +1290,28 @@ describe("SessionView", () => {
     const consoleBtn = await screen.findByRole("button", { name: "Console (0)" });
     expect(consoleBtn.querySelector("span.sr-only")).toBeTruthy();
 
-    // Emitting a browser-update event with isOpen=true auto-opens the side panel on Browser tab
+    // Emitting a browser-update event for a different sessionId must be ignored
     act(() => {
       listeners.get("browser-update")?.({
         payload: {
+          sessionId: "other-chat-id",
+          url: "https://evil.example",
+          title: "Other Chat Page",
+          screenshotBase64: "iVBORw0KGgoAAAANSUhEUg==",
+          elements: [],
+          logs: [],
+          isOpen: true,
+          headless: true,
+        },
+      });
+    });
+    expect(screen.queryByAltText("Other Chat Page")).not.toBeInTheDocument();
+
+    // Emitting a browser-update event with matching sessionId auto-opens the side panel on Browser tab
+    act(() => {
+      listeners.get("browser-update")?.({
+        payload: {
+          sessionId: baseSession.id,
           url: "https://helix.dev",
           title: "Helix Live",
           screenshotBase64: "iVBORw0KGgoAAAANSUhEUg==",
@@ -1383,7 +1406,7 @@ describe("SessionView", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(api.browserOpen).toHaveBeenCalledWith("https://google.com");
+      expect(api.browserOpen).toHaveBeenCalledWith("https://google.com", "s1");
     });
     expect(api.sendPrompt).not.toHaveBeenCalled();
     expect(api.createMessage).not.toHaveBeenCalled();
@@ -1444,7 +1467,7 @@ describe("SessionView", () => {
     await user.type(input, "/helix:browse example.com");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => {
-      expect(api.browserOpen).toHaveBeenCalledWith("https://example.com");
+      expect(api.browserOpen).toHaveBeenCalledWith("https://example.com", "s2");
     });
   });
 
@@ -1475,7 +1498,7 @@ describe("SessionView", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(api.browserOpen).toHaveBeenCalledWith("https://example.com");
+      expect(api.browserOpen).toHaveBeenCalledWith("https://example.com", "s1");
       expect(api.sendPrompt).toHaveBeenCalledWith(
         "s1",
         "I have opened https://example.com in the integrated browser. list all the links on the page",

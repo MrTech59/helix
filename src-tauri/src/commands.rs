@@ -628,8 +628,9 @@ pub fn detect_browser_executable() -> Option<String> {
 #[tauri::command]
 pub async fn browser_get_state(
     acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    Ok(service::browser_get_state(&acp).await)
+    Ok(service::browser_get_state(&acp, session_id).await)
 }
 
 #[tauri::command]
@@ -638,10 +639,11 @@ pub async fn browser_open(
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
     url: String,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_open(&db, &acp, &sink, url).await
+    service::browser_open(&db, &acp, &sink, url, session_id).await
 }
 
 #[tauri::command]
@@ -649,10 +651,11 @@ pub async fn browser_back(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_back(&db, &acp, &sink).await
+    service::browser_back(&db, &acp, &sink, session_id).await
 }
 
 #[tauri::command]
@@ -660,10 +663,11 @@ pub async fn browser_forward(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_forward(&db, &acp, &sink).await
+    service::browser_forward(&db, &acp, &sink, session_id).await
 }
 
 #[tauri::command]
@@ -671,10 +675,11 @@ pub async fn browser_reload(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_reload(&db, &acp, &sink).await
+    service::browser_reload(&db, &acp, &sink, session_id).await
 }
 
 #[tauri::command]
@@ -682,10 +687,11 @@ pub async fn browser_screenshot(
     app: tauri::AppHandle,
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_screenshot(&db, &acp, &sink).await
+    service::browser_screenshot(&db, &acp, &sink, session_id).await
 }
 
 #[tauri::command]
@@ -695,10 +701,11 @@ pub async fn browser_scroll(
     acp: State<'_, Arc<AcpSessionManager>>,
     direction: String,
     amount: i64,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_scroll(&db, &acp, &sink, direction, amount).await
+    service::browser_scroll(&db, &acp, &sink, direction, amount, session_id).await
 }
 
 #[tauri::command]
@@ -708,10 +715,11 @@ pub async fn browser_click_at(
     acp: State<'_, Arc<AcpSessionManager>>,
     x_ratio: f64,
     y_ratio: f64,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_click_at(&db, &acp, &sink, x_ratio, y_ratio).await
+    service::browser_click_at(&db, &acp, &sink, x_ratio, y_ratio, session_id).await
 }
 
 #[tauri::command]
@@ -721,10 +729,11 @@ pub async fn browser_send_key(
     acp: State<'_, Arc<AcpSessionManager>>,
     key: String,
     text: Option<String>,
+    session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_send_key(&db, &acp, &sink, key, text).await
+    service::browser_send_key(&db, &acp, &sink, key, text, session_id).await
 }
 
 #[tauri::command]
@@ -733,20 +742,22 @@ pub async fn browser_manual_login(
     db: State<'_, Db>,
     acp: State<'_, Arc<AcpSessionManager>>,
     url: Option<String>,
+    session_id: Option<String>,
 ) -> Result<String, String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_manual_login(&db, &acp, &sink, url).await
+    service::browser_manual_login(&db, &acp, &sink, url, session_id).await
 }
 
 #[tauri::command]
 pub async fn browser_close(
     app: tauri::AppHandle,
     acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
 ) -> Result<(), String> {
     let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
         std::sync::Arc::new(TauriEventSink(app));
-    service::browser_close(&acp, &sink).await
+    service::browser_close(&acp, &sink, session_id).await
 }
 
 #[tauri::command]
@@ -773,6 +784,168 @@ pub async fn browser_popout_window(app: tauri::AppHandle, url: String) -> Result
     .inner_size(1100.0, 760.0)
     .build()
     .map_err(|e| format!("Failed to open browser window: {}", e))?;
+    Ok(())
+}
+
+pub fn native_browser_webview_label(session_id: &str) -> String {
+    let sanitized: String = session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    let suffix = if sanitized.is_empty() {
+        "default"
+    } else {
+        sanitized.as_str()
+    };
+    format!("helix-browser-{}", suffix)
+}
+
+#[tauri::command]
+pub async fn native_browser_open(
+    app: tauri::AppHandle,
+    session_id: String,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Rect};
+
+    let trimmed = url.trim();
+    let target = if trimmed.is_empty() {
+        "about:blank"
+    } else {
+        trimmed
+    };
+    let parsed = tauri::Url::parse(target).map_err(|e| format!("Invalid URL: {}", e))?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" && target != "about:blank" {
+        return Err("Only http:// and https:// URLs are allowed".to_string());
+    }
+
+    let label = native_browser_webview_label(&session_id);
+    let safe_w = width.max(1.0);
+    let safe_h = height.max(1.0);
+
+    if let Some(webview) = app.get_webview(&label) {
+        let _ = webview.set_bounds(Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(safe_w, safe_h).into(),
+        });
+        let _ = webview.show();
+        webview
+            .navigate(parsed)
+            .map_err(|e| format!("Failed to navigate browser webview: {}", e))?;
+        return Ok(());
+    }
+
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+    let app_handle = app.clone();
+    let nav_session_id = session_id.clone();
+
+    let builder = tauri::webview::WebviewBuilder::new(&label, tauri::WebviewUrl::External(parsed))
+        .on_navigation(move |nav_url| {
+            let _ = app_handle.emit(
+                "native-browser-navigated",
+                serde_json::json!({
+                    "sessionId": nav_session_id,
+                    "url": nav_url.as_str(),
+                }),
+            );
+            true
+        });
+
+    window
+        .add_child(
+            builder,
+            LogicalPosition::new(x, y),
+            LogicalSize::new(safe_w, safe_h),
+        )
+        .map_err(|e| format!("Failed to create native browser webview: {}", e))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn native_browser_set_bounds(
+    app: tauri::AppHandle,
+    session_id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    use tauri::{LogicalPosition, LogicalSize, Manager, Rect};
+
+    let label = native_browser_webview_label(&session_id);
+    if let Some(webview) = app.get_webview(&label) {
+        if !visible || width < 2.0 || height < 2.0 {
+            let _ = webview.hide();
+        } else {
+            let _ = webview.set_bounds(Rect {
+                position: LogicalPosition::new(x, y).into(),
+                size: LogicalSize::new(width, height).into(),
+            });
+            let _ = webview.show();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn native_browser_hide(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+
+    let label = native_browser_webview_label(&session_id);
+    if let Some(webview) = app.get_webview(&label) {
+        let _ = webview.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn native_browser_nav(
+    app: tauri::AppHandle,
+    session_id: String,
+    action: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+
+    let label = native_browser_webview_label(&session_id);
+    let webview = app
+        .get_webview(&label)
+        .ok_or_else(|| "Browser webview is not open".to_string())?;
+    let script = match action.as_str() {
+        "back" => "window.history.back()",
+        "forward" => "window.history.forward()",
+        "reload" => "window.location.reload()",
+        other => return Err(format!("Unsupported browser nav action: {}", other)),
+    };
+    webview
+        .eval(script)
+        .map_err(|e| format!("Failed to run browser navigation: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn native_browser_close(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+
+    let label = native_browser_webview_label(&session_id);
+    if let Some(webview) = app.get_webview(&label) {
+        let _ = webview.close();
+    }
     Ok(())
 }
 

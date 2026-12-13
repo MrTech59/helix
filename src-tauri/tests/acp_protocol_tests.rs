@@ -407,3 +407,23 @@ fn parses_plan_session_update_notification() {
         other => panic!("expected Plan, got {:?}", other),
     }
 }
+
+#[test]
+fn serializes_session_resume_params_with_mcp_servers() {
+    use helix_acp_harness_lib::acp::protocol::SessionResumeParams;
+
+    let params = SessionResumeParams {
+        session_id: "acp-sess-1".to_string(),
+        cwd: "C:/repo".to_string(),
+        mcp_servers: vec![serde_json::json!({
+            "type": "http",
+            "name": "helix-browser",
+            "url": "http://127.0.0.1:54321/mcp?session_id=s1",
+            "headers": []
+        })],
+    };
+    let val = serde_json::to_value(&params).unwrap();
+    assert_eq!(val["sessionId"], "acp-sess-1");
+    assert_eq!(val["cwd"], "C:/repo");
+    assert_eq!(val["mcpServers"][0]["name"], "helix-browser");
+}

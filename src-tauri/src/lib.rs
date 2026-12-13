@@ -1,6 +1,7 @@
 pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
+pub mod native_browser;
 pub mod remote_server;
 
 use std::sync::Arc;
@@ -87,6 +88,15 @@ pub fn run() {
                 handle.manage(pool.clone());
                 handle.manage(acp_manager.clone());
                 handle.manage(embedded_server);
+                #[cfg(target_os = "windows")]
+                {
+                    acp_manager
+                        .browser_pool
+                        .set_native_driver(Arc::new(
+                            native_browser::TauriNativeBrowserDriver::new(handle.clone()),
+                        ))
+                        .await;
+                }
                 (pool, acp_manager)
             });
             let _ = acp_manager;
@@ -234,6 +244,11 @@ pub fn run() {
             commands::browser_manual_login,
             commands::browser_close,
             commands::browser_popout_window,
+            commands::native_browser_open,
+            commands::native_browser_set_bounds,
+            commands::native_browser_hide,
+            commands::native_browser_nav,
+            commands::native_browser_close,
             commands::pick_executable_file,
             commands::pick_directory,
             commands::connect_acp_session,

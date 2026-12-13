@@ -50,6 +50,7 @@ pub struct AcpSessionManager {
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
     pub browser_manager: Arc<crate::browser::BrowserManager>,
+    pub browser_pool: Arc<crate::browser::BrowserManagerPool>,
     pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
     pub teamwork_mcp: TokioMutex<Option<Arc<crate::teamwork::mcp::TeamworkMcpServer>>>,
@@ -1395,18 +1396,17 @@ async fn ensure_acp_session(
     }
 
     if let Some(s) = sink {
-        acp_manager
-            .browser_manager
-            .set_event_sink(Arc::clone(s))
-            .await;
+        let session_browser = acp_manager.browser_pool.for_session(Some(session_id)).await;
+        session_browser.set_event_sink(Arc::clone(s)).await;
     }
     let browser_cfg = crate::browser::load_browser_config(db).await;
     if browser_cfg.enabled {
         let mut bmcp_guard = acp_manager.browser_mcp.lock().await;
         if bmcp_guard.is_none() {
-            if let Ok(srv) = crate::browser::mcp::BrowserMcpServer::start(
+            if let Ok(srv) = crate::browser::mcp::BrowserMcpServer::start_with_pool(
                 db.clone(),
-                acp_manager.browser_manager.clone(),
+                acp_manager.browser_pool.clone(),
+                sink.cloned(),
             )
             .await
             {
@@ -1417,7 +1417,7 @@ async fn ensure_acp_session(
             mcp_servers.push(serde_json::json!({
                 "type": "http",
                 "name": "helix-browser",
-                "url": srv.url(),
+                "url": srv.url_for_session(session_id),
                 "headers": []
             }));
         }
@@ -1480,11 +1480,19 @@ async fn ensure_acp_session(
         if init_res.supports_session_resume() || init_res.supports_session_load() {
             let resumed = if init_res.supports_session_resume() {
                 client
-                    .session_resume(existing_id.to_string(), cwd.clone())
+                    .session_resume_with_mcp(
+                        existing_id.to_string(),
+                        cwd.clone(),
+                        mcp_servers.clone(),
+                    )
                     .await
             } else {
                 client
-                    .session_load(existing_id.to_string(), cwd.clone())
+                    .session_load_with_mcp(
+                        existing_id.to_string(),
+                        cwd.clone(),
+                        mcp_servers.clone(),
+                    )
                     .await
             };
             match resumed {
@@ -4963,8 +4971,14 @@ pub fn detect_browser_executable() -> Option<String> {
 
 pub async fn browser_get_state(
     acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
 ) -> crate::browser::BrowserState {
-    acp_manager.browser_manager.get_state().await
+    acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
+        .await
+        .get_state()
+        .await
 }
 
 pub async fn browser_open(
@@ -4972,62 +4986,72 @@ pub async fn browser_open(
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
     url: String,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    let _ = acp_manager.browser_manager.open_url(db, &url).await?;
-    Ok(acp_manager.browser_manager.get_state().await)
+    mgr.set_event_sink(sink.clone()).await;
+    let _ = mgr.open_url(db, &url).await?;
+    Ok(mgr.get_state().await)
 }
 
 pub async fn browser_back(
     db: &Db,
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager.browser_manager.back(db).await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.back(db).await
 }
 
 pub async fn browser_forward(
     db: &Db,
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager.browser_manager.forward(db).await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.forward(db).await
 }
 
 pub async fn browser_reload(
     db: &Db,
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager.browser_manager.reload(db).await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.reload(db).await
 }
 
 pub async fn browser_screenshot(
     db: &Db,
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    let _ = acp_manager.browser_manager.screenshot(db).await?;
-    Ok(acp_manager.browser_manager.get_state().await)
+    mgr.set_event_sink(sink.clone()).await;
+    let _ = mgr.screenshot(db).await?;
+    Ok(mgr.get_state().await)
 }
 
 pub async fn browser_scroll(
@@ -5036,16 +5060,15 @@ pub async fn browser_scroll(
     sink: &Arc<dyn EventSink>,
     direction: String,
     amount: i64,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    let _ = acp_manager
-        .browser_manager
-        .scroll(db, &direction, amount)
-        .await?;
-    Ok(acp_manager.browser_manager.get_state().await)
+    mgr.set_event_sink(sink.clone()).await;
+    let _ = mgr.scroll(db, &direction, amount).await?;
+    Ok(mgr.get_state().await)
 }
 
 pub async fn browser_click_at(
@@ -5054,15 +5077,14 @@ pub async fn browser_click_at(
     sink: &Arc<dyn EventSink>,
     x_ratio: f64,
     y_ratio: f64,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager
-        .browser_manager
-        .click_at(db, x_ratio, y_ratio)
-        .await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.click_at(db, x_ratio, y_ratio).await
 }
 
 pub async fn browser_send_key(
@@ -5071,15 +5093,14 @@ pub async fn browser_send_key(
     sink: &Arc<dyn EventSink>,
     key: String,
     text: Option<String>,
+    session_id: Option<String>,
 ) -> Result<crate::browser::BrowserState, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager
-        .browser_manager
-        .send_key(db, &key, text.as_deref())
-        .await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.send_key(db, &key, text.as_deref()).await
 }
 
 pub async fn browser_manual_login(
@@ -5087,26 +5108,27 @@ pub async fn browser_manual_login(
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
     url: Option<String>,
+    session_id: Option<String>,
 ) -> Result<String, String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager
-        .browser_manager
-        .open_manual_login(db, url.as_deref())
-        .await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.open_manual_login(db, url.as_deref()).await
 }
 
 pub async fn browser_close(
     acp_manager: &AcpSessionManager,
     sink: &Arc<dyn EventSink>,
+    session_id: Option<String>,
 ) -> Result<(), String> {
-    acp_manager
-        .browser_manager
-        .set_event_sink(sink.clone())
+    let mgr = acp_manager
+        .browser_pool
+        .for_session(session_id.as_deref())
         .await;
-    acp_manager.browser_manager.close().await
+    mgr.set_event_sink(sink.clone()).await;
+    mgr.close().await
 }
 
 // ---------------------------------------------------------------------------

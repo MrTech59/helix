@@ -152,6 +152,7 @@ impl AcpClient {
         method: &str,
         session_id: String,
         cwd: String,
+        mcp_servers: Vec<serde_json::Value>,
         on_update: F,
     ) -> Result<SessionNewResult, TransportError>
     where
@@ -165,7 +166,7 @@ impl AcpClient {
             params: Some(SessionResumeParams {
                 session_id: session_id.clone(),
                 cwd,
-                mcp_servers: vec![],
+                mcp_servers,
             }),
         };
         let request = serde_json::to_string(&req)?;
@@ -201,12 +202,28 @@ impl AcpClient {
         }
     }
 
+    pub async fn session_resume_with_mcp(
+        &self,
+        session_id: String,
+        cwd: String,
+        mcp_servers: Vec<serde_json::Value>,
+    ) -> Result<SessionNewResult, TransportError> {
+        self.session_resume_or_load_with_updates(
+            "session/resume",
+            session_id,
+            cwd,
+            mcp_servers,
+            |_| {},
+        )
+        .await
+    }
+
     pub async fn session_resume(
         &self,
         session_id: String,
         cwd: String,
     ) -> Result<SessionNewResult, TransportError> {
-        self.session_resume_or_load_with_updates("session/resume", session_id, cwd, |_| {})
+        self.session_resume_with_mcp(session_id, cwd, vec![])
             .await
     }
 
@@ -219,8 +236,30 @@ impl AcpClient {
     where
         F: Fn(SessionUpdate) + Send + Sync + 'static,
     {
-        self.session_resume_or_load_with_updates("session/load", session_id, cwd, on_update)
-            .await
+        self.session_resume_or_load_with_updates(
+            "session/load",
+            session_id,
+            cwd,
+            vec![],
+            on_update,
+        )
+        .await
+    }
+
+    pub async fn session_load_with_mcp(
+        &self,
+        session_id: String,
+        cwd: String,
+        mcp_servers: Vec<serde_json::Value>,
+    ) -> Result<SessionNewResult, TransportError> {
+        self.session_resume_or_load_with_updates(
+            "session/load",
+            session_id,
+            cwd,
+            mcp_servers,
+            |_| {},
+        )
+        .await
     }
 
     pub async fn session_load(
@@ -228,8 +267,7 @@ impl AcpClient {
         session_id: String,
         cwd: String,
     ) -> Result<SessionNewResult, TransportError> {
-        self.session_load_with_updates(session_id, cwd, |_| {})
-            .await
+        self.session_load_with_mcp(session_id, cwd, vec![]).await
     }
 
     pub async fn session_list(
