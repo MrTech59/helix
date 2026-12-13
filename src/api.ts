@@ -7,6 +7,7 @@ import type {
   BrowserConfig,
   BrowserState,
   DetectedShell,
+  HindsightBank,
   McpServer,
   MemoryConfig,
   MemoryHealth,
@@ -25,6 +26,8 @@ import type {
   SubagentActivitySnapshot,
   TerminalConfig,
   Transport,
+  UsageReport,
+  UsageTimeframe,
 } from "./types";
 
 // Projects
@@ -330,6 +333,30 @@ export const updateMemoryConfig = (
 
 export const testMemoryConnection = (): Promise<MemoryHealth> =>
   invoke("test_memory_connection");
+
+export const listHindsightBanks = (
+  baseUrl?: string,
+  apiKey?: string,
+): Promise<HindsightBank[]> =>
+  invoke("list_hindsight_banks", {
+    baseUrl: baseUrl ?? null,
+    apiKey: apiKey ?? null,
+  });
+
+export const ensureHindsightBank = (
+  bankId: string,
+  baseUrl?: string,
+  apiKey?: string,
+): Promise<HindsightBank> =>
+  invoke("ensure_hindsight_bank", {
+    bankId,
+    baseUrl: baseUrl ?? null,
+    apiKey: apiKey ?? null,
+  });
+
+export const getUsageReport = (
+  timeframe: UsageTimeframe = "7d",
+): Promise<UsageReport> => invoke("get_usage_report", { timeframe });
 
 export const listMemories = (
   scope: MemoryScope,

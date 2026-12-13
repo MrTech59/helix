@@ -1,0 +1,301 @@
+import { useEffect, useState } from "react";
+import { BarChart3, Clock, Database, Gauge, MessageSquare, X } from "lucide-react";
+import { getUsageReport } from "../api";
+import type { UsageReport, UsageTimeframe } from "../types";
+import { cn } from "../lib/utils";
+import { formatCompactTokens, formatStatDuration } from "../utils/sessionStats";
+import { Button } from "./ui/button";
+
+interface UsageReportModalProps {
+  onClose: () => void;
+  onOpenSessionById?: (sessionId: string) => void;
+}
+
+const TIMEFRAMES: Array<{ id: UsageTimeframe; label: string }> = [
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+  { id: "30d", label: "30d" },
+  { id: "all", label: "All time" },
+];
+
+export default function UsageReportModal({
+  onClose,
+  onOpenSessionById,
+}: UsageReportModalProps) {
+  const [timeframe, setTimeframe] = useState<UsageTimeframe>("7d");
+  const [report, setReport] = useState<UsageReport | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoading(true);
+    setError(null);
+    getUsageReport(timeframe)
+      .then((data) => {
+        if (!cancelled) setReport(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [timeframe]);
+
+  const maxDailyMetric = report?.daily.reduce((max, d) => {
+    const val = report.totalTokens > 0 ? d.totalTokens : d.turns;
+    return Math.max(max, val);
+  }, 0) ?? 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Usage & Statistics"
+    >
+      <div className="w-full max-w-4xl max-h-[88vh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-border">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-primary" />
+            <h2 className="text-sm font-semibold">Usage &amp; Statistics</h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div
+              className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5"
+              role="group"
+              aria-label="Timeframe"
+            >
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => setTimeframe(tf.id)}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md text-xs font-medium transition-colors",
+                    timeframe === tf.id
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Close usage report"
+              onClick={onClose}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {error && (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {error}
+            </div>
+          )}
+
+          {isLoading && !report ? (
+            <div className="py-16 text-center text-xs text-muted-foreground">
+              Loading usage report…
+            </div>
+          ) : report && report.totalTurns === 0 ? (
+            <div className="py-16 text-center space-y-1.5">
+              <p className="text-sm font-medium">No recorded turns yet</p>
+              <p className="text-xs text-muted-foreground">
+                Send prompts in any session to start tracking turns, steps,
+                timing, and token usage.
+              </p>
+            </div>
+          ) : report ? (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    <span>Turns &amp; Steps</span>
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums">
+                    {report.totalTurns} turns · {report.totalSteps} steps
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Across {report.totalSessions}{" "}
+                    {report.totalSessions === 1 ? "session" : "sessions"}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Database className="h-3.5 w-3.5" />
+                    <span>Total Tokens</span>
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums">
+                    {formatCompactTokens(report.totalTokens)} tok
+                  </div>
+                  <div className="text-[11px] text-muted-foreground font-mono">
+                    {formatCompactTokens(report.inputTokens)} in /{" "}
+                    {formatCompactTokens(report.outputTokens)} out
+                    {report.cacheHitPercent !== null &&
+                    report.cacheHitPercent !== undefined
+                      ? ` · ${report.cacheHitPercent}% cache`
+                      : ""}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Gauge className="h-3.5 w-3.5" />
+                    <span>Speed</span>
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums">
+                    {report.avgTps !== null && report.avgTps !== undefined
+                      ? `${Math.round(report.avgTps)} tok/s`
+                      : "—"}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground font-mono">
+                    Avg TTFT:{" "}
+                    {report.avgTtftMs !== null && report.avgTtftMs !== undefined
+                      ? formatStatDuration(report.avgTtftMs)
+                      : "—"}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>Time Breakdown</span>
+                  </div>
+                  <div className="text-lg font-semibold tabular-nums">
+                    {formatStatDuration(report.totalLlmMs)} LLM
+                  </div>
+                  <div className="text-[11px] text-muted-foreground font-mono">
+                    {formatStatDuration(report.totalToolMs)} tools
+                  </div>
+                </div>
+              </div>
+
+              {report.daily.length > 0 && (
+                <div className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">Daily Activity</span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {report.totalTokens > 0 ? "Tokens / day" : "Turns / day"}
+                    </span>
+                  </div>
+                  <div className="flex items-end gap-1.5 h-24 pt-2">
+                    {report.daily.map((d) => {
+                      const val =
+                        report.totalTokens > 0 ? d.totalTokens : d.turns;
+                      const pct =
+                        maxDailyMetric > 0
+                          ? Math.max(8, Math.round((val / maxDailyMetric) * 100))
+                          : 8;
+                      return (
+                        <div
+                          key={d.date}
+                          className="flex-1 min-w-0 flex flex-col items-center gap-1 h-full justify-end"
+                          title={`${d.date}: ${d.turns} turns, ${d.steps} steps, ${formatCompactTokens(d.totalTokens)} tok`}
+                        >
+                          <div
+                            className="w-full max-w-8 rounded-t bg-primary/75 hover:bg-primary transition-colors"
+                            style={{ height: `${pct}%` }}
+                          />
+                          <span className="text-[9px] font-mono text-muted-foreground truncate max-w-full">
+                            {d.date.slice(5)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2">
+                  <h3 className="text-xs font-semibold">By Agent / Model</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-left text-[11px] text-muted-foreground border-b border-border/60">
+                          <th className="pb-1.5 font-medium">Agent</th>
+                          <th className="pb-1.5 font-medium">Model</th>
+                          <th className="pb-1.5 font-medium text-right">Turns</th>
+                          <th className="pb-1.5 font-medium text-right">Tokens</th>
+                          <th className="pb-1.5 font-medium text-right">TPS</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/40">
+                        {report.byAgent.map((row, idx) => (
+                          <tr key={`${row.agentName}-${row.modelId ?? idx}`}>
+                            <td className="py-1.5 pr-2 font-medium truncate max-w-[110px]">
+                              {row.agentName}
+                            </td>
+                            <td className="py-1.5 pr-2 font-mono text-[11px] text-muted-foreground truncate max-w-[130px]">
+                              {row.modelId ?? "default"}
+                            </td>
+                            <td className="py-1.5 text-right tabular-nums">
+                              {row.turns}
+                            </td>
+                            <td className="py-1.5 text-right font-mono tabular-nums">
+                              {formatCompactTokens(row.totalTokens)}
+                            </td>
+                            <td className="py-1.5 text-right font-mono tabular-nums">
+                              {row.avgTps !== null && row.avgTps !== undefined
+                                ? Math.round(row.avgTps)
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border/70 bg-background/40 p-3.5 space-y-2">
+                  <h3 className="text-xs font-semibold">Top Sessions</h3>
+                  <div className="space-y-1">
+                    {report.topSessions.map((s) => (
+                      <button
+                        key={s.sessionId}
+                        type="button"
+                        onClick={() => {
+                          onOpenSessionById?.(s.sessionId);
+                          onClose();
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left text-xs hover:bg-accent transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">
+                            {s.sessionTitle}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground truncate">
+                            {s.projectName ? `${s.projectName} · ` : ""}
+                            {s.turns} turns · {s.steps} steps
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+                          {formatCompactTokens(s.totalTokens)} tok
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

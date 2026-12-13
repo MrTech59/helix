@@ -406,6 +406,33 @@ pub async fn test_memory_connection(
 }
 
 #[tauri::command]
+pub async fn list_hindsight_banks(
+    db: State<'_, Db>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<Vec<helix_core::memory::HindsightBank>, String> {
+    service::list_hindsight_banks(&db, base_url, api_key).await
+}
+
+#[tauri::command]
+pub async fn ensure_hindsight_bank(
+    db: State<'_, Db>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    bank_id: String,
+) -> Result<helix_core::memory::HindsightBank, String> {
+    service::ensure_hindsight_bank(&db, base_url, api_key, bank_id).await
+}
+
+#[tauri::command]
+pub async fn get_usage_report(
+    db: State<'_, Db>,
+    timeframe: Option<String>,
+) -> Result<service::UsageReport, String> {
+    service::get_usage_report(&db, timeframe.unwrap_or_else(|| "7d".to_string())).await
+}
+
+#[tauri::command]
 pub async fn list_memories(
     db: State<'_, Db>,
     scope: helix_core::memory::MemoryScope,

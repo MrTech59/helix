@@ -2334,4 +2334,110 @@ describe("SessionView", () => {
     });
     expect(api.sendPrompt).not.toHaveBeenCalled();
   });
+
+  it("tracks and displays session statistics with turns, steps, tokens, cache hit, and context %", async () => {
+    const user = userEvent.setup();
+    let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "prompt-update") {
+        promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    let resolvePrompt!: () => void;
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-u1",
+      session_id: "s1",
+      role: "user",
+      content: "Analyze repo",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(promptUpdateHandler).toBeDefined();
+    });
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "Analyze repo");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalled();
+    });
+
+    act(() => {
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc-1",
+          title: "Read file",
+          status: "in_progress",
+        },
+      });
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc-1",
+          title: "Read file",
+          status: "completed",
+        },
+      });
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "delta",
+          delta: "Done!",
+        },
+      });
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "usage",
+          usage: {
+            inputTokens: 1000,
+            outputTokens: 200,
+            cachedReadTokens: 950,
+            totalTokens: 1200,
+            used: 4000,
+            size: 100000,
+          },
+        },
+      });
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "stop",
+          stop_reason: "end_turn",
+        },
+      });
+    });
+
+    resolvePrompt();
+
+    const statsBtn = await screen.findByRole("button", {
+      name: "Session statistics",
+    });
+    expect(statsBtn).toHaveTextContent("1 turn 2 steps");
+    expect(screen.getByText(/1\.2K tok/)).toBeInTheDocument();
+    expect(screen.getByText(/Cache hit 95%/)).toBeInTheDocument();
+    expect(screen.getByText("4%")).toBeInTheDocument();
+
+    await user.click(statsBtn);
+    expect(screen.getByText("LLM time")).toBeInTheDocument();
+    expect(screen.getByText("Tool time")).toBeInTheDocument();
+    expect(
+      screen.getByText("Avg time to first token (TTFT)"),
+    ).toBeInTheDocument();
+  });
 });

@@ -284,6 +284,64 @@ export interface MemoryReflectResult {
   basedOn: string[];
 }
 
+export interface HindsightBank {
+  bankId: string;
+  name?: string | null;
+}
+
+export type UsageTimeframe = "24h" | "7d" | "30d" | "all";
+
+export interface DailyUsageBucket {
+  date: string;
+  turns: number;
+  steps: number;
+  totalTokens: number;
+  llmMs: number;
+  toolMs: number;
+}
+
+export interface AgentUsageSummary {
+  agentName: string;
+  modelId?: string | null;
+  turns: number;
+  steps: number;
+  totalTokens: number;
+  outputTokens: number;
+  llmMs: number;
+  avgTps?: number | null;
+}
+
+export interface SessionUsageSummary {
+  sessionId: string;
+  sessionTitle: string;
+  projectName?: string | null;
+  turns: number;
+  steps: number;
+  totalTokens: number;
+  llmMs: number;
+  toolMs: number;
+  lastActiveAt: string;
+}
+
+export interface UsageReport {
+  timeframe: UsageTimeframe | string;
+  totalSessions: number;
+  totalTurns: number;
+  totalSteps: number;
+  totalLlmMs: number;
+  totalToolMs: number;
+  avgTtftMs?: number | null;
+  avgTps?: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  totalTokens: number;
+  cacheHitPercent?: number | null;
+  daily: DailyUsageBucket[];
+  byAgent: AgentUsageSummary[];
+  topSessions: SessionUsageSummary[];
+}
+
 export interface MemoryConfig {
   provider: "local" | "hindsight" | "none" | string;
   retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;

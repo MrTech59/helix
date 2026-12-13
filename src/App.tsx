@@ -35,6 +35,7 @@ import ProjectSidebar, {
 import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
 import SettingsModal from "./components/SettingsModal";
+import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
@@ -79,6 +80,7 @@ function App() {
   const [showPalette, setShowPalette] = useState(false);
   const [showMcpServers, setShowMcpServers] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
+  const [showUsageReport, setShowUsageReport] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(
     null,
@@ -712,6 +714,10 @@ function App() {
         closeSidebarOnMobile();
         setShowMemory(true);
       }}
+      onOpenUsageReport={() => {
+        closeSidebarOnMobile();
+        setShowUsageReport(true);
+      }}
       onOpenSettings={() => {
         closeSidebarOnMobile();
         setShowSettings(true);
@@ -1091,6 +1097,16 @@ function App() {
           projects={projects}
           initialProjectId={selectedProjectId}
           onClose={() => setShowMemory(false)}
+        />
+      )}
+
+      {showUsageReport && (
+        <UsageReportModal
+          onClose={() => setShowUsageReport(false)}
+          onOpenSessionById={(sid) => {
+            const target = allSessions.find((s) => s.id === sid);
+            if (target) openSession(target, "focus");
+          }}
         />
       )}
 

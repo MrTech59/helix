@@ -655,6 +655,9 @@ enum PromptUpdate {
         command: Option<String>,
         output: Option<String>,
     },
+    Usage {
+        usage: Value,
+    },
     Stop {
         stop_reason: String,
     },
@@ -2158,6 +2161,9 @@ pub async fn send_prompt(
     let acp_title_cb = acp_title.clone();
     let latest_config_options = Arc::new(StdMutex::new(None::<Vec<SessionConfigOption>>));
     let latest_config_options_cb = latest_config_options.clone();
+    let turn_started = std::time::Instant::now();
+    let metric_tracker = Arc::new(StdMutex::new(TurnMetricTracker::default()));
+    let metric_tracker_cb = metric_tracker.clone();
     emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
 
     let mut prompt_blocks = vec![PromptContentBlock::text(full_content)];
@@ -2179,6 +2185,9 @@ pub async fn send_prompt(
             move |update| match update {
                 SessionUpdate::TextDelta { delta } => {
                     if !delta.is_empty() {
+                        if let Ok(mut tr) = metric_tracker_cb.lock() {
+                            tr.record_first_token(turn_started.elapsed().as_millis() as i64);
+                        }
                         if let Ok(mut buf) = assistant_content_cb.lock() {
                             buf.push_str(&delta);
                         }
@@ -2195,6 +2204,9 @@ pub async fn send_prompt(
                 SessionUpdate::UserTextDelta { .. } => {}
                 SessionUpdate::ThoughtDelta { delta } => {
                     if !delta.is_empty() {
+                        if let Ok(mut tr) = metric_tracker_cb.lock() {
+                            tr.record_first_token(turn_started.elapsed().as_millis() as i64);
+                        }
                         emit_event(
                             sink_cb.as_ref(),
                             "prompt-update",
@@ -2279,6 +2291,14 @@ pub async fn send_prompt(
                             });
                         }
                     }
+                    let status_lower = status.to_lowercase();
+                    if let Ok(mut tr) = metric_tracker_cb.lock() {
+                        tr.record_tool_call(
+                            &tool_call_id,
+                            &status_lower,
+                            turn_started.elapsed().as_millis() as i64,
+                        );
+                    }
                     let should_log = logged_commands
                         .lock()
                         .map(|mut set| set.insert(tool_call_id.clone()))
@@ -2332,6 +2352,19 @@ pub async fn send_prompt(
                                 command,
                                 output,
                             },
+                        },
+                    );
+                }
+                SessionUpdate::Usage { usage } => {
+                    if let Ok(mut tr) = metric_tracker_cb.lock() {
+                        tr.add_usage(&usage);
+                    }
+                    emit_event(
+                        sink_cb.as_ref(),
+                        "prompt-update",
+                        PromptUpdateEvent {
+                            session_id: session_id_cb.clone(),
+                            update: PromptUpdate::Usage { usage },
                         },
                     );
                 }
@@ -2436,6 +2469,87 @@ pub async fn send_prompt(
                 },
             },
         );
+    }
+
+    if let Some(usage) = prompt_result.usage {
+        if let Ok(mut tr) = metric_tracker.lock() {
+            tr.add_usage(&usage);
+        }
+        emit_event(
+            sink.as_ref(),
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id: session_id.clone(),
+                update: PromptUpdate::Usage { usage },
+            },
+        );
+    }
+
+    {
+        let total_ms = turn_started.elapsed().as_millis() as i64;
+        let snapshot = metric_tracker.lock().ok().map(|mut tr| {
+            tr.finalize(total_ms);
+            (
+                tr.steps.max(1),
+                tr.llm_ms,
+                tr.tool_ms,
+                tr.ttft_ms,
+                tr.input_tokens,
+                tr.output_tokens,
+                tr.cached_read_tokens,
+                tr.total_tokens,
+            )
+        });
+        if let Some((steps, llm_ms, tool_ms, ttft_ms, in_tok, out_tok, cache_tok, total_tok)) =
+            snapshot
+        {
+            let active_model_id = cached
+                .config_options
+                .iter()
+                .find(|o| {
+                    o.category.as_deref() == Some("model")
+                        || o.id.eq_ignore_ascii_case("model")
+                })
+                .map(|o| o.current_value.clone());
+            let agent_name = sqlx::query_scalar::<_, String>(
+                "SELECT name FROM agent_connections WHERE id = ? LIMIT 1",
+            )
+            .bind(&cached.agent_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+            let project_id = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT project_id FROM sessions WHERE id = ? LIMIT 1",
+            )
+            .bind(&session_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+
+            let _ = record_turn_metric(
+                db,
+                TurnMetricInput {
+                    session_id: session_id.clone(),
+                    project_id,
+                    agent_connection_id: Some(cached.agent_id.clone()),
+                    agent_name,
+                    model_id: active_model_id,
+                    steps,
+                    llm_ms,
+                    tool_ms,
+                    ttft_ms,
+                    input_tokens: in_tok,
+                    output_tokens: out_tok,
+                    cached_read_tokens: cache_tok,
+                    total_tokens: total_tok,
+                    created_at: None,
+                },
+            )
+            .await;
+        }
     }
 
     emit_event(
@@ -3849,14 +3963,68 @@ pub async fn update_memory_config(
 
 pub async fn test_memory_connection(db: &Db) -> crate::memory::MemoryHealth {
     let cfg = crate::memory::load_memory_config(db).await;
-    match crate::memory::resolve_provider(db.clone(), &cfg, None) {
+    let mut health = match crate::memory::resolve_provider(db.clone(), &cfg, None) {
         Some(provider) => provider.health_check().await,
         None => crate::memory::MemoryHealth {
             ok: true,
             provider: "none".to_string(),
             message: "Memory provider is disabled.".to_string(),
         },
+    };
+    if health.ok && cfg.provider == "hindsight" {
+        let hs = crate::memory::hindsight::HindsightMemoryProvider::new(cfg.clone());
+        let target_bank = {
+            let trimmed = cfg.hindsight_default_bank.trim();
+            if trimmed.is_empty() {
+                "helix-global"
+            } else {
+                trimmed
+            }
+        };
+        if let Ok(banks) = hs.list_banks().await {
+            if !banks.iter().any(|b| b.bank_id == target_bank) {
+                if hs.ensure_bank(target_bank, None).await.is_ok() {
+                    health.message = format!("{} (created bank '{}')", health.message, target_bank);
+                }
+            }
+        }
     }
+    health
+}
+
+pub async fn list_hindsight_banks(
+    db: &Db,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<Vec<crate::memory::HindsightBank>, String> {
+    let mut cfg = crate::memory::load_memory_config(db).await;
+    if let Some(url) = base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cfg.hindsight_base_url = url.to_string();
+    }
+    if let Some(key) = api_key {
+        cfg.hindsight_api_key = key;
+    }
+    crate::memory::hindsight::HindsightMemoryProvider::new(cfg)
+        .list_banks()
+        .await
+}
+
+pub async fn ensure_hindsight_bank(
+    db: &Db,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    bank_id: String,
+) -> Result<crate::memory::HindsightBank, String> {
+    let mut cfg = crate::memory::load_memory_config(db).await;
+    if let Some(url) = base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cfg.hindsight_base_url = url.to_string();
+    }
+    if let Some(key) = api_key {
+        cfg.hindsight_api_key = key;
+    }
+    crate::memory::hindsight::HindsightMemoryProvider::new(cfg)
+        .ensure_bank(&bank_id, None)
+        .await
 }
 
 async fn resolve_scope_and_provider(
@@ -4464,4 +4632,435 @@ pub async fn browser_close(
         .set_event_sink(sink.clone())
         .await;
     acp_manager.browser_manager.close().await
+}
+
+// ---------------------------------------------------------------------------
+// Global Usage & Session Statistics Reporting
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct TurnMetricTracker {
+    first_token_recorded: bool,
+    steps: i64,
+    ttft_ms: Option<i64>,
+    tool_ms: i64,
+    llm_ms: i64,
+    active_tool_starts: HashMap<String, i64>,
+    seen_tool_ids: HashSet<String>,
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_read_tokens: i64,
+    total_tokens: i64,
+}
+
+impl TurnMetricTracker {
+    fn record_first_token(&mut self, elapsed_ms: i64) {
+        if !self.first_token_recorded {
+            self.first_token_recorded = true;
+            self.ttft_ms = Some(elapsed_ms.max(0));
+            self.steps += 1;
+        }
+    }
+
+    fn record_tool_call(&mut self, tool_call_id: &str, status: &str, elapsed_ms: i64) {
+        if self.seen_tool_ids.insert(tool_call_id.to_string()) {
+            self.steps += 1;
+        }
+        match status {
+            "pending" | "in_progress" | "running" => {
+                self.active_tool_starts
+                    .entry(tool_call_id.to_string())
+                    .or_insert(elapsed_ms);
+            }
+            "completed" | "failed" | "error" | "cancelled" => {
+                if let Some(started) = self.active_tool_starts.remove(tool_call_id) {
+                    self.tool_ms += (elapsed_ms - started).max(0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_usage(&mut self, val: &Value) {
+        let (inp, out, cached, tot) = extract_usage_counts(val);
+        self.input_tokens += inp;
+        self.output_tokens += out;
+        self.cached_read_tokens += cached;
+        self.total_tokens += tot;
+    }
+
+    fn finalize(&mut self, total_turn_ms: i64) {
+        for (_, started) in self.active_tool_starts.drain() {
+            self.tool_ms += (total_turn_ms - started).max(0);
+        }
+        self.llm_ms = (total_turn_ms - self.tool_ms).max(0);
+    }
+}
+
+fn read_i64_field(obj: &Value, keys: &[&str]) -> Option<i64> {
+    for k in keys {
+        if let Some(n) = obj.get(*k).and_then(|v| v.as_i64()) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+fn extract_usage_counts(val: &Value) -> (i64, i64, i64, i64) {
+    let nested = val.get("usage").filter(|u| u.is_object()).unwrap_or(val);
+    let inp = read_i64_field(nested, &["inputTokens", "input_tokens"]).unwrap_or(0);
+    let out = read_i64_field(nested, &["outputTokens", "output_tokens"]).unwrap_or(0);
+    let cached = read_i64_field(
+        nested,
+        &[
+            "cachedReadTokens",
+            "cached_read_tokens",
+            "cacheReadInputTokens",
+            "cache_read_input_tokens",
+        ],
+    )
+    .unwrap_or(0);
+    let total = read_i64_field(nested, &["totalTokens", "total_tokens"]).unwrap_or(inp + out);
+    (inp, out, cached, total)
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnMetricInput {
+    pub session_id: String,
+    pub project_id: Option<String>,
+    pub agent_connection_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub model_id: Option<String>,
+    pub steps: i64,
+    pub llm_ms: i64,
+    pub tool_ms: i64,
+    pub ttft_ms: Option<i64>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub total_tokens: i64,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsageBucket {
+    pub date: String,
+    pub turns: i64,
+    pub steps: i64,
+    pub total_tokens: i64,
+    pub llm_ms: i64,
+    pub tool_ms: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageSummary {
+    pub agent_name: String,
+    pub model_id: Option<String>,
+    pub turns: i64,
+    pub steps: i64,
+    pub total_tokens: i64,
+    pub output_tokens: i64,
+    pub llm_ms: i64,
+    pub avg_tps: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsageSummary {
+    pub session_id: String,
+    pub session_title: String,
+    pub project_name: Option<String>,
+    pub turns: i64,
+    pub steps: i64,
+    pub total_tokens: i64,
+    pub llm_ms: i64,
+    pub tool_ms: i64,
+    pub last_active_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReport {
+    pub timeframe: String,
+    pub total_sessions: i64,
+    pub total_turns: i64,
+    pub total_steps: i64,
+    pub total_llm_ms: i64,
+    pub total_tool_ms: i64,
+    pub avg_ttft_ms: Option<f64>,
+    pub avg_tps: Option<f64>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub total_tokens: i64,
+    pub cache_hit_percent: Option<i64>,
+    pub daily: Vec<DailyUsageBucket>,
+    pub by_agent: Vec<AgentUsageSummary>,
+    pub top_sessions: Vec<SessionUsageSummary>,
+}
+
+pub async fn record_turn_metric(db: &Db, input: TurnMetricInput) -> Result<(), String> {
+    let id = Uuid::new_v4().to_string();
+    let created_at = input
+        .created_at
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    query(
+        "INSERT INTO session_turn_metrics (
+            id, session_id, project_id, agent_connection_id, agent_name, model_id,
+            steps, llm_ms, tool_ms, ttft_ms,
+            input_tokens, output_tokens, cached_read_tokens, total_tokens, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&input.session_id)
+    .bind(&input.project_id)
+    .bind(&input.agent_connection_id)
+    .bind(&input.agent_name)
+    .bind(&input.model_id)
+    .bind(input.steps)
+    .bind(input.llm_ms)
+    .bind(input.tool_ms)
+    .bind(input.ttft_ms)
+    .bind(input.input_tokens)
+    .bind(input.output_tokens)
+    .bind(input.cached_read_tokens)
+    .bind(input.total_tokens)
+    .bind(&created_at)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct MetricReportRow {
+    session_id: String,
+    session_title: Option<String>,
+    project_name: Option<String>,
+    agent_name: Option<String>,
+    model_id: Option<String>,
+    steps: i64,
+    llm_ms: i64,
+    tool_ms: i64,
+    ttft_ms: Option<i64>,
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_read_tokens: i64,
+    total_tokens: i64,
+    created_at: String,
+}
+
+pub async fn get_usage_report(db: &Db, timeframe: String) -> Result<UsageReport, String> {
+    let normalized_tf = match timeframe.trim().to_lowercase().as_str() {
+        "24h" => "24h",
+        "7d" => "7d",
+        "30d" => "30d",
+        _ => "all",
+    };
+
+    let since: Option<String> = match normalized_tf {
+        "24h" => Some((Utc::now() - chrono::Duration::hours(24)).to_rfc3339()),
+        "7d" => Some((Utc::now() - chrono::Duration::days(7)).to_rfc3339()),
+        "30d" => Some((Utc::now() - chrono::Duration::days(30)).to_rfc3339()),
+        _ => None,
+    };
+
+    let base_sql = "SELECT
+            m.session_id,
+            s.title AS session_title,
+            p.name AS project_name,
+            m.agent_name,
+            m.model_id,
+            m.steps,
+            m.llm_ms,
+            m.tool_ms,
+            m.ttft_ms,
+            m.input_tokens,
+            m.output_tokens,
+            m.cached_read_tokens,
+            m.total_tokens,
+            m.created_at
+        FROM session_turn_metrics m
+        LEFT JOIN sessions s ON s.id = m.session_id
+        LEFT JOIN projects p ON p.id = COALESCE(m.project_id, s.project_id)";
+
+    let rows: Vec<MetricReportRow> = match since {
+        Some(ref cutoff) => {
+            let sql = format!("{} WHERE m.created_at >= ? ORDER BY m.created_at ASC", base_sql);
+            query_as::<_, MetricReportRow>(&sql)
+                .bind(cutoff)
+                .fetch_all(db)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        None => {
+            let sql = format!("{} ORDER BY m.created_at ASC", base_sql);
+            query_as::<_, MetricReportRow>(&sql)
+                .fetch_all(db)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
+
+    let mut session_ids = HashSet::<String>::new();
+    let mut total_turns: i64 = 0;
+    let mut total_steps: i64 = 0;
+    let mut total_llm_ms: i64 = 0;
+    let mut total_tool_ms: i64 = 0;
+    let mut ttft_sum: i64 = 0;
+    let mut ttft_count: i64 = 0;
+    let mut input_tokens: i64 = 0;
+    let mut output_tokens: i64 = 0;
+    let mut cached_read_tokens: i64 = 0;
+    let mut total_tokens: i64 = 0;
+
+    let mut daily_map: HashMap<String, DailyUsageBucket> = HashMap::new();
+    let mut agent_map: HashMap<(String, Option<String>), AgentUsageSummary> = HashMap::new();
+    let mut session_map: HashMap<String, SessionUsageSummary> = HashMap::new();
+
+    for row in rows {
+        session_ids.insert(row.session_id.clone());
+        total_turns += 1;
+        total_steps += row.steps;
+        total_llm_ms += row.llm_ms;
+        total_tool_ms += row.tool_ms;
+        if let Some(ttft) = row.ttft_ms {
+            ttft_sum += ttft;
+            ttft_count += 1;
+        }
+        input_tokens += row.input_tokens;
+        output_tokens += row.output_tokens;
+        cached_read_tokens += row.cached_read_tokens;
+        total_tokens += row.total_tokens;
+
+        let date_key = row.created_at.chars().take(10).collect::<String>();
+        let day_entry = daily_map
+            .entry(date_key.clone())
+            .or_insert_with(|| DailyUsageBucket {
+                date: date_key,
+                turns: 0,
+                steps: 0,
+                total_tokens: 0,
+                llm_ms: 0,
+                tool_ms: 0,
+            });
+        day_entry.turns += 1;
+        day_entry.steps += row.steps;
+        day_entry.total_tokens += row.total_tokens;
+        day_entry.llm_ms += row.llm_ms;
+        day_entry.tool_ms += row.tool_ms;
+
+        let agent_label = row
+            .agent_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Local / Unknown")
+            .to_string();
+        let agent_entry = agent_map
+            .entry((agent_label.clone(), row.model_id.clone()))
+            .or_insert_with(|| AgentUsageSummary {
+                agent_name: agent_label,
+                model_id: row.model_id.clone(),
+                turns: 0,
+                steps: 0,
+                total_tokens: 0,
+                output_tokens: 0,
+                llm_ms: 0,
+                avg_tps: None,
+            });
+        agent_entry.turns += 1;
+        agent_entry.steps += row.steps;
+        agent_entry.total_tokens += row.total_tokens;
+        agent_entry.output_tokens += row.output_tokens;
+        agent_entry.llm_ms += row.llm_ms;
+
+        let sess_entry = session_map
+            .entry(row.session_id.clone())
+            .or_insert_with(|| SessionUsageSummary {
+                session_id: row.session_id.clone(),
+                session_title: row
+                    .session_title
+                    .clone()
+                    .unwrap_or_else(|| "Deleted session".to_string()),
+                project_name: row.project_name.clone(),
+                turns: 0,
+                steps: 0,
+                total_tokens: 0,
+                llm_ms: 0,
+                tool_ms: 0,
+                last_active_at: row.created_at.clone(),
+            });
+        sess_entry.turns += 1;
+        sess_entry.steps += row.steps;
+        sess_entry.total_tokens += row.total_tokens;
+        sess_entry.llm_ms += row.llm_ms;
+        sess_entry.tool_ms += row.tool_ms;
+        if row.created_at > sess_entry.last_active_at {
+            sess_entry.last_active_at = row.created_at.clone();
+        }
+    }
+
+    let avg_ttft_ms = if ttft_count > 0 {
+        Some((ttft_sum as f64) / (ttft_count as f64))
+    } else {
+        None
+    };
+    let avg_tps = if output_tokens > 0 && total_llm_ms > 0 {
+        Some((output_tokens as f64) / ((total_llm_ms as f64) / 1000.0))
+    } else {
+        None
+    };
+    let cache_hit_percent = if input_tokens > 0 && cached_read_tokens > 0 {
+        Some((((cached_read_tokens as f64) / (input_tokens as f64)) * 100.0).round().min(100.0) as i64)
+    } else {
+        None
+    };
+
+    let mut daily: Vec<DailyUsageBucket> = daily_map.into_values().collect();
+    daily.sort_by(|a, b| a.date.cmp(&b.date));
+
+    let mut by_agent: Vec<AgentUsageSummary> = agent_map
+        .into_values()
+        .map(|mut a| {
+            if a.output_tokens > 0 && a.llm_ms > 0 {
+                a.avg_tps = Some((a.output_tokens as f64) / ((a.llm_ms as f64) / 1000.0));
+            }
+            a
+        })
+        .collect();
+    by_agent.sort_by(|a, b| {
+        b.total_tokens
+            .cmp(&a.total_tokens)
+            .then_with(|| b.turns.cmp(&a.turns))
+    });
+
+    let mut top_sessions: Vec<SessionUsageSummary> = session_map.into_values().collect();
+    top_sessions.sort_by(|a, b| {
+        b.total_tokens
+            .cmp(&a.total_tokens)
+            .then_with(|| b.turns.cmp(&a.turns))
+    });
+    top_sessions.truncate(10);
+
+    Ok(UsageReport {
+        timeframe: normalized_tf.to_string(),
+        total_sessions: session_ids.len() as i64,
+        total_turns,
+        total_steps,
+        total_llm_ms,
+        total_tool_ms,
+        avg_ttft_ms,
+        avg_tps,
+        input_tokens,
+        output_tokens,
+        cached_read_tokens,
+        total_tokens,
+        cache_hit_percent,
+        daily,
+        by_agent,
+        top_sessions,
+    })
 }

@@ -225,3 +225,88 @@ async fn hindsight_memory_provider_works_against_http_api() {
     assert_eq!(reflected.text, "The user prefers Rust.");
     assert_eq!(reflected.based_on, vec!["User likes Rust"]);
 }
+
+#[tokio::test]
+async fn hindsight_lists_and_ensures_banks_and_auto_creates_on_test_connection() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let banks = Arc::new(Mutex::new(vec!["existing-bank".to_string()]));
+    let banks_srv = banks.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let banks_ref = banks_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let req_line = req.lines().next().unwrap_or("");
+
+                let body = if req_line.starts_with("GET /health") {
+                    r#"{"status":"ok"}"#.to_string()
+                } else if req_line.starts_with("GET /v1/default/banks") {
+                    let guard = banks_ref.lock().unwrap();
+                    let list: Vec<Value> = guard
+                        .iter()
+                        .map(|id| json!({ "bankId": id, "name": id }))
+                        .collect();
+                    json!({ "banks": list }).to_string()
+                } else if req_line.starts_with("PUT /v1/default/banks/") {
+                    let bank_id = req_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .trim_start_matches("/v1/default/banks/")
+                        .to_string();
+                    let mut guard = banks_ref.lock().unwrap();
+                    if !guard.contains(&bank_id) {
+                        guard.push(bank_id.clone());
+                    }
+                    json!({ "bankId": bank_id, "name": bank_id }).to_string()
+                } else {
+                    r#"{"ok":true}"#.to_string()
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            });
+        }
+    });
+
+    let db = init_memory_db().await.unwrap();
+    let cfg = MemoryConfig {
+        provider: "hindsight".to_string(),
+        hindsight_base_url: format!("http://127.0.0.1:{}", port),
+        hindsight_default_bank: "helix-global".to_string(),
+        ..Default::default()
+    };
+    save_memory_config(&db, &cfg).await.unwrap();
+
+    let hs = HindsightMemoryProvider::new(cfg.clone());
+    let initial = hs.list_banks().await.unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].bank_id, "existing-bank");
+
+    let health = helix_core::service::test_memory_connection(&db).await;
+    assert!(health.ok);
+    assert!(health.message.contains("created bank 'helix-global'"));
+
+    let after = hs.list_banks().await.unwrap();
+    assert!(after.iter().any(|b| b.bank_id == "helix-global"));
+
+    let created = hs.ensure_bank("custom-bank", Some("Custom")).await.unwrap();
+    assert_eq!(created.bank_id, "custom-bank");
+    assert_eq!(created.name.as_deref(), Some("Custom"));
+}

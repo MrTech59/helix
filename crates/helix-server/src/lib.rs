@@ -713,6 +713,33 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::test_memory_connection(db).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_hindsight_banks" => {
+            let res = service::list_hindsight_banks(
+                db,
+                opt_str_arg(args, "baseUrl"),
+                opt_str_arg(args, "apiKey"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "ensure_hindsight_bank" => {
+            let res = service::ensure_hindsight_bank(
+                db,
+                opt_str_arg(args, "baseUrl"),
+                opt_str_arg(args, "apiKey"),
+                str_arg(args, "bankId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_usage_report" => {
+            let res = service::get_usage_report(
+                db,
+                opt_str_arg(args, "timeframe").unwrap_or_else(|| "7d".to_string()),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_memories" => {
             let res = service::list_memories(
                 db,

@@ -25,6 +25,8 @@ import {
   getQuickChatPermissionPolicy,
   getTerminalConfig,
   listAvailableShells,
+  listHindsightBanks,
+  ensureHindsightBank,
   pickExecutableFile,
   testMemoryConnection,
   updateBrowserConfig,
@@ -36,6 +38,7 @@ import type { AppSettings } from "../settings";
 import type {
   BrowserConfig,
   DetectedShell,
+  HindsightBank,
   MemoryConfig,
   MemoryHealth,
   PermissionPolicy,
@@ -161,6 +164,10 @@ export default function SettingsModal({
   });
   const [memHealth, setMemHealth] = useState<MemoryHealth | null>(null);
   const [isTestingMem, setIsTestingMem] = useState(false);
+  const [hindsightBanks, setHindsightBanks] = useState<HindsightBank[]>([]);
+  const [isLoadingBanks, setIsLoadingBanks] = useState(false);
+  const [isCreatingBank, setIsCreatingBank] = useState(false);
+  const [banksLoaded, setBanksLoaded] = useState(false);
   const [browserConfig, setBrowserConfig] = useState<BrowserConfig>({
     enabled: true,
     headless: true,
@@ -190,6 +197,48 @@ export default function SettingsModal({
     ? updateProgress
     : localUpdateProgress;
   const effectiveUpdateError = updateError ?? localUpdateError;
+
+  useEffect(() => {
+    if (memConfig.provider !== "hindsight") {
+      setHindsightBanks([]);
+      setBanksLoaded(false);
+      return;
+    }
+    const baseUrl = memConfig.hindsightBaseUrl.trim();
+    if (!/^https?:\/\/.+/i.test(baseUrl)) {
+      setHindsightBanks([]);
+      setBanksLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setIsLoadingBanks(true);
+      listHindsightBanks(baseUrl, memConfig.hindsightApiKey)
+        .then((banks) => {
+          if (!cancelled) {
+            setHindsightBanks(banks);
+            setBanksLoaded(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setHindsightBanks([]);
+            setBanksLoaded(false);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingBanks(false);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    memConfig.provider,
+    memConfig.hindsightBaseUrl,
+    memConfig.hindsightApiKey,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -593,6 +642,116 @@ export default function SettingsModal({
                         />
                       </div>
                     </div>
+                    {(() => {
+                      const targetBank =
+                        memConfig.hindsightDefaultBank.trim() || "helix-global";
+                      const bankExists = hindsightBanks.some(
+                        (b) => b.bankId === targetBank,
+                      );
+                      const refreshBanks = async () => {
+                        const baseUrl = memConfig.hindsightBaseUrl.trim();
+                        if (!/^https?:\/\/.+/i.test(baseUrl)) return;
+                        setIsLoadingBanks(true);
+                        try {
+                          const banks = await listHindsightBanks(
+                            baseUrl,
+                            memConfig.hindsightApiKey,
+                          );
+                          setHindsightBanks(banks);
+                          setBanksLoaded(true);
+                        } catch {
+                          setBanksLoaded(false);
+                        } finally {
+                          setIsLoadingBanks(false);
+                        }
+                      };
+                      return (
+                        <div className="pt-1 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-muted-foreground">
+                              {isLoadingBanks
+                                ? "Loading banks…"
+                                : banksLoaded
+                                  ? `Existing banks (${hindsightBanks.length})`
+                                  : "Enter URL to load existing banks"}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {banksLoaded && !bankExists && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={isCreatingBank}
+                                  onClick={async () => {
+                                    setIsCreatingBank(true);
+                                    try {
+                                      await ensureHindsightBank(
+                                        targetBank,
+                                        memConfig.hindsightBaseUrl,
+                                        memConfig.hindsightApiKey,
+                                      );
+                                      await refreshBanks();
+                                      setMemHealth({
+                                        ok: true,
+                                        provider: "hindsight",
+                                        message: `Bank '${targetBank}' ready.`,
+                                      });
+                                    } catch (err) {
+                                      setMemHealth({
+                                        ok: false,
+                                        provider: "hindsight",
+                                        message: String(err),
+                                      });
+                                    } finally {
+                                      setIsCreatingBank(false);
+                                    }
+                                  }}
+                                >
+                                  {isCreatingBank
+                                    ? "Creating…"
+                                    : `Create "${targetBank}"`}
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                disabled={isLoadingBanks}
+                                onClick={() => void refreshBanks()}
+                              >
+                                Refresh
+                              </Button>
+                            </div>
+                          </div>
+                          {hindsightBanks.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {hindsightBanks.map((b) => {
+                                const isActive = b.bankId === targetBank;
+                                return (
+                                  <button
+                                    key={b.bankId}
+                                    type="button"
+                                    onClick={() =>
+                                      void patchMemory({
+                                        hindsightDefaultBank: b.bankId,
+                                      })
+                                    }
+                                    className={cn(
+                                      "px-2 py-0.5 rounded-full text-[11px] font-mono border transition-colors",
+                                      isActive
+                                        ? "border-primary bg-primary/15 text-primary font-medium"
+                                        : "border-border bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent",
+                                    )}
+                                  >
+                                    {b.bankId}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -616,6 +775,17 @@ export default function SettingsModal({
                         await updateMemoryConfig(memConfig);
                         const h = await testMemoryConnection();
                         setMemHealth(h);
+                        if (memConfig.provider === "hindsight" && h.ok) {
+                          listHindsightBanks(
+                            memConfig.hindsightBaseUrl,
+                            memConfig.hindsightApiKey,
+                          )
+                            .then((banks) => {
+                              setHindsightBanks(banks);
+                              setBanksLoaded(true);
+                            })
+                            .catch(() => {});
+                        }
                       } catch (err) {
                         setMemHealth({
                           ok: false,

@@ -11,9 +11,11 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Database,
   FileCode2,
   FileDiff,
   FolderKanban,
+  Gauge,
   GitBranch,
   GitFork,
   Globe,
@@ -64,6 +66,14 @@ import {
   formatResponseDuration,
 } from "../lib/duration";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
+import {
+  applyUsagePayload,
+  computeDerivedStats,
+  createEmptySessionStats,
+  formatCompactTokens,
+  formatStatDuration,
+  type SessionStats,
+} from "../utils/sessionStats";
 import {
   buildSlashCommands,
   filterResumeTargets,
@@ -158,11 +168,13 @@ interface PromptUpdatePayload {
     | "availableCommands"
     | "configOptions"
     | "toolCall"
+    | "usage"
     | "stop"
     | "error";
   delta?: string;
   commands?: AvailableCommand[];
   configOptions?: SessionConfigOption[];
+  usage?: Record<string, unknown>;
   toolCallId?: string;
   title?: string;
   name?: string;
@@ -258,6 +270,22 @@ export default function SessionView({
   const [responseDurations, setResponseDurations] = useState<
     Record<string, number>
   >({});
+  const [sessionStats, setSessionStats] = useState<SessionStats>(() =>
+    createEmptySessionStats(),
+  );
+  const turnTimingRef = useRef<{
+    turnStartMs: number | null;
+    firstTokenRecorded: boolean;
+    turnToolMs: number;
+    activeToolStarts: Map<string, number>;
+    seenToolIds: Set<string>;
+  }>({
+    turnStartMs: null,
+    firstTokenRecorded: false,
+    turnToolMs: 0,
+    activeToolStarts: new Map(),
+    seenToolIds: new Set(),
+  });
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -350,6 +378,14 @@ export default function SessionView({
     setResponseDurations({});
     loadMessages();
     loadAgents();
+    setSessionStats(createEmptySessionStats());
+    turnTimingRef.current = {
+      turnStartMs: null,
+      firstTokenRecorded: false,
+      turnToolMs: 0,
+      activeToolStarts: new Map(),
+      seenToolIds: new Set(),
+    };
     setSessionMcpOverride(parseMcpIdList(session.enabled_mcp_server_ids));
     listMcpServers()
       .then(setMcpServers)
@@ -377,8 +413,30 @@ export default function SessionView({
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
       if (event.payload.type === "delta" && event.payload.delta) {
+        const timing = turnTimingRef.current;
+        if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
+          timing.firstTokenRecorded = true;
+          const ttft = Math.max(0, Date.now() - timing.turnStartMs);
+          setSessionStats((prev) => ({
+            ...prev,
+            steps: prev.steps + 1,
+            ttftSumMs: prev.ttftSumMs + ttft,
+            ttftCount: prev.ttftCount + 1,
+          }));
+        }
         appendStreamingDelta(event.payload.delta);
       } else if (event.payload.type === "thoughtDelta" && event.payload.delta) {
+        const timing = turnTimingRef.current;
+        if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
+          timing.firstTokenRecorded = true;
+          const ttft = Math.max(0, Date.now() - timing.turnStartMs);
+          setSessionStats((prev) => ({
+            ...prev,
+            steps: prev.steps + 1,
+            ttftSumMs: prev.ttftSumMs + ttft,
+            ttftCount: prev.ttftCount + 1,
+          }));
+        }
         const thought = event.payload.delta;
         setStreamingThought((prev) => prev + thought);
       } else if (
@@ -394,6 +452,33 @@ export default function SessionView({
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
         const incoming = event.payload;
         const callId = incoming.toolCallId!;
+        const timing = turnTimingRef.current;
+        const statusLower = (incoming.status ?? "pending").toLowerCase();
+        const now = Date.now();
+        if (!timing.seenToolIds.has(callId)) {
+          timing.seenToolIds.add(callId);
+          setSessionStats((prev) => ({ ...prev, steps: prev.steps + 1 }));
+        }
+        if (
+          statusLower === "pending" ||
+          statusLower === "in_progress" ||
+          statusLower === "running"
+        ) {
+          if (!timing.activeToolStarts.has(callId)) {
+            timing.activeToolStarts.set(callId, now);
+          }
+        } else if (
+          statusLower === "completed" ||
+          statusLower === "failed" ||
+          statusLower === "error" ||
+          statusLower === "cancelled"
+        ) {
+          const started = timing.activeToolStarts.get(callId);
+          if (started !== undefined) {
+            timing.turnToolMs += Math.max(0, now - started);
+            timing.activeToolStarts.delete(callId);
+          }
+        }
         setToolCalls((prev) => {
           const idx = prev.findIndex((p) => p.toolCallId === callId);
           const existing = idx >= 0 ? prev[idx] : undefined;
@@ -424,10 +509,32 @@ export default function SessionView({
           }
           return [...prev, merged];
         });
+      } else if (event.payload.type === "usage" && event.payload.usage) {
+        const usagePayload = event.payload.usage;
+        setSessionStats((prev) => applyUsagePayload(prev, usagePayload));
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
         setIsLoading(false);
       } else if (event.payload.type === "stop") {
+        const timing = turnTimingRef.current;
+        if (timing.turnStartMs !== null) {
+          const now = Date.now();
+          for (const [, started] of timing.activeToolStarts) {
+            timing.turnToolMs += Math.max(0, now - started);
+          }
+          timing.activeToolStarts.clear();
+          const totalTurnMs = Math.max(0, now - timing.turnStartMs);
+          const llmDelta = Math.max(0, totalTurnMs - timing.turnToolMs);
+          const toolDelta = timing.turnToolMs;
+          timing.turnStartMs = null;
+          timing.turnToolMs = 0;
+          setSessionStats((prev) => ({
+            ...prev,
+            turns: prev.turns + 1,
+            llmMs: prev.llmMs + llmDelta,
+            toolMs: prev.toolMs + toolDelta,
+          }));
+        }
         setIsLoading(false);
       }
     }).then((fn) => {
@@ -982,6 +1089,13 @@ export default function SessionView({
     setIsLoading(true);
     setToolCalls([]);
     setExpandedToolCalls({});
+    turnTimingRef.current = {
+      turnStartMs: Date.now(),
+      firstTokenRecorded: false,
+      turnToolMs: 0,
+      activeToolStarts: new Map(),
+      seenToolIds: new Set(),
+    };
     try {
       await sendPrompt(
         session.id,
@@ -3129,6 +3243,152 @@ export default function SessionView({
                         </div>
                       )}
                     </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {(() => {
+              const hasStats =
+                sessionStats.turns > 0 ||
+                sessionStats.steps > 0 ||
+                sessionStats.totalTokens > 0 ||
+                sessionStats.contextSize !== null;
+              if (!hasStats) return null;
+              const derived = computeDerivedStats(sessionStats);
+              const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
+              const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
+              return (
+                <div className="w-full flex flex-wrap items-center gap-3 pt-1.5 mt-0.5 border-t border-border/40 text-[11px] text-muted-foreground">
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-label="Session statistics"
+                      onClick={() =>
+                        setOpenMenu((prev) =>
+                          prev === "stats" ? null : "stats",
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-muted/60 hover:bg-accent text-foreground/90 transition-colors"
+                    >
+                      <Gauge className="h-3 w-3 text-muted-foreground" />
+                      <span>
+                        {turnsLabel} {stepsLabel}
+                        {derived.tps !== null ? ` · ${derived.tps} tok/s` : ""}
+                      </span>
+                    </button>
+
+                    {openMenu === "stats" && (
+                      <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-border bg-card text-card-foreground shadow-xl p-3 z-50 space-y-2 text-xs">
+                        <div className="flex items-center justify-between pb-1.5 border-b border-border/70">
+                          <span className="inline-flex items-center gap-1.5 font-semibold">
+                            <Gauge className="h-3.5 w-3.5 text-muted-foreground" />
+                            Session statistics
+                          </span>
+                          <span className="font-semibold">
+                            {turnsLabel} {stepsLabel}
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-muted-foreground">
+                              LLM time
+                            </span>
+                            <span className="font-mono">
+                              {formatStatDuration(sessionStats.llmMs)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-muted-foreground">
+                              Tool time
+                            </span>
+                            <span className="font-mono">
+                              {formatStatDuration(sessionStats.toolMs)}
+                            </span>
+                          </div>
+                          {derived.avgTtftMs !== null && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-muted-foreground">
+                                Avg time to first token (TTFT)
+                              </span>
+                              <span className="font-mono">
+                                {formatStatDuration(derived.avgTtftMs)}
+                              </span>
+                            </div>
+                          )}
+                          {derived.tps !== null && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-muted-foreground">
+                                Tokens per second (TPS)
+                              </span>
+                              <span className="font-mono">
+                                {derived.tps} tok/s
+                              </span>
+                            </div>
+                          )}
+                          {sessionStats.totalTokens > 0 && (
+                            <div className="flex items-center justify-between">
+                              <span className="text-muted-foreground">
+                                Tokens (in / out)
+                              </span>
+                              <span className="font-mono">
+                                {formatCompactTokens(sessionStats.inputTokens)} /{" "}
+                                {formatCompactTokens(sessionStats.outputTokens)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {sessionStats.totalTokens > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono">
+                      <Database className="h-3 w-3 opacity-70" />
+                      <span>
+                        {formatCompactTokens(sessionStats.totalTokens)} tok
+                        {derived.cacheHitPercent !== null
+                          ? ` · Cache hit ${derived.cacheHitPercent}%`
+                          : ""}
+                      </span>
+                    </span>
+                  )}
+
+                  {derived.contextPercent !== null && (
+                    <span className="inline-flex items-center gap-1 font-mono">
+                      <svg
+                        viewBox="0 0 16 16"
+                        className="h-3 w-3 -rotate-90"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="6"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeOpacity="0.2"
+                          strokeWidth="2"
+                        />
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="6"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeDasharray={2 * Math.PI * 6}
+                          strokeDashoffset={
+                            2 *
+                            Math.PI *
+                            6 *
+                            (1 - derived.contextPercent / 100)
+                          }
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <span>{derived.contextPercent}%</span>
+                    </span>
                   )}
                 </div>
               );

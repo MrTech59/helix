@@ -396,6 +396,8 @@ pub struct SessionPromptResult {
     pub content: Option<String>,
     #[serde(default)]
     pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub usage: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -656,6 +658,9 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                 }
                 Some(SessionUpdate::ConfigOptions { config_options })
             }
+            "usage_update" => Some(SessionUpdate::Usage {
+                usage: update.clone(),
+            }),
             "tool_call" | "tool_call_update" => {
                 let tool_call_id = update
                     .get("toolCallId")

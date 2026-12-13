@@ -4,7 +4,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 
 use super::{
-    MemoryCapabilities, MemoryConfig, MemoryHealth, MemoryItem, MemoryProvider,
+    HindsightBank, MemoryCapabilities, MemoryConfig, MemoryHealth, MemoryItem, MemoryProvider,
     MemoryReflectResult, MemoryScope,
 };
 
@@ -132,6 +132,109 @@ impl HindsightMemoryProvider {
                 })
             })
             .collect()
+    }
+
+    pub async fn list_banks(&self) -> Result<Vec<HindsightBank>, String> {
+        let base = self.base_url();
+        if base.is_empty() {
+            return Err("Hindsight Base URL is empty.".to_string());
+        }
+        let url = format!("{}/v1/default/banks", base);
+        let resp = self
+            .apply_auth(self.client.get(&url))
+            .send()
+            .await
+            .map_err(|e| format!("Hindsight list banks failed: {}", e))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("Hindsight list banks HTTP {}: {}", status, body));
+        }
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let arr = val
+            .get("banks")
+            .and_then(|v| v.as_array())
+            .or_else(|| val.get("items").and_then(|v| v.as_array()))
+            .or_else(|| val.as_array());
+        let Some(entries) = arr else {
+            return Ok(Vec::new());
+        };
+        let banks = entries
+            .iter()
+            .filter_map(|item| {
+                if let Some(s) = item.as_str() {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    return Some(HindsightBank {
+                        bank_id: trimmed.to_string(),
+                        name: None,
+                    });
+                }
+                let bank_id = item
+                    .get("bank_id")
+                    .or_else(|| item.get("bankId"))
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_str())?
+                    .trim()
+                    .to_string();
+                if bank_id.is_empty() {
+                    return None;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                Some(HindsightBank { bank_id, name })
+            })
+            .collect();
+        Ok(banks)
+    }
+
+    pub async fn ensure_bank(
+        &self,
+        bank_id: &str,
+        name: Option<&str>,
+    ) -> Result<HindsightBank, String> {
+        let base = self.base_url();
+        if base.is_empty() {
+            return Err("Hindsight Base URL is empty.".to_string());
+        }
+        let trimmed = bank_id.trim();
+        if trimmed.is_empty() {
+            return Err("Bank ID cannot be empty.".to_string());
+        }
+        let display_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed);
+        let url = format!("{}/v1/default/banks/{}", base, trimmed);
+        let payload = json!({ "name": display_name });
+
+        let mut resp = self
+            .apply_auth(self.client.put(&url).json(&payload))
+            .send()
+            .await
+            .map_err(|e| format!("Hindsight create bank failed: {}", e))?;
+        if resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+            resp = self
+                .apply_auth(self.client.post(&url).json(&payload))
+                .send()
+                .await
+                .map_err(|e| format!("Hindsight create bank failed: {}", e))?;
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("Hindsight create bank HTTP {}: {}", status, body));
+        }
+        Ok(HindsightBank {
+            bank_id: trimmed.to_string(),
+            name: Some(display_name.to_string()),
+        })
     }
 }
 

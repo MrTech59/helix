@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  BarChart3,
   Bot,
   Brain,
   ChevronDown,
@@ -109,6 +110,7 @@ interface ProjectSidebarProps {
   onOpenBackends: () => void;
   onOpenMcpServers?: () => void;
   onOpenMemory?: () => void;
+  onOpenUsageReport?: () => void;
   onOpenSettings?: () => void;
   activeBackendLabel: string;
   darkMode: boolean;
@@ -136,6 +138,7 @@ export default function ProjectSidebar({
   onOpenBackends,
   onOpenMcpServers,
   onOpenMemory,
+  onOpenUsageReport,
   onOpenSettings,
   activeBackendLabel,
   darkMode,
@@ -1064,6 +1067,17 @@ export default function ProjectSidebar({
               onClick={onOpenMemory}
             >
               <Brain className="h-4 w-4" />
+            </Button>
+          )}
+          {onOpenUsageReport && (
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Usage Report"
+              title="Usage & Statistics"
+              onClick={onOpenUsageReport}
+            >
+              <BarChart3 className="h-4 w-4" />
             </Button>
           )}
           {onOpenSettings && (

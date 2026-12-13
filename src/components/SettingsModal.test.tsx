@@ -21,6 +21,11 @@ vi.mock("../api", () => ({
     provider: "hindsight",
     message: "Connected to Hindsight at http://localhost:8888",
   }),
+  listHindsightBanks: vi.fn().mockResolvedValue([]),
+  ensureHindsightBank: vi.fn().mockImplementation(async (bankId: string) => ({
+    bankId,
+    name: bankId,
+  })),
   getBrowserConfig: vi.fn().mockResolvedValue({
     enabled: true,
     headless: true,
@@ -158,5 +163,52 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists existing Hindsight banks and creates a missing default bank", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listHindsightBanks).mockResolvedValue([
+      { bankId: "existing-bank", name: "Existing" },
+    ]);
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Memory" }));
+    await user.selectOptions(
+      screen.getByLabelText("Active Provider"),
+      "hindsight",
+    );
+
+    const existingChip = await screen.findByRole("button", {
+      name: "existing-bank",
+    });
+    expect(existingChip).toBeInTheDocument();
+
+    const createBtn = screen.getByRole("button", {
+      name: 'Create "helix-global"',
+    });
+    await user.click(createBtn);
+
+    await waitFor(() => {
+      expect(api.ensureHindsightBank).toHaveBeenCalledWith(
+        "helix-global",
+        "http://localhost:8888",
+        "",
+      );
+    });
+
+    await user.click(existingChip);
+    expect(api.updateMemoryConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ hindsightDefaultBank: "existing-bank" }),
+    );
   });
 });
