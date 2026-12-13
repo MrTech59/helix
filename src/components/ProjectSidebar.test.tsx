@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar, { formatRelativeTime } from "./ProjectSidebar";
@@ -39,6 +39,11 @@ const sampleSessions: Record<string, Session[]> = {
 };
 
 describe("ProjectSidebar", () => {
+  beforeEach(() => {
+    localStorage.removeItem("helix_sidebar_view");
+    localStorage.removeItem("helix_pinned_sessions");
+  });
+
   it("renders projects + nested sessions, creates a project, tiles a session, and opens modals", async () => {
     const user = userEvent.setup();
     const onSelectProject = vi.fn();
@@ -276,5 +281,158 @@ describe("ProjectSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
     expect(screen.getByText("Standalone check")).toBeInTheDocument();
+  });
+
+  it("supports pinning chats and switching between Grouped and Recent views", async () => {
+    const user = userEvent.setup();
+    const standalone: Session[] = [
+      {
+        id: "sq-new",
+        project_id: null,
+        title: "Newest Quick Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-03T00:00:00Z",
+        updated_at: "2026-01-03T00:00:00Z",
+      },
+    ];
+    const projSessions: Record<string, Session[]> = {
+      p1: [
+        {
+          id: "s-mid",
+          project_id: "p1",
+          title: "Project Mid Chat",
+          agent_connection_id: null,
+          acp_session_id: null,
+          created_at: "2026-01-02T00:00:00Z",
+          updated_at: "2026-01-02T00:00:00Z",
+        },
+        {
+          id: "s-old",
+          project_id: "p1",
+          title: "Project Old Chat",
+          agent_connection_id: null,
+          acp_session_id: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={projSessions}
+        standaloneSessions={standalone}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Toggle Pinned" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Pin Project Old Chat" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Toggle Pinned" }),
+    ).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("helix_pinned_sessions")!)).toEqual([
+      "s-old",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Recent" }));
+    expect(localStorage.getItem("helix_sidebar_view")).toBe("recent");
+    expect(
+      screen.queryByRole("button", { name: "Toggle Quick Chats" }),
+    ).not.toBeInTheDocument();
+
+    // Pinned chat appears in Pinned, and unpinned chats appear once in Recent sorted newest-first
+    const newBtn = screen.getByRole("button", { name: "Newest Quick Chat" });
+    const midBtn = screen.getByRole("button", { name: "Project Mid Chat" });
+    expect(
+      newBtn.compareDocumentPosition(midBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: "Project Old Chat" }),
+    ).toHaveLength(1);
+    expect(screen.getByText("Quick chat")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Unpin Project Old Chat" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Toggle Pinned" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Project Old Chat" }),
+    ).toBeInTheDocument();
+  });
+
+  it("caps sections at 5 chats with Show N more and bypasses the cap while searching", async () => {
+    const user = userEvent.setup();
+    const manySessions: Session[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `s-${i + 1}`,
+      project_id: "p1",
+      title: `Session ${i + 1}`,
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: `2026-01-01T00:0${i}:00Z`,
+      updated_at: `2026-01-01T00:0${i}:00Z`,
+    }));
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: manySessions }}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Session 5")).toBeInTheDocument();
+    expect(screen.queryByText("Session 6")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show 2 more" }));
+    expect(screen.getByText("Session 6")).toBeInTheDocument();
+    expect(screen.getByText("Session 7")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByText("Session 7")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Search chats"), "Session 7");
+    expect(screen.getByText("Session 7")).toBeInTheDocument();
   });
 });

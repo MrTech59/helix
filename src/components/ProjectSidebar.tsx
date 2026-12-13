@@ -4,13 +4,16 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Clock,
   Columns2,
   FolderOpen,
   FolderPlus,
   GitBranch,
+  Layers,
   ListFilter,
   Moon,
   Pencil,
+  Pin,
   Plug,
   Plus,
   Search,
@@ -36,6 +39,8 @@ export interface SessionActivity {
 }
 
 type StatusFilter = "all" | "working" | "approval";
+type SidebarViewMode = "grouped" | "recent";
+const DEFAULT_SECTION_CAP = 5;
 
 const MONOGRAM_PALETTE = [
   "bg-rose-500/20 text-rose-400 border-rose-500/30",
@@ -152,6 +157,44 @@ export default function ProjectSidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [viewMode, setViewMode] = useState<SidebarViewMode>(() => {
+    if (typeof window === "undefined") return "grouped";
+    return localStorage.getItem("helix_sidebar_view") === "recent"
+      ? "recent"
+      : "grouped";
+  });
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = localStorage.getItem("helix_pinned_sessions");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [pinnedExpanded, setPinnedExpanded] = useState(true);
+  const [showAllBySection, setShowAllBySection] = useState<
+    Record<string, boolean>
+  >({});
+
+  useEffect(() => {
+    localStorage.setItem("helix_sidebar_view", viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    localStorage.setItem("helix_pinned_sessions", JSON.stringify(pinnedIds));
+  }, [pinnedIds]);
+
+  const togglePin = (sessionId: string) => {
+    setPinnedIds((prev) =>
+      prev.includes(sessionId)
+        ? prev.filter((id) => id !== sessionId)
+        : [sessionId, ...prev],
+    );
+  };
 
   const agentById = useMemo(
     () => new Map(agentConnections.map((a) => [a.id, a])),
@@ -294,19 +337,56 @@ export default function ProjectSidebar({
     });
   }, [standaloneSessions, projects, sessionsByProject, sessionActivity]);
 
-  const renderSessionRow = (session: Session, project?: Project) => {
+  const allFilteredEntries = useMemo(() => {
+    const entries: Array<{ session: Session; project?: Project }> = [
+      ...filteredStandalone.map((session) => ({ session })),
+      ...filteredProjects.flatMap(({ project, sessions }) =>
+        sessions.map((session) => ({ session, project })),
+      ),
+    ];
+    return entries.sort((a, b) => {
+      const ta = Date.parse(a.session.updated_at) || 0;
+      const tb = Date.parse(b.session.updated_at) || 0;
+      return tb - ta;
+    });
+  }, [filteredStandalone, filteredProjects]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+  const pinnedEntries = useMemo(() => {
+    if (pinnedIds.length === 0) return [];
+    const byId = new Map(
+      allFilteredEntries.map((entry) => [entry.session.id, entry]),
+    );
+    return pinnedIds
+      .map((id) => byId.get(id))
+      .filter((e): e is { session: Session; project?: Project } => Boolean(e));
+  }, [allFilteredEntries, pinnedIds]);
+
+  const recentEntries = useMemo(
+    () => allFilteredEntries.filter((e) => !pinnedSet.has(e.session.id)),
+    [allFilteredEntries, pinnedSet],
+  );
+
+  const renderSessionRow = (
+    session: Session,
+    project?: Project,
+    options?: { showScopeBadge?: boolean; keyPrefix?: string },
+  ) => {
     const isOpen = openSessionIds.includes(session.id);
     const isFocused = focusedSessionId === session.id;
+    const isPinned = pinnedSet.has(session.id);
     const activity = sessionActivity[session.id];
     const isRunning = activity?.isLoading ?? false;
     const needsPerm = activity?.hasPendingPermission ?? false;
     const agentName = resolveAgentName(session, project);
     const modeLabel = activity?.mode ?? null;
     const relativeTime = formatRelativeTime(session.updated_at);
+    const scopeBadge = project ? projectMonogram(project.name) : null;
 
     return (
       <div
-        key={session.id}
+        key={`${options?.keyPrefix ?? ""}${session.id}`}
         className={cn(
           "group relative rounded-lg px-2.5 py-2 transition-colors border",
           isFocused
@@ -399,6 +479,24 @@ export default function ProjectSidebar({
                 <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
                   <button
                     type="button"
+                    aria-label={
+                      isPinned
+                        ? `Unpin ${session.title}`
+                        : `Pin ${session.title}`
+                    }
+                    title={isPinned ? "Unpin chat" : "Pin chat"}
+                    onClick={() => togglePin(session.id)}
+                    className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                  >
+                    <Pin
+                      className={cn(
+                        "h-3 w-3",
+                        isPinned && "fill-current text-primary",
+                      )}
+                    />
+                  </button>
+                  <button
+                    type="button"
                     aria-label={`Rename ${session.title}`}
                     title="Rename chat"
                     onClick={() => {
@@ -431,10 +529,35 @@ export default function ProjectSidebar({
               </div>
             </div>
 
-            {/* Row 2: Branch / Mode + Agent */}
-            {(session.worktree_branch || modeLabel || agentName) && (
+            {/* Row 2: Scope / Branch / Mode + Agent */}
+            {(options?.showScopeBadge ||
+              session.worktree_branch ||
+              modeLabel ||
+              agentName) && (
               <div className="mt-1 pl-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  {options?.showScopeBadge &&
+                    (project && scopeBadge ? (
+                      <span
+                        className="inline-flex items-center gap-1 min-w-0 truncate text-[10px] text-muted-foreground"
+                        title={`Project: ${project.name}`}
+                      >
+                        <span
+                          className={cn(
+                            "h-3.5 w-3.5 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                            scopeBadge.colorClass,
+                          )}
+                        >
+                          {scopeBadge.initials}
+                        </span>
+                        <span className="truncate">{project.name}</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 shrink-0 text-[10px] text-muted-foreground">
+                        <Sparkles className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                        <span>Quick chat</span>
+                      </span>
+                    ))}
                   {session.worktree_branch && (
                     <span
                       className="inline-flex items-center gap-1 truncate font-mono text-[10px]"
@@ -535,6 +658,37 @@ export default function ProjectSidebar({
           </button>
         </div>
 
+        <div className="flex items-center gap-1 rounded-md bg-muted/40 p-0.5">
+          <button
+            type="button"
+            aria-pressed={viewMode === "grouped"}
+            onClick={() => setViewMode("grouped")}
+            className={cn(
+              "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
+              viewMode === "grouped"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Layers className="h-3 w-3" />
+            Grouped
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === "recent"}
+            onClick={() => setViewMode("recent")}
+            className={cn(
+              "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
+              viewMode === "recent"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Clock className="h-3 w-3" />
+            Recent
+          </button>
+        </div>
+
         {showFilters && (
           <div className="flex items-center gap-1">
             {(
@@ -609,9 +763,58 @@ export default function ProjectSidebar({
       )}
 
       <div className="flex-1 overflow-auto p-2 space-y-3">
-        {isFiltering &&
-        filteredStandalone.length === 0 &&
-        filteredProjects.length === 0 ? (
+        {pinnedEntries.length > 0 && (
+          <div className="space-y-1 pb-2 border-b border-border/50">
+            <button
+              type="button"
+              aria-label="Toggle Pinned"
+              onClick={() => setPinnedExpanded((v) => !v)}
+              className="w-full flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-accent/50 transition-colors"
+            >
+              {isFiltering || pinnedExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              )}
+              <Pin className="h-3 w-3 text-primary shrink-0" />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Pinned
+              </span>
+              <span className="ml-auto text-[10px] text-muted-foreground/75 tabular-nums">
+                {pinnedEntries.length}
+              </span>
+            </button>
+            {(isFiltering || pinnedExpanded) && (
+              <div className="pl-2 space-y-1">
+                {pinnedEntries.map(({ session, project }) =>
+                  renderSessionRow(session, project, {
+                    showScopeBadge: true,
+                    keyPrefix: "pin-",
+                  }),
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {viewMode === "recent" ? (
+          recentEntries.length === 0 && pinnedEntries.length === 0 ? (
+            <p className="p-4 text-center text-xs text-muted-foreground">
+              {isFiltering ? "No matching chats." : "No chats yet."}
+            </p>
+          ) : recentEntries.length === 0 ? null : (
+            <div className="space-y-1">
+              {recentEntries.map(({ session, project }) =>
+                renderSessionRow(session, project, {
+                  showScopeBadge: true,
+                  keyPrefix: "recent-",
+                }),
+              )}
+            </div>
+          )
+        ) : isFiltering &&
+          filteredStandalone.length === 0 &&
+          filteredProjects.length === 0 ? (
           <p className="p-4 text-center text-xs text-muted-foreground">
             No matching chats.
           </p>
@@ -646,7 +849,27 @@ export default function ProjectSidebar({
                     </p>
                   ) : (
                     <div className="pl-3 space-y-1">
-                      {filteredStandalone.map((s) => renderSessionRow(s))}
+                      {(isFiltering || showAllBySection["quick"]
+                        ? filteredStandalone
+                        : filteredStandalone.slice(0, DEFAULT_SECTION_CAP)
+                      ).map((s) => renderSessionRow(s))}
+                      {!isFiltering &&
+                        filteredStandalone.length > DEFAULT_SECTION_CAP && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowAllBySection((prev) => ({
+                                ...prev,
+                                quick: !prev["quick"],
+                              }))
+                            }
+                            className="w-full px-2 py-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
+                          >
+                            {showAllBySection["quick"]
+                              ? "Show less"
+                              : `Show ${filteredStandalone.length - DEFAULT_SECTION_CAP} more`}
+                          </button>
+                        )}
                     </div>
                   ))}
               </div>
@@ -665,6 +888,11 @@ export default function ProjectSidebar({
                 const isSelectedProject =
                   selectedProjectId === project.id && focusedSessionId === null;
                 const badge = projectMonogram(project.name);
+                const showAll = Boolean(showAllBySection[project.id]);
+                const displayedSessions =
+                  isFiltering || showAll
+                    ? sessions
+                    : sessions.slice(0, DEFAULT_SECTION_CAP);
 
                 return (
                   <div key={project.id} className="space-y-1">
@@ -723,7 +951,28 @@ export default function ProjectSidebar({
                             No chats
                           </p>
                         ) : (
-                          sessions.map((s) => renderSessionRow(s, project))
+                          <>
+                            {displayedSessions.map((s) =>
+                              renderSessionRow(s, project),
+                            )}
+                            {!isFiltering &&
+                              sessions.length > DEFAULT_SECTION_CAP && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShowAllBySection((prev) => ({
+                                      ...prev,
+                                      [project.id]: !prev[project.id],
+                                    }))
+                                  }
+                                  className="w-full px-2 py-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
+                                >
+                                  {showAll
+                                    ? "Show less"
+                                    : `Show ${sessions.length - DEFAULT_SECTION_CAP} more`}
+                                </button>
+                              )}
+                          </>
                         )}
                       </div>
                     )}
