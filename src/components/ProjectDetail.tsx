@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Columns2 } from "lucide-react";
 import type {
   AgentConnection,
+  ConfigOptionChoice,
   PermissionPolicy,
   PermissionRule,
   Project,
@@ -43,6 +44,23 @@ function parseDefaultConfigOptions(raw: string): Record<string, string> {
     // ignore invalid JSON
   }
   return {};
+}
+
+function groupConfigChoices(
+  choices: ConfigOptionChoice[],
+): Array<{ label: string | null; items: ConfigOptionChoice[] }> {
+  const groups: Array<{ label: string | null; items: ConfigOptionChoice[] }> =
+    [];
+  for (const choice of choices) {
+    const label = choice.group ?? null;
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) {
+      last.items.push(choice);
+    } else {
+      groups.push({ label, items: [choice] });
+    }
+  }
+  return groups;
 }
 
 interface ProjectDetailProps {
@@ -358,15 +376,34 @@ export default function ProjectDetail({
                             }}
                           >
                             <option value="">Agent default</option>
-                            {opt.options.map((choice) => (
-                              <option
-                                key={choice.value}
-                                value={choice.value}
-                                title={choice.description}
-                              >
-                                {choice.name}
-                              </option>
-                            ))}
+                            {groupConfigChoices(opt.options).map((grp, idx) =>
+                              grp.label ? (
+                                <optgroup
+                                  key={`${grp.label}-${idx}`}
+                                  label={grp.label}
+                                >
+                                  {grp.items.map((choice) => (
+                                    <option
+                                      key={choice.value}
+                                      value={choice.value}
+                                      title={choice.description}
+                                    >
+                                      {choice.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ) : (
+                                grp.items.map((choice) => (
+                                  <option
+                                    key={choice.value}
+                                    value={choice.value}
+                                    title={choice.description}
+                                  >
+                                    {choice.name}
+                                  </option>
+                                ))
+                              ),
+                            )}
                           </select>
                         </div>
                       ))}

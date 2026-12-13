@@ -71,6 +71,8 @@ pub struct ConfigOptionChoice {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 fn default_select_type() -> String {
@@ -101,7 +103,17 @@ where
     for entry in entries {
         match entry {
             ConfigOptionEntry::Choice(choice) => out.push(choice),
-            ConfigOptionEntry::Group { options, .. } => out.extend(options),
+            ConfigOptionEntry::Group {
+                group,
+                name,
+                options,
+            } => {
+                let label = name.filter(|n| !n.trim().is_empty()).unwrap_or(group);
+                for mut choice in options {
+                    choice.group = Some(label.clone());
+                    out.push(choice);
+                }
+            }
         }
     }
     Ok(out)
@@ -163,6 +175,7 @@ impl SessionNewResult {
                             value: id,
                             name,
                             description: None,
+                            group: None,
                         })
                     })
                     .collect();
@@ -203,6 +216,7 @@ impl SessionNewResult {
                             value: id,
                             name,
                             description,
+                            group: None,
                         })
                     })
                     .collect();

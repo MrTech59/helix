@@ -347,4 +347,49 @@ describe("SessionView", () => {
       expect(unlistenSpy).toHaveBeenCalled();
     });
   });
+
+  it("renders group headers in model config popover and allows selecting a grouped option", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.connectAcpSession).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "ds-flash",
+        options: [
+          {
+            value: "ds-flash",
+            name: "DeepSeek-V4.1-Flash",
+            group: "DeepSeek Account",
+          },
+          {
+            value: "kimi-k2",
+            name: "Kimi-K2.7-Code-Inceptron",
+            group: "Lite LLM",
+          },
+        ],
+      },
+    ]);
+    vi.mocked(api.setSessionConfigOption).mockResolvedValue([]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("DeepSeek-V4.1-Flash")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Model" }));
+    expect(screen.getByText("DeepSeek Account")).toBeInTheDocument();
+    expect(screen.getByText("Lite LLM")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Kimi-K2.7-Code-Inceptron" }),
+    );
+    expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+      "s1",
+      "model",
+      "kimi-k2",
+    );
+  });
 });

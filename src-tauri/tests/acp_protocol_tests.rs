@@ -282,7 +282,13 @@ fn parses_grouped_session_new_config_options() {
     assert_eq!(opts[0].id, "model");
     assert_eq!(opts[0].options.len(), 3);
     assert_eq!(opts[0].options[0].name, "deepseek-v4-flash");
+    assert_eq!(opts[0].options[0].group.as_deref(), Some("DeepSeek"));
     assert_eq!(opts[0].options[2].name, "DeepSeek-V4-Pro");
+    assert_eq!(
+        opts[0].options[2].group.as_deref(),
+        Some("DeepSeek Account")
+    );
     assert_eq!(opts[1].id, "reasoning_effort");
     assert_eq!(opts[1].options.len(), 4);
+    assert_eq!(opts[1].options[0].group, None);
 }

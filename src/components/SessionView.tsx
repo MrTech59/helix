@@ -25,6 +25,7 @@ import type {
 } from "../types";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import MarkdownMessage from "./MarkdownMessage";
+import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -799,30 +800,49 @@ export default function SessionView({
                         <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                           {opt.name}
                         </div>
-                        {opt.options.map((choice) => (
-                          <button
-                            key={choice.value}
-                            type="button"
-                            onClick={() =>
-                              changeConfigOption(opt.id, choice.value)
-                            }
-                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate font-medium">
-                                {choice.name}
-                              </div>
-                              {choice.description && (
-                                <div className="text-[10px] text-muted-foreground truncate">
-                                  {choice.description}
+                        {opt.options.map((choice, idx) => {
+                          const prevGroup =
+                            idx > 0 ? opt.options[idx - 1]?.group : undefined;
+                          const showGroupHeader =
+                            Boolean(choice.group) && choice.group !== prevGroup;
+
+                          return (
+                            <div key={choice.value}>
+                              {showGroupHeader && (
+                                <div
+                                  className={cn(
+                                    "px-2.5 pt-1.5 pb-0.5 text-[10px] font-semibold text-muted-foreground/80",
+                                    idx > 0 &&
+                                      "mt-1 border-t border-border/60 pt-2",
+                                  )}
+                                >
+                                  {choice.group}
                                 </div>
                               )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  changeConfigOption(opt.id, choice.value)
+                                }
+                                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate font-medium">
+                                    {choice.name}
+                                  </div>
+                                  {choice.description && (
+                                    <div className="text-[10px] text-muted-foreground truncate">
+                                      {choice.description}
+                                    </div>
+                                  )}
+                                </div>
+                                {opt.currentValue === choice.value && (
+                                  <Check className="h-3 w-3 shrink-0" />
+                                )}
+                              </button>
                             </div>
-                            {opt.currentValue === choice.value && (
-                              <Check className="h-3 w-3 shrink-0" />
-                            )}
-                          </button>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>

@@ -70,6 +70,7 @@ export interface ConfigOptionChoice {
   value: string;
   name: string;
   description?: string;
+  group?: string;
 }
 
 export interface SessionConfigOption {
