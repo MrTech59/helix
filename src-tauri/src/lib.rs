@@ -11,6 +11,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_snap_layout::init()
                 .button_id("titlebar-maximize-btn")
+                .cursor(tauri_plugin_snap_layout::SnapCursor::Hand)
                 .build(),
         )
         .setup(|app| {
@@ -55,6 +56,7 @@ pub fn run() {
             commands::check_session_agent_auth,
             commands::session_supports_images,
             commands::pick_executable_file,
+            commands::pick_directory,
             commands::connect_acp_session,
             commands::probe_agent_config_options,
             commands::set_session_config_option,

@@ -823,19 +823,29 @@ export default function SessionView({
             if (parsedChanges.length === 0) return null;
             const totalAdded = parsedChanges.reduce((s, c) => s + (c.added ?? 0), 0);
             const totalRemoved = parsedChanges.reduce((s, c) => s + (c.removed ?? 0), 0);
-            const isExpanded = expandedChangeCards[msg.id] ?? true;
+            const isExpanded = expandedChangeCards[msg.id] ?? false;
             const openReview = (focusPath?: string) => {
               setReviewChanges(parsedChanges);
               setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
               setSidePanelTab("changes");
               setShowSidePanel(true);
             };
+            const fileIconColor = (fileName: string) => {
+              const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
+              if (ext === "rs") return "text-orange-400";
+              if (ext === "tsx" || ext === "ts") return "text-sky-400";
+              if (ext === "js" || ext === "jsx" || ext === "json") return "text-amber-400";
+              if (ext === "css" || ext === "scss") return "text-purple-400";
+              if (ext === "html") return "text-rose-400";
+              if (ext === "md") return "text-emerald-400";
+              return "text-muted-foreground";
+            };
             return (
               <div
                 key={msg.id}
-                className="rounded-lg border border-border/80 bg-muted/30 text-xs overflow-hidden"
+                className="rounded-xl border border-border/70 bg-card/80 text-xs overflow-hidden"
               >
-                <div className="flex items-center justify-between gap-2 px-3 py-2 bg-muted/40">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -844,36 +854,35 @@ export default function SessionView({
                         [msg.id]: !isExpanded,
                       }))
                     }
-                    className="flex items-center gap-2 font-medium text-foreground hover:text-primary text-left"
+                    className="flex items-center gap-2 font-medium text-foreground/90 hover:text-foreground text-left cursor-pointer"
                   >
+                    <span>
+                      {parsedChanges.length}{" "}
+                      {parsedChanges.length === 1 ? "file" : "files"} changed
+                    </span>
+                    <span className="flex items-center gap-1 font-mono text-[11px]">
+                      <span className="text-emerald-500">+{totalAdded}</span>
+                      <span className="text-rose-500">-{totalRemoved}</span>
+                    </span>
                     {isExpanded ? (
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                     )}
-                    <span>
-                      {parsedChanges.length}{" "}
-                      {parsedChanges.length === 1 ? "file" : "files"} changed
-                    </span>
-                    <span className="font-mono text-[11px] text-emerald-500">
-                      +{totalAdded}
-                    </span>
-                    <span className="font-mono text-[11px] text-rose-500">
-                      -{totalRemoved}
-                    </span>
                   </button>
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
+                    className="h-7 px-2.5 rounded-md border-border/80 bg-background/60 hover:bg-accent"
                     onClick={() => openReview()}
                   >
-                    <FileDiff className="h-3 w-3" />
+                    <FileDiff className="h-3.5 w-3.5" />
                     Review
                   </Button>
                 </div>
                 {isExpanded && (
-                  <div className="divide-y divide-border/50 border-t border-border/50">
+                  <div className="border-t border-border/50 py-1.5">
                     {parsedChanges.map((entry) => {
                       const normalized = entry.path.replace(/\\/g, "/");
                       const slash = normalized.lastIndexOf("/");
@@ -884,10 +893,12 @@ export default function SessionView({
                           key={entry.path}
                           type="button"
                           onClick={() => openReview(entry.path)}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-accent/50 transition-colors"
+                          className="w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left hover:bg-accent/50 transition-colors cursor-pointer"
                         >
                           <span className="flex items-center gap-2 min-w-0">
-                            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                            <FileCode2
+                              className={cn("h-3.5 w-3.5 shrink-0", fileIconColor(fileName))}
+                            />
                             <span className="font-mono font-medium text-foreground truncate">
                               {fileName}
                             </span>

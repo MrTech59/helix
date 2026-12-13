@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Columns2,
   FolderKanban,
+  FolderOpen,
   MessageSquare,
   Moon,
   Pencil,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
+import { pickDirectory } from "../api";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -110,6 +112,17 @@ export default function ProjectSidebar({
     setDescription("");
     setWorkingDir("");
     setIsCreating(false);
+  };
+
+  const handlePickWorkingDir = async () => {
+    try {
+      const picked = await pickDirectory(workingDir);
+      if (picked) {
+        setWorkingDir(picked);
+      }
+    } catch {
+      // Ignore on web/remote backends where native folder dialog is unavailable
+    }
   };
 
   const renderSessionRow = (session: Session) => {
@@ -243,12 +256,24 @@ export default function ProjectSidebar({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
-          <Input
-            className="font-mono text-xs"
-            placeholder="Working directory (optional)"
-            value={workingDir}
-            onChange={(e) => setWorkingDir(e.target.value)}
-          />
+          <div className="flex gap-1.5 items-center">
+            <Input
+              className="font-mono text-xs flex-1"
+              placeholder="Working directory (optional)"
+              value={workingDir}
+              onChange={(e) => setWorkingDir(e.target.value)}
+            />
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label="Browse working directory"
+              title="Browse folder"
+              onClick={handlePickWorkingDir}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+            </Button>
+          </div>
           <div className="flex gap-2">
             <Button size="sm" className="flex-1" onClick={submit}>
               Create

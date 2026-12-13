@@ -265,3 +265,6 @@ export const sessionSupportsImages = (sessionId: string): Promise<boolean> =>
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");
+
+export const pickDirectory = (initialDir?: string): Promise<string | null> =>
+  invoke("pick_directory", { initialDir: initialDir?.trim() || null });

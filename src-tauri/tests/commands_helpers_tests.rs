@@ -344,3 +344,94 @@ fn snapshot_and_compute_turn_file_changes_detects_added_and_modified_files() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn compute_turn_file_changes_captures_changes_committed_during_turn() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-diff-committed-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tmp_dir)
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+
+    std::fs::write(tmp_dir.join("game.js"), "const speed = 1;\n").unwrap();
+    run_git(&["add", "game.js"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    let snap = helix_core::service::snapshot_workspace(tmp_dir.to_str().unwrap())
+        .expect("should snapshot git workspace");
+
+    // Agent modifies game.js, adds style.css, and commits during the turn
+    std::fs::write(tmp_dir.join("game.js"), "const speed = 2;\nconst flash = true;\n").unwrap();
+    std::fs::write(tmp_dir.join("style.css"), ".flash { border: 2px solid red; }\n").unwrap();
+    run_git(&["add", "game.js", "style.css"]);
+    run_git(&["commit", "-m", "Flash border"]);
+
+    let changes = helix_core::service::compute_turn_file_changes(&snap);
+    assert_eq!(changes.len(), 2);
+
+    let game = changes.iter().find(|c| c.path == "game.js").unwrap();
+    assert_eq!(game.status, "modified");
+    assert_eq!(game.added, 2);
+    assert_eq!(game.removed, 1);
+
+    let style = changes.iter().find(|c| c.path == "style.css").unwrap();
+    assert_eq!(style.status, "added");
+    assert_eq!(style.added, 1);
+    assert_eq!(style.removed, 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn compute_turn_file_changes_works_in_non_git_directory() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-diff-nongit-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    std::fs::write(tmp_dir.join("index.html"), "<h1>Pong</h1>\n").unwrap();
+
+    let snap = helix_core::service::snapshot_workspace(tmp_dir.to_str().unwrap())
+        .expect("should snapshot non-git workspace");
+    assert!(!snap.is_git);
+
+    std::fs::write(tmp_dir.join("index.html"), "<h1>PinPong</h1>\n<canvas></canvas>\n").unwrap();
+    std::fs::write(tmp_dir.join("app.js"), "console.log('hi');\n").unwrap();
+
+    let changes = helix_core::service::compute_turn_file_changes(&snap);
+    assert_eq!(changes.len(), 2);
+
+    let html = changes.iter().find(|c| c.path == "index.html").unwrap();
+    assert_eq!(html.status, "modified");
+    assert_eq!(html.added, 2);
+    assert_eq!(html.removed, 1);
+
+    let js = changes.iter().find(|c| c.path == "app.js").unwrap();
+    assert_eq!(js.status, "added");
+    assert_eq!(js.added, 1);
+    assert_eq!(js.removed, 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

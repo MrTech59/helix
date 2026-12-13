@@ -227,5 +227,15 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("session_supports_images", {
       sessionId: "s1",
     });
+
+    await api.pickDirectory("C:\\dev");
+    expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
+      initialDir: "C:\\dev",
+    });
+
+    await api.pickDirectory();
+    expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
+      initialDir: null,
+    });
   });
 });

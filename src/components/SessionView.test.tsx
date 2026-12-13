@@ -736,6 +736,9 @@ describe("SessionView", () => {
     await waitFor(() => {
       expect(screen.getByText("1 file changed")).toBeInTheDocument();
     });
+    expect(screen.queryByText("App.tsx")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /1 file changed/i }));
     expect(screen.getByText("App.tsx")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Review/i }));

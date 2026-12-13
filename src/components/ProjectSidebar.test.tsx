@@ -3,6 +3,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar from "./ProjectSidebar";
 import type { Project, Session } from "../types";
+import * as api from "../api";
+
+vi.mock("../api", () => ({
+  pickDirectory: vi.fn(),
+}));
 
 const sampleProjects: Project[] = [
   {
@@ -106,10 +111,13 @@ describe("ProjectSidebar", () => {
       screen.getByPlaceholderText("Description (optional)"),
       "Second",
     );
-    await user.type(
-      screen.getByPlaceholderText("Working directory (optional)"),
-      "C:\\beta",
+    vi.mocked(api.pickDirectory).mockResolvedValueOnce("C:\\beta");
+    await user.click(
+      screen.getByRole("button", { name: "Browse working directory" }),
     );
+    expect(
+      screen.getByPlaceholderText("Working directory (optional)"),
+    ).toHaveValue("C:\\beta");
     await user.click(screen.getByRole("button", { name: "Create" }));
 
     expect(onCreateProject).toHaveBeenCalledWith("Beta", "Second", "C:\\beta");

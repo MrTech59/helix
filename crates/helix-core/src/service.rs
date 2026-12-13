@@ -2436,8 +2436,10 @@ pub struct FileChangeEntry {
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceSnapshot {
+    pub is_git: bool,
     pub repo_root: String,
     pub working_dir: String,
+    pub head_commit: Option<String>,
     pub file_contents: HashMap<String, String>,
 }
 
@@ -2450,6 +2452,22 @@ fn git_command(dir: &str) -> std::process::Command {
         cmd.creation_flags(0x0800_0000);
     }
     cmd
+}
+
+fn read_git_head_commit(repo_root: &str) -> Option<String> {
+    let out = git_command(repo_root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
 }
 
 fn read_git_status_paths(dir: &str) -> Vec<(String, String)> {
@@ -2481,47 +2499,168 @@ fn read_git_status_paths(dir: &str) -> Vec<(String, String)> {
     out
 }
 
+fn read_git_committed_diff_paths(
+    repo_root: &str,
+    old_head: Option<&str>,
+    new_head: &str,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(old) = old_head {
+        let Ok(output) = git_command(repo_root)
+            .args(["diff", "--name-status", old, new_head])
+            .output()
+        else {
+            return out;
+        };
+        if !output.status.success() {
+            return out;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 2 {
+                let status = parts[0].trim();
+                let path = parts
+                    .last()
+                    .copied()
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .replace('\\', "/");
+                if !path.is_empty() {
+                    out.push((status.to_string(), path));
+                }
+            }
+        }
+    } else {
+        let Ok(output) = git_command(repo_root)
+            .args(["ls-tree", "-r", "--name-only", new_head])
+            .output()
+        else {
+            return out;
+        };
+        if !output.status.success() {
+            return out;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let path = line.trim().trim_matches('"').replace('\\', "/");
+            if !path.is_empty() {
+                out.push(("A".to_string(), path));
+            }
+        }
+    }
+    out
+}
+
+fn snapshot_plain_directory(dir: &str) -> HashMap<String, String> {
+    const IGNORED_DIRS: &[&str] = &[
+        ".git",
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        ".next",
+        ".turbo",
+        "vendor",
+        ".venv",
+        "__pycache__",
+    ];
+    const MAX_DEPTH: usize = 6;
+    const MAX_FILES: usize = 500;
+
+    let root = std::path::PathBuf::from(dir);
+    let mut map = HashMap::new();
+    if !root.is_dir() {
+        return map;
+    }
+
+    let mut stack = vec![(root.clone(), 0usize)];
+    while let Some((current, depth)) = stack.pop() {
+        if map.len() >= MAX_FILES {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if map.len() >= MAX_FILES {
+                break;
+            }
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if path.is_dir() {
+                if depth < MAX_DEPTH && !IGNORED_DIRS.contains(&name) {
+                    stack.push((path, depth + 1));
+                }
+            } else if path.is_file() {
+                let Ok(rel) = path.strip_prefix(&root) else {
+                    continue;
+                };
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if bytes.len() <= 256 * 1024 && !bytes.contains(&0) {
+                        map.insert(rel_str, String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
 pub fn snapshot_workspace(working_dir: &str) -> Option<WorkspaceSnapshot> {
     let trimmed = working_dir.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let root_out = git_command(trimmed)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !root_out.status.success() {
-        return None;
-    }
-    let repo_root = String::from_utf8_lossy(&root_out.stdout)
-        .trim()
-        .to_string();
-    if repo_root.is_empty() {
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_dir() {
         return None;
     }
 
-    let mut file_contents = HashMap::new();
-    for (_code, rel_path) in read_git_status_paths(&repo_root) {
-        let full = std::path::Path::new(&repo_root).join(&rel_path);
-        if let Ok(bytes) = std::fs::read(&full) {
-            if bytes.len() <= 256 * 1024 && !bytes.contains(&0) {
-                file_contents.insert(
-                    rel_path,
-                    String::from_utf8_lossy(&bytes).into_owned(),
-                );
+    if let Ok(root_out) = git_command(trimmed)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+    {
+        if root_out.status.success() {
+            let repo_root = String::from_utf8_lossy(&root_out.stdout)
+                .trim()
+                .to_string();
+            if !repo_root.is_empty() {
+                let head_commit = read_git_head_commit(&repo_root);
+                let mut file_contents = HashMap::new();
+                for (_code, rel_path) in read_git_status_paths(&repo_root) {
+                    let full = std::path::Path::new(&repo_root).join(&rel_path);
+                    if let Ok(bytes) = std::fs::read(&full) {
+                        if bytes.len() <= 256 * 1024 && !bytes.contains(&0) {
+                            file_contents.insert(
+                                rel_path,
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                            );
+                        }
+                    }
+                }
+                return Some(WorkspaceSnapshot {
+                    is_git: true,
+                    repo_root,
+                    working_dir: trimmed.to_string(),
+                    head_commit,
+                    file_contents,
+                });
             }
         }
     }
 
+    let file_contents = snapshot_plain_directory(trimmed);
     Some(WorkspaceSnapshot {
-        repo_root,
+        is_git: false,
+        repo_root: trimmed.to_string(),
         working_dir: trimmed.to_string(),
+        head_commit: None,
         file_contents,
     })
 }
 
-fn read_git_head_file(repo_root: &str, rel_path: &str) -> Option<String> {
-    let spec = format!("HEAD:{}", rel_path);
+fn read_git_ref_file(repo_root: &str, git_ref: &str, rel_path: &str) -> Option<String> {
+    let spec = format!("{}:{}", git_ref, rel_path);
     let out = git_command(repo_root).args(["show", &spec]).output().ok()?;
     if !out.status.success() {
         return None;
@@ -2592,10 +2731,75 @@ fn compute_simple_unified_diff(old_text: &str, new_text: &str) -> (usize, usize,
 }
 
 pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChangeEntry> {
-    let entries = read_git_status_paths(&snapshot.repo_root);
-    let mut results = Vec::new();
+    if !snapshot.is_git {
+        let after = snapshot_plain_directory(&snapshot.working_dir);
+        let mut all_paths = std::collections::BTreeSet::new();
+        for k in snapshot.file_contents.keys() {
+            all_paths.insert(k.clone());
+        }
+        for k in after.keys() {
+            all_paths.insert(k.clone());
+        }
 
-    for (code, rel_path) in entries {
+        let mut results = Vec::new();
+        for rel_path in all_paths {
+            let old_content = snapshot.file_contents.get(&rel_path).map(String::as_str);
+            let new_content = after.get(&rel_path).map(String::as_str);
+            let (status, added, removed, diff) = match (old_content, new_content) {
+                (Some(old), Some(new)) => {
+                    if old == new {
+                        continue;
+                    }
+                    let (a, r, d) = compute_simple_unified_diff(old, new);
+                    ("modified", a, r, d)
+                }
+                (None, Some(new)) => {
+                    let (a, r, d) = compute_simple_unified_diff("", new);
+                    ("added", a, r, d)
+                }
+                (Some(old), None) => {
+                    let (a, r, d) = compute_simple_unified_diff(old, "");
+                    ("deleted", a, r, d)
+                }
+                (None, None) => continue,
+            };
+            if added == 0 && removed == 0 {
+                continue;
+            }
+            results.push(FileChangeEntry {
+                path: rel_path,
+                status: status.to_string(),
+                added,
+                removed,
+                diff,
+            });
+        }
+        return results;
+    }
+
+    let mut candidates: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for (code, path) in read_git_status_paths(&snapshot.repo_root) {
+        candidates.insert(path, code);
+    }
+    let current_head = read_git_head_commit(&snapshot.repo_root);
+    if current_head != snapshot.head_commit {
+        if let Some(new_head) = current_head.as_deref() {
+            for (code, path) in read_git_committed_diff_paths(
+                &snapshot.repo_root,
+                snapshot.head_commit.as_deref(),
+                new_head,
+            ) {
+                candidates.entry(path).or_insert(code);
+            }
+        }
+    }
+    for path in snapshot.file_contents.keys() {
+        candidates.entry(path.clone()).or_insert_with(|| "M".to_string());
+    }
+
+    let mut results = Vec::new();
+    for (rel_path, code) in candidates {
         let full = std::path::Path::new(&snapshot.repo_root).join(&rel_path);
         let new_content = std::fs::read(&full)
             .ok()
@@ -2607,7 +2811,10 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
         } else if code == "??" {
             None
         } else {
-            read_git_head_file(&snapshot.repo_root, &rel_path)
+            snapshot
+                .head_commit
+                .as_deref()
+                .and_then(|h| read_git_ref_file(&snapshot.repo_root, h, &rel_path))
         };
 
         let status = if code.contains('D') && new_content.is_none() {

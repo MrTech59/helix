@@ -333,6 +333,20 @@ pub async fn pick_executable_file() -> Result<Option<String>, String> {
         .map(|f| f.path().to_string_lossy().to_string()))
 }
 
+#[tauri::command]
+pub async fn pick_directory(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Select Project Working Directory");
+    if let Some(dir) = initial_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        if std::path::Path::new(dir).is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    Ok(dialog
+        .pick_folder()
+        .await
+        .map(|f| f.path().to_string_lossy().to_string()))
+}
+
 // ACP & permissions
 #[tauri::command]
 pub async fn probe_agent_config_options(

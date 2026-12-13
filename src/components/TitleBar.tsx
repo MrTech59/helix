@@ -149,7 +149,7 @@ export default function TitleBar({
               aria-label="Minimize window"
               title="Minimize"
               onClick={() => runWindowAction("minimize")}
-              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
@@ -159,7 +159,7 @@ export default function TitleBar({
               aria-label="Maximize window"
               title="Maximize / Restore"
               onClick={() => runWindowAction("maximize")}
-              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               <Square className="h-3 w-3" />
             </button>
@@ -168,7 +168,7 @@ export default function TitleBar({
               aria-label="Close window"
               title="Close"
               onClick={() => runWindowAction("close")}
-              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-destructive hover:text-destructive-foreground text-muted-foreground transition-colors"
+              className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-destructive hover:text-destructive-foreground text-muted-foreground transition-colors cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Columns2 } from "lucide-react";
+import { Columns2, FolderOpen } from "lucide-react";
 import type {
   AgentConnection,
   ConfigOptionChoice,
@@ -23,6 +23,7 @@ import {
   listPermissionRules,
   listSessionsForProject,
   listSkillsForProject,
+  pickDirectory,
   probeAgentConfigOptions,
   updateProject,
   updateSkill,
@@ -306,12 +307,33 @@ export default function ProjectDetail({
               <label className="block text-sm font-medium mb-1">
                 Working directory
               </label>
-              <input
-                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-sm"
-                value={workingDir}
-                onChange={(e) => setWorkingDir(e.target.value)}
-                placeholder="C:\path\to\workspace"
-              />
+              <div className="flex gap-2 items-center">
+                <input
+                  className="flex-1 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-sm"
+                  value={workingDir}
+                  onChange={(e) => setWorkingDir(e.target.value)}
+                  placeholder="C:\path\to\workspace"
+                />
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  aria-label="Browse working directory"
+                  title="Browse folder"
+                  onClick={async () => {
+                    try {
+                      const picked = await pickDirectory(workingDir);
+                      if (picked) {
+                        setWorkingDir(picked);
+                      }
+                    } catch {
+                      // Ignore on web/remote backends where native folder dialog is unavailable
+                    }
+                  }}
+                >
+                  <FolderOpen className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">

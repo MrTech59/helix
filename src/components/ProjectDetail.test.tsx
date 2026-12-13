@@ -16,6 +16,7 @@ vi.mock("../api", () => ({
   listPermissionRules: vi.fn(),
   listSessionsForProject: vi.fn(),
   listSkillsForProject: vi.fn(),
+  pickDirectory: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   updateProject: vi.fn(),
   updateSkill: vi.fn(),
@@ -105,8 +106,11 @@ describe("ProjectDetail", () => {
     await user.type(nameInput, "Renamed");
 
     const dirInput = screen.getByPlaceholderText("C:\\path\\to\\workspace");
-    await user.clear(dirInput);
-    await user.type(dirInput, "C:\\dev");
+    vi.mocked(api.pickDirectory).mockResolvedValueOnce("C:\\dev");
+    await user.click(
+      screen.getByRole("button", { name: "Browse working directory" }),
+    );
+    expect(dirInput).toHaveValue("C:\\dev");
 
     await user.selectOptions(
       screen.getByLabelText("Default ACP agent"),

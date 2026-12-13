@@ -40,7 +40,12 @@ describe("TitleBar", () => {
     await user.click(screen.getByRole("button", { name: "Toggle sidebar" }));
     expect(onToggleSidebar).toHaveBeenCalled();
 
+    const minBtn = screen.getByRole("button", { name: "Minimize window" });
     const maxBtn = screen.getByRole("button", { name: "Maximize window" });
+    const closeBtn = screen.getByRole("button", { name: "Close window" });
     expect(maxBtn).toHaveAttribute("id", "titlebar-maximize-btn");
+    expect(minBtn).toHaveClass("cursor-pointer");
+    expect(maxBtn).toHaveClass("cursor-pointer");
+    expect(closeBtn).toHaveClass("cursor-pointer");
   });
 });
