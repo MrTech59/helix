@@ -414,8 +414,14 @@ export default function ProjectSidebar({
     return (
       <div
         key={`${options?.keyPrefix ?? ""}${session.id}`}
+        onClick={() => {
+          if (renamingSessionId !== session.id) {
+            onOpenSession(session, "focus");
+          }
+        }}
         className={cn(
           "group relative rounded-lg px-2.5 py-2 transition-colors border",
+          renamingSessionId !== session.id && "cursor-pointer",
           isFocused
             ? "bg-primary/12 border-primary/35 text-foreground"
             : isOpen
@@ -429,6 +435,7 @@ export default function ProjectSidebar({
             autoFocus
             className="h-6 px-1.5 text-xs w-full"
             value={draftSessionTitle}
+            onClick={(e) => e.stopPropagation()}
             onChange={(e) => setDraftSessionTitle(e.target.value)}
             onBlur={() => commitSessionRename(session)}
             onKeyDown={(e) => {
@@ -467,12 +474,16 @@ export default function ProjectSidebar({
               />
               <button
                 type="button"
-                onClick={() => onOpenSession(session, "focus")}
-                onDoubleClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSession(session, "focus");
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
                   setRenamingSessionId(session.id);
                   setDraftSessionTitle(session.title);
                 }}
-                className="flex-1 text-left min-w-0"
+                className="flex-1 text-left min-w-0 cursor-pointer"
               >
                 <span
                   className={cn(
@@ -512,7 +523,10 @@ export default function ProjectSidebar({
                         : `Pin ${session.title}`
                     }
                     title={isPinned ? "Unpin chat" : "Pin chat"}
-                    onClick={() => togglePin(session.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePin(session.id);
+                    }}
                     className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
                   >
                     <Pin
@@ -526,7 +540,8 @@ export default function ProjectSidebar({
                     type="button"
                     aria-label={`Rename ${session.title}`}
                     title="Rename chat"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setRenamingSessionId(session.id);
                       setDraftSessionTitle(session.title);
                     }}
@@ -538,7 +553,10 @@ export default function ProjectSidebar({
                     type="button"
                     aria-label={`Tile ${session.title}`}
                     title="Open in side-by-side tile"
-                    onClick={() => onOpenSession(session, "tile")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSession(session, "tile");
+                    }}
                     className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
                   >
                     <Columns2 className="h-3 w-3" />
@@ -547,7 +565,10 @@ export default function ProjectSidebar({
                     type="button"
                     aria-label={`Delete ${session.title}`}
                     title="Delete chat"
-                    onClick={() => onDeleteSession(session)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteSession(session);
+                    }}
                     className="p-0.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive"
                   >
                     <Trash2 className="h-3 w-3" />

@@ -499,4 +499,68 @@ describe("ProjectSidebar", () => {
     expect(screen.getByText("[T1] Scaffold")).toBeInTheDocument();
     expect(screen.getByText("[T2] Parser")).toBeInTheDocument();
   });
+
+  it("opens chat when clicking anywhere on the card without bubbling action buttons", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onDeleteSession = vi.fn();
+    const chat: Session = {
+      id: "chat-click-1",
+      project_id: "p1",
+      title: "Clickable Card Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:00:00Z",
+      updated_at: "2026-12-13T10:00:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: [chat] }}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{
+          "chat-click-1": {
+            isLoading: false,
+            hasPendingPermission: false,
+            mode: "Antigravity",
+          },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={onDeleteSession}
+        onOpenSession={onOpenSession}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Click the agent metadata label in row 2 (outside the title button)
+    await user.click(screen.getByText("Antigravity"));
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).toHaveBeenCalledWith(chat, "focus");
+
+    onOpenSession.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: "Tile Clickable Card Chat" }),
+    );
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).toHaveBeenCalledWith(chat, "tile");
+
+    onOpenSession.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: "Delete Clickable Card Chat" }),
+    );
+    expect(onDeleteSession).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
 });
