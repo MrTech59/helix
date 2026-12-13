@@ -466,4 +466,206 @@ describe("App", () => {
       screen.getByRole("button", { name: "Close tab Main Chat" }),
     ).toBeInTheDocument();
   });
+
+  it("opens a tiled BTW side session pre-loaded with a quote badge when clicking Side Question", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: "a1",
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const mainSession = {
+      id: "s1",
+      project_id: "p1",
+      title: "Main Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sideSession = {
+      id: "s-side",
+      project_id: "p1",
+      title: "BTW: PKCE login flow",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listMessagesForSession).mockImplementation(async (sid) => {
+      if (sid === "s1") {
+        return [
+          {
+            id: "m1",
+            session_id: "s1",
+            role: "assistant",
+            content: "Uses PKCE login flow on port 9119.",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ];
+      }
+      return [];
+    });
+    vi.mocked(api.listSessionsForProject)
+      .mockResolvedValueOnce([mainSession])
+      .mockResolvedValue([mainSession, sideSession]);
+    vi.mocked(api.createSession).mockResolvedValue(sideSession);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-side",
+      session_id: "s-side",
+      role: "user",
+      content: "> PKCE login flow\n\nWhy is port 9119 used?",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<App />);
+
+    await user.click(await screen.findByText("Main Chat"));
+    const msgEl = await screen.findByText(
+      "Uses PKCE login flow on port 9119.",
+    );
+
+    const selSpy = vi.spyOn(window, "getSelection").mockImplementation(() => {
+      const liveEl = screen.queryByText("Uses PKCE login flow on port 9119.");
+      if (!liveEl) return null;
+      return {
+        isCollapsed: false,
+        rangeCount: 1,
+        toString: () => "PKCE login flow",
+        anchorNode: liveEl,
+        focusNode: liveEl,
+        getRangeAt: () =>
+          ({
+            commonAncestorContainer: liveEl,
+            getBoundingClientRect: () => ({
+              left: 80,
+              right: 220,
+              top: 100,
+              bottom: 120,
+              width: 140,
+              height: 20,
+            }),
+          }) as unknown as Range,
+        removeAllRanges: vi.fn(),
+      } as unknown as Selection;
+    });
+
+    try {
+      fireEvent.mouseUp(msgEl);
+      await user.click(screen.getByRole("button", { name: /Side Question/i }));
+
+      expect(
+        await screen.findByRole("button", {
+          name: "Close tab BTW: PKCE login flow",
+        }),
+      ).toBeInTheDocument();
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+
+      expect(screen.getByText("PKCE login flow")).toBeInTheDocument();
+      const inputs = screen.getAllByPlaceholderText("Type a message...");
+      const sideInput = inputs[inputs.length - 1];
+      await user.type(sideInput, "Why is port 9119 used?");
+      const sendButtons = screen.getAllByRole("button", { name: "Send" });
+      await user.click(sendButtons[sendButtons.length - 1]);
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s-side",
+          expect.stringContaining('Context from the parent conversation "Main Chat"'),
+          undefined,
+        );
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s-side",
+          expect.stringContaining("Side question:\n> PKCE login flow\n\nWhy is port 9119 used?"),
+          undefined,
+        );
+      });
+    } finally {
+      selSpy.mockRestore();
+    }
+  });
+
+  it("renders flush tiled chat panes with a draggable resize splitter", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem("helix_split_col_ratio");
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Pane One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "s2",
+        project_id: "p1",
+        title: "Pane Two",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<App />);
+
+    await user.click(await screen.findByText("Pane One"));
+    await user.click(screen.getByRole("button", { name: "Tile Pane Two" }));
+
+    const separator = await screen.findByRole("separator", {
+      name: "Resize chat panes",
+    });
+    const leftPane = separator.previousElementSibling as HTMLElement;
+    expect(leftPane).not.toHaveClass("rounded-xl");
+    expect(leftPane.style.width).toBe("50%");
+
+    // In jsdom, container width falls back to 1000px when rect width is 0, so +150px => +15%
+    fireEvent.mouseDown(separator, { clientX: 500 });
+    fireEvent.mouseMove(window, { clientX: 650 });
+    fireEvent.mouseUp(window);
+
+    expect(leftPane.style.width).toBe("65%");
+    expect(localStorage.getItem("helix_split_col_ratio")).toBe("65");
+
+    fireEvent.doubleClick(separator);
+    expect(leftPane.style.width).toBe("50%");
+    expect(localStorage.getItem("helix_split_col_ratio")).toBe("50");
+  });
 });

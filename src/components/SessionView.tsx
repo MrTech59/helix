@@ -17,8 +17,10 @@ import {
   GitFork,
   Globe,
   ImagePlus,
+  MessageSquarePlus,
   Pencil,
   Plug,
+  Quote,
   Search,
   Send,
   Settings2,
@@ -118,7 +120,11 @@ interface SessionViewProps {
     question: string;
     agentConnectionId: string | null;
     context?: string;
+    quote?: string;
   }) => Promise<void> | void;
+  initialQuote?: string | null;
+  initialParentContext?: { title: string; context: string } | null;
+  onConsumeInitialDraft?: () => void;
 }
 
 interface PromptUpdatePayload {
@@ -201,6 +207,9 @@ export default function SessionView({
   settings,
   onDelegateToAgent,
   onBtwQuestion,
+  initialQuote,
+  initialParentContext,
+  onConsumeInitialDraft,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -290,6 +299,17 @@ export default function SessionView({
   >({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const consoleBottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const [selectionAction, setSelectionAction] = useState<{
+    text: string;
+    left: number;
+    top: number;
+  } | null>(null);
+  const [quotedSnippets, setQuotedSnippets] = useState<string[]>([]);
+  const [pendingParentContext, setPendingParentContext] = useState<{
+    title: string;
+    context: string;
+  } | null>(null);
 
   useEffect(() => {
     loadMessages();
@@ -618,6 +638,7 @@ export default function SessionView({
     const usingOverride = typeof overrideText === "string";
     const text = usingOverride ? overrideText.trim() : input.trim();
     const pendingAttachments = usingOverride ? [] : [...attachments];
+    const pendingQuotes = usingOverride ? [] : [...quotedSnippets];
 
     const localBtw = matchLocalBtw(text);
     if (localBtw) {
@@ -640,17 +661,27 @@ export default function SessionView({
       return;
     }
 
-    if ((!text && pendingAttachments.length === 0) || isLoading) return;
+    if ((!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isLoading) {
+      return;
+    }
     if (!usingOverride) {
       setInput("");
       setAttachments([]);
+      setQuotedSnippets([]);
       setFileResults([]);
     }
     setError(null);
     setStreamingThought("");
     setShowThought(false);
 
-    let promptTextForAgent = text;
+    const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
+    const combinedText = quoteBlock
+      ? text
+        ? `${quoteBlock}\n\n${text}`
+        : quoteBlock
+      : text;
+
+    let promptTextForAgent = combinedText;
     const browseMatch = text.match(/^\/(helix:browse|browse)(?:\s+(.+))?$/i);
     if (browseMatch) {
       const cmdName = browseMatch[1].toLowerCase();
@@ -684,8 +715,13 @@ export default function SessionView({
       }
     }
 
+    if (pendingParentContext) {
+      promptTextForAgent = `Context from the parent conversation "${pendingParentContext.title}" (read-only background for this side question):\n\n${pendingParentContext.context}\n\nSide question:\n${promptTextForAgent}`;
+      setPendingParentContext(null);
+    }
+
     const displayText =
-      text ||
+      combinedText ||
       pendingAttachments
         .map((a) => `[Image: ${a.name ?? a.mimeType}]`)
         .join(" ");
@@ -998,6 +1034,147 @@ export default function SessionView({
 
   const activeAgent = agentConnections.find((c) => c.id === selectedAgentId);
   const isLocalBtwDraft = Boolean(matchLocalBtw(input.trim()));
+
+  const updateSelectionAction = () => {
+    const container = messagesContainerRef.current;
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionAction(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setSelectionAction(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const inside =
+      container.contains(range.commonAncestorContainer) ||
+      (Boolean(sel.anchorNode && container.contains(sel.anchorNode)) &&
+        Boolean(sel.focusNode && container.contains(sel.focusNode)));
+    if (!inside) {
+      setSelectionAction(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const viewportWidth =
+      typeof window !== "undefined" ? window.innerWidth : 0;
+    const viewportHeight =
+      typeof window !== "undefined" ? window.innerHeight : 0;
+    const pillWidth = 260;
+    const left =
+      viewportWidth > 0
+        ? Math.max(
+            8,
+            Math.min(
+              Math.max(rect.left, rect.right - pillWidth),
+              viewportWidth - pillWidth - 8,
+            ),
+          )
+        : rect.left;
+    const top =
+      viewportHeight > 0 && rect.bottom + 44 > viewportHeight
+        ? Math.max(8, rect.top - 40)
+        : rect.bottom + 6;
+    setSelectionAction({ text, left, top });
+  };
+
+  const clearDomSelection = () => {
+    setSelectionAction(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore in non-browser environments
+    }
+  };
+
+  const handleQuoteSelection = (raw: string) => {
+    const snippet = raw.replace(/\s+/g, " ").trim();
+    if (!snippet) return;
+    setQuotedSnippets((prev) =>
+      prev.includes(snippet) ? prev : [...prev, snippet],
+    );
+    setSlashDismissed(true);
+    clearDomSelection();
+    composerInputRef.current?.focus();
+  };
+
+  const handleSideQuestionSelection = (raw: string) => {
+    const snippet = raw.replace(/\s+/g, " ").trim();
+    if (!snippet) return;
+    clearDomSelection();
+    if (onBtwQuestion) {
+      void Promise.resolve(
+        onBtwQuestion({
+          question: "",
+          quote: snippet,
+          agentConnectionId: selectedAgentId,
+          context: buildBtwContext(messages) || undefined,
+        }),
+      ).catch((err) => setError(String(err)));
+    }
+  };
+
+  useEffect(() => {
+    setQuotedSnippets([]);
+    setPendingParentContext(null);
+  }, [session.id]);
+
+  useEffect(() => {
+    if (!initialQuote && !initialParentContext) return;
+    if (initialQuote?.trim()) {
+      const snippet = initialQuote.replace(/\s+/g, " ").trim();
+      setQuotedSnippets((prev) =>
+        prev.includes(snippet) ? prev : [...prev, snippet],
+      );
+      composerInputRef.current?.focus();
+    }
+    if (initialParentContext) {
+      setPendingParentContext(initialParentContext);
+    }
+    onConsumeInitialDraft?.();
+  }, [session.id, initialQuote, initialParentContext]);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const container = messagesContainerRef.current;
+      const sel = window.getSelection();
+      if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setSelectionAction(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!container.contains(range.commonAncestorContainer)) {
+        setSelectionAction(null);
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () =>
+      document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
+
+  useEffect(() => {
+    if (!selectionAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectionAction(null);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        handleQuoteSelection(selectionAction.text);
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "e" &&
+        onBtwQuestion
+      ) {
+        e.preventDefault();
+        handleSideQuestionSelection(selectionAction.text);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectionAction, agentHasBtw, onBtwQuestion]);
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
   const subagentRuns = extractSubagentRuns(messages, toolCalls);
 
@@ -1286,6 +1463,10 @@ export default function SessionView({
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex flex-col min-w-0">
           <div
+            ref={messagesContainerRef}
+            onMouseUp={updateSelectionAction}
+            onKeyUp={updateSelectionAction}
+            onScroll={() => setSelectionAction(null)}
             className={cn(
               "flex-1 overflow-auto",
               activeSettings.compactMessages ? "p-2.5 space-y-2.5" : "p-4 space-y-4",
@@ -1492,6 +1673,26 @@ export default function SessionView({
                         <BookmarkPlus className="h-3.5 w-3.5" />
                       )}
                     </button>
+                    <button
+                      type="button"
+                      aria-label="Quote message"
+                      title="Quote message"
+                      onClick={() => handleQuoteSelection(msg.content)}
+                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                    >
+                      <Quote className="h-3.5 w-3.5" />
+                    </button>
+                    {onBtwQuestion && (
+                      <button
+                        type="button"
+                        aria-label="Start side chat"
+                        title="Start side chat with this message"
+                        onClick={() => handleSideQuestionSelection(msg.content)}
+                        className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-label="Copy message"
@@ -1740,6 +1941,45 @@ export default function SessionView({
         <div ref={bottomRef} />
       </div>
 
+      {selectionAction && (
+        <div
+          role="toolbar"
+          aria-label="Text selection actions"
+          style={{ left: selectionAction.left, top: selectionAction.top }}
+          className="fixed z-50 rounded-full border border-border bg-card/95 backdrop-blur-sm shadow-lg overflow-hidden text-xs flex items-center"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => handleQuoteSelection(selectionAction.text)}
+            className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent text-foreground transition-colors"
+          >
+            <span className="font-medium">Quote</span>
+            <kbd className="text-[10px] text-muted-foreground font-mono">
+              Ctrl+L
+            </kbd>
+          </button>
+          {onBtwQuestion && (
+            <>
+              <div className="h-4 w-px bg-border" />
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  handleSideQuestionSelection(selectionAction.text)
+                }
+                className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent text-foreground transition-colors"
+              >
+                <span className="font-medium">Side Question</span>
+                <kbd className="text-[10px] text-muted-foreground font-mono">
+                  Ctrl+E
+                </kbd>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="p-3 border-t border-border bg-card/30 relative">
         {subagentRuns.length > 0 && (
           <div className="relative mb-2 flex items-center justify-between">
@@ -1918,6 +2158,32 @@ export default function SessionView({
             send();
           }}
         >
+          {quotedSnippets.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+              {quotedSnippets.map((snippet, idx) => (
+                <div
+                  key={`${snippet.slice(0, 24)}-${idx}`}
+                  title={snippet}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[260px]"
+                >
+                  <Quote className="h-3 w-3 shrink-0 opacity-80" />
+                  <span className="truncate">{snippet}</span>
+                  <button
+                    type="button"
+                    aria-label="Remove quote"
+                    onClick={() =>
+                      setQuotedSnippets((prev) =>
+                        prev.filter((_, i) => i !== idx),
+                      )
+                    }
+                    className="text-primary/70 hover:text-primary shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
               {attachments.map((att, idx) => (
@@ -2042,7 +2308,11 @@ export default function SessionView({
               <Button
                 type="submit"
                 size="xs"
-                disabled={!input.trim() && attachments.length === 0}
+                disabled={
+                  !input.trim() &&
+                  attachments.length === 0 &&
+                  quotedSnippets.length === 0
+                }
               >
                 <Send className="h-3 w-3" />
                 Send

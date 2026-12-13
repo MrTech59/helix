@@ -1631,4 +1631,240 @@ describe("SessionView", () => {
     });
     expect(api.sendPrompt).toHaveBeenCalledTimes(1);
   });
+
+  it("shows floating Quote (Ctrl+L) and Side Question (Ctrl+E) actions that add quote badges and open side questions", async () => {
+    const user = userEvent.setup();
+    const onBtwQuestion = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-sel",
+        session_id: "s1",
+        role: "assistant",
+        content: "Hermes gateway uses PKCE login on port 9119.",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-q",
+      session_id: "s1",
+      role: "user",
+      content: "> PKCE login on port 9119\n\nExplain how PKCE works",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+        onBtwQuestion={onBtwQuestion}
+      />,
+    );
+
+    const msgEl = await screen.findByText(
+      "Hermes gateway uses PKCE login on port 9119.",
+    );
+
+    const removeAllRanges = vi.fn();
+    const selSpy = vi.spyOn(window, "getSelection").mockImplementation(() => {
+      const liveEl = screen.queryByText(
+        "Hermes gateway uses PKCE login on port 9119.",
+      );
+      if (!liveEl) return null;
+      return {
+        isCollapsed: false,
+        rangeCount: 1,
+        toString: () => "PKCE login on port 9119",
+        anchorNode: liveEl,
+        focusNode: liveEl,
+        getRangeAt: () =>
+          ({
+            commonAncestorContainer: liveEl,
+            getBoundingClientRect: () => ({
+              left: 100,
+              right: 260,
+              top: 120,
+              bottom: 140,
+              width: 160,
+              height: 20,
+            }),
+          }) as unknown as Range,
+        removeAllRanges,
+      } as unknown as Selection;
+    });
+
+    try {
+      fireEvent.mouseUp(msgEl);
+
+      const toolbar = screen.getByRole("toolbar", {
+        name: "Text selection actions",
+      });
+      expect(toolbar).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /Quote\s*Ctrl\+L/i }));
+      const input = screen.getByPlaceholderText("Type a message...");
+      expect(input).toHaveValue("");
+      expect(screen.getByText("PKCE login on port 9119")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("toolbar", { name: "Text selection actions" }),
+      ).not.toBeInTheDocument();
+
+      await user.type(input, "Explain how PKCE works");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s1",
+          "> PKCE login on port 9119\n\nExplain how PKCE works",
+          undefined,
+        );
+      });
+
+      fireEvent.mouseUp(
+        screen.getByText("Hermes gateway uses PKCE login on port 9119."),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: /Side Question/i }),
+      );
+      expect(onBtwQuestion).toHaveBeenCalledWith({
+        question: "",
+        quote: "PKCE login on port 9119",
+        agentConnectionId: "a1",
+        context: "Assistant: Hermes gateway uses PKCE login on port 9119.",
+      });
+      expect(
+        screen.queryByRole("toolbar", { name: "Text selection actions" }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.mouseUp(
+        screen.getByText("Hermes gateway uses PKCE login on port 9119."),
+      );
+      fireEvent.keyDown(window, { key: "l", ctrlKey: true });
+      expect(screen.getByRole("button", { name: "Remove quote" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Remove quote" }));
+      expect(
+        screen.queryByRole("button", { name: "Remove quote" }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.mouseUp(
+        screen.getByText("Hermes gateway uses PKCE login on port 9119."),
+      );
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+      expect(onBtwQuestion).toHaveBeenCalledTimes(2);
+    } finally {
+      selSpy.mockRestore();
+    }
+  });
+
+  it("pre-loads initialQuote and initialParentContext in a new BTW side session", async () => {
+    const user = userEvent.setup();
+    const onConsumeInitialDraft = vi.fn();
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-side",
+      session_id: "s1",
+      role: "user",
+      content: "> PKCE login on port 9119\n\nWhy PKCE?",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+        initialQuote="PKCE login on port 9119"
+        initialParentContext={{
+          title: "Main Chat",
+          context: "Assistant: Hermes gateway uses PKCE login on port 9119.",
+        }}
+        onConsumeInitialDraft={onConsumeInitialDraft}
+      />,
+    );
+
+    expect(await screen.findByText("PKCE login on port 9119")).toBeInTheDocument();
+    expect(onConsumeInitialDraft).toHaveBeenCalled();
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "Why PKCE?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "s1",
+        "user",
+        "> PKCE login on port 9119\n\nWhy PKCE?",
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        expect.stringContaining('Context from the parent conversation "Main Chat"'),
+        undefined,
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        expect.stringContaining("Side question:\n> PKCE login on port 9119\n\nWhy PKCE?"),
+        undefined,
+      );
+    });
+  });
+
+  it("supports Quote message and Start side chat hover icon buttons on assistant messages", async () => {
+    const user = userEvent.setup();
+    const onBtwQuestion = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-hover",
+        session_id: "s1",
+        role: "assistant",
+        content: "C: drive has 22.04 GB free.",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: "a1" }}
+        onBack={vi.fn()}
+        onBtwQuestion={onBtwQuestion}
+      />,
+    );
+
+    await screen.findByText("C: drive has 22.04 GB free.");
+
+    await user.click(screen.getByRole("button", { name: "Quote message" }));
+    expect(screen.getAllByText("C: drive has 22.04 GB free.")).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: "Remove quote" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Start side chat" }));
+    expect(onBtwQuestion).toHaveBeenCalledWith({
+      question: "",
+      quote: "C: drive has 22.04 GB free.",
+      agentConnectionId: "a1",
+      context: "Assistant: C: drive has 22.04 GB free.",
+    });
+  });
 });

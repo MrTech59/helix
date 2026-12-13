@@ -65,6 +65,12 @@ function App() {
   const [sessionActivity, setSessionActivity] = useState<
     Record<string, SessionActivity>
   >({});
+  const [btwDrafts, setBtwDrafts] = useState<
+    Record<
+      string,
+      { quote?: string; parentTitle?: string; parentContext?: string }
+    >
+  >({});
 
   const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
@@ -84,6 +90,17 @@ function App() {
     if (typeof window === "undefined") return 288;
     const saved = Number(localStorage.getItem("helix_sidebar_width"));
     return Number.isFinite(saved) && saved >= 200 && saved <= 480 ? saved : 288;
+  });
+  const tilesContainerRef = useRef<HTMLDivElement>(null);
+  const [splitColRatio, setSplitColRatio] = useState<number>(() => {
+    if (typeof window === "undefined") return 50;
+    const saved = Number(localStorage.getItem("helix_split_col_ratio"));
+    return Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 50;
+  });
+  const [splitRowRatio, setSplitRowRatio] = useState<number>(() => {
+    if (typeof window === "undefined") return 50;
+    const saved = Number(localStorage.getItem("helix_split_row_ratio"));
+    return Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 50;
   });
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
@@ -148,6 +165,14 @@ function App() {
     localStorage.setItem("helix_sidebar_width", String(sidebarWidth));
   }, [sidebarWidth]);
 
+  useEffect(() => {
+    localStorage.setItem("helix_split_col_ratio", String(splitColRatio));
+  }, [splitColRatio]);
+
+  useEffect(() => {
+    localStorage.setItem("helix_split_row_ratio", String(splitRowRatio));
+  }, [splitRowRatio]);
+
   const startSidebarResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -155,6 +180,42 @@ function App() {
     const onMove = (ev: MouseEvent) => {
       const next = Math.min(480, Math.max(200, startWidth + (ev.clientX - startX)));
       setSidebarWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startSplitColResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startRatio = splitColRatio;
+    const rect = tilesContainerRef.current?.getBoundingClientRect();
+    const totalWidth = rect && rect.width > 0 ? rect.width : 1000;
+    const onMove = (ev: MouseEvent) => {
+      const deltaPct = ((ev.clientX - startX) / totalWidth) * 100;
+      setSplitColRatio(Math.min(80, Math.max(20, startRatio + deltaPct)));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startSplitRowResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startRatio = splitRowRatio;
+    const rect = tilesContainerRef.current?.getBoundingClientRect();
+    const totalHeight = rect && rect.height > 0 ? rect.height : 800;
+    const onMove = (ev: MouseEvent) => {
+      const deltaPct = ((ev.clientY - startY) / totalHeight) * 100;
+      setSplitRowRatio(Math.min(80, Math.max(20, startRatio + deltaPct)));
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
@@ -358,10 +419,17 @@ function App() {
 
   const handleBtwQuestion = async (
     parentSession: Session,
-    opts: { question: string; agentConnectionId: string | null; context?: string },
+    opts: {
+      question: string;
+      agentConnectionId: string | null;
+      context?: string;
+      quote?: string;
+    },
   ) => {
     const question = opts.question.trim();
-    const words = question.split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
+    const quote = opts.quote?.trim() ?? "";
+    const titleSource = question || quote;
+    const words = titleSource.split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
     const shortTitle = words
       ? `BTW: ${words.length > 36 ? `${words.slice(0, 35)}…` : words}`
       : "BTW: Side question";
@@ -384,6 +452,18 @@ function App() {
       } catch {
         setStandaloneSessions((prev) => [child, ...prev]);
       }
+    }
+    if (!question && quote) {
+      setBtwDrafts((prev) => ({
+        ...prev,
+        [child.id]: {
+          quote,
+          parentTitle: parentSession.title,
+          parentContext: opts.context?.trim() || undefined,
+        },
+      }));
+      openSession(child, "tile");
+      return;
     }
     openSession(child, "tile");
     if (question) {
@@ -677,63 +757,167 @@ function App() {
                 setShowMemory(true);
               }}
             />
-          ) : visibleSessions.length > 0 ? (
-            <div
-              className={cn(
-                "h-full w-full grid gap-2 p-2 bg-muted/20",
-                layoutMode === "single" || visibleSessions.length === 1
-                  ? "grid-cols-1"
-                  : "grid-cols-1 lg:grid-cols-2 auto-rows-fr",
-              )}
-            >
-              {visibleSessions.map((sess) => {
-                const isFocused = focusedSessionId === sess.id;
-                return (
-                  <div
-                    key={sess.id}
-                    onClick={() => setFocusedSessionId(sess.id)}
-                    className={cn(
-                      "min-h-0 min-w-0 rounded-xl border bg-background overflow-hidden flex flex-col shadow-sm transition-shadow",
-                      isFocused && visibleSessions.length > 1
-                        ? "border-primary/60 ring-1 ring-primary/30"
-                        : "border-border",
+          ) : visibleSessions.length > 0 ? (() => {
+            const renderSessionPane = (
+              sess: Session,
+              style?: React.CSSProperties,
+              extraClass?: string,
+            ) => {
+              const isFocused = focusedSessionId === sess.id;
+              return (
+                <div
+                  key={sess.id}
+                  onClick={() => setFocusedSessionId(sess.id)}
+                  style={style}
+                  className={cn(
+                    "min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
+                    visibleSessions.length > 1 &&
+                      (isFocused
+                        ? "border-t-2 border-t-primary"
+                        : "border-t-2 border-t-transparent"),
+                    extraClass,
+                  )}
+                >
+                  <SessionView
+                    session={sess}
+                    projectName={
+                      sess.project_id
+                        ? projects.find((p) => p.id === sess.project_id)?.name
+                        : undefined
+                    }
+                    onOpenProject={
+                      sess.project_id
+                        ? () => {
+                            setSelectedProjectId(sess.project_id);
+                            setFocusedSessionId(null);
+                          }
+                        : undefined
+                    }
+                    onSessionUpdated={handleSessionUpdated}
+                    compact={visibleSessions.length > 1}
+                    settings={settings}
+                    onDelegateToAgent={(opts) =>
+                      handleDelegateToAgent(sess, opts)
+                    }
+                    onBtwQuestion={(opts) => handleBtwQuestion(sess, opts)}
+                    initialQuote={btwDrafts[sess.id]?.quote ?? null}
+                    initialParentContext={
+                      btwDrafts[sess.id]?.parentContext
+                        ? {
+                            title:
+                              btwDrafts[sess.id]?.parentTitle ?? "Parent chat",
+                            context: btwDrafts[sess.id]!.parentContext!,
+                          }
+                        : null
+                    }
+                    onConsumeInitialDraft={() =>
+                      setBtwDrafts((prev) => {
+                        if (!prev[sess.id]) return prev;
+                        const next = { ...prev };
+                        delete next[sess.id];
+                        return next;
+                      })
+                    }
+                    onClose={() => closeSession(sess.id)}
+                    onActivityChange={(status) =>
+                      setSessionActivity((prev) => ({
+                        ...prev,
+                        [sess.id]: status,
+                      }))
+                    }
+                  />
+                </div>
+              );
+            };
+
+            const colSeparator = (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize chat panes"
+                title="Drag to resize (double-click to reset)"
+                onMouseDown={startSplitColResize}
+                onDoubleClick={() => setSplitColRatio(50)}
+                className="w-1 cursor-col-resize bg-border hover:bg-primary/60 active:bg-primary transition-colors shrink-0"
+              />
+            );
+
+            const rowSeparator = (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize chat rows"
+                title="Drag to resize (double-click to reset)"
+                onMouseDown={startSplitRowResize}
+                onDoubleClick={() => setSplitRowRatio(50)}
+                className="h-1 cursor-row-resize bg-border hover:bg-primary/60 active:bg-primary transition-colors shrink-0"
+              />
+            );
+
+            return (
+              <div
+                ref={tilesContainerRef}
+                className="h-full w-full flex flex-col min-h-0 min-w-0 bg-background"
+              >
+                {layoutMode === "single" || visibleSessions.length === 1 ? (
+                  renderSessionPane(visibleSessions[0], undefined, "flex-1")
+                ) : visibleSessions.length === 2 ? (
+                  <div className="flex-1 flex min-h-0 min-w-0">
+                    {renderSessionPane(
+                      visibleSessions[0],
+                      { width: `${splitColRatio}%` },
+                      "shrink-0",
                     )}
-                  >
-                    <SessionView
-                      session={sess}
-                      projectName={
-                        sess.project_id
-                          ? projects.find((p) => p.id === sess.project_id)?.name
-                          : undefined
-                      }
-                      onOpenProject={
-                        sess.project_id
-                          ? () => {
-                              setSelectedProjectId(sess.project_id);
-                              setFocusedSessionId(null);
-                            }
-                          : undefined
-                      }
-                      onSessionUpdated={handleSessionUpdated}
-                      compact={visibleSessions.length > 1}
-                      settings={settings}
-                      onDelegateToAgent={(opts) =>
-                        handleDelegateToAgent(sess, opts)
-                      }
-                      onBtwQuestion={(opts) => handleBtwQuestion(sess, opts)}
-                      onClose={() => closeSession(sess.id)}
-                      onActivityChange={(status) =>
-                        setSessionActivity((prev) => ({
-                          ...prev,
-                          [sess.id]: status,
-                        }))
-                      }
-                    />
+                    {colSeparator}
+                    {renderSessionPane(visibleSessions[1], undefined, "flex-1")}
                   </div>
-                );
-              })}
-            </div>
-          ) : (
+                ) : (
+                  <>
+                    <div
+                      style={{ height: `${splitRowRatio}%` }}
+                      className="shrink-0 flex min-h-0 min-w-0"
+                    >
+                      {renderSessionPane(
+                        visibleSessions[0],
+                        { width: `${splitColRatio}%` },
+                        "shrink-0",
+                      )}
+                      {colSeparator}
+                      {renderSessionPane(
+                        visibleSessions[1],
+                        undefined,
+                        "flex-1",
+                      )}
+                    </div>
+                    {rowSeparator}
+                    <div className="flex-1 flex min-h-0 min-w-0">
+                      {visibleSessions.length >= 4 ? (
+                        <>
+                          {renderSessionPane(
+                            visibleSessions[2],
+                            { width: `${splitColRatio}%` },
+                            "shrink-0",
+                          )}
+                          {colSeparator}
+                          {renderSessionPane(
+                            visibleSessions[3],
+                            undefined,
+                            "flex-1",
+                          )}
+                        </>
+                      ) : (
+                        renderSessionPane(
+                          visibleSessions[2],
+                          undefined,
+                          "flex-1",
+                        )
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })() : (
             <div className="h-full flex flex-col items-center justify-center p-8 text-center">
               <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center text-2xl font-bold mb-4">
                 H
@@ -808,6 +992,7 @@ function App() {
             setOpenSessions([]);
             setFocusedSessionId(null);
             setSessionActivity({});
+            setBtwDrafts({});
             setActiveBackendState(getActiveBackendId());
           }}
         />
