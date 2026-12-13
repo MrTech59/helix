@@ -38,6 +38,10 @@ import type {
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
+import {
+  extractPendingQuestions,
+  QuestionChoiceCard,
+} from "./QuestionChoiceCard";
 import { cn } from "../lib/utils";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import { Button } from "./ui/button";
@@ -443,13 +447,16 @@ export default function SessionView({
     });
   };
 
-  const send = async () => {
-    if ((!input.trim() && attachments.length === 0) || isLoading) return;
-    const text = input.trim();
-    const pendingAttachments = [...attachments];
-    setInput("");
-    setAttachments([]);
-    setFileResults([]);
+  const send = async (overrideText?: string) => {
+    const usingOverride = typeof overrideText === "string";
+    const text = usingOverride ? overrideText.trim() : input.trim();
+    const pendingAttachments = usingOverride ? [] : [...attachments];
+    if ((!text && pendingAttachments.length === 0) || isLoading) return;
+    if (!usingOverride) {
+      setInput("");
+      setAttachments([]);
+      setFileResults([]);
+    }
     setError(null);
     setStreamingThought("");
     setShowThought(false);
@@ -746,6 +753,7 @@ export default function SessionView({
   };
 
   const activeAgent = agentConnections.find((c) => c.id === selectedAgentId);
+  const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
 
   const renderToolCallCard = (tc: ToolCallState, key: string) => {
     const isExpanded = !!expandedToolCalls[key];
@@ -1343,6 +1351,13 @@ export default function SessionView({
                   : "Agent is working…"}
             </span>
           </div>
+        )}
+        {pendingQuestions.length > 0 && (
+          <QuestionChoiceCard
+            questions={pendingQuestions}
+            disabled={isLoading}
+            onSubmit={(answer) => void send(answer)}
+          />
         )}
         {error && (
           <div className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">

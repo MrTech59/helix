@@ -942,4 +942,61 @@ describe("SessionView", () => {
     expect(screen.getByRole("option", { name: /\/goal/i })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /\/compact/i })).toBeInTheDocument();
   });
+
+  it("renders interactive question choices from ask_question tool call and submits selected option", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-q",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-q",
+          name: "ask_question",
+          title: "Run ask_question",
+          status: "completed",
+          command: JSON.stringify({
+            questions: [
+              {
+                question: "Which mode should we add?",
+                is_multi_select: false,
+                options: ["(Recommended) 2P Local", "Tournament"],
+              },
+            ],
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-reply",
+      session_id: "s1",
+      role: "user",
+      content: "Tournament",
+      created_at: "2026-01-01T00:00:01Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Which mode should we add?")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Tournament" }));
+    await user.click(screen.getByRole("button", { name: "Submit answer" }));
+
+    await waitFor(() => {
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "s1",
+        "user",
+        "Tournament",
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "Tournament",
+        undefined,
+      );
+    });
+  });
 });
