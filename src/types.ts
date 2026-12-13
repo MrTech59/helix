@@ -113,6 +113,8 @@ export interface ToolCallState {
   name?: string;
   status: string;
   kind?: string;
+  command?: string;
+  output?: string;
 }
 
 export interface AcpLogEntry {

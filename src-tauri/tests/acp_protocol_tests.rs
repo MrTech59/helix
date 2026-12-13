@@ -206,6 +206,20 @@ fn parses_tool_call_updates_and_permission_request_params() {
         })
     );
 
+    let tc_non_shell = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"call_3","name":"read_file","title":"Read App.tsx","status":"in_progress","rawInput":{"path":"src/App.tsx"}}}}"#;
+    assert_eq!(
+        parse_session_update_notification(tc_non_shell),
+        Some(SessionUpdate::ToolCall {
+            tool_call_id: "call_3".to_string(),
+            title: "Read App.tsx".to_string(),
+            name: Some("read_file".to_string()),
+            status: "in_progress".to_string(),
+            kind: None,
+            command: Some("src/App.tsx".to_string()),
+            output: None,
+        })
+    );
+
     let tc_content_arr = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","name":"read_file","status":"completed","content":[{"type":"content","content":{"type":"text","text":"line 1"}}]}}}"#;
     assert_eq!(
         parse_session_update_notification(tc_content_arr),

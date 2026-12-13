@@ -431,18 +431,29 @@ pub enum SessionUpdate {
 }
 
 fn extract_tool_command(update: &Value) -> Option<String> {
-    update
-        .get("rawInput")
-        .or_else(|| update.get("args"))
-        .and_then(|input| {
-            input
-                .get("CommandLine")
-                .or_else(|| input.get("command"))
-                .and_then(|v| v.as_str())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+    let input = update.get("rawInput").or_else(|| update.get("args"))?;
+    if let Some(s) = input.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    for key in ["CommandLine", "command", "cmd", "script", "path"] {
+        if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(obj) = input.as_object() {
+        if !obj.is_empty() {
+            if let Ok(pretty) = serde_json::to_string_pretty(input) {
+                return Some(pretty);
+            }
+        }
+    }
+    None
 }
 
 fn extract_tool_output(update: &Value) -> Option<String> {

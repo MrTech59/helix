@@ -477,8 +477,9 @@ describe("SessionView", () => {
       });
     });
 
-    expect(screen.getByText("Thinking…")).toBeInTheDocument();
-    await user.click(screen.getByText("Thinking…"));
+    const thinkingBtn = screen.getByRole("button", { name: "Thinking…" });
+    expect(thinkingBtn).toBeInTheDocument();
+    await user.click(thinkingBtn);
     expect(screen.getByText("Analyzing files...")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Stop generation" }));
@@ -565,6 +566,93 @@ describe("SessionView", () => {
       expect(img).toBeInTheDocument();
       expect(img.src).toContain("data:image/png;base64,AQID");
       expect(screen.getByText("what in the task manager")).toBeInTheDocument();
+    });
+  });
+
+  it("shows busy indicator while loading and expands merged tool call details with color-coded status", async () => {
+    const user = userEvent.setup();
+    let resolvePrompt!: () => void;
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-u",
+      session_id: "s1",
+      role: "user",
+      content: "run check",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(listeners["prompt-update"]).toBeDefined();
+    });
+
+    await user.type(screen.getByPlaceholderText("Type a message..."), "run check");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("status", { name: "Agent is working" }),
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc-1",
+          name: "run_command",
+          title: "Run tests",
+          status: "in_progress",
+          kind: "execute",
+          command: "npm test",
+        },
+      });
+    });
+    expect(screen.getByText("Running tool…")).toBeInTheDocument();
+
+    // Minimal update with generic title "Tool call" should preserve "run_command: Run tests" & command
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc-1",
+          title: "Tool call",
+          status: "failed",
+          output: "Permission denied",
+        },
+      });
+    });
+
+    const toggleBtn = screen.getByRole("button", {
+      name: /run_command: Run tests/i,
+    });
+    expect(screen.getByText("failed").className).toContain("text-destructive");
+
+    await user.click(toggleBtn);
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.getByText("Permission denied")).toBeInTheDocument();
+
+    await act(async () => {
+      resolvePrompt();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("status", { name: "Agent is working" }),
+      ).not.toBeInTheDocument();
     });
   });
 });

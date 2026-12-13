@@ -84,6 +84,8 @@ interface PromptUpdatePayload {
   name?: string;
   status?: string;
   kind?: string;
+  command?: string;
+  output?: string;
   stop_reason?: string;
   message?: string;
 }
@@ -149,6 +151,9 @@ export default function SessionView({
     PermissionRequestEvent[]
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
+  const [expandedToolCalls, setExpandedToolCalls] = useState<
+    Record<string, boolean>
+  >({});
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
@@ -198,21 +203,37 @@ export default function SessionView({
       ) {
         setConfigOptions(event.payload.configOptions);
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
-        const tc: ToolCallState = {
-          toolCallId: event.payload.toolCallId,
-          title: event.payload.title ?? event.payload.name ?? "Tool call",
-          name: event.payload.name,
-          status: event.payload.status ?? "pending",
-          kind: event.payload.kind,
-        };
+        const incoming = event.payload;
+        const callId = incoming.toolCallId!;
         setToolCalls((prev) => {
-          const idx = prev.findIndex((p) => p.toolCallId === tc.toolCallId);
+          const idx = prev.findIndex((p) => p.toolCallId === callId);
+          const existing = idx >= 0 ? prev[idx] : undefined;
+          const nextTitle =
+            incoming.title &&
+            (incoming.title !== "Tool call" || !existing?.title)
+              ? incoming.title
+              : existing?.title ?? incoming.name ?? "Tool call";
+          const merged: ToolCallState = {
+            toolCallId: callId,
+            title: nextTitle,
+            name: incoming.name ?? existing?.name,
+            status: incoming.status ?? existing?.status ?? "pending",
+            kind: incoming.kind ?? existing?.kind,
+            command:
+              incoming.command && incoming.command.trim()
+                ? incoming.command
+                : existing?.command,
+            output:
+              incoming.output && incoming.output.trim()
+                ? incoming.output
+                : existing?.output,
+          };
           if (idx >= 0) {
             const copy = [...prev];
-            copy[idx] = tc;
+            copy[idx] = merged;
             return copy;
           }
-          return [...prev, tc];
+          return [...prev, merged];
         });
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
@@ -408,6 +429,7 @@ export default function SessionView({
 
     setIsLoading(true);
     setToolCalls([]);
+    setExpandedToolCalls({});
     try {
       await sendPrompt(
         session.id,
@@ -732,20 +754,100 @@ export default function SessionView({
         )}
         {toolCalls.length > 0 && (
           <div className="space-y-1.5">
-            {toolCalls.map((tc) => (
-              <div
-                key={tc.toolCallId}
-                className="flex items-center justify-between px-3 py-1.5 rounded border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-xs"
-              >
-                <span className="font-mono truncate mr-2">
-                  {tc.name ? `${tc.name}: ` : ""}
-                  {tc.title}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
-                  {tc.status}
-                </span>
-              </div>
-            ))}
+            {toolCalls.map((tc) => {
+              const isExpanded = !!expandedToolCalls[tc.toolCallId];
+              const statusLower = tc.status.toLowerCase();
+              const isSuccess = statusLower === "completed";
+              const isFailure =
+                statusLower === "failed" ||
+                statusLower === "error" ||
+                statusLower === "cancelled";
+              const isActive =
+                statusLower === "pending" ||
+                statusLower === "in_progress" ||
+                statusLower === "running";
+              const badgeClass = isSuccess
+                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                : isFailure
+                  ? "bg-destructive/15 text-destructive border-destructive/30"
+                  : isActive
+                    ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30 animate-pulse"
+                    : "bg-muted text-muted-foreground border-border";
+              const label =
+                tc.name && tc.name !== tc.title
+                  ? `${tc.name}: ${tc.title}`
+                  : tc.title;
+
+              return (
+                <div
+                  key={tc.toolCallId}
+                  className="rounded-lg border border-border bg-card/60 text-xs overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() =>
+                      setExpandedToolCalls((prev) => ({
+                        ...prev,
+                        [tc.toolCallId]: !prev[tc.toolCallId],
+                      }))
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent/50 transition-colors text-left"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      )}
+                      <span className="font-mono truncate">{label}</span>
+                      {tc.kind && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                          {tc.kind}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        "px-2 py-0.5 rounded border text-[11px] font-medium shrink-0",
+                        badgeClass,
+                      )}
+                    >
+                      {tc.status}
+                    </span>
+                  </button>
+                  {isExpanded && (
+                    <div className="px-3 py-2 border-t border-border/60 bg-muted/20 space-y-2">
+                      {tc.command && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Input / Command
+                          </div>
+                          <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
+                            {tc.command}
+                          </pre>
+                        </div>
+                      )}
+                      {tc.output && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Output
+                          </div>
+                          <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-48 overflow-auto whitespace-pre-wrap break-words">
+                            {tc.output}
+                          </pre>
+                        </div>
+                      )}
+                      {!tc.command && !tc.output && (
+                        <p className="text-[11px] text-muted-foreground">
+                          No additional details recorded.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
         {pendingPermissions.map((perm) => (
@@ -897,6 +999,36 @@ export default function SessionView({
             </div>
           </div>
         ))}
+        {isLoading && (
+          <div
+            role="status"
+            aria-label="Agent is working"
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
+          >
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                style={{ animationDelay: "150ms" }}
+              />
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                style={{ animationDelay: "300ms" }}
+              />
+            </span>
+            <span>
+              {toolCalls.some((tc) =>
+                ["pending", "in_progress", "running"].includes(
+                  tc.status.toLowerCase(),
+                ),
+              )
+                ? "Running tool…"
+                : streamingThought
+                  ? "Thinking…"
+                  : "Agent is working…"}
+            </span>
+          </div>
+        )}
         {error && (
           <div className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
             {error}
