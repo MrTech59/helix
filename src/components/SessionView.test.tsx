@@ -30,6 +30,7 @@ vi.mock("../api", () => ({
   listMessagesForSession: vi.fn(),
   listSessionAvailableCommands: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
+  readSubagentActivity: vi.fn(),
   respondPermission: vi.fn(),
   sendPrompt: vi.fn(),
   sessionSupportsImages: vi.fn(),
@@ -91,6 +92,11 @@ describe("SessionView", () => {
     vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(false);
     vi.mocked(api.sessionSupportsImages).mockResolvedValue(true);
     vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([]);
+    vi.mocked(api.readSubagentActivity).mockResolvedValue({
+      conversationId: "conv-sub",
+      status: "done",
+      entries: [],
+    });
   });
 
   it("loads ACP config options and updates them on selection", async () => {
@@ -997,6 +1003,60 @@ describe("SessionView", () => {
         "Tournament",
         undefined,
       );
+    });
+  });
+
+  it("renders Background Tasks / Subagents bar and opens Subagents inspector panel", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-sub",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-sub",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "completed",
+          command: JSON.stringify({
+            Role: "Worker A",
+            TypeName: "self",
+            Prompt: "Run 30s test",
+          }),
+          output: JSON.stringify({
+            conversationId: "11111111-1111-1111-1111-111111111111",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.readSubagentActivity).mockResolvedValue({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      status: "done",
+      entries: [
+        {
+          stepIndex: 1,
+          kind: "output",
+          status: "DONE",
+          timestamp: "2026-12-13T03:00:02Z",
+          title: "GENERIC",
+          text: "Worker A step 1",
+        },
+      ],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("1 subagent")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /1 subagent/i }));
+    await user.click(screen.getByRole("button", { name: /Worker A/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Subagents (1)")).toBeInTheDocument();
+      expect(screen.getByText("Worker A step 1")).toBeInTheDocument();
     });
   });
 });

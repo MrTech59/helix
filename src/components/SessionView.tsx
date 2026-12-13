@@ -42,6 +42,7 @@ import {
   extractPendingQuestions,
   QuestionChoiceCard,
 } from "./QuestionChoiceCard";
+import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
 import { cn } from "../lib/utils";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import { Button } from "./ui/button";
@@ -204,9 +205,13 @@ export default function SessionView({
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
-  const [sidePanelTab, setSidePanelTab] = useState<"console" | "log" | "changes">(
-    "console",
+  const [sidePanelTab, setSidePanelTab] = useState<
+    "console" | "log" | "changes" | "subagents"
+  >("console");
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(
+    null,
   );
+  const [showSubagentPopover, setShowSubagentPopover] = useState(false);
   const [reviewChanges, setReviewChanges] = useState<FileChangeEntry[]>([]);
   const [focusedDiffPath, setFocusedDiffPath] = useState<string | null>(null);
   const [expandedChangeCards, setExpandedChangeCards] = useState<
@@ -754,6 +759,7 @@ export default function SessionView({
 
   const activeAgent = agentConnections.find((c) => c.id === selectedAgentId);
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
+  const subagentRuns = extractSubagentRuns(messages, toolCalls);
 
   const renderToolCallCard = (tc: ToolCallState, key: string) => {
     const isExpanded = !!expandedToolCalls[key];
@@ -1368,6 +1374,57 @@ export default function SessionView({
       </div>
 
       <div className="p-3 border-t border-border bg-card/30 relative">
+        {subagentRuns.length > 0 && (
+          <div className="relative mb-2 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setShowSubagentPopover((v) => !v)}
+              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-border/80 bg-muted/40 hover:bg-muted text-xs text-foreground cursor-pointer"
+            >
+              <Bot className="h-3.5 w-3.5 text-primary" />
+              <span>
+                {subagentRuns.length}{" "}
+                {subagentRuns.length === 1 ? "subagent" : "subagents"}
+              </span>
+              {showSubagentPopover ? (
+                <ChevronDown className="h-3 w-3 text-muted-foreground" />
+              ) : (
+                <ChevronRight className="h-3 w-3 text-muted-foreground" />
+              )}
+            </button>
+            {showSubagentPopover && (
+              <div className="absolute bottom-full left-0 mb-1.5 w-80 rounded-xl border border-border bg-card text-card-foreground shadow-xl p-1.5 z-50 space-y-1">
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Background Tasks / Subagents
+                </div>
+                {subagentRuns.map((run) => (
+                  <button
+                    key={run.toolCallId}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSubagentId(run.toolCallId);
+                      setSidePanelTab("subagents");
+                      setShowSidePanel(true);
+                      setShowSubagentPopover(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                      <span className="truncate font-medium">{run.role}</span>
+                      <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                        {run.typeName}
+                      </span>
+                    </span>
+                    <span className="text-[10px] text-muted-foreground shrink-0">
+                      {run.status}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {isSlashOpen && (
           <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
             <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
@@ -1788,9 +1845,19 @@ export default function SessionView({
                 >
                   Changes ({reviewChanges.length})
                 </button>
+                <button
+                  onClick={() => setSidePanelTab("subagents")}
+                  className={`px-2 py-1 rounded ${
+                    sidePanelTab === "subagents"
+                      ? "bg-neutral-800 text-white font-semibold"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Subagents ({subagentRuns.length})
+                </button>
               </div>
               <div className="flex items-center gap-2">
-                {sidePanelTab !== "changes" && (
+                {sidePanelTab !== "changes" && sidePanelTab !== "subagents" && (
                   <button
                     onClick={() =>
                       sidePanelTab === "console"
@@ -1873,6 +1940,14 @@ export default function SessionView({
                 <DiffReviewPanel
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
+                />
+              </div>
+            ) : sidePanelTab === "subagents" ? (
+              <div className="flex-1 overflow-hidden">
+                <SubagentPanel
+                  runs={subagentRuns}
+                  selectedId={selectedSubagentId}
+                  onSelect={(id) => setSelectedSubagentId(id)}
                 />
               </div>
             ) : (

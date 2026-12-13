@@ -329,6 +329,13 @@ pub async fn list_session_available_commands(
 }
 
 #[tauri::command]
+pub async fn read_subagent_activity(
+    conversation_id: String,
+) -> Result<service::SubagentActivitySnapshot, String> {
+    service::read_subagent_activity(conversation_id).await
+}
+
+#[tauri::command]
 pub async fn pick_executable_file() -> Result<Option<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select ACP Agent Executable");
     #[cfg(target_os = "windows")]

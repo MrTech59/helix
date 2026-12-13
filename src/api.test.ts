@@ -233,6 +233,11 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
     });
 
+    await api.readSubagentActivity("conv-123");
+    expect(mockedInvoke).toHaveBeenCalledWith("read_subagent_activity", {
+      conversationId: "conv-123",
+    });
+
     await api.pickDirectory("C:\\dev");
     expect(mockedInvoke).toHaveBeenCalledWith("pick_directory", {
       initialDir: "C:\\dev",

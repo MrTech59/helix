@@ -2882,3 +2882,205 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
 
     results
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentTranscriptEntry {
+    pub step_index: usize,
+    pub kind: String,
+    pub status: String,
+    pub timestamp: String,
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentActivitySnapshot {
+    pub conversation_id: String,
+    pub status: String,
+    pub entries: Vec<SubagentTranscriptEntry>,
+}
+
+pub fn parse_subagent_transcript_jsonl(
+    conversation_id: &str,
+    raw: &str,
+) -> SubagentActivitySnapshot {
+    let mut entries = Vec::new();
+    let mut any_active = false;
+    let mut last_planner_has_tools = false;
+    let mut last_step_is_final_response = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        let step_index = v.get("step_index").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
+        let step_type = v
+            .get("type")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let status = v
+            .get("status")
+            .and_then(|s| s.as_str())
+            .unwrap_or("DONE")
+            .to_string();
+        let status_upper = status.to_ascii_uppercase();
+        if matches!(
+            status_upper.as_str(),
+            "RUNNING" | "IN_PROGRESS" | "PENDING"
+        ) {
+            any_active = true;
+        }
+        let timestamp = v
+            .get("created_at")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if step_type == "USER_INPUT" {
+            last_planner_has_tools = false;
+            last_step_is_final_response = false;
+            continue;
+        }
+
+        if step_type == "PLANNER_RESPONSE" {
+            let thinking = v
+                .get("thinking")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if !thinking.is_empty() {
+                entries.push(SubagentTranscriptEntry {
+                    step_index,
+                    kind: "thought".to_string(),
+                    status: status.clone(),
+                    timestamp: timestamp.clone(),
+                    title: "Thinking".to_string(),
+                    text: thinking.to_string(),
+                });
+            }
+
+            let tool_calls = v
+                .get("tool_calls")
+                .and_then(|a| a.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for tc in &tool_calls {
+                let name = tc
+                    .get("name")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("tool");
+                let args = tc
+                    .get("args")
+                    .map(|a| serde_json::to_string_pretty(a).unwrap_or_else(|_| a.to_string()))
+                    .unwrap_or_default();
+                entries.push(SubagentTranscriptEntry {
+                    step_index,
+                    kind: "tool".to_string(),
+                    status: status.clone(),
+                    timestamp: timestamp.clone(),
+                    title: name.to_string(),
+                    text: args,
+                });
+            }
+
+            let content = v
+                .get("content")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if !content.is_empty() {
+                entries.push(SubagentTranscriptEntry {
+                    step_index,
+                    kind: "response".to_string(),
+                    status: status.clone(),
+                    timestamp: timestamp.clone(),
+                    title: "Response".to_string(),
+                    text: content.to_string(),
+                });
+            }
+
+            last_planner_has_tools = !tool_calls.is_empty();
+            last_step_is_final_response =
+                !content.is_empty() && tool_calls.is_empty() && status_upper == "DONE";
+            continue;
+        }
+
+        let content = v
+            .get("content")
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if !content.is_empty() {
+            entries.push(SubagentTranscriptEntry {
+                step_index,
+                kind: "output".to_string(),
+                status: status.clone(),
+                timestamp,
+                title: if step_type.is_empty() {
+                    "Output".to_string()
+                } else {
+                    step_type
+                },
+                text: content.to_string(),
+            });
+        }
+        last_planner_has_tools = false;
+        last_step_is_final_response = false;
+    }
+
+    let overall_status = if any_active || last_planner_has_tools {
+        "running"
+    } else if last_step_is_final_response {
+        "done"
+    } else {
+        "running"
+    };
+
+    SubagentActivitySnapshot {
+        conversation_id: conversation_id.to_string(),
+        status: overall_status.to_string(),
+        entries,
+    }
+}
+
+pub async fn read_subagent_activity(
+    conversation_id: String,
+) -> Result<SubagentActivitySnapshot, String> {
+    let trimmed = conversation_id.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid subagent conversationId".to_string());
+    }
+
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_err(|_| "Could not resolve home directory".to_string())?;
+    let transcript_path = std::path::PathBuf::from(home)
+        .join(".gemini")
+        .join("antigravity")
+        .join("brain")
+        .join(trimmed)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+
+    match tokio::fs::read_to_string(&transcript_path).await {
+        Ok(raw) => Ok(parse_subagent_transcript_jsonl(trimmed, &raw)),
+        Err(_) => Ok(SubagentActivitySnapshot {
+            conversation_id: trimmed.to_string(),
+            status: "running".to_string(),
+            entries: Vec::new(),
+        }),
+    }
+}

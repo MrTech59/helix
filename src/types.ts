@@ -153,3 +153,18 @@ export interface FileChangeEntry {
   removed: number;
   diff: string;
 }
+
+export interface SubagentTranscriptEntry {
+  stepIndex: number;
+  kind: "thought" | "tool" | "output" | "response" | string;
+  status: string;
+  timestamp: string;
+  title: string;
+  text: string;
+}
+
+export interface SubagentActivitySnapshot {
+  conversationId: string;
+  status: "running" | "done" | string;
+  entries: SubagentTranscriptEntry[];
+}

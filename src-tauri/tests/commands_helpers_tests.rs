@@ -435,3 +435,31 @@ fn compute_turn_file_changes_works_in_non_git_directory() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn parse_subagent_transcript_jsonl_extracts_steps_and_status() {
+    let running_jsonl = r#"
+{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-13T03:00:00Z","content":"Do work"}
+{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-13T03:00:01Z","thinking":"Checking files","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo hi"}}]}
+{"step_index":2,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-13T03:00:02Z","content":"Worker step 1"}
+"#;
+    let snap = helix_core::service::parse_subagent_transcript_jsonl("conv-1", running_jsonl);
+    assert_eq!(snap.conversation_id, "conv-1");
+    assert_eq!(snap.status, "running");
+    assert_eq!(snap.entries.len(), 3);
+    assert_eq!(snap.entries[0].kind, "thought");
+    assert_eq!(snap.entries[1].kind, "tool");
+    assert_eq!(snap.entries[1].title, "run_command");
+    assert_eq!(snap.entries[2].kind, "output");
+    assert_eq!(snap.entries[2].text, "Worker step 1");
+
+    let done_jsonl = r#"
+{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-13T03:00:00Z","content":"Do work"}
+{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-13T03:00:05Z","content":"All finished"}
+"#;
+    let done_snap = helix_core::service::parse_subagent_transcript_jsonl("conv-1", done_jsonl);
+    assert_eq!(done_snap.status, "done");
+    assert_eq!(done_snap.entries.len(), 1);
+    assert_eq!(done_snap.entries[0].kind, "response");
+    assert_eq!(done_snap.entries[0].text, "All finished");
+}

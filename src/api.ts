@@ -12,6 +12,7 @@ import type {
   Session,
   SessionConfigOption,
   Skill,
+  SubagentActivitySnapshot,
   Transport,
 } from "./types";
 
@@ -268,6 +269,11 @@ export const listSessionAvailableCommands = (
   sessionId: string,
 ): Promise<AvailableCommand[]> =>
   invoke("list_session_available_commands", { sessionId });
+
+export const readSubagentActivity = (
+  conversationId: string,
+): Promise<SubagentActivitySnapshot> =>
+  invoke("read_subagent_activity", { conversationId });
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");
