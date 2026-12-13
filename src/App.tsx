@@ -9,8 +9,10 @@ import {
 import {
   createProject,
   createSession,
+  deleteSession,
   listProjects,
   listSessionsForProject,
+  listStandaloneSessions,
   updateSessionTitle,
 } from "./api";
 import {
@@ -40,6 +42,7 @@ function App() {
   const [sessionsByProject, setSessionsByProject] = useState<
     Record<string, Session[]>
   >({});
+  const [standaloneSessions, setStandaloneSessions] = useState<Session[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null,
   );
@@ -82,6 +85,7 @@ function App() {
     } else {
       setProjects([]);
       setSessionsByProject({});
+      setStandaloneSessions([]);
     }
   }, [activeBackendId, needsWebPairing]);
 
@@ -89,12 +93,19 @@ function App() {
     setOpenSessions((prev) =>
       prev.map((item) => (item.id === updated.id ? updated : item)),
     );
-    setSessionsByProject((prev) => ({
-      ...prev,
-      [updated.project_id]: (prev[updated.project_id] ?? []).map((item) =>
-        item.id === updated.id ? updated : item,
-      ),
-    }));
+    if (updated.project_id) {
+      const pid = updated.project_id;
+      setSessionsByProject((prev) => ({
+        ...prev,
+        [pid]: (prev[pid] ?? []).map((item) =>
+          item.id === updated.id ? updated : item,
+        ),
+      }));
+    } else {
+      setStandaloneSessions((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+    }
   };
 
   useEffect(() => {
@@ -131,6 +142,12 @@ function App() {
         }),
       );
       setSessionsByProject(Object.fromEntries(entries));
+      try {
+        const standalone = await listStandaloneSessions();
+        setStandaloneSessions(standalone);
+      } catch {
+        setStandaloneSessions([]);
+      }
     } catch (err) {
       console.error("Failed to load projects:", err);
       setProjects([]);
@@ -228,6 +245,39 @@ function App() {
     openSession(created, "focus");
   };
 
+  const handleCreateStandaloneSession = async () => {
+    const created = await createSession(null, "Quick chat");
+    try {
+      const standalone = await listStandaloneSessions();
+      setStandaloneSessions(standalone);
+    } catch {
+      setStandaloneSessions((prev) => [created, ...prev]);
+    }
+    openSession(created, "focus");
+  };
+
+  const handleDeleteSession = async (session: Session) => {
+    await deleteSession(session.id);
+    setOpenSessions((prev) => {
+      const next = prev.filter((s) => s.id !== session.id);
+      if (focusedSessionId === session.id) {
+        setFocusedSessionId(
+          next.length > 0 ? next[next.length - 1].id : null,
+        );
+      }
+      return next;
+    });
+    if (session.project_id) {
+      const pid = session.project_id;
+      setSessionsByProject((prev) => ({
+        ...prev,
+        [pid]: (prev[pid] ?? []).filter((s) => s.id !== session.id),
+      }));
+    } else {
+      setStandaloneSessions((prev) => prev.filter((s) => s.id !== session.id));
+    }
+  };
+
   const closeSession = (sessionId: string) => {
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== sessionId);
@@ -320,6 +370,7 @@ function App() {
         <ProjectSidebar
           projects={projects}
           sessionsByProject={sessionsByProject}
+          standaloneSessions={standaloneSessions}
           selectedProjectId={selectedProjectId}
           openSessionIds={openSessions.map((s) => s.id)}
           focusedSessionId={focusedSessionId}
@@ -331,6 +382,8 @@ function App() {
           }}
           onCreateProject={handleCreateProject}
           onCreateSession={handleQuickCreateSession}
+          onCreateStandaloneSession={handleCreateStandaloneSession}
+          onDeleteSession={handleDeleteSession}
           onOpenSession={openSession}
           onRenameSession={async (sess, newTitle) => {
             const updated = await updateSessionTitle(sess.id, newTitle);
@@ -447,6 +500,13 @@ function App() {
                 if (found) openSession(found, "focus");
               }}
               onSessionTiled={(session) => openSession(session, "tile")}
+              onSessionDeleted={(id) => {
+                setOpenSessions((prev) => prev.filter((s) => s.id !== id));
+                if (focusedSessionId === id) {
+                  setFocusedSessionId(null);
+                }
+                refreshProjectSessions(selectedProject.id);
+              }}
             />
           ) : visibleSessions.length > 0 ? (
             <div
@@ -473,12 +533,18 @@ function App() {
                     <SessionView
                       session={sess}
                       projectName={
-                        projects.find((p) => p.id === sess.project_id)?.name
+                        sess.project_id
+                          ? projects.find((p) => p.id === sess.project_id)?.name
+                          : undefined
                       }
-                      onOpenProject={() => {
-                        setSelectedProjectId(sess.project_id);
-                        setFocusedSessionId(null);
-                      }}
+                      onOpenProject={
+                        sess.project_id
+                          ? () => {
+                              setSelectedProjectId(sess.project_id);
+                              setFocusedSessionId(null);
+                            }
+                          : undefined
+                      }
                       onSessionUpdated={handleSessionUpdated}
                       compact={visibleSessions.length > 1}
                       onClose={() => closeSession(sess.id)}

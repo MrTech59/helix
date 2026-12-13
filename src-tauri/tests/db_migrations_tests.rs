@@ -162,7 +162,24 @@ async fn migrations_and_crud_work_across_all_tables() {
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].content, "Hello");
 
-    // Cascade delete project cleans up sessions, skills, and messages
+    // Standalone session (project_id IS NULL)
+    let standalone = helix_core::service::create_session(
+        &db,
+        None,
+        "Quick chat".to_string(),
+        Some("a1".to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(standalone.project_id.is_none());
+
+    let standalone_list = helix_core::service::list_standalone_sessions(&db)
+        .await
+        .unwrap();
+    assert_eq!(standalone_list.len(), 1);
+    assert_eq!(standalone_list[0].id, standalone.id);
+
+    // Cascade delete project cleans up project sessions, skills, and messages, leaving standalone intact
     query("DELETE FROM projects WHERE id = ?")
         .bind("p1")
         .execute(&db)
@@ -173,5 +190,6 @@ async fn migrations_and_crud_work_across_all_tables() {
         .fetch_all(&db)
         .await
         .unwrap();
-    assert!(remaining_sessions.is_empty());
+    assert_eq!(remaining_sessions.len(), 1);
+    assert_eq!(remaining_sessions[0].id, standalone.id);
 }

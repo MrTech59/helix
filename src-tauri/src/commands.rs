@@ -148,7 +148,7 @@ pub async fn delete_skill(db: State<'_, Db>, id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn create_session(
     db: State<'_, Db>,
-    project_id: String,
+    project_id: Option<String>,
     title: String,
     agent_connection_id: Option<String>,
 ) -> Result<Session, String> {
@@ -161,6 +161,11 @@ pub async fn list_sessions_for_project(
     project_id: String,
 ) -> Result<Vec<Session>, String> {
     service::list_sessions_for_project(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn list_standalone_sessions(db: State<'_, Db>) -> Result<Vec<Session>, String> {
+    service::list_standalone_sessions(&db).await
 }
 
 #[tauri::command]

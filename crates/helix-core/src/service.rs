@@ -18,7 +18,7 @@ use crate::models::{AgentConnection, Message, PermissionRule, Project, Session, 
 
 pub struct PendingPermission {
     pub session_id: String,
-    pub project_id: String,
+    pub project_id: Option<String>,
     pub tool_name: String,
     pub event_payload: Value,
     pub tx: oneshot::Sender<Option<String>>,
@@ -258,16 +258,19 @@ pub async fn delete_skill(db: &Db, id: String) -> Result<(), String> {
 
 pub async fn create_session(
     db: &Db,
-    project_id: String,
+    project_id: Option<String>,
     title: String,
     agent_connection_id: Option<String>,
 ) -> Result<Session, String> {
     let resolved_agent_id = match agent_connection_id {
         Some(id) => Some(id),
-        None => fetch_project(db, &project_id)
-            .await
-            .ok()
-            .and_then(|p| p.default_agent_connection_id),
+        None => match project_id.as_deref() {
+            Some(pid) => fetch_project(db, pid)
+                .await
+                .ok()
+                .and_then(|p| p.default_agent_connection_id),
+            None => None,
+        },
     };
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -298,6 +301,13 @@ pub async fn list_sessions_for_project(
 ) -> Result<Vec<Session>, String> {
     query_as::<_, Session>("SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC")
         .bind(&project_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_standalone_sessions(db: &Db) -> Result<Vec<Session>, String> {
+    query_as::<_, Session>("SELECT * FROM sessions WHERE project_id IS NULL ORDER BY updated_at DESC")
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())
@@ -732,8 +742,11 @@ async fn ensure_acp_session(
     }
 
     let agent = fetch_agent_connection(db, &agent_id).await?;
-    let project = fetch_project(db, &session.project_id).await?;
-    let cwd = extract_working_dir(&project, &agent.config);
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let cwd = extract_working_dir_opt(project.as_ref(), &agent.config);
 
     let on_stderr: Option<StderrCallback> = sink.map(|s| {
         let sink_err = s.clone();
@@ -764,47 +777,49 @@ async fn ensure_acp_session(
         .await
         .insert(agent_id.clone(), config_options.clone());
 
-    for (config_id, value) in parse_default_config_options(&project.default_config_options) {
-        match client
-            .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
-            .await
-        {
-            Ok(updated) if !updated.is_empty() => {
-                config_options = updated;
-                emit_console(
-                    sink,
-                    session_id,
-                    "info",
-                    None,
-                    format!("Applied default {} = {}", config_id, value),
-                );
-            }
-            Ok(_) => {
-                for opt in &mut config_options {
-                    if opt.id == config_id {
-                        opt.current_value = value.clone();
-                    }
+    if let Some(ref proj) = project {
+        for (config_id, value) in parse_default_config_options(&proj.default_config_options) {
+            match client
+                .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
+                .await
+            {
+                Ok(updated) if !updated.is_empty() => {
+                    config_options = updated;
+                    emit_console(
+                        sink,
+                        session_id,
+                        "info",
+                        None,
+                        format!("Applied default {} = {}", config_id, value),
+                    );
                 }
-                emit_console(
-                    sink,
-                    session_id,
-                    "info",
-                    None,
-                    format!("Applied default {} = {}", config_id, value),
-                );
-            }
-            Err(err) => {
-                eprintln!(
-                    "[acp] failed to apply project default config option {}={}: {}",
-                    config_id, value, err
-                );
-                emit_console(
-                    sink,
-                    session_id,
-                    "stderr",
-                    None,
-                    format!("Failed default {} = {}: {}", config_id, value, err),
-                );
+                Ok(_) => {
+                    for opt in &mut config_options {
+                        if opt.id == config_id {
+                            opt.current_value = value.clone();
+                        }
+                    }
+                    emit_console(
+                        sink,
+                        session_id,
+                        "info",
+                        None,
+                        format!("Applied default {} = {}", config_id, value),
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[acp] failed to apply project default config option {}={}: {}",
+                        config_id, value, err
+                    );
+                    emit_console(
+                        sink,
+                        session_id,
+                        "stderr",
+                        None,
+                        format!("Failed default {} = {}: {}", config_id, value, err),
+                    );
+                }
             }
         }
     }
@@ -999,20 +1014,24 @@ pub async fn respond_permission(
                         .insert(pending.session_id.clone());
                 }
                 Some("project_tool") => {
-                    insert_permission_rule_if_missing(
-                        db,
-                        "project",
-                        Some(&pending.project_id),
-                        &pending.tool_name,
-                    )
-                    .await?;
+                    if let Some(ref pid) = pending.project_id {
+                        insert_permission_rule_if_missing(
+                            db,
+                            "project",
+                            Some(pid),
+                            &pending.tool_name,
+                        )
+                        .await?;
+                    }
                 }
                 Some("project_all") => {
-                    query("UPDATE projects SET permission_policy = 'allow_all' WHERE id = ?")
-                        .bind(&pending.project_id)
-                        .execute(db)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    if let Some(ref pid) = pending.project_id {
+                        query("UPDATE projects SET permission_policy = 'allow_all' WHERE id = ?")
+                            .bind(pid)
+                            .execute(db)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
                 Some("global_tool") => {
                     insert_permission_rule_if_missing(db, "global", None, &pending.tool_name)
@@ -1038,10 +1057,14 @@ pub async fn send_prompt(
     let original_content = content.clone();
 
     let full_content = if !cached.context_sent {
-        let project = fetch_project(db, &session.project_id).await?;
-        let skills = fetch_skills(db, &session.project_id).await?;
-        let context = build_context(&project, &skills);
-        format!("{}{}", context, content)
+        if let Some(ref pid) = session.project_id {
+            let project = fetch_project(db, pid).await?;
+            let skills = fetch_skills(db, pid).await?;
+            let context = build_context(&project, &skills);
+            format!("{}{}", context, content)
+        } else {
+            content
+        }
     } else {
         content
     };
@@ -1122,14 +1145,17 @@ pub async fn send_prompt(
                 let tool_key = tool_name.clone().unwrap_or_else(|| title.clone());
 
                 let mut auto_reason: Option<&'static str> = None;
-                if let Ok(Some((policy,))) =
-                    query_as::<_, (String,)>("SELECT permission_policy FROM projects WHERE id = ?")
-                        .bind(&project_id_perm)
-                        .fetch_optional(&db_pool)
-                        .await
-                {
-                    if policy == "allow_all" {
-                        auto_reason = Some("project policy (allow_all)");
+                if let Some(ref pid) = project_id_perm {
+                    if let Ok(Some((policy,))) = query_as::<_, (String,)>(
+                        "SELECT permission_policy FROM projects WHERE id = ?",
+                    )
+                    .bind(pid)
+                    .fetch_optional(&db_pool)
+                    .await
+                    {
+                        if policy == "allow_all" {
+                            auto_reason = Some("project policy (allow_all)");
+                        }
                     }
                 }
                 if auto_reason.is_none()
@@ -1148,15 +1174,17 @@ pub async fn send_prompt(
                     }
                 }
                 if auto_reason.is_none() {
-                    if let Ok(Some(_)) = query_as::<_, (String,)>(
-                        "SELECT id FROM permission_rules WHERE scope = 'project' AND project_id = ? AND (tool_name = ? OR tool_name = '*') LIMIT 1",
-                    )
-                    .bind(&project_id_perm)
-                    .bind(&tool_key)
-                    .fetch_optional(&db_pool)
-                    .await
-                    {
-                        auto_reason = Some("project rule");
+                    if let Some(ref pid) = project_id_perm {
+                        if let Ok(Some(_)) = query_as::<_, (String,)>(
+                            "SELECT id FROM permission_rules WHERE scope = 'project' AND project_id = ? AND (tool_name = ? OR tool_name = '*') LIMIT 1",
+                        )
+                        .bind(pid)
+                        .bind(&tool_key)
+                        .fetch_optional(&db_pool)
+                        .await
+                        {
+                            auto_reason = Some("project rule");
+                        }
                     }
                 }
                 if auto_reason.is_none() {
@@ -1537,8 +1565,14 @@ pub fn build_context(project: &Project, skills: &[Skill]) -> String {
 }
 
 pub fn extract_working_dir(project: &Project, config_str: &str) -> String {
-    if !project.working_dir.trim().is_empty() {
-        return project.working_dir.trim().to_string();
+    extract_working_dir_opt(Some(project), config_str)
+}
+
+pub fn extract_working_dir_opt(project: Option<&Project>, config_str: &str) -> String {
+    if let Some(proj) = project {
+        if !proj.working_dir.trim().is_empty() {
+            return proj.working_dir.trim().to_string();
+        }
     }
     if let Ok(config) = serde_json::from_str::<Value>(config_str) {
         if let Some(dir) = config

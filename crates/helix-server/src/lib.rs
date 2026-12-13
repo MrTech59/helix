@@ -343,7 +343,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "create_session" => {
             let res = service::create_session(
                 db,
-                str_arg(args, "projectId")?,
+                opt_str_arg(args, "projectId"),
                 str_arg(args, "title")?,
                 opt_str_arg(args, "agentConnectionId"),
             )
@@ -352,6 +352,10 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "list_sessions_for_project" => {
             let res = service::list_sessions_for_project(db, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_standalone_sessions" => {
+            let res = service::list_standalone_sessions(db).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_session" => {

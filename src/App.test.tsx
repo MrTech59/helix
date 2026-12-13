@@ -22,9 +22,11 @@ vi.mock("./backend", async (importOriginal) => {
 vi.mock("./api", () => ({
   createProject: vi.fn(),
   createSession: vi.fn(),
+  deleteSession: vi.fn(),
   getSession: vi.fn(),
   listProjects: vi.fn(),
   listSessionsForProject: vi.fn(),
+  listStandaloneSessions: vi.fn(),
   listSkillsForProject: vi.fn(),
   listMessagesForSession: vi.fn(),
   listAgentConnections: vi.fn(),
@@ -43,9 +45,11 @@ describe("App", () => {
     vi.mocked(api.listProjects).mockResolvedValue([]);
     vi.mocked(api.listAgentConnections).mockResolvedValue([]);
     vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
     vi.mocked(api.listPermissionRules).mockResolvedValue([]);
+    vi.mocked(api.deleteSession).mockResolvedValue(undefined);
   });
 
   it("renders empty state and opens ACP Agents modal from sidebar", async () => {
@@ -124,5 +128,44 @@ describe("App", () => {
       "Chat One",
       "Chat Two",
     ]);
+
+    // Deleting a chat from the sidebar removes it from both sidebar and open tiles
+    await user.click(screen.getByRole("button", { name: "Delete Chat One" }));
+    await waitFor(() => {
+      expect(api.deleteSession).toHaveBeenCalledWith("s1");
+      expect(screen.queryByText("Chat One")).not.toBeInTheDocument();
+    });
+  });
+
+  it("creates and opens a standalone quick chat not part of any project", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      id: "qs1",
+      project_id: null,
+      title: "Quick chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.createSession).mockResolvedValue(standalone);
+    vi.mocked(api.listStandaloneSessions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([standalone]);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole("button", { name: "New quick chat" }));
+
+    await waitFor(() => {
+      expect(api.createSession).toHaveBeenCalledWith(null, "Quick chat");
+      expect(
+        screen.getByPlaceholderText("Type a message..."),
+      ).toBeInTheDocument();
+    });
   });
 });

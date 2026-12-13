@@ -600,30 +600,34 @@ export default function SessionView({
                         >
                           Allow all (session)
                         </button>
-                        <button
-                          onClick={() =>
-                            handlePermission(
-                              perm.requestId,
-                              allowOpt.optionId,
-                              "project_tool",
-                            )
-                          }
-                          className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
-                        >
-                          Allow {toolLabel} (project)
-                        </button>
-                        <button
-                          onClick={() =>
-                            handlePermission(
-                              perm.requestId,
-                              allowOpt.optionId,
-                              "project_all",
-                            )
-                          }
-                          className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
-                        >
-                          Allow all (project)
-                        </button>
+                        {session.project_id && (
+                          <>
+                            <button
+                              onClick={() =>
+                                handlePermission(
+                                  perm.requestId,
+                                  allowOpt.optionId,
+                                  "project_tool",
+                                )
+                              }
+                              className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
+                            >
+                              Allow {toolLabel} (project)
+                            </button>
+                            <button
+                              onClick={() =>
+                                handlePermission(
+                                  perm.requestId,
+                                  allowOpt.optionId,
+                                  "project_all",
+                                )
+                              }
+                              className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
+                            >
+                              Allow all (project)
+                            </button>
+                          </>
+                        )}
                         <button
                           onClick={() =>
                             handlePermission(

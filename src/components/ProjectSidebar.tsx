@@ -11,6 +11,7 @@ import {
   Plus,
   Server,
   Sun,
+  Trash2,
 } from "lucide-react";
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
@@ -25,6 +26,7 @@ export interface SessionActivity {
 interface ProjectSidebarProps {
   projects: Project[];
   sessionsByProject: Record<string, Session[]>;
+  standaloneSessions: Session[];
   selectedProjectId: string | null;
   openSessionIds: string[];
   focusedSessionId: string | null;
@@ -32,6 +34,8 @@ interface ProjectSidebarProps {
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, description: string, workingDir: string) => void;
   onCreateSession: (projectId: string) => void;
+  onCreateStandaloneSession: () => void;
+  onDeleteSession: (session: Session) => void;
   onOpenSession: (session: Session, mode: "focus" | "tile") => void;
   onRenameSession: (session: Session, newTitle: string) => void;
   onOpenAgents: () => void;
@@ -44,6 +48,7 @@ interface ProjectSidebarProps {
 export default function ProjectSidebar({
   projects,
   sessionsByProject,
+  standaloneSessions,
   selectedProjectId,
   openSessionIds,
   focusedSessionId,
@@ -51,6 +56,8 @@ export default function ProjectSidebar({
   onSelectProject,
   onCreateProject,
   onCreateSession,
+  onCreateStandaloneSession,
+  onDeleteSession,
   onOpenSession,
   onRenameSession,
   onOpenAgents,
@@ -105,6 +112,113 @@ export default function ProjectSidebar({
     setIsCreating(false);
   };
 
+  const renderSessionRow = (session: Session) => {
+    const isOpen = openSessionIds.includes(session.id);
+    const isFocused = focusedSessionId === session.id;
+    const activity = sessionActivity[session.id];
+    const isRunning = activity?.isLoading ?? false;
+    const needsPerm = activity?.hasPendingPermission ?? false;
+
+    return (
+      <div
+        key={session.id}
+        className={cn(
+          "group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors",
+          isFocused
+            ? "bg-primary/15 text-primary font-medium"
+            : isOpen
+              ? "bg-accent/70 text-foreground"
+              : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+        )}
+      >
+        <span
+          title={
+            needsPerm
+              ? "Waiting for permission"
+              : isRunning
+                ? "Agent running"
+                : isOpen
+                  ? "Open in workspace"
+                  : "Idle"
+          }
+          className={cn(
+            "h-2 w-2 rounded-full shrink-0",
+            needsPerm
+              ? "bg-amber-500 animate-pulse"
+              : isRunning
+                ? "bg-blue-500 animate-pulse"
+                : isOpen
+                  ? "bg-emerald-500"
+                  : "bg-muted-foreground/30",
+          )}
+        />
+        {renamingSessionId === session.id ? (
+          <Input
+            aria-label="Rename sidebar chat"
+            autoFocus
+            className="h-6 px-1.5 text-xs flex-1"
+            value={draftSessionTitle}
+            onChange={(e) => setDraftSessionTitle(e.target.value)}
+            onBlur={() => commitSessionRename(session)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitSessionRename(session);
+              } else if (e.key === "Escape") {
+                setRenamingSessionId(null);
+              }
+            }}
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => onOpenSession(session, "focus")}
+              onDoubleClick={() => {
+                setRenamingSessionId(session.id);
+                setDraftSessionTitle(session.title);
+              }}
+              className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+            >
+              <MessageSquare className="h-3 w-3 shrink-0 opacity-70" />
+              <span className="truncate">{session.title}</span>
+            </button>
+            <button
+              type="button"
+              aria-label={`Rename ${session.title}`}
+              title="Rename chat"
+              onClick={() => {
+                setRenamingSessionId(session.id);
+                setDraftSessionTitle(session.title);
+              }}
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Tile ${session.title}`}
+              title="Open in side-by-side tile"
+              onClick={() => onOpenSession(session, "tile")}
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+            >
+              <Columns2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Delete ${session.title}`}
+              title="Delete chat"
+              onClick={() => onDeleteSession(session)}
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <aside className="w-72 h-full border-r border-border bg-muted/30 flex flex-col shrink-0">
       <div className="px-4 py-3 border-b border-border flex items-center justify-between">
@@ -154,171 +268,99 @@ export default function ProjectSidebar({
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-2 space-y-1">
-        {projects.length === 0 && (
-          <p className="p-3 text-xs text-muted-foreground">No projects yet.</p>
-        )}
-        {projects.map((project) => {
-          const isExpanded = expandedProjects[project.id] ?? true;
-          const isSelectedProject =
-            selectedProjectId === project.id && focusedSessionId === null;
-          const sessions = sessionsByProject[project.id] ?? [];
-
-          return (
-            <div key={project.id} className="space-y-0.5">
-              <div
-                className={cn(
-                  "group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors",
-                  isSelectedProject
-                    ? "bg-accent text-accent-foreground font-medium"
-                    : "hover:bg-accent/60 text-foreground",
-                )}
-              >
-                <button
-                  type="button"
-                  aria-label={`Toggle ${project.name}`}
-                  onClick={() => toggleProject(project.id)}
-                  className="p-0.5 rounded hover:bg-background/60 text-muted-foreground"
-                >
-                  {isExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectProject(project.id)}
-                  className="flex-1 flex items-center gap-1.5 text-left min-w-0"
-                >
-                  <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <span className="truncate">{project.name}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`New chat in ${project.name}`}
-                  title={`New chat in ${project.name}`}
-                  onClick={() => onCreateSession(project.id)}
-                  className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {isExpanded && (
-                <div className="pl-5 space-y-0.5">
-                  {sessions.length === 0 ? (
-                    <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                      No chats
-                    </p>
-                  ) : (
-                    sessions.map((session) => {
-                      const isOpen = openSessionIds.includes(session.id);
-                      const isFocused = focusedSessionId === session.id;
-                      const activity = sessionActivity[session.id];
-                      const isRunning = activity?.isLoading ?? false;
-                      const needsPerm = activity?.hasPendingPermission ?? false;
-
-                      return (
-                        <div
-                          key={session.id}
-                          className={cn(
-                            "group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors",
-                            isFocused
-                              ? "bg-primary/15 text-primary font-medium"
-                              : isOpen
-                                ? "bg-accent/70 text-foreground"
-                                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                          )}
-                        >
-                          <span
-                            title={
-                              needsPerm
-                                ? "Waiting for permission"
-                                : isRunning
-                                  ? "Agent running"
-                                  : isOpen
-                                    ? "Open in workspace"
-                                    : "Idle"
-                            }
-                            className={cn(
-                              "h-2 w-2 rounded-full shrink-0",
-                              needsPerm
-                                ? "bg-amber-500 animate-pulse"
-                                : isRunning
-                                  ? "bg-blue-500 animate-pulse"
-                                  : isOpen
-                                    ? "bg-emerald-500"
-                                    : "bg-muted-foreground/30",
-                            )}
-                          />
-                          {renamingSessionId === session.id ? (
-                            <Input
-                              aria-label="Rename sidebar chat"
-                              autoFocus
-                              className="h-6 px-1.5 text-xs flex-1"
-                              value={draftSessionTitle}
-                              onChange={(e) =>
-                                setDraftSessionTitle(e.target.value)
-                              }
-                              onBlur={() => commitSessionRename(session)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  commitSessionRename(session);
-                                } else if (e.key === "Escape") {
-                                  setRenamingSessionId(null);
-                                }
-                              }}
-                            />
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onOpenSession(session, "focus")}
-                                onDoubleClick={() => {
-                                  setRenamingSessionId(session.id);
-                                  setDraftSessionTitle(session.title);
-                                }}
-                                className="flex-1 flex items-center gap-1.5 text-left min-w-0"
-                              >
-                                <MessageSquare className="h-3 w-3 shrink-0 opacity-70" />
-                                <span className="truncate">
-                                  {session.title}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Rename ${session.title}`}
-                                title="Rename chat"
-                                onClick={() => {
-                                  setRenamingSessionId(session.id);
-                                  setDraftSessionTitle(session.title);
-                                }}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Tile ${session.title}`}
-                                title="Open in side-by-side tile"
-                                onClick={() => onOpenSession(session, "tile")}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
-                              >
-                                <Columns2 className="h-3 w-3" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
+      <div className="flex-1 overflow-auto p-2 space-y-2">
+        <div className="space-y-0.5 pb-2 border-b border-border/60">
+          <div className="flex items-center justify-between px-1.5 py-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Quick Chats
+            </span>
+            <button
+              type="button"
+              aria-label="New quick chat"
+              title="New quick chat"
+              onClick={onCreateStandaloneSession}
+              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {standaloneSessions.length === 0 ? (
+            <p className="px-2 py-1 text-[11px] text-muted-foreground">
+              No quick chats
+            </p>
+          ) : (
+            <div className="space-y-0.5">
+              {standaloneSessions.map(renderSessionRow)}
             </div>
-          );
-        })}
+          )}
+        </div>
+
+        <div className="space-y-1">
+          {projects.length === 0 && (
+            <p className="p-3 text-xs text-muted-foreground">No projects yet.</p>
+          )}
+          {projects.map((project) => {
+            const isExpanded = expandedProjects[project.id] ?? true;
+            const isSelectedProject =
+              selectedProjectId === project.id && focusedSessionId === null;
+            const sessions = sessionsByProject[project.id] ?? [];
+
+            return (
+              <div key={project.id} className="space-y-0.5">
+                <div
+                  className={cn(
+                    "group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors",
+                    isSelectedProject
+                      ? "bg-accent text-accent-foreground font-medium"
+                      : "hover:bg-accent/60 text-foreground",
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-label={`Toggle ${project.name}`}
+                    onClick={() => toggleProject(project.id)}
+                    className="p-0.5 rounded hover:bg-background/60 text-muted-foreground"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectProject(project.id)}
+                    className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+                  >
+                    <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span className="truncate">{project.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`New chat in ${project.name}`}
+                    title={`New chat in ${project.name}`}
+                    onClick={() => onCreateSession(project.id)}
+                    className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {isExpanded && (
+                  <div className="pl-5 space-y-0.5">
+                    {sessions.length === 0 ? (
+                      <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                        No chats
+                      </p>
+                    ) : (
+                      sessions.map(renderSessionRow)
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       <div className="p-3 border-t border-border space-y-1.5 bg-card/40">

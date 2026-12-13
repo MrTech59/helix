@@ -83,7 +83,7 @@ export const deleteSkill = (id: string): Promise<void> =>
 
 // Sessions
 export const createSession = (
-  projectId: string,
+  projectId: string | null,
   title: string,
   agentConnectionId?: string,
 ): Promise<Session> =>
@@ -95,6 +95,9 @@ export const createSession = (
 
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
   invoke("list_sessions_for_project", { projectId });
+
+export const listStandaloneSessions = (): Promise<Session[]> =>
+  invoke("list_standalone_sessions");
 
 export const getSession = (id: string): Promise<Session> =>
   invoke("get_session", { id });

@@ -27,7 +27,7 @@ pub struct Skill {
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {
     pub id: String,
-    pub project_id: String,
+    pub project_id: Option<String>,
     pub title: String,
     pub agent_connection_id: Option<String>,
     pub acp_session_id: Option<String>,

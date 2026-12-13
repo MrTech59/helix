@@ -39,7 +39,7 @@ export interface Skill {
 
 export interface Session {
   id: string;
-  project_id: string;
+  project_id: string | null;
   title: string;
   agent_connection_id: string | null;
   acp_session_id: string | null;

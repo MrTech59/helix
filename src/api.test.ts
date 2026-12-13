@@ -87,10 +87,20 @@ describe("api Tauri invoke wrappers", () => {
       agentConnectionId: null,
     });
 
+    await api.createSession(null, "Quick chat");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_session", {
+      projectId: null,
+      title: "Quick chat",
+      agentConnectionId: null,
+    });
+
     await api.listSessionsForProject("p1");
     expect(mockedInvoke).toHaveBeenCalledWith("list_sessions_for_project", {
       projectId: "p1",
     });
+
+    await api.listStandaloneSessions();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_standalone_sessions");
 
     await api.updateSessionAgent("s1", "a2");
     expect(mockedInvoke).toHaveBeenCalledWith("update_session_agent", {

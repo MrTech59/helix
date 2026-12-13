@@ -39,6 +39,8 @@ describe("ProjectSidebar", () => {
     const onSelectProject = vi.fn();
     const onCreateProject = vi.fn();
     const onCreateSession = vi.fn();
+    const onCreateStandaloneSession = vi.fn();
+    const onDeleteSession = vi.fn();
     const onOpenSession = vi.fn();
     const onRenameSession = vi.fn();
     const onOpenAgents = vi.fn();
@@ -49,6 +51,7 @@ describe("ProjectSidebar", () => {
       <ProjectSidebar
         projects={sampleProjects}
         sessionsByProject={sampleSessions}
+        standaloneSessions={[]}
         selectedProjectId="p1"
         openSessionIds={["s1"]}
         focusedSessionId="s1"
@@ -56,6 +59,8 @@ describe("ProjectSidebar", () => {
         onSelectProject={onSelectProject}
         onCreateProject={onCreateProject}
         onCreateSession={onCreateSession}
+        onCreateStandaloneSession={onCreateStandaloneSession}
+        onDeleteSession={onDeleteSession}
         onOpenSession={onOpenSession}
         onRenameSession={onRenameSession}
         onOpenAgents={onOpenAgents}
@@ -68,6 +73,9 @@ describe("ProjectSidebar", () => {
 
     expect(screen.getByTitle("Agent running")).toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "New quick chat" }));
+    expect(onCreateStandaloneSession).toHaveBeenCalled();
+
     await user.click(screen.getByText("Alpha"));
     expect(onSelectProject).toHaveBeenCalledWith("p1");
 
@@ -79,6 +87,9 @@ describe("ProjectSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: "Tile Chat Alpha" }));
     expect(onOpenSession).toHaveBeenCalledWith(sampleSessions.p1[0], "tile");
+
+    await user.click(screen.getByRole("button", { name: "Delete Chat Alpha" }));
+    expect(onDeleteSession).toHaveBeenCalledWith(sampleSessions.p1[0]);
 
     await user.click(screen.getByRole("button", { name: "Rename Chat Alpha" }));
     const renameInput = screen.getByLabelText("Rename sidebar chat");

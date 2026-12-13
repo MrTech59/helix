@@ -31,6 +31,7 @@ pub fn run() {
             commands::delete_skill,
             commands::create_session,
             commands::list_sessions_for_project,
+            commands::list_standalone_sessions,
             commands::get_session,
             commands::update_session_title,
             commands::update_session_agent,

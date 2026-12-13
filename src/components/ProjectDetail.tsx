@@ -51,6 +51,7 @@ interface ProjectDetailProps {
   onProjectDeleted: (id: string) => void;
   onSessionSelected: (id: string) => void;
   onSessionTiled?: (session: Session) => void;
+  onSessionDeleted?: (id: string) => void;
 }
 
 export default function ProjectDetail({
@@ -59,6 +60,7 @@ export default function ProjectDetail({
   onProjectDeleted,
   onSessionSelected,
   onSessionTiled,
+  onSessionDeleted,
 }: ProjectDetailProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -238,6 +240,7 @@ export default function ProjectDetail({
     e.stopPropagation();
     await deleteSession(id);
     await loadSessions();
+    onSessionDeleted?.(id);
   };
 
   const removeProject = async () => {
