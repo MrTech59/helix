@@ -20,6 +20,114 @@ use crate::events::EventSink;
 use self::cdp::CdpClient;
 
 const BROWSER_CONFIG_KEY: &str = "browser_config";
+const HELIX_CDP_PORT_FILE: &str = "helix-cdp-port";
+
+pub fn is_profile_in_use_exit_code(code: Option<i32>) -> bool {
+    code == Some(21)
+}
+
+pub fn parse_remote_debugging_port_from_cmdline(cmdline: &str) -> Option<u16> {
+    for token in cmdline.split_whitespace() {
+        let cleaned = token.trim_matches(|c| c == '"' || c == '\'');
+        if let Some(port_str) = cleaned.strip_prefix("--remote-debugging-port=") {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return Some(port);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn read_saved_cdp_ports(profile_dir: &std::path::Path) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for file_name in [HELIX_CDP_PORT_FILE, "DevToolsActivePort"] {
+        if let Ok(contents) = std::fs::read_to_string(profile_dir.join(file_name)) {
+            if let Some(port) = contents
+                .lines()
+                .next()
+                .and_then(|l| l.trim().parse::<u16>().ok())
+            {
+                if port > 0 && !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
+    }
+    ports
+}
+
+#[derive(Debug, Clone)]
+struct ProfileBrowserProcess {
+    pid: u32,
+    cdp_port: Option<u16>,
+    is_headless: bool,
+}
+
+#[cfg(target_os = "windows")]
+fn find_profile_browser_processes(profile_dir: &std::path::Path) -> Vec<ProfileBrowserProcess> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let profile_str = profile_dir.to_string_lossy().to_string();
+    let escaped_profile = profile_str.replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine -like '*--user-data-dir=*{0}*' -and $_.CommandLine -notlike '*--type=*' }} | ForEach-Object {{ \"$($_.ProcessId)|$($_.CommandLine)\" }}",
+        escaped_profile
+    );
+
+    let output = match Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) => out,
+        Err(_) => return Vec::new(),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut procs = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((pid_str, cmdline)) = trimmed.split_once('|') {
+            if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                procs.push(ProfileBrowserProcess {
+                    pid,
+                    cdp_port: parse_remote_debugging_port_from_cmdline(cmdline),
+                    is_headless: cmdline.to_ascii_lowercase().contains("--headless"),
+                });
+            }
+        }
+    }
+    procs
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_profile_browser_processes(_profile_dir: &std::path::Path) -> Vec<ProfileBrowserProcess> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_process_by_pid(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn terminate_process_by_pid(_pid: u32) {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -297,6 +405,50 @@ impl BrowserManager {
         Ok(())
     }
 
+    async fn try_attach_cdp_port(
+        &self,
+        http: &reqwest::Client,
+        port: u16,
+        headless: bool,
+        profile_dir: &std::path::Path,
+    ) -> Option<Arc<CdpClient>> {
+        let list_url = format!("http://127.0.0.1:{}/json/list", port);
+        let resp = http.get(&list_url).send().await.ok()?;
+        let targets = resp.json::<Vec<Value>>().await.ok()?;
+        let mut ws_url = targets
+            .iter()
+            .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+            .or_else(|| targets.first())
+            .and_then(|t| t.get("webSocketDebuggerUrl"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        if ws_url.is_none() && targets.is_empty() {
+            let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
+            if let Ok(new_resp) = http.put(&new_url).send().await {
+                if let Ok(target) = new_resp.json::<Value>().await {
+                    ws_url = target
+                        .get("webSocketDebuggerUrl")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                }
+            }
+        }
+
+        let ws = ws_url?;
+        let client = CdpClient::connect(&ws).await.ok()?;
+        client.enable().await.ok()?;
+        let _ = std::fs::write(profile_dir.join(HELIX_CDP_PORT_FILE), port.to_string());
+        let client = Arc::new(client);
+        let mut guard = self.inner.lock().await;
+        guard.cdp = Some(client.clone());
+        guard.state.is_open = true;
+        guard.state.headless = headless;
+        Self::push_log(&mut guard, "attach", &ws);
+        Self::emit_state(&guard);
+        Some(client)
+    }
+
     async fn ensure_connected(&self, db: &Db) -> Result<Arc<CdpClient>, String> {
         {
             let mut guard = self.inner.lock().await;
@@ -336,14 +488,99 @@ impl BrowserManager {
         let _ = std::fs::create_dir_all(&profile_dir);
 
         // Re-attach to an already-running Helix browser sharing this profile if reachable
-        let active_port_file = profile_dir.join("DevToolsActivePort");
-        if let Ok(contents) = std::fs::read_to_string(&active_port_file) {
-            if let Some(existing_port) = contents
-                .lines()
-                .next()
-                .and_then(|l| l.trim().parse::<u16>().ok())
+        for existing_port in read_saved_cdp_ports(&profile_dir) {
+            if let Some(client) = self
+                .try_attach_cdp_port(&http, existing_port, cfg.headless, &profile_dir)
+                .await
             {
-                let list_url = format!("http://127.0.0.1:{}/json/list", existing_port);
+                return Ok(client);
+            }
+        }
+
+        // Check if another browser process is already using Helix's persistent profile
+        let existing_procs = find_profile_browser_processes(&profile_dir);
+        if !existing_procs.is_empty() {
+            for proc_info in &existing_procs {
+                if let Some(port) = proc_info.cdp_port {
+                    if let Some(client) = self
+                        .try_attach_cdp_port(&http, port, proc_info.is_headless, &profile_dir)
+                        .await
+                    {
+                        return Ok(client);
+                    }
+                }
+            }
+            if existing_procs.iter().any(|p| !p.is_headless && p.cdp_port.is_none()) {
+                return Err(
+                    "Helix's browser profile is currently open in another window (such as the Sign in window). Please close that browser window and try again.".to_string(),
+                );
+            }
+            for proc_info in existing_procs {
+                if proc_info.is_headless {
+                    terminate_process_by_pid(proc_info.pid);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        let mut spawned_child: Option<Child> = None;
+        let mut ws_url: Option<String> = None;
+        let mut connected_port: u16 = 0;
+
+        for attempt in 0..2 {
+            // Remove stale lock files so a dead browser process cannot block launching with CDP
+            for lock_name in [
+                "SingletonLock",
+                "SingletonCookie",
+                "SingletonSocket",
+                "DevToolsActivePort",
+                HELIX_CDP_PORT_FILE,
+            ] {
+                let _ = std::fs::remove_file(profile_dir.join(lock_name));
+            }
+
+            let port = {
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .map_err(|e| format!("Failed to allocate debugging port: {}", e))?;
+                listener.local_addr().map_err(|e| e.to_string())?.port()
+            };
+
+            let mut cmd = Command::new(&exe);
+            cmd.arg(format!("--remote-debugging-port={}", port))
+                .arg("--remote-debugging-address=127.0.0.1")
+                .arg("--remote-allow-origins=*")
+                .arg(format!("--user-data-dir={}", profile_dir.to_string_lossy()))
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
+                .arg("--disable-extensions")
+                .arg("--disable-background-networking")
+                .arg("about:blank")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if cfg.headless {
+                cmd.arg("--headless=new");
+            }
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to launch browser '{}': {}", exe, e))?;
+
+            let list_url = format!("http://127.0.0.1:{}/json/list", port);
+            let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
+            let mut found_ws: Option<String> = None;
+            let mut exited_profile_in_use = false;
+
+            for _ in 0..60 {
+                if let Ok(Some(status)) = child.try_wait() {
+                    if is_profile_in_use_exit_code(status.code()) {
+                        exited_profile_in_use = true;
+                        break;
+                    }
+                    return Err(format!(
+                        "Browser '{}' exited early with status {} before opening CDP endpoint",
+                        exe, status
+                    ));
+                }
                 if let Ok(resp) = http.get(&list_url).send().await {
                     if let Ok(targets) = resp.json::<Vec<Value>>().await {
                         if let Some(ws) = targets
@@ -353,104 +590,65 @@ impl BrowserManager {
                             .and_then(|t| t.get("webSocketDebuggerUrl"))
                             .and_then(|v| v.as_str())
                         {
-                            if let Ok(client) = CdpClient::connect(ws).await {
-                                if client.enable().await.is_ok() {
-                                    let client = Arc::new(client);
-                                    let mut guard = self.inner.lock().await;
-                                    guard.cdp = Some(client.clone());
-                                    guard.state.is_open = true;
-                                    guard.state.headless = cfg.headless;
-                                    Self::push_log(&mut guard, "attach", ws);
-                                    Self::emit_state(&guard);
-                                    return Ok(client);
+                            found_ws = Some(ws.to_string());
+                            break;
+                        }
+                        // Cold start with no page targets yet: request a new tab
+                        if targets.is_empty() {
+                            if let Ok(new_resp) = http.put(&new_url).send().await {
+                                if let Ok(target) = new_resp.json::<Value>().await {
+                                    if let Some(ws) = target
+                                        .get("webSocketDebuggerUrl")
+                                        .and_then(|v| v.as_str())
+                                    {
+                                        found_ws = Some(ws.to_string());
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-        }
 
-        // Remove stale lock files so a dead browser process cannot block launching with CDP
-        for lock_name in [
-            "SingletonLock",
-            "SingletonCookie",
-            "SingletonSocket",
-            "DevToolsActivePort",
-        ] {
-            let _ = std::fs::remove_file(profile_dir.join(lock_name));
-        }
-
-        let port = {
-            let listener = TcpListener::bind("127.0.0.1:0")
-                .map_err(|e| format!("Failed to allocate debugging port: {}", e))?;
-            listener.local_addr().map_err(|e| e.to_string())?.port()
-        };
-
-        let mut cmd = Command::new(&exe);
-        cmd.arg(format!("--remote-debugging-port={}", port))
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg("--remote-allow-origins=*")
-            .arg(format!("--user-data-dir={}", profile_dir.to_string_lossy()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-extensions")
-            .arg("--disable-background-networking")
-            .arg("about:blank")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if cfg.headless {
-            cmd.arg("--headless=new");
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch browser '{}': {}", exe, e))?;
-
-        let list_url = format!("http://127.0.0.1:{}/json/list", port);
-        let new_url = format!("http://127.0.0.1:{}/json/new?about:blank", port);
-        let mut ws_url: Option<String> = None;
-        for _ in 0..60 {
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!(
-                    "Browser '{}' exited early with status {} before opening CDP endpoint",
-                    exe, status
-                ));
-            }
-            if let Ok(resp) = http.get(&list_url).send().await {
-                if let Ok(targets) = resp.json::<Vec<Value>>().await {
-                    if let Some(ws) = targets
-                        .iter()
-                        .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
-                        .or_else(|| targets.first())
-                        .and_then(|t| t.get("webSocketDebuggerUrl"))
-                        .and_then(|v| v.as_str())
-                    {
-                        ws_url = Some(ws.to_string());
-                        break;
-                    }
-                    // Cold start with no page targets yet: request a new tab
-                    if targets.is_empty() {
-                        if let Ok(new_resp) = http.put(&new_url).send().await {
-                            if let Ok(target) = new_resp.json::<Value>().await {
-                                if let Some(ws) = target
-                                    .get("webSocketDebuggerUrl")
-                                    .and_then(|v| v.as_str())
-                                {
-                                    ws_url = Some(ws.to_string());
-                                    break;
-                                }
+            if exited_profile_in_use {
+                if attempt == 0 {
+                    let procs = find_profile_browser_processes(&profile_dir);
+                    for proc_info in &procs {
+                        if let Some(p) = proc_info.cdp_port {
+                            if let Some(client) = self
+                                .try_attach_cdp_port(&http, p, proc_info.is_headless, &profile_dir)
+                                .await
+                            {
+                                return Ok(client);
                             }
                         }
                     }
+                    if procs.iter().any(|p| !p.is_headless && p.cdp_port.is_none()) {
+                        return Err(
+                            "Helix's browser profile is currently open in another window (such as the Sign in window). Please close that browser window and try again.".to_string(),
+                        );
+                    }
+                    for proc_info in procs {
+                        if proc_info.is_headless {
+                            terminate_process_by_pid(proc_info.pid);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
                 }
+                return Err(
+                    "Browser profile is already in use by another Chrome/Edge window (exit code 21). Please close any open Helix browser / Sign in window and try again.".to_string(),
+                );
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
 
-        let ws = match ws_url {
-            Some(ws) => ws,
-            None => {
+            if let Some(ws) = found_ws {
+                ws_url = Some(ws);
+                connected_port = port;
+                spawned_child = Some(child);
+                break;
+            } else {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
@@ -458,9 +656,16 @@ impl BrowserManager {
                     port
                 ));
             }
-        };
+        }
+
+        let ws = ws_url.ok_or_else(|| "Failed to connect to browser CDP endpoint".to_string())?;
+        let child = spawned_child.ok_or_else(|| "Browser process missing".to_string())?;
         let client = Arc::new(CdpClient::connect(&ws).await?);
         client.enable().await?;
+        let _ = std::fs::write(
+            profile_dir.join(HELIX_CDP_PORT_FILE),
+            connected_port.to_string(),
+        );
 
         let mut guard = self.inner.lock().await;
         guard.child = Some(child);
@@ -680,6 +885,7 @@ impl BrowserManager {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let _ = std::fs::remove_file(persistent_browser_profile_dir().join(HELIX_CDP_PORT_FILE));
         guard.state.is_open = false;
         Self::push_log(&mut guard, "close", "Browser closed");
         Self::emit_state(&guard);

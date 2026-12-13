@@ -9,7 +9,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use helix_core::browser::mcp::BrowserMcpServer;
 use helix_core::browser::{
-    detect_browser_from_candidates, is_url_allowed, persistent_browser_profile_dir,
+    detect_browser_from_candidates, is_profile_in_use_exit_code, is_url_allowed,
+    parse_remote_debugging_port_from_cmdline, persistent_browser_profile_dir, read_saved_cdp_ports,
     BrowserManager,
 };
 use helix_core::db::init_db_at;
@@ -328,5 +329,54 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
         .any(|(evt, _)| evt == "browser-update"));
 
     manager.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn parses_remote_debugging_port_from_cmdline_and_detects_profile_in_use() {
+    assert_eq!(
+        parse_remote_debugging_port_from_cmdline(
+            r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=52557 --user-data-dir=C:\profile --headless=new"#
+        ),
+        Some(52557)
+    );
+    assert_eq!(
+        parse_remote_debugging_port_from_cmdline(
+            r#"chrome.exe "--remote-debugging-port=9222" --no-first-run"#
+        ),
+        Some(9222)
+    );
+    assert_eq!(
+        parse_remote_debugging_port_from_cmdline("chrome.exe --remote-debugging-port=0"),
+        None
+    );
+    assert_eq!(
+        parse_remote_debugging_port_from_cmdline("chrome.exe --no-first-run"),
+        None
+    );
+
+    assert!(is_profile_in_use_exit_code(Some(21)));
+    assert!(!is_profile_in_use_exit_code(Some(0)));
+    assert!(!is_profile_in_use_exit_code(Some(1)));
+    assert!(!is_profile_in_use_exit_code(None));
+}
+
+#[test]
+fn reads_and_deduplicates_saved_cdp_ports() {
+    let tmp_dir = std::env::temp_dir().join(format!("helix-browser-ports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    std::fs::write(tmp_dir.join("helix-cdp-port"), "52557\n").unwrap();
+    std::fs::write(tmp_dir.join("DevToolsActivePort"), "52557\n/devtools/browser/abc\n").unwrap();
+    assert_eq!(read_saved_cdp_ports(&tmp_dir), vec![52557]);
+
+    std::fs::write(tmp_dir.join("DevToolsActivePort"), "9333\n/devtools/browser/abc\n").unwrap();
+    assert_eq!(read_saved_cdp_ports(&tmp_dir), vec![52557, 9333]);
+
+    std::fs::write(tmp_dir.join("helix-cdp-port"), "not-a-port").unwrap();
+    std::fs::write(tmp_dir.join("DevToolsActivePort"), "0\n").unwrap();
+    assert!(read_saved_cdp_ports(&tmp_dir).is_empty());
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
