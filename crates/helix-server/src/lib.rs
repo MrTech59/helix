@@ -488,13 +488,33 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(Value::Null)
         }
+        "cancel_prompt" => {
+            service::cancel_prompt(sink, acp, str_arg(args, "sessionId")?).await?;
+            Ok(Value::Null)
+        }
+        "list_session_workspace_files" => {
+            let res = service::list_session_workspace_files(
+                db,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "query"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "send_prompt" => {
+            let attachments: Option<Vec<service::PromptAttachment>> = args
+                .get("attachments")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| e.to_string())?;
             service::send_prompt(
                 sink,
                 db,
                 acp,
                 str_arg(args, "sessionId")?,
                 str_arg(args, "content")?,
+                attachments,
             )
             .await?;
             Ok(Value::Null)

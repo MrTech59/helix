@@ -121,3 +121,16 @@ export interface AcpConsoleEntry {
   title?: string;
   text: string;
 }
+
+export interface AvailableCommand {
+  name: string;
+  description: string;
+  inputHint?: string;
+}
+
+export interface PromptAttachment {
+  kind: "image";
+  data: string;
+  mimeType: string;
+  name?: string;
+}

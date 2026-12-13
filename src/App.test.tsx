@@ -37,6 +37,8 @@ vi.mock("./api", () => ({
   setDefaultAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
   pickExecutableFile: vi.fn(),
+  cancelPrompt: vi.fn(),
+  listSessionWorkspaceFiles: vi.fn(),
   updateSessionTitle: vi.fn(),
   connectAcpSession: vi.fn(),
 }));
@@ -170,5 +172,19 @@ describe("App", () => {
         screen.getByPlaceholderText("Type a message..."),
       ).toBeInTheDocument();
     });
+  });
+
+  it("opens Command Palette via Ctrl+K", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    await user.keyboard("{Control>}k{/Control}");
+    expect(
+      screen.getByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
   });
 });

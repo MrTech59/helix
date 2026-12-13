@@ -178,5 +178,27 @@ describe("api Tauri invoke wrappers", () => {
 
     await api.pickExecutableFile();
     expect(mockedInvoke).toHaveBeenCalledWith("pick_executable_file");
+
+    await api.cancelPrompt("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("cancel_prompt", {
+      sessionId: "s1",
+    });
+
+    await api.listSessionWorkspaceFiles("s1", "App");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_session_workspace_files", {
+      sessionId: "s1",
+      query: "App",
+    });
+
+    await api.sendPrompt("s1", "look", [
+      { kind: "image", data: "AQID", mimeType: "image/png", name: "a.png" },
+    ]);
+    expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
+      sessionId: "s1",
+      content: "look",
+      attachments: [
+        { kind: "image", data: "AQID", mimeType: "image/png", name: "a.png" },
+      ],
+    });
   });
 });

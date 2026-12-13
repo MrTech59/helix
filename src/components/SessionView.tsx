@@ -3,12 +3,19 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import {
   Bot,
+  Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronUp,
+  Copy,
+  FileCode2,
   FolderKanban,
+  ImagePlus,
   Pencil,
   Send,
   Settings2,
+  Square,
   Terminal,
   X,
 } from "lucide-react";
@@ -16,9 +23,11 @@ import type {
   AcpConsoleEntry,
   AcpLogEntry,
   AgentConnection,
+  AvailableCommand,
   Message,
   PermissionRequestEvent,
   PermissionScope,
+  PromptAttachment,
   Session,
   SessionConfigOption,
   ToolCallState,
@@ -29,10 +38,12 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
+  cancelPrompt,
   connectAcpSession,
   createMessage,
   listMessagesForSession,
   listAgentConnections,
+  listSessionWorkspaceFiles,
   respondPermission,
   sendPrompt,
   setSessionConfigOption,
@@ -56,8 +67,9 @@ interface SessionViewProps {
 
 interface PromptUpdatePayload {
   session_id: string;
-  type: "delta" | "toolCall" | "stop" | "error";
+  type: "delta" | "thoughtDelta" | "availableCommands" | "toolCall" | "stop" | "error";
   delta?: string;
+  commands?: AvailableCommand[];
   toolCallId?: string;
   title?: string;
   name?: string;
@@ -65,6 +77,19 @@ interface PromptUpdatePayload {
   kind?: string;
   stop_reason?: string;
   message?: string;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 export default function SessionView({
@@ -96,6 +121,13 @@ export default function SessionView({
     PermissionRequestEvent[]
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
+  const [streamingThought, setStreamingThought] = useState("");
+  const [showThought, setShowThought] = useState(false);
+  const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
+  const [fileResults, setFileResults] = useState<string[]>([]);
+  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
@@ -119,6 +151,14 @@ export default function SessionView({
       if (event.payload.session_id !== session.id) return;
       if (event.payload.type === "delta" && event.payload.delta) {
         appendStreamingDelta(event.payload.delta);
+      } else if (event.payload.type === "thoughtDelta" && event.payload.delta) {
+        const thought = event.payload.delta;
+        setStreamingThought((prev) => prev + thought);
+      } else if (
+        event.payload.type === "availableCommands" &&
+        event.payload.commands
+      ) {
+        setAvailableCommands(event.payload.commands);
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
         const tc: ToolCallState = {
           toolCallId: event.payload.toolCallId,
@@ -275,12 +315,23 @@ export default function SessionView({
   };
 
   const send = async () => {
-    if (!input.trim() || isLoading) return;
+    if ((!input.trim() && attachments.length === 0) || isLoading) return;
     const text = input.trim();
+    const pendingAttachments = [...attachments];
     setInput("");
+    setAttachments([]);
+    setFileResults([]);
     setError(null);
+    setStreamingThought("");
+    setShowThought(false);
 
-    await createMessage(session.id, "user", text);
+    const displayText =
+      text ||
+      pendingAttachments
+        .map((a) => `[Image: ${a.name ?? a.mimeType}]`)
+        .join(" ");
+
+    await createMessage(session.id, "user", displayText);
     await loadMessages();
 
     if (!selectedAgentId) {
@@ -296,7 +347,11 @@ export default function SessionView({
     setIsLoading(true);
     setToolCalls([]);
     try {
-      await sendPrompt(session.id, text);
+      await sendPrompt(
+        session.id,
+        text,
+        pendingAttachments.length > 0 ? pendingAttachments : undefined,
+      );
       // Streaming updates append live; once stopped we persist happened on the backend.
       await loadMessages();
     } catch (e) {
@@ -306,6 +361,56 @@ export default function SessionView({
       setPendingPermissions([]);
     }
   };
+
+  const handleStop = async () => {
+    try {
+      await cancelPrompt(session.id);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleAttachFiles = async (files: FileList | File[]) => {
+    const images = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (images.length === 0) return;
+    const loaded = await Promise.all(
+      images.map(async (file) => ({
+        kind: "image" as const,
+        data: await fileToBase64(file),
+        mimeType: file.type || "image/png",
+        name: file.name || "pasted-image.png",
+      })),
+    );
+    setAttachments((prev) => [...prev, ...loaded]);
+  };
+
+  const slashMatch = input.match(/^\/([^\s]*)$/);
+  const matchingSlashCommands = slashMatch
+    ? availableCommands.filter((cmd) =>
+        cmd.name.toLowerCase().includes(slashMatch[1].toLowerCase()),
+      )
+    : [];
+
+  const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
+  const mentionQuery = mentionMatch ? mentionMatch[1] : null;
+
+  useEffect(() => {
+    if (mentionQuery === null) {
+      setFileResults([]);
+      return;
+    }
+    let cancelled = false;
+    listSessionWorkspaceFiles(session.id, mentionQuery)
+      .then((files) => {
+        if (!cancelled) setFileResults(files);
+      })
+      .catch(() => {
+        if (!cancelled) setFileResults([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, mentionQuery]);
 
   const pickAgent = async (id: string) => {
     setOpenMenu(null);
@@ -493,12 +598,54 @@ export default function SessionView({
                 {msg.content}
               </div>
             ) : (
-              <div className="max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
+              <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
+                <button
+                  type="button"
+                  aria-label="Copy message"
+                  title="Copy message"
+                  onClick={() => {
+                    if (navigator.clipboard) {
+                      navigator.clipboard.writeText(msg.content).catch(() => {});
+                    }
+                    setCopiedMessageId(msg.id);
+                    setTimeout(() => setCopiedMessageId(null), 1500);
+                  }}
+                  className="absolute right-2.5 top-2.5 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                >
+                  {copiedMessageId === msg.id ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
                 <MarkdownMessage content={msg.content} />
               </div>
             )}
           </div>
         ))}
+        {streamingThought && (
+          <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+            <button
+              type="button"
+              aria-expanded={showThought}
+              onClick={() => setShowThought((v) => !v)}
+              className="flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground w-full text-left"
+            >
+              <Brain className="h-3.5 w-3.5 text-primary/80" />
+              <span>{isLoading ? "Thinking…" : "Thought process"}</span>
+              {showThought ? (
+                <ChevronDown className="h-3.5 w-3.5 ml-auto" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 ml-auto" />
+              )}
+            </button>
+            {showThought && (
+              <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                {streamingThought}
+              </pre>
+            )}
+          </div>
+        )}
         {toolCalls.length > 0 && (
           <div className="space-y-1.5">
             {toolCalls.map((tc) => (
@@ -674,7 +821,54 @@ export default function SessionView({
         <div ref={bottomRef} />
       </div>
 
-      <div className="p-3 border-t border-border bg-card/30">
+      <div className="p-3 border-t border-border bg-card/30 relative">
+        {matchingSlashCommands.length > 0 && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 max-h-52 overflow-auto rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
+            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Slash Commands
+            </div>
+            {matchingSlashCommands.map((cmd) => (
+              <button
+                key={cmd.name}
+                type="button"
+                onClick={() => setInput(`/${cmd.name} `)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
+              >
+                <span className="font-mono font-medium">/{cmd.name}</span>
+                {cmd.description && (
+                  <span className="text-[11px] text-muted-foreground truncate">
+                    {cmd.description}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {fileResults.length > 0 && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 max-h-52 overflow-auto rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
+            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Workspace Files
+            </div>
+            {fileResults.map((filePath) => (
+              <button
+                key={filePath}
+                type="button"
+                onClick={() => {
+                  setInput((prev) =>
+                    prev.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `),
+                  );
+                  setFileResults([]);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent font-mono"
+              >
+                <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <span className="truncate">{filePath}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <form
           className="rounded-xl border border-input bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring"
           onSubmit={(e) => {
@@ -682,22 +876,102 @@ export default function SessionView({
             send();
           }}
         >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+              {attachments.map((att, idx) => (
+                <div
+                  key={`${att.name ?? "img"}-${idx}`}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
+                >
+                  <img
+                    src={`data:${att.mimeType};base64,${att.data}`}
+                    alt={att.name ?? "attachment"}
+                    className="h-5 w-5 rounded object-cover"
+                  />
+                  <span className="max-w-[140px] truncate">
+                    {att.name ?? "image"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${att.name ?? "image"}`}
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  handleAttachFiles(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Attach image"
+              title="Attach image"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isLoading}
+              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50"
+            >
+              <ImagePlus className="h-4 w-4" />
+            </button>
             <input
               className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
               placeholder="Type a message..."
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+                const files: File[] = [];
+                for (let i = 0; i < items.length; i++) {
+                  if (items[i].type.startsWith("image/")) {
+                    const f = items[i].getAsFile();
+                    if (f) files.push(f);
+                  }
+                }
+                if (files.length > 0) {
+                  e.preventDefault();
+                  handleAttachFiles(files);
+                }
+              }}
               disabled={isLoading}
             />
-            <Button
-              type="submit"
-              size="xs"
-              disabled={isLoading || !input.trim()}
-            >
-              <Send className="h-3 w-3" />
-              {isLoading ? "…" : "Send"}
-            </Button>
+            {isLoading ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                aria-label="Stop generation"
+                onClick={handleStop}
+              >
+                <Square className="h-3 w-3 fill-current" />
+                Stop
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                size="xs"
+                disabled={!input.trim() && attachments.length === 0}
+              >
+                <Send className="h-3 w-3" />
+                Send
+              </Button>
+            )}
           </div>
 
           <div

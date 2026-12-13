@@ -69,10 +69,17 @@ const ACP_PRESETS: AcpPreset[] = [
     config: { command: "omp", args: ["acp"] },
   },
   {
-    id: "devin",
-    label: "Devin",
+    id: "devin-cli",
+    label: "Devin CLI",
     transport: "stdio",
     config: { command: "devin", args: ["acp"] },
+  },
+  {
+    id: "devin-desktop",
+    label: "Devin Desktop",
+    transport: "stdio",
+    config: { command: "", args: ["acp"] },
+    requiresLocalBinary: true,
   },
   {
     id: "gemini-cli",

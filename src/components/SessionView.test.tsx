@@ -21,10 +21,12 @@ vi.mock("../backend", async (importOriginal) => {
 });
 
 vi.mock("../api", () => ({
+  cancelPrompt: vi.fn(),
   connectAcpSession: vi.fn(),
   createMessage: vi.fn(),
   listAgentConnections: vi.fn(),
   listMessagesForSession: vi.fn(),
+  listSessionWorkspaceFiles: vi.fn(),
   respondPermission: vi.fn(),
   sendPrompt: vi.fn(),
   setSessionConfigOption: vi.fn(),
@@ -391,5 +393,96 @@ describe("SessionView", () => {
       "model",
       "kimi-k2",
     );
+  });
+
+  it("supports Stop generation, collapsible Thinking block, / slash commands, and @file picker", async () => {
+    const user = userEvent.setup();
+    let resolvePrompt!: () => void;
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-user",
+      session_id: "s1",
+      role: "user",
+      content: "hi",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue([
+      "src/App.tsx",
+      "src/api.ts",
+    ]);
+
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(listeners["prompt-update"]).toBeDefined();
+    });
+
+    // Slash command autocomplete from availableCommands
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "availableCommands",
+          commands: [{ name: "compact", description: "Compact context" }],
+        },
+      });
+    });
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "/com");
+    expect(screen.getByText("/compact")).toBeInTheDocument();
+    await user.click(screen.getByText("/compact"));
+    expect(input).toHaveValue("/compact ");
+
+    // @file workspace picker
+    await user.clear(input);
+    await user.type(input, "Check @App");
+    await waitFor(() => {
+      expect(api.listSessionWorkspaceFiles).toHaveBeenCalledWith("s1", "App");
+      expect(screen.getByText("src/App.tsx")).toBeInTheDocument();
+    });
+    await user.click(screen.getByText("src/App.tsx"));
+    expect(input).toHaveValue("Check @src/App.tsx ");
+
+    // Send prompt -> shows Stop button and collapsible Thinking block
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop generation" }),
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "thoughtDelta",
+          delta: "Analyzing files...",
+        },
+      });
+    });
+
+    expect(screen.getByText("Thinking…")).toBeInTheDocument();
+    await user.click(screen.getByText("Thinking…"));
+    expect(screen.getByText("Analyzing files...")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Stop generation" }));
+    expect(api.cancelPrompt).toHaveBeenCalledWith("s1");
+
+    await act(async () => {
+      resolvePrompt();
+    });
   });
 });

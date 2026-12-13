@@ -1,8 +1,54 @@
+import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Check, Copy } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileLink } from "../api";
 import { isLocalBackend } from "../backend";
+
+function CodeBlock({ children }: { children: React.ReactNode }) {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    const text = preRef.current?.textContent ?? "";
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="relative group my-2">
+      <button
+        type="button"
+        aria-label="Copy code"
+        title="Copy code"
+        onClick={handleCopy}
+        className="absolute right-2 top-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-neutral-800/90 hover:bg-neutral-700 text-neutral-300 text-[10px] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+      >
+        {copied ? (
+          <>
+            <Check className="h-3 w-3 text-emerald-400" />
+            Copied
+          </>
+        ) : (
+          <>
+            <Copy className="h-3 w-3" />
+            Copy
+          </>
+        )}
+      </button>
+      <pre
+        ref={preRef}
+        className="p-3 rounded-lg bg-neutral-900 text-neutral-100 text-xs font-mono overflow-x-auto"
+      >
+        {children}
+      </pre>
+    </div>
+  );
+}
 
 interface MarkdownMessageProps {
   content: string;
@@ -106,11 +152,7 @@ export default function MarkdownMessage({ content }: MarkdownMessageProps) {
               </a>
             );
           },
-          pre: ({ children }) => (
-            <pre className="p-3 rounded-lg bg-neutral-900 text-neutral-100 text-xs font-mono overflow-x-auto my-2">
-              {children}
-            </pre>
-          ),
+          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
           code: ({ className, children }) => {
             const isBlock = Boolean(className?.includes("language-"));
             if (isBlock) {

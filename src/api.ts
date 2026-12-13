@@ -6,6 +6,7 @@ import type {
   PermissionRule,
   PermissionScope,
   Project,
+  PromptAttachment,
   Session,
   SessionConfigOption,
   Skill,
@@ -173,8 +174,29 @@ export const deletePermissionRule = (id: string): Promise<void> =>
 export const openFileLink = (path: string): Promise<void> =>
   invoke("open_file_link", { path });
 
-export const sendPrompt = (sessionId: string, content: string): Promise<void> =>
-  invoke("send_prompt", { sessionId, content });
+export const sendPrompt = (
+  sessionId: string,
+  content: string,
+  attachments?: PromptAttachment[],
+): Promise<void> =>
+  invoke(
+    "send_prompt",
+    attachments && attachments.length > 0
+      ? { sessionId, content, attachments }
+      : { sessionId, content },
+  );
+
+export const cancelPrompt = (sessionId: string): Promise<void> =>
+  invoke("cancel_prompt", { sessionId });
+
+export const listSessionWorkspaceFiles = (
+  sessionId: string,
+  query?: string,
+): Promise<string[]> =>
+  invoke("list_session_workspace_files", {
+    sessionId,
+    query: query ?? null,
+  });
 
 export const deleteMessage = (id: string): Promise<void> =>
   invoke("delete_message", { id });

@@ -49,15 +49,18 @@ fn serializes_session_new_params() {
 fn serializes_session_prompt_params() {
     let params = SessionPromptParams {
         session_id: "sess-1".to_string(),
-        prompt: vec![PromptContentBlock {
-            kind: "text".to_string(),
-            text: "hello".to_string(),
-        }],
+        prompt: vec![
+            PromptContentBlock::text("hello"),
+            PromptContentBlock::image("AQID", "image/png"),
+        ],
     };
     let json = serde_json::to_value(&params).unwrap();
     assert_eq!(json["sessionId"], "sess-1");
     assert_eq!(json["prompt"][0]["type"], "text");
     assert_eq!(json["prompt"][0]["text"], "hello");
+    assert_eq!(json["prompt"][1]["type"], "image");
+    assert_eq!(json["prompt"][1]["data"], "AQID");
+    assert_eq!(json["prompt"][1]["mimeType"], "image/png");
 }
 
 #[test]
@@ -291,4 +294,46 @@ fn parses_grouped_session_new_config_options() {
     assert_eq!(opts[1].id, "reasoning_effort");
     assert_eq!(opts[1].options.len(), 4);
     assert_eq!(opts[1].options[0].group, None);
+}
+
+#[test]
+fn parses_available_commands_and_capability_helpers() {
+    let cmd_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact context","input":{"hint":"optional"}}] }}}"#;
+    assert_eq!(
+        parse_session_update_notification(cmd_line),
+        Some(SessionUpdate::AvailableCommands {
+            commands: vec![helix_core::acp::protocol::AvailableCommand {
+                name: "compact".to_string(),
+                description: "Compact context".to_string(),
+                input_hint: Some("optional".to_string()),
+            }],
+        })
+    );
+
+    let init: InitializeResult = serde_json::from_value(serde_json::json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "loadSession": true,
+            "promptCapabilities": { "image": true },
+            "sessionCapabilities": { "resume": {} }
+        }
+    }))
+    .unwrap();
+    assert!(init.supports_session_resume());
+    assert!(init.supports_session_load());
+    assert!(init.supports_image_prompts());
+
+    let cancel = helix_core::acp::protocol::SessionCancelParams {
+        session_id: "s1".to_string(),
+    };
+    assert_eq!(serde_json::to_value(&cancel).unwrap()["sessionId"], "s1");
+
+    let resume = helix_core::acp::protocol::SessionResumeParams {
+        session_id: "s1".to_string(),
+        cwd: "C:\\dev".to_string(),
+        mcp_servers: vec![],
+    };
+    let resume_json = serde_json::to_value(&resume).unwrap();
+    assert_eq!(resume_json["sessionId"], "s1");
+    assert_eq!(resume_json["cwd"], "C:\\dev");
 }

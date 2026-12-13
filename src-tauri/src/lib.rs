@@ -53,6 +53,8 @@ pub fn run() {
             commands::respond_permission,
             commands::list_permission_rules,
             commands::delete_permission_rule,
+            commands::cancel_prompt,
+            commands::list_session_workspace_files,
             commands::send_prompt,
         ])
         .run(tauri::generate_context!())

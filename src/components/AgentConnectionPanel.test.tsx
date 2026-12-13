@@ -218,4 +218,35 @@ describe("AgentConnectionPanel", () => {
       screen.queryByText(/Could not find DeepSeek Harness automatically/i),
     ).not.toBeInTheDocument();
   });
+
+  it("offers both Devin CLI and Devin Desktop presets and detects Devin Desktop binary", async () => {
+    const user = userEvent.setup();
+    const devinPath =
+      "C:\\Users\\justi\\AppData\\Local\\Programs\\Devin\\resources\\app\\extensions\\windsurf\\devin\\bin\\devin.exe";
+    vi.mocked(api.detectAgentExecutable).mockResolvedValue(devinPath);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByRole("option", { name: "Devin CLI" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Devin Desktop" }),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "devin-desktop",
+    );
+
+    await waitFor(() => {
+      expect(api.detectAgentExecutable).toHaveBeenCalledWith("devin-desktop");
+      expect(screen.getByLabelText("Executable path")).toHaveValue(devinPath);
+      expect(screen.getByLabelText("Arguments")).toHaveValue("acp");
+    });
+  });
 });

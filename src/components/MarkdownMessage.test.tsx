@@ -74,4 +74,18 @@ describe("MarkdownMessage", () => {
     expect(screen.getByText("Item one")).toBeInTheDocument();
     expect(screen.getByText("const x = 1;")).toBeInTheDocument();
   });
+
+  it("copies code block text when Copy code is clicked", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<MarkdownMessage content={"```ts\nconst x = 42;\n```"} />);
+
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(writeText).toHaveBeenCalledWith("const x = 42;\n");
+  });
 });

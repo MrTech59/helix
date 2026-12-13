@@ -153,6 +153,31 @@ fn detect_executable_from_candidates_finds_existing_file() {
 }
 
 #[test]
+fn list_workspace_files_filters_and_skips_ignored_dirs() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-workspace-files-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(tmp_dir.join("src")).unwrap();
+    std::fs::create_dir_all(tmp_dir.join("node_modules").join("pkg")).unwrap();
+    std::fs::create_dir_all(tmp_dir.join(".git")).unwrap();
+
+    std::fs::write(tmp_dir.join("src").join("App.tsx"), b"").unwrap();
+    std::fs::write(tmp_dir.join("README.md"), b"").unwrap();
+    std::fs::write(tmp_dir.join("node_modules").join("pkg").join("index.js"), b"").unwrap();
+    std::fs::write(tmp_dir.join(".git").join("config"), b"").unwrap();
+
+    let all = helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), None);
+    assert_eq!(all, vec!["README.md", "src/App.tsx"]);
+
+    let filtered = helix_core::service::list_workspace_files(&tmp_dir.to_string_lossy(), Some("app"));
+    assert_eq!(filtered, vec!["src/App.tsx"]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
 fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "helix-dsh-patch-test-{}",

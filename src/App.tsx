@@ -3,6 +3,7 @@ import {
   Columns2,
   LayoutGrid,
   Menu,
+  Search,
   Square,
   X,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import type { Project, Session } from "./types";
 import { cn } from "./lib/utils";
 import AgentConnectionPanel from "./components/AgentConnectionPanel";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
+import CommandPalette from "./components/CommandPalette";
 import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
   type SessionActivity,
@@ -57,6 +59,7 @@ function App() {
 
   const [showAgents, setShowAgents] = useState(false);
   const [showBackends, setShowBackends] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -78,6 +81,17 @@ function App() {
     document.documentElement.classList.toggle("dark", darkMode);
     localStorage.setItem("helix_theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!needsWebPairing) {
@@ -458,6 +472,15 @@ function App() {
 
           <div className="flex items-center gap-1 shrink-0">
             <Button
+              variant="ghost"
+              size="xs"
+              aria-label="Command palette"
+              title="Command palette (Ctrl+K)"
+              onClick={() => setShowPalette(true)}
+            >
+              <Search className="h-3.5 w-3.5" />
+            </Button>
+            <Button
               variant={layoutMode === "single" ? "secondary" : "ghost"}
               size="xs"
               aria-label="Single view"
@@ -596,6 +619,24 @@ function App() {
             setSessionActivity({});
             setActiveBackendState(getActiveBackendId());
           }}
+        />
+      )}
+
+      {showPalette && (
+        <CommandPalette
+          projects={projects}
+          sessionsByProject={sessionsByProject}
+          standaloneSessions={standaloneSessions}
+          onSelectProject={(id) => {
+            setSelectedProjectId(id);
+            setFocusedSessionId(null);
+            refreshProjectSessions(id);
+          }}
+          onSelectSession={(sess) => openSession(sess, "focus")}
+          onNewQuickChat={handleCreateStandaloneSession}
+          onOpenAgents={() => setShowAgents(true)}
+          onOpenBackends={() => setShowBackends(true)}
+          onClose={() => setShowPalette(false)}
         />
       )}
     </div>

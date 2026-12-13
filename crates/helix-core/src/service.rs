@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
-    PermissionOption, PermissionRequestParams, SessionConfigOption, SessionUpdate,
+    AvailableCommand, PermissionOption, PermissionRequestParams, PromptContentBlock,
+    SessionConfigOption, SessionUpdate,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
@@ -596,11 +597,27 @@ struct PromptUpdateEvent {
     update: PromptUpdate,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptAttachment {
+    pub kind: String,
+    pub data: String,
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum PromptUpdate {
     Delta {
         delta: String,
+    },
+    ThoughtDelta {
+        delta: String,
+    },
+    AvailableCommands {
+        commands: Vec<AvailableCommand>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -814,18 +831,69 @@ async fn ensure_acp_session(
     });
 
     let client = Arc::new(build_acp_client(&agent, Some(cwd.clone()), on_stderr).await?);
-    client.initialize().await.map_err(|e| e.to_string())?;
-    let new_res = client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?;
+    let init_res = client.initialize().await.map_err(|e| e.to_string())?;
+
+    let mut context_sent = false;
+    let new_res = if let Some(existing_id) = session
+        .acp_session_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if init_res.supports_session_resume() || init_res.supports_session_load() {
+            let resumed = if init_res.supports_session_resume() {
+                client
+                    .session_resume(existing_id.to_string(), cwd.clone())
+                    .await
+            } else {
+                client
+                    .session_load(existing_id.to_string(), cwd.clone())
+                    .await
+            };
+            match resumed {
+                Ok(r) => {
+                    context_sent = true;
+                    emit_console(
+                        sink,
+                        session_id,
+                        "info",
+                        Some(agent.name.clone()),
+                        format!("Resumed ACP session ({})", existing_id),
+                    );
+                    r
+                }
+                Err(err) => {
+                    emit_console(
+                        sink,
+                        session_id,
+                        "info",
+                        Some(agent.name.clone()),
+                        format!(
+                            "Could not resume previous ACP session ({}); starting new session",
+                            err
+                        ),
+                    );
+                    client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?
+                }
+            }
+        } else {
+            client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?
+        }
+    } else {
+        client.session_new(cwd.clone()).await.map_err(|e| e.to_string())?
+    };
+
     let acp_session_id = new_res.session_id.clone();
     let mut config_options = new_res.resolved_config_options();
 
-    emit_console(
-        sink,
-        session_id,
-        "info",
-        Some(agent.name.clone()),
-        format!("Connected to {} (cwd: {})", agent.name, cwd),
-    );
+    if !context_sent {
+        emit_console(
+            sink,
+            session_id,
+            "info",
+            Some(agent.name.clone()),
+            format!("Connected to {} (cwd: {})", agent.name, cwd),
+        );
+    }
 
     acp_manager
         .probed_options
@@ -892,7 +960,7 @@ async fn ensure_acp_session(
         client,
         acp_session_id,
         config_options,
-        context_sent: false,
+        context_sent,
     };
 
     acp_manager
@@ -1101,12 +1169,39 @@ pub async fn respond_permission(
     Ok(())
 }
 
+pub async fn cancel_prompt(
+    sink: Option<Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<(), String> {
+    let cached = {
+        let map = acp_manager.sessions.lock().await;
+        map.get(&session_id).cloned()
+    };
+    if let Some(entry) = cached {
+        emit_console(
+            sink.as_ref(),
+            &session_id,
+            "info",
+            None,
+            "Cancelling current turn",
+        );
+        entry
+            .client
+            .cancel(entry.acp_session_id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub async fn send_prompt(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
     content: String,
+    attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
     let session = fetch_session(db, &session_id).await?;
     let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
@@ -1362,11 +1457,20 @@ pub async fn send_prompt(
     let acp_title_cb = acp_title.clone();
     emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
 
+    let mut prompt_blocks = vec![PromptContentBlock::text(full_content)];
+    if let Some(atts) = attachments {
+        for att in atts {
+            if att.kind == "image" && !att.data.trim().is_empty() {
+                prompt_blocks.push(PromptContentBlock::image(att.data, att.mime_type));
+            }
+        }
+    }
+
     let prompt_result = match cached
         .client
-        .prompt_streaming_with_handlers(
+        .prompt_blocks_streaming_with_handlers(
             cached.acp_session_id,
-            full_content,
+            prompt_blocks,
             move |update| match update {
                 SessionUpdate::TextDelta { delta } => {
                     if !delta.is_empty() {
@@ -1384,9 +1488,31 @@ pub async fn send_prompt(
                     }
                 }
                 SessionUpdate::ThoughtDelta { delta } => {
+                    if !delta.is_empty() {
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::ThoughtDelta {
+                                    delta: delta.clone(),
+                                },
+                            },
+                        );
+                    }
                     if !delta.trim().is_empty() {
                         emit_console(sink_cb.as_ref(), &session_id_cb, "thought", None, delta);
                     }
+                }
+                SessionUpdate::AvailableCommands { commands } => {
+                    emit_event(
+                        sink_cb.as_ref(),
+                        "prompt-update",
+                        PromptUpdateEvent {
+                            session_id: session_id_cb.clone(),
+                            update: PromptUpdate::AvailableCommands { commands },
+                        },
+                    );
                 }
                 SessionUpdate::SessionInfo { title: Some(t) } => {
                     if let Ok(mut slot) = acp_title_cb.lock() {
@@ -1851,6 +1977,127 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
                 candidates.push(dir.join("dsh"));
             }
         }
+    } else if preset_id == "devin-desktop" {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                std::path::PathBuf::from(local_app_data)
+                    .join("Programs")
+                    .join("Devin")
+                    .join("resources")
+                    .join("app")
+                    .join("extensions")
+                    .join("windsurf")
+                    .join("devin")
+                    .join("bin")
+                    .join("devin.exe"),
+            );
+        }
+        if let Ok(program_files) = std::env::var("PROGRAMFILES") {
+            candidates.push(
+                std::path::PathBuf::from(program_files)
+                    .join("Devin")
+                    .join("resources")
+                    .join("app")
+                    .join("extensions")
+                    .join("windsurf")
+                    .join("devin")
+                    .join("bin")
+                    .join("devin.exe"),
+            );
+        }
+        candidates.push(std::path::PathBuf::from(
+            "/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin",
+        ));
     }
     detect_executable_from_candidates(&candidates)
+}
+
+pub fn list_workspace_files(working_dir: &str, query_str: Option<&str>) -> Vec<String> {
+    const IGNORED_DIRS: &[&str] = &[
+        ".git",
+        "node_modules",
+        "target",
+        "dist",
+        ".next",
+        "build",
+        "__pycache__",
+        ".venv",
+    ];
+    const MAX_DEPTH: usize = 6;
+    const MAX_VISITED: usize = 2000;
+    const MAX_RESULTS: usize = 40;
+
+    let root = std::path::PathBuf::from(working_dir);
+    if !root.is_dir() {
+        return Vec::new();
+    }
+
+    let needle = query_str
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(root.clone(), 0)];
+    let mut visited = 0usize;
+    let mut results = Vec::new();
+
+    while let Some((dir, depth)) = stack.pop() {
+        if visited >= MAX_VISITED || results.len() >= MAX_RESULTS {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<std::path::PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+        children.sort();
+        for path in children.into_iter().rev() {
+            if visited >= MAX_VISITED || results.len() >= MAX_RESULTS {
+                break;
+            }
+            visited += 1;
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if path.is_dir() {
+                if depth < MAX_DEPTH && !IGNORED_DIRS.contains(&name) {
+                    stack.push((path, depth + 1));
+                }
+            } else if path.is_file() {
+                if let Ok(rel) = path.strip_prefix(&root) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    let matches = match &needle {
+                        Some(q) => rel_str.to_ascii_lowercase().contains(q),
+                        None => true,
+                    };
+                    if matches {
+                        results.push(rel_str);
+                    }
+                }
+            }
+        }
+    }
+
+    results.sort();
+    results.truncate(MAX_RESULTS);
+    results
+}
+
+pub async fn list_session_workspace_files(
+    db: &Db,
+    session_id: String,
+    query_str: Option<String>,
+) -> Result<Vec<String>, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = extract_working_dir_opt(project.as_ref(), &agent_config);
+    Ok(list_workspace_files(&cwd, query_str.as_deref()))
 }

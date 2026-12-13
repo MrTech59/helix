@@ -92,6 +92,62 @@ impl AcpClient {
         }
     }
 
+    async fn session_resume_or_load(
+        &self,
+        method: &str,
+        session_id: String,
+        cwd: String,
+    ) -> Result<SessionNewResult, TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: method.to_string(),
+            params: Some(SessionResumeParams {
+                session_id: session_id.clone(),
+                cwd,
+                mcp_servers: vec![],
+            }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let response = self.transport.request_response(request).await?;
+        let resp: JsonRpcResponse<serde_json::Value> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(mut val), _) => {
+                if let Some(obj) = val.as_object_mut() {
+                    if !obj.contains_key("sessionId") {
+                        obj.insert(
+                            "sessionId".to_string(),
+                            serde_json::Value::String(session_id),
+                        );
+                    }
+                }
+                let parsed: SessionNewResult = serde_json::from_value(val)?;
+                Ok(parsed)
+            }
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+            _ => Err(TransportError::NoResponse),
+        }
+    }
+
+    pub async fn session_resume(
+        &self,
+        session_id: String,
+        cwd: String,
+    ) -> Result<SessionNewResult, TransportError> {
+        self.session_resume_or_load("session/resume", session_id, cwd)
+            .await
+    }
+
+    pub async fn session_load(
+        &self,
+        session_id: String,
+        cwd: String,
+    ) -> Result<SessionNewResult, TransportError> {
+        self.session_resume_or_load("session/load", session_id, cwd)
+            .await
+    }
+
     pub async fn set_config_option(
         &self,
         session_id: String,
@@ -119,10 +175,10 @@ impl AcpClient {
         }
     }
 
-    pub async fn prompt_streaming_with_handlers(
+    pub async fn prompt_blocks_streaming_with_handlers(
         &self,
         session_id: String,
-        content: String,
+        prompt: Vec<PromptContentBlock>,
         on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
         on_server_request: Option<ServerRequestHandler>,
         on_traffic: Option<TrafficLogger>,
@@ -132,13 +188,7 @@ impl AcpClient {
             jsonrpc: "2.0".to_string(),
             id,
             method: "session/prompt".to_string(),
-            params: Some(SessionPromptParams {
-                session_id,
-                prompt: vec![PromptContentBlock {
-                    kind: "text".to_string(),
-                    text: content,
-                }],
-            }),
+            params: Some(SessionPromptParams { session_id, prompt }),
         };
         let request = serde_json::to_string(&req)?;
         let response = self
@@ -160,6 +210,24 @@ impl AcpClient {
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
             _ => Err(TransportError::NoResponse),
         }
+    }
+
+    pub async fn prompt_streaming_with_handlers(
+        &self,
+        session_id: String,
+        content: String,
+        on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
+        on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<SessionPromptResult, TransportError> {
+        self.prompt_blocks_streaming_with_handlers(
+            session_id,
+            vec![PromptContentBlock::text(content)],
+            on_update,
+            on_server_request,
+            on_traffic,
+        )
+        .await
     }
 
     pub async fn prompt_streaming(

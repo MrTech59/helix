@@ -362,12 +362,39 @@ pub async fn respond_permission(
 }
 
 #[tauri::command]
+pub async fn cancel_prompt(
+    app: AppHandle,
+    acp_manager: State<'_, AcpSessionManager>,
+    session_id: String,
+) -> Result<(), String> {
+    service::cancel_prompt(Some(sink_for(&app)), &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn list_session_workspace_files(
+    db: State<'_, Db>,
+    session_id: String,
+    query: Option<String>,
+) -> Result<Vec<String>, String> {
+    service::list_session_workspace_files(&db, session_id, query).await
+}
+
+#[tauri::command]
 pub async fn send_prompt(
     app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, AcpSessionManager>,
     session_id: String,
     content: String,
+    attachments: Option<Vec<service::PromptAttachment>>,
 ) -> Result<(), String> {
-    service::send_prompt(Some(sink_for(&app)), &db, &acp_manager, session_id, content).await
+    service::send_prompt(
+        Some(sink_for(&app)),
+        &db,
+        &acp_manager,
+        session_id,
+        content,
+        attachments,
+    )
+    .await
 }

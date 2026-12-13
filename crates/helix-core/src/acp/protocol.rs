@@ -50,6 +50,43 @@ pub struct InitializeResult {
     pub agent_capabilities: Option<Value>,
 }
 
+impl InitializeResult {
+    fn cap_enabled(val: Option<&Value>) -> bool {
+        match val {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Object(_)) => true,
+            _ => false,
+        }
+    }
+
+    pub fn supports_session_resume(&self) -> bool {
+        Self::cap_enabled(
+            self.agent_capabilities
+                .as_ref()
+                .and_then(|c| c.get("sessionCapabilities"))
+                .and_then(|sc| sc.get("resume")),
+        )
+    }
+
+    pub fn supports_session_load(&self) -> bool {
+        let caps = self.agent_capabilities.as_ref();
+        Self::cap_enabled(caps.and_then(|c| c.get("loadSession")))
+            || Self::cap_enabled(
+                caps.and_then(|c| c.get("sessionCapabilities"))
+                    .and_then(|sc| sc.get("load")),
+            )
+    }
+
+    pub fn supports_image_prompts(&self) -> bool {
+        Self::cap_enabled(
+            self.agent_capabilities
+                .as_ref()
+                .and_then(|c| c.get("promptCapabilities"))
+                .and_then(|pc| pc.get("image")),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentInfo {
@@ -60,6 +97,22 @@ pub struct AgentInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionNewParams {
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResumeParams {
+    pub session_id: String,
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLoadParams {
+    pub session_id: String,
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
 }
@@ -252,11 +305,37 @@ pub struct SetConfigOptionResult {
     pub config_options: Vec<SessionConfigOption>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct PromptContentBlock {
     #[serde(rename = "type")]
     pub kind: String,
-    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+impl PromptContentBlock {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            kind: "text".to_string(),
+            text: Some(text.into()),
+            data: None,
+            mime_type: None,
+        }
+    }
+
+    pub fn image(data: impl Into<String>, mime_type: impl Into<String>) -> Self {
+        Self {
+            kind: "image".to_string(),
+            text: None,
+            data: Some(data.into()),
+            mime_type: Some(mime_type.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,6 +382,16 @@ pub struct PermissionRequestParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionUpdate {
     TextDelta {
@@ -313,6 +402,9 @@ pub enum SessionUpdate {
     },
     SessionInfo {
         title: Option<String>,
+    },
+    AvailableCommands {
+        commands: Vec<AvailableCommand>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -452,6 +544,38 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     .filter(|s| !s.is_empty())
                     .map(String::from)?;
                 Some(SessionUpdate::SessionInfo { title: Some(title) })
+            }
+            "available_commands_update" => {
+                let arr = update.get("availableCommands")?.as_array()?;
+                let commands = arr
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item.get("name")?.as_str()?.trim().to_string();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let description = item
+                            .get("description")
+                            .and_then(|d| d.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let input_hint = item
+                            .get("inputHint")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| {
+                                item.get("input")
+                                    .and_then(|i| i.get("hint"))
+                                    .and_then(|v| v.as_str())
+                            })
+                            .map(String::from);
+                        Some(AvailableCommand {
+                            name,
+                            description,
+                            input_hint,
+                        })
+                    })
+                    .collect();
+                Some(SessionUpdate::AvailableCommands { commands })
             }
             "tool_call" | "tool_call_update" => {
                 let tool_call_id = update
