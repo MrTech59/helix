@@ -1,6 +1,7 @@
 import { backendInvoke as invoke } from "./backend";
 import type {
   AgentConnection,
+  AgentTestResult,
   Message,
   PermissionPolicy,
   PermissionRule,
@@ -204,8 +205,14 @@ export const createAgentConnection = (
   name: string,
   transport: Transport,
   config: string,
+  defaultConfigOptions?: string,
 ): Promise<AgentConnection> =>
-  invoke("create_agent_connection", { name, transport, config });
+  invoke(
+    "create_agent_connection",
+    defaultConfigOptions !== undefined
+      ? { name, transport, config, defaultConfigOptions }
+      : { name, transport, config },
+  );
 
 export const listAgentConnections = (): Promise<AgentConnection[]> =>
   invoke("list_agent_connections");
@@ -218,8 +225,14 @@ export const updateAgentConnection = (
   name: string,
   transport: Transport,
   config: string,
+  defaultConfigOptions?: string,
 ): Promise<AgentConnection> =>
-  invoke("update_agent_connection", { id, name, transport, config });
+  invoke(
+    "update_agent_connection",
+    defaultConfigOptions !== undefined
+      ? { id, name, transport, config, defaultConfigOptions }
+      : { id, name, transport, config },
+  );
 
 export const deleteAgentConnection = (id: string): Promise<void> =>
   invoke("delete_agent_connection", { id });
@@ -232,6 +245,14 @@ export const detectAgentExecutable = (
   presetId: string,
 ): Promise<string | null> =>
   invoke("detect_agent_executable", { presetId });
+
+export const testAgentConnection = (
+  agentConnectionId: string,
+): Promise<AgentTestResult> =>
+  invoke("test_agent_connection", { agentConnectionId });
+
+export const checkSessionAgentAuth = (sessionId: string): Promise<boolean> =>
+  invoke("check_session_agent_auth", { sessionId });
 
 export const pickExecutableFile = (): Promise<string | null> =>
   invoke("pick_executable_file");

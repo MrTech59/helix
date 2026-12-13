@@ -51,6 +51,7 @@ pub struct AgentConnection {
     pub transport: String,
     pub config: String,
     pub is_default: bool,
+    pub default_config_options: String,
     pub created_at: DateTime<Utc>,
 }
 

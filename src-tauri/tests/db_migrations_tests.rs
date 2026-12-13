@@ -204,20 +204,24 @@ async fn default_agent_auto_assigned_switched_and_inherited() {
         "Antigravity".to_string(),
         "stdio".to_string(),
         r#"{"command":"agy","args":["acp"]}"#.to_string(),
+        None,
     )
     .await
     .unwrap();
     assert!(first.is_default);
+    assert_eq!(first.default_config_options, "{}");
 
     let second = helix_core::service::create_agent_connection(
         &db,
         "Claude Code".to_string(),
         "stdio".to_string(),
         r#"{"command":"npx","args":["-y","@agentclientprotocol/claude-agent-acp"]}"#.to_string(),
+        Some(r#"{"model":"opus"}"#.to_string()),
     )
     .await
     .unwrap();
     assert!(!second.is_default);
+    assert_eq!(second.default_config_options, r#"{"model":"opus"}"#);
 
     let switched = helix_core::service::set_default_agent_connection(&db, second.id.clone())
         .await

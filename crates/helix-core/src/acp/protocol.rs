@@ -406,6 +406,9 @@ pub enum SessionUpdate {
     AvailableCommands {
         commands: Vec<AvailableCommand>,
     },
+    ConfigOptions {
+        config_options: Vec<SessionConfigOption>,
+    },
     #[serde(rename_all = "camelCase")]
     ToolCall {
         tool_call_id: String,
@@ -576,6 +579,15 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     })
                     .collect();
                 Some(SessionUpdate::AvailableCommands { commands })
+            }
+            "config_option_update" => {
+                let raw_opts = update.get("configOptions")?.clone();
+                let config_options: Vec<SessionConfigOption> =
+                    serde_json::from_value(raw_opts).ok()?;
+                if config_options.is_empty() {
+                    return None;
+                }
+                Some(SessionUpdate::ConfigOptions { config_options })
             }
             "tool_call" | "tool_call_update" => {
                 let tool_call_id = update

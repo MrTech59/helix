@@ -22,6 +22,7 @@ vi.mock("../backend", async (importOriginal) => {
 
 vi.mock("../api", () => ({
   cancelPrompt: vi.fn(),
+  checkSessionAgentAuth: vi.fn(),
   connectAcpSession: vi.fn(),
   createMessage: vi.fn(),
   listAgentConnections: vi.fn(),
@@ -79,10 +80,12 @@ describe("SessionView", () => {
         transport: "stdio",
         config: '{"command":"agy","args":["acp"]}',
         is_default: true,
+        default_config_options: "{}",
         created_at: "2026-01-01T00:00:00Z",
       },
     ]);
     vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+    vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(false);
   });
 
   it("loads ACP config options and updates them on selection", async () => {
@@ -484,5 +487,50 @@ describe("SessionView", () => {
     await act(async () => {
       resolvePrompt();
     });
+  });
+
+  it("updates config options live on configOptions event and triggers /login when auth is required", async () => {
+    vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(true);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-login",
+      session_id: "s1",
+      role: "user",
+      content: "/login",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith("s1", "/login");
+    });
+
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "configOptions",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "devin-opus",
+              options: [{ value: "devin-opus", name: "Devin Opus" }],
+            },
+          ],
+        },
+      });
+    });
+
+    expect(screen.getByText("Devin Opus")).toBeInTheDocument();
   });
 });

@@ -445,6 +445,7 @@ pub async fn create_agent_connection(
     name: String,
     transport: String,
     config: String,
+    default_config_options: Option<String>,
 ) -> Result<AgentConnection, String> {
     let (count,): (i64,) = query_as("SELECT COUNT(*) FROM agent_connections")
         .fetch_one(db)
@@ -453,14 +454,16 @@ pub async fn create_agent_connection(
     let is_default = count == 0;
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    let config_opts_json = default_config_options.unwrap_or_else(|| "{}".to_string());
     query(
-        "INSERT INTO agent_connections (id, name, transport, config, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO agent_connections (id, name, transport, config, is_default, default_config_options, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
     .bind(&transport)
     .bind(&config)
     .bind(is_default)
+    .bind(&config_opts_json)
     .bind(&now)
     .execute(db)
     .await
@@ -543,13 +546,17 @@ pub async fn update_agent_connection(
     name: String,
     transport: String,
     config: String,
+    default_config_options: Option<String>,
 ) -> Result<AgentConnection, String> {
     evict_agent_clients(acp_manager, &id).await;
+    let existing = fetch_agent_connection(db, &id).await?;
+    let config_opts_json = default_config_options.unwrap_or(existing.default_config_options);
 
-    query("UPDATE agent_connections SET name = ?, transport = ?, config = ? WHERE id = ?")
+    query("UPDATE agent_connections SET name = ?, transport = ?, config = ?, default_config_options = ? WHERE id = ?")
         .bind(&name)
         .bind(&transport)
         .bind(&config)
+        .bind(&config_opts_json)
         .bind(&id)
         .execute(db)
         .await
@@ -618,6 +625,10 @@ enum PromptUpdate {
     },
     AvailableCommands {
         commands: Vec<AvailableCommand>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ConfigOptions {
+        config_options: Vec<SessionConfigOption>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -729,26 +740,121 @@ fn summarize_acp_message(raw: &str) -> String {
 }
 
 pub fn parse_default_config_options(raw: &str) -> Vec<(String, String)> {
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
-    let mut pairs: Vec<(String, String)> = map
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let s = v.as_str()?.trim().to_string();
-            if s.is_empty() {
-                None
-            } else {
-                Some((k, s))
+    merge_default_config_options(raw, None)
+}
+
+pub fn merge_default_config_options(
+    agent_raw: &str,
+    project_raw: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut merged: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for raw in [Some(agent_raw), project_raw].into_iter().flatten() {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+            for (k, v) in map {
+                if let Some(s) = v.as_str() {
+                    let trimmed = s.trim().to_string();
+                    if !trimmed.is_empty() {
+                        merged.insert(k, trimmed);
+                    }
+                }
             }
-        })
-        .collect();
+        }
+    }
+    let mut pairs: Vec<(String, String)> = merged.into_iter().collect();
     pairs.sort_by(|(a, _), (b, _)| {
         let a_is_model = a == "model";
         let b_is_model = b == "model";
         b_is_model.cmp(&a_is_model).then_with(|| a.cmp(b))
     });
     pairs
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTestResult {
+    pub ok: bool,
+    pub needs_auth: bool,
+    pub message: String,
+    pub config_options: Vec<SessionConfigOption>,
+}
+
+async fn check_devin_needs_auth(agent_config: &str) -> bool {
+    let Ok(config) = serde_json::from_str::<Value>(agent_config) else {
+        return false;
+    };
+    let Some(command) = config.get("command").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let file_name = std::path::Path::new(command)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(file_name.as_str(), "devin" | "devin.exe") {
+        return false;
+    }
+
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(["auth", "status"]);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output().await {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+            !out.status.success()
+                || stdout.contains("not logged in")
+                || stderr.contains("not logged in")
+        }
+        Err(_) => false,
+    }
+}
+
+pub async fn test_agent_connection(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_connection_id: String,
+) -> Result<AgentTestResult, String> {
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .remove(&agent_connection_id);
+    let agent = fetch_agent_connection(db, &agent_connection_id).await?;
+    if check_devin_needs_auth(&agent.config).await {
+        return Ok(AgentTestResult {
+            ok: false,
+            needs_auth: true,
+            message: "Devin CLI is not logged in. Start a chat with Devin or run `devin auth login`.".to_string(),
+            config_options: Vec::new(),
+        });
+    }
+    match probe_agent_config_options(db, acp_manager, agent_connection_id, None).await {
+        Ok(opts) => Ok(AgentTestResult {
+            ok: true,
+            needs_auth: false,
+            message: format!("Connected ({} option(s) available)", opts.len()),
+            config_options: opts,
+        }),
+        Err(err) => Ok(AgentTestResult {
+            ok: false,
+            needs_auth: false,
+            message: err,
+            config_options: Vec::new(),
+        }),
+    }
+}
+
+pub async fn check_session_agent_auth(db: &Db, session_id: String) -> Result<bool, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let Some(agent_id) = session.agent_connection_id else {
+        return Ok(false);
+    };
+    let agent = fetch_agent_connection(db, &agent_id).await?;
+    Ok(check_devin_needs_auth(&agent.config).await)
 }
 
 pub async fn probe_agent_config_options(
@@ -901,49 +1007,51 @@ async fn ensure_acp_session(
         .await
         .insert(agent_id.clone(), config_options.clone());
 
-    if let Some(ref proj) = project {
-        for (config_id, value) in parse_default_config_options(&proj.default_config_options) {
-            match client
-                .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
-                .await
-            {
-                Ok(updated) if !updated.is_empty() => {
-                    config_options = updated;
-                    emit_console(
-                        sink,
-                        session_id,
-                        "info",
-                        None,
-                        format!("Applied default {} = {}", config_id, value),
-                    );
-                }
-                Ok(_) => {
-                    for opt in &mut config_options {
-                        if opt.id == config_id {
-                            opt.current_value = value.clone();
-                        }
+    let merged_defaults = merge_default_config_options(
+        &agent.default_config_options,
+        project.as_ref().map(|p| p.default_config_options.as_str()),
+    );
+    for (config_id, value) in merged_defaults {
+        match client
+            .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
+            .await
+        {
+            Ok(updated) if !updated.is_empty() => {
+                config_options = updated;
+                emit_console(
+                    sink,
+                    session_id,
+                    "info",
+                    None,
+                    format!("Applied default {} = {}", config_id, value),
+                );
+            }
+            Ok(_) => {
+                for opt in &mut config_options {
+                    if opt.id == config_id {
+                        opt.current_value = value.clone();
                     }
-                    emit_console(
-                        sink,
-                        session_id,
-                        "info",
-                        None,
-                        format!("Applied default {} = {}", config_id, value),
-                    );
                 }
-                Err(err) => {
-                    eprintln!(
-                        "[acp] failed to apply project default config option {}={}: {}",
-                        config_id, value, err
-                    );
-                    emit_console(
-                        sink,
-                        session_id,
-                        "stderr",
-                        None,
-                        format!("Failed default {} = {}: {}", config_id, value, err),
-                    );
-                }
+                emit_console(
+                    sink,
+                    session_id,
+                    "info",
+                    None,
+                    format!("Applied default {} = {}", config_id, value),
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "[acp] failed to apply default config option {}={}: {}",
+                    config_id, value, err
+                );
+                emit_console(
+                    sink,
+                    session_id,
+                    "stderr",
+                    None,
+                    format!("Failed default {} = {}: {}", config_id, value, err),
+                );
             }
         }
     }
@@ -1455,6 +1563,8 @@ pub async fn send_prompt(
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
     let acp_title = Arc::new(StdMutex::new(None::<String>));
     let acp_title_cb = acp_title.clone();
+    let latest_config_options = Arc::new(StdMutex::new(None::<Vec<SessionConfigOption>>));
+    let latest_config_options_cb = latest_config_options.clone();
     emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
 
     let mut prompt_blocks = vec![PromptContentBlock::text(full_content)];
@@ -1511,6 +1621,19 @@ pub async fn send_prompt(
                         PromptUpdateEvent {
                             session_id: session_id_cb.clone(),
                             update: PromptUpdate::AvailableCommands { commands },
+                        },
+                    );
+                }
+                SessionUpdate::ConfigOptions { config_options } => {
+                    if let Ok(mut slot) = latest_config_options_cb.lock() {
+                        *slot = Some(config_options.clone());
+                    }
+                    emit_event(
+                        sink_cb.as_ref(),
+                        "prompt-update",
+                        PromptUpdateEvent {
+                            session_id: session_id_cb.clone(),
+                            update: PromptUpdate::ConfigOptions { config_options },
                         },
                     );
                 }
@@ -1687,6 +1810,42 @@ pub async fn send_prompt(
             update: PromptUpdate::Stop { stop_reason },
         },
     );
+
+    if let Some(updated_opts) = latest_config_options.lock().ok().and_then(|g| g.clone()) {
+        if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
+            entry.config_options = updated_opts.clone();
+        }
+        acp_manager
+            .probed_options
+            .lock()
+            .await
+            .insert(cached.agent_id.clone(), updated_opts);
+    }
+
+    if original_content.trim().starts_with("/login") {
+        acp_manager
+            .probed_options
+            .lock()
+            .await
+            .remove(&cached.agent_id);
+        if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+            let _ = stale.client.close().await;
+        }
+        if let Ok(refreshed) =
+            ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await
+        {
+            emit_event(
+                sink.as_ref(),
+                "prompt-update",
+                PromptUpdateEvent {
+                    session_id: session_id.clone(),
+                    update: PromptUpdate::ConfigOptions {
+                        config_options: refreshed.config_options,
+                    },
+                },
+            );
+        }
+    }
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;

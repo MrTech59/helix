@@ -336,4 +336,13 @@ fn parses_available_commands_and_capability_helpers() {
     let resume_json = serde_json::to_value(&resume).unwrap();
     assert_eq!(resume_json["sessionId"], "s1");
     assert_eq!(resume_json["cwd"], "C:\\dev");
+
+    let cfg_line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus"}]}]}}}"#;
+    match parse_session_update_notification(cfg_line) {
+        Some(SessionUpdate::ConfigOptions { config_options }) => {
+            assert_eq!(config_options.len(), 1);
+            assert_eq!(config_options[0].current_value, "opus");
+        }
+        other => panic!("expected ConfigOptions, got {:?}", other),
+    }
 }

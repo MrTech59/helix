@@ -406,6 +406,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 str_arg(args, "name")?,
                 str_arg(args, "transport")?,
                 str_arg(args, "config")?,
+                opt_str_arg(args, "defaultConfigOptions"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -426,6 +427,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 str_arg(args, "name")?,
                 str_arg(args, "transport")?,
                 str_arg(args, "config")?,
+                opt_str_arg(args, "defaultConfigOptions"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -440,6 +442,19 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "detect_agent_executable" => {
             let res = service::detect_agent_executable(&str_arg(args, "presetId")?);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "test_agent_connection" => {
+            let res = service::test_agent_connection(
+                db,
+                acp,
+                str_arg(args, "agentConnectionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "check_session_agent_auth" => {
+            let res = service::check_session_agent_auth(db, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "probe_agent_config_options" => {

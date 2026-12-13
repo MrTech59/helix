@@ -63,7 +63,15 @@ export interface AgentConnection {
   transport: Transport;
   config: string;
   is_default: boolean;
+  default_config_options: string;
   created_at: string;
+}
+
+export interface AgentTestResult {
+  ok: boolean;
+  needsAuth: boolean;
+  message: string;
+  configOptions: SessionConfigOption[];
 }
 
 export interface ConfigOptionChoice {

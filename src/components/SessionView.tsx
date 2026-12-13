@@ -39,6 +39,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
   cancelPrompt,
+  checkSessionAgentAuth,
   connectAcpSession,
   createMessage,
   listMessagesForSession,
@@ -67,9 +68,17 @@ interface SessionViewProps {
 
 interface PromptUpdatePayload {
   session_id: string;
-  type: "delta" | "thoughtDelta" | "availableCommands" | "toolCall" | "stop" | "error";
+  type:
+    | "delta"
+    | "thoughtDelta"
+    | "availableCommands"
+    | "configOptions"
+    | "toolCall"
+    | "stop"
+    | "error";
   delta?: string;
   commands?: AvailableCommand[];
+  configOptions?: SessionConfigOption[];
   toolCallId?: string;
   title?: string;
   name?: string;
@@ -128,6 +137,7 @@ export default function SessionView({
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const autoLoginTriggeredRef = useRef<string | null>(null);
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
@@ -159,6 +169,11 @@ export default function SessionView({
         event.payload.commands
       ) {
         setAvailableCommands(event.payload.commands);
+      } else if (
+        event.payload.type === "configOptions" &&
+        event.payload.configOptions
+      ) {
+        setConfigOptions(event.payload.configOptions);
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
         const tc: ToolCallState = {
           toolCallId: event.payload.toolCallId,
@@ -266,6 +281,26 @@ export default function SessionView({
     connectAcpSession(session.id)
       .then((opts) => {
         if (!cancelled) setConfigOptions(opts);
+        const key = `${session.id}:${selectedAgentId}`;
+        if (autoLoginTriggeredRef.current !== key) {
+          checkSessionAgentAuth(session.id)
+            .then(async (needsAuth) => {
+              if (cancelled || !needsAuth) return;
+              autoLoginTriggeredRef.current = key;
+              await createMessage(session.id, "user", "/login");
+              await loadMessages();
+              setIsLoading(true);
+              try {
+                await sendPrompt(session.id, "/login");
+                await loadMessages();
+              } catch (err) {
+                if (!cancelled) setError(String(err));
+              } finally {
+                if (!cancelled) setIsLoading(false);
+              }
+            })
+            .catch(() => {});
+        }
       })
       .catch((err) => {
         if (!cancelled) {

@@ -200,5 +200,15 @@ describe("api Tauri invoke wrappers", () => {
         { kind: "image", data: "AQID", mimeType: "image/png", name: "a.png" },
       ],
     });
+
+    await api.testAgentConnection("a1");
+    expect(mockedInvoke).toHaveBeenCalledWith("test_agent_connection", {
+      agentConnectionId: "a1",
+    });
+
+    await api.checkSessionAgentAuth("s1");
+    expect(mockedInvoke).toHaveBeenCalledWith("check_session_agent_auth", {
+      sessionId: "s1",
+    });
   });
 });

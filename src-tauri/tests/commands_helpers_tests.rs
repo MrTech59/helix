@@ -178,6 +178,34 @@ fn list_workspace_files_filters_and_skips_ignored_dirs() {
 }
 
 #[test]
+fn merge_default_config_options_lets_project_override_agent() {
+    let agent_defaults = r#"{"model":"opus","reasoning_effort":"high"}"#;
+    let project_defaults = r#"{"model":"sonnet","mode":"plan"}"#;
+
+    let merged = helix_core::service::merge_default_config_options(
+        agent_defaults,
+        Some(project_defaults),
+    );
+    assert_eq!(
+        merged,
+        vec![
+            ("model".to_string(), "sonnet".to_string()),
+            ("mode".to_string(), "plan".to_string()),
+            ("reasoning_effort".to_string(), "high".to_string()),
+        ]
+    );
+
+    let agent_only = helix_core::service::merge_default_config_options(agent_defaults, None);
+    assert_eq!(
+        agent_only,
+        vec![
+            ("model".to_string(), "opus".to_string()),
+            ("reasoning_effort".to_string(), "high".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "helix-dsh-patch-test-{}",

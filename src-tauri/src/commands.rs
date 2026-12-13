@@ -232,8 +232,9 @@ pub async fn create_agent_connection(
     name: String,
     transport: String,
     config: String,
+    default_config_options: Option<String>,
 ) -> Result<AgentConnection, String> {
-    service::create_agent_connection(&db, name, transport, config).await
+    service::create_agent_connection(&db, name, transport, config, default_config_options).await
 }
 
 #[tauri::command]
@@ -257,8 +258,18 @@ pub async fn update_agent_connection(
     name: String,
     transport: String,
     config: String,
+    default_config_options: Option<String>,
 ) -> Result<AgentConnection, String> {
-    service::update_agent_connection(&db, &acp_manager, id, name, transport, config).await
+    service::update_agent_connection(
+        &db,
+        &acp_manager,
+        id,
+        name,
+        transport,
+        config,
+        default_config_options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -281,6 +292,23 @@ pub async fn set_default_agent_connection(
 #[tauri::command]
 pub async fn detect_agent_executable(preset_id: String) -> Result<Option<String>, String> {
     Ok(service::detect_agent_executable(&preset_id))
+}
+
+#[tauri::command]
+pub async fn test_agent_connection(
+    db: State<'_, Db>,
+    acp_manager: State<'_, AcpSessionManager>,
+    agent_connection_id: String,
+) -> Result<service::AgentTestResult, String> {
+    service::test_agent_connection(&db, &acp_manager, agent_connection_id).await
+}
+
+#[tauri::command]
+pub async fn check_session_agent_auth(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<bool, String> {
+    service::check_session_agent_auth(&db, session_id).await
 }
 
 #[tauri::command]

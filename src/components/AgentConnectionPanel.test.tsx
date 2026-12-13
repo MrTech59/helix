@@ -11,7 +11,9 @@ vi.mock("../api", () => ({
   detectAgentExecutable: vi.fn(),
   listAgentConnections: vi.fn(),
   pickExecutableFile: vi.fn(),
+  probeAgentConfigOptions: vi.fn(),
   setDefaultAgentConnection: vi.fn(),
+  testAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
 }));
 
@@ -26,6 +28,7 @@ const savedAgent: AgentConnection = {
   transport: "stdio",
   config: JSON.stringify({ command: "agy", args: ["acp"] }, null, 2),
   is_default: true,
+  default_config_options: "{}",
   created_at: "2026-01-01T00:00:00Z",
 };
 
@@ -39,6 +42,7 @@ const secondaryAgent: AgentConnection = {
     2,
   ),
   is_default: false,
+  default_config_options: "{}",
   created_at: "2026-01-02T00:00:00Z",
 };
 
@@ -49,6 +53,7 @@ describe("AgentConnectionPanel", () => {
       savedAgent,
       secondaryAgent,
     ]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([]);
   });
 
   it("uses preset dropdown with collapsed JSON config by default and validates expanded JSON", async () => {
@@ -134,6 +139,7 @@ describe("AgentConnectionPanel", () => {
       "Antigravity Updated",
       "stdio",
       savedAgent.config,
+      "{}",
     );
 
     const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
@@ -248,5 +254,61 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByLabelText("Executable path")).toHaveValue(devinPath);
       expect(screen.getByLabelText("Arguments")).toHaveValue("acp");
     });
+  });
+
+  it("tests an agent connection and saves default model on edit", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.testAgentConnection).mockResolvedValue({
+      ok: true,
+      needsAuth: false,
+      message: "Connected (1 option(s) available)",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "flash",
+          options: [
+            { value: "flash", name: "Flash", group: "Fast" },
+            { value: "opus", name: "Opus", group: "Smart" },
+          ],
+        },
+      ],
+    });
+    vi.mocked(api.updateAgentConnection).mockResolvedValue({
+      ...savedAgent,
+      default_config_options: JSON.stringify({ model: "opus" }),
+    });
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Test Antigravity" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Connected (1 option(s) available)"),
+      ).toBeInTheDocument();
+    });
+
+    const editButtons = screen.getAllByRole("button", { name: "Edit" });
+    await user.click(editButtons[0]);
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent default Model"),
+      "opus",
+    );
+    await user.click(screen.getByRole("button", { name: "Update agent" }));
+
+    expect(api.updateAgentConnection).toHaveBeenCalledWith(
+      "a1",
+      "Antigravity",
+      "stdio",
+      savedAgent.config,
+      JSON.stringify({ model: "opus" }),
+    );
   });
 });

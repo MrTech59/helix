@@ -4,20 +4,29 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  FlaskConical,
   FolderOpen,
   Pencil,
   Star,
   Trash2,
   X,
 } from "lucide-react";
-import type { AgentConnection, Transport } from "../types";
+import type {
+  AgentConnection,
+  AgentTestResult,
+  ConfigOptionChoice,
+  SessionConfigOption,
+  Transport,
+} from "../types";
 import {
   createAgentConnection,
   deleteAgentConnection,
   detectAgentExecutable,
   listAgentConnections,
   pickExecutableFile,
+  probeAgentConfigOptions,
   setDefaultAgentConnection,
+  testAgentConnection,
   updateAgentConnection,
 } from "../api";
 import { getActiveRemoteBackend, isTauriEnv } from "../backend";
@@ -121,6 +130,41 @@ function summarizeConfig(transport: Transport, rawConfig: string): string {
   return "";
 }
 
+function parseDefaultConfigOptions(raw: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const result: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v.trim()) {
+          result[k] = v;
+        }
+      }
+      return result;
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return {};
+}
+
+function groupConfigChoices(
+  choices: ConfigOptionChoice[],
+): Array<{ label: string | null; items: ConfigOptionChoice[] }> {
+  const groups: Array<{ label: string | null; items: ConfigOptionChoice[] }> =
+    [];
+  for (const choice of choices) {
+    const label = choice.group ?? null;
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) {
+      last.items.push(choice);
+    } else {
+      groups.push({ label, items: [choice] });
+    }
+  }
+  return groups;
+}
+
 export default function AgentConnectionPanel({
   onClose,
 }: AgentConnectionPanelProps) {
@@ -135,6 +179,17 @@ export default function AgentConnectionPanel({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<AgentConnection | null>(null);
+  const [defaultConfigOptions, setDefaultConfigOptions] = useState<
+    Record<string, string>
+  >({});
+  const [probedOptionsByAgent, setProbedOptionsByAgent] = useState<
+    Record<string, SessionConfigOption[]>
+  >({});
+  const [isProbingDefaults, setIsProbingDefaults] = useState(false);
+  const [testingAgentId, setTestingAgentId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<
+    Record<string, AgentTestResult>
+  >({});
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -249,7 +304,13 @@ export default function AgentConnectionPanel({
 
     try {
       if (editing) {
-        await updateAgentConnection(editing.id, name.trim(), transport, config);
+        await updateAgentConnection(
+          editing.id,
+          name.trim(),
+          transport,
+          config,
+          JSON.stringify(defaultConfigOptions),
+        );
       } else {
         await createAgentConnection(name.trim(), transport, config);
       }
@@ -270,7 +331,55 @@ export default function AgentConnectionPanel({
     setDetectWarning(null);
     setShowAdvanced(false);
     setEditing(null);
+    setDefaultConfigOptions({});
     setError(null);
+  };
+
+  const runAgentTest = async (id: string) => {
+    setTestingAgentId(id);
+    try {
+      const res = await testAgentConnection(id);
+      setTestResults((prev) => ({ ...prev, [id]: res }));
+      if (res.configOptions.length > 0) {
+        setProbedOptionsByAgent((prev) => ({ ...prev, [id]: res.configOptions }));
+      }
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: {
+          ok: false,
+          needsAuth: false,
+          message: String(err),
+          configOptions: [],
+        },
+      }));
+    } finally {
+      setTestingAgentId(null);
+    }
+  };
+
+  const startEditing = async (conn: AgentConnection) => {
+    setEditing(conn);
+    setPresetId("custom");
+    setName(conn.name);
+    setTransport(conn.transport);
+    setConfig(conn.config);
+    setDefaultConfigOptions(
+      parseDefaultConfigOptions(conn.default_config_options),
+    );
+    setShowAdvanced(false);
+    setError(null);
+    if (!probedOptionsByAgent[conn.id]) {
+      setIsProbingDefaults(true);
+      try {
+        const opts = await probeAgentConfigOptions(conn.id);
+        setProbedOptionsByAgent((prev) => ({ ...prev, [conn.id]: opts }));
+      } catch {
+        // ignore probe failures during edit
+      } finally {
+        setIsProbingDefaults(false);
+      }
+    }
   };
 
   const remove = async (id: string) => {
@@ -473,6 +582,75 @@ export default function AgentConnectionPanel({
               </div>
             )}
 
+            {editing && (
+              <div className="space-y-2 pt-2 border-t border-border/60">
+                <div className="text-xs font-medium text-muted-foreground">
+                  Default options (used in Quick Chats &amp; projects without overrides)
+                </div>
+                {isProbingDefaults ? (
+                  <p className="text-xs text-muted-foreground">
+                    Loading available options…
+                  </p>
+                ) : (probedOptionsByAgent[editing.id]?.length ?? 0) > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {probedOptionsByAgent[editing.id].map((opt) => (
+                      <div key={opt.id} className="space-y-1">
+                        <label className="text-xs text-muted-foreground">
+                          {opt.name}
+                        </label>
+                        <select
+                          aria-label={`Agent default ${opt.name}`}
+                          className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                          value={defaultConfigOptions[opt.id] ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDefaultConfigOptions((prev) => {
+                              const next = { ...prev };
+                              if (val) {
+                                next[opt.id] = val;
+                              } else {
+                                delete next[opt.id];
+                              }
+                              return next;
+                            });
+                          }}
+                        >
+                          <option value="">Agent default</option>
+                          {groupConfigChoices(opt.options).map((grp, idx) =>
+                            grp.label ? (
+                              <optgroup
+                                key={`${grp.label}-${idx}`}
+                                label={grp.label}
+                              >
+                                {grp.items.map((choice) => (
+                                  <option
+                                    key={choice.value}
+                                    value={choice.value}
+                                  >
+                                    {choice.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ) : (
+                              grp.items.map((choice) => (
+                                <option key={choice.value} value={choice.value}>
+                                  {choice.name}
+                                </option>
+                              ))
+                            ),
+                          )}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Click Test on the saved agent card to load selectable models/options.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex gap-2 pt-1">
               <Button size="sm" onClick={save}>
                 {editing ? "Update agent" : "Add agent"}
@@ -526,16 +704,18 @@ export default function AgentConnectionPanel({
                           )}
                           <Button
                             size="xs"
+                            variant="outline"
+                            aria-label={`Test ${conn.name}`}
+                            disabled={testingAgentId === conn.id}
+                            onClick={() => runAgentTest(conn.id)}
+                          >
+                            <FlaskConical className="h-3 w-3" />
+                            {testingAgentId === conn.id ? "Testing…" : "Test"}
+                          </Button>
+                          <Button
+                            size="xs"
                             variant="ghost"
-                            onClick={() => {
-                              setEditing(conn);
-                              setPresetId("custom");
-                              setName(conn.name);
-                              setTransport(conn.transport);
-                              setConfig(conn.config);
-                              setShowAdvanced(false);
-                              setError(null);
-                            }}
+                            onClick={() => startEditing(conn)}
                           >
                             <Pencil className="h-3 w-3" />
                             Edit
@@ -575,6 +755,20 @@ export default function AgentConnectionPanel({
                           {isExpanded ? "Hide JSON" : "Show JSON"}
                         </button>
                       </div>
+
+                      {testResults[conn.id] && (
+                        <div
+                          className={`text-xs px-2.5 py-1.5 rounded border ${
+                            testResults[conn.id].ok
+                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                              : testResults[conn.id].needsAuth
+                                ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                : "bg-destructive/10 text-destructive border-destructive/30"
+                          }`}
+                        >
+                          {testResults[conn.id].message}
+                        </div>
+                      )}
 
                       {isExpanded && (
                         <pre className="text-xs font-mono text-muted-foreground overflow-auto bg-muted/40 p-2 rounded border border-border">
