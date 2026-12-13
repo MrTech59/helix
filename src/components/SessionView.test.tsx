@@ -829,4 +829,53 @@ describe("SessionView", () => {
 
     expect(screen.queryByText(/Thought process/i)).not.toBeInTheDocument();
   });
+
+  it("supports keyboard navigation and search filtering in @file mention popup", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue([
+      "src/App.tsx",
+      "src/settings.ts",
+      "README.md",
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = screen.getByPlaceholderText("Type a message...");
+    await user.type(input, "Check @");
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: "src/App.tsx" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(input).toHaveValue("Check @src/settings.ts ");
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // Now test filtering via search box inside the popup
+    await user.type(input, "and @");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: "Filter workspace files" }),
+      ).toBeInTheDocument();
+    });
+
+    const filterInput = screen.getByRole("textbox", {
+      name: "Filter workspace files",
+    });
+    await user.type(filterInput, "readme");
+    expect(
+      screen.queryByRole("option", { name: "src/App.tsx" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "README.md" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await user.keyboard("{Enter}");
+    expect(input).toHaveValue("Check @src/settings.ts and @README.md ");
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
 });

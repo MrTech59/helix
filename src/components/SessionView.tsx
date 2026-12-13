@@ -14,6 +14,7 @@ import {
   FolderKanban,
   ImagePlus,
   Pencil,
+  Search,
   Send,
   Settings2,
   Square,
@@ -179,6 +180,11 @@ export default function SessionView({
   const [showThought, setShowThought] = useState(false);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
   const [fileResults, setFileResults] = useState<string[]>([]);
+  const [selectedFileIndex, setSelectedFileIndex] = useState(0);
+  const [fileSearchFilter, setFileSearchFilter] = useState("");
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const composerInputRef = useRef<HTMLInputElement>(null);
+  const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
@@ -525,9 +531,20 @@ export default function SessionView({
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
   const mentionQuery = mentionMatch ? mentionMatch[1] : null;
 
+  const displayedFiles = fileSearchFilter.trim()
+    ? fileResults.filter((p) =>
+        p.toLowerCase().includes(fileSearchFilter.trim().toLowerCase()),
+      )
+    : fileResults;
+
+  const isMentionOpen =
+    mentionQuery !== null && !mentionDismissed && fileResults.length > 0;
+
   useEffect(() => {
     if (mentionQuery === null) {
       setFileResults([]);
+      setFileSearchFilter("");
+      setSelectedFileIndex(0);
       return;
     }
     let cancelled = false;
@@ -542,6 +559,50 @@ export default function SessionView({
       cancelled = true;
     };
   }, [session.id, mentionQuery]);
+
+  useEffect(() => {
+    setSelectedFileIndex(0);
+  }, [fileResults, fileSearchFilter]);
+
+  useEffect(() => {
+    if (!isMentionOpen) return;
+    fileItemRefs.current[selectedFileIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isMentionOpen, selectedFileIndex]);
+
+  const selectMentionFile = (filePath: string) => {
+    setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `));
+    setFileResults([]);
+    setFileSearchFilter("");
+    setSelectedFileIndex(0);
+    setMentionDismissed(false);
+    composerInputRef.current?.focus();
+  };
+
+  const handleMentionKeyDown = (e: React.KeyboardEvent) => {
+    if (!isMentionOpen) return;
+    if (e.key === "ArrowDown") {
+      if (displayedFiles.length === 0) return;
+      e.preventDefault();
+      setSelectedFileIndex((prev) => (prev + 1) % displayedFiles.length);
+    } else if (e.key === "ArrowUp") {
+      if (displayedFiles.length === 0) return;
+      e.preventDefault();
+      setSelectedFileIndex(
+        (prev) => (prev - 1 + displayedFiles.length) % displayedFiles.length,
+      );
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      const target = displayedFiles[selectedFileIndex] ?? displayedFiles[0];
+      if (!target) return;
+      e.preventDefault();
+      selectMentionFile(target);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setMentionDismissed(true);
+      composerInputRef.current?.focus();
+    }
+  };
 
   const pickAgent = async (id: string) => {
     setOpenMenu(null);
@@ -1251,27 +1312,67 @@ export default function SessionView({
           </div>
         )}
 
-        {fileResults.length > 0 && (
-          <div className="absolute bottom-full left-3 right-3 mb-1.5 max-h-52 overflow-auto rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
-            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Workspace Files
+        {isMentionOpen && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
+            <div className="px-2.5 py-2 border-b border-border/70 flex items-center justify-between gap-2 bg-muted/30">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Workspace Files
+                </span>
+                <span className="text-[10px] font-mono text-muted-foreground">
+                  ({displayedFiles.length})
+                </span>
+              </div>
+              <div className="relative flex-1 max-w-xs">
+                <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  aria-label="Filter workspace files"
+                  placeholder="Filter files..."
+                  value={fileSearchFilter}
+                  onChange={(e) => setFileSearchFilter(e.target.value)}
+                  onKeyDown={handleMentionKeyDown}
+                  className="w-full h-6 pl-6 pr-2 rounded border border-border bg-background text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </div>
             </div>
-            {fileResults.map((filePath) => (
-              <button
-                key={filePath}
-                type="button"
-                onClick={() => {
-                  setInput((prev) =>
-                    prev.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `),
+            <div
+              role="listbox"
+              aria-label="Workspace files"
+              className="max-h-56 overflow-y-auto p-1"
+            >
+              {displayedFiles.length === 0 ? (
+                <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                  No matching files
+                </div>
+              ) : (
+                displayedFiles.map((filePath, idx) => {
+                  const isSelected = idx === selectedFileIndex;
+                  return (
+                    <button
+                      key={filePath}
+                      ref={(el) => {
+                        fileItemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onMouseEnter={() => setSelectedFileIndex(idx)}
+                      onClick={() => selectMentionFile(filePath)}
+                      className={cn(
+                        "w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left text-xs font-mono transition-colors",
+                        isSelected
+                          ? "bg-accent text-accent-foreground"
+                          : "hover:bg-accent/60",
+                      )}
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <span className="truncate">{filePath}</span>
+                    </button>
                   );
-                  setFileResults([]);
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent font-mono"
-              >
-                <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                <span className="truncate">{filePath}</span>
-              </button>
-            ))}
+                })
+              )}
+            </div>
           </div>
         )}
 
@@ -1340,10 +1441,15 @@ export default function SessionView({
               <ImagePlus className="h-4 w-4" />
             </button>
             <input
+              ref={composerInputRef}
               className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
               placeholder="Type a message..."
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setMentionDismissed(false);
+              }}
+              onKeyDown={handleMentionKeyDown}
               onPaste={(e) => {
                 const items = e.clipboardData?.items;
                 if (!items) return;
