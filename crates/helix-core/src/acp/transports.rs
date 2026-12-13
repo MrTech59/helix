@@ -134,6 +134,97 @@ pub struct StdioTransport {
     stderr_lines: Arc<Mutex<Vec<String>>>,
 }
 
+pub fn resolve_command_in_dirs(
+    command: &str,
+    search_dirs: &[std::path::PathBuf],
+    extensions: &[&str],
+) -> Option<std::path::PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let direct = std::path::Path::new(trimmed);
+    let has_separator =
+        trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':');
+    if has_separator {
+        if direct.is_file() {
+            return Some(direct.to_path_buf());
+        }
+        if direct.extension().is_none() {
+            for ext in extensions {
+                let candidate = std::path::PathBuf::from(format!("{}{}", trimmed, ext));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        return None;
+    }
+
+    let has_ext = direct.extension().is_some();
+    for dir in search_dirs {
+        if has_ext {
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        } else {
+            for ext in extensions {
+                let candidate = dir.join(format!("{}{}", trimmed, ext));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            let bare = dir.join(trimmed);
+            if bare.is_file() {
+                return Some(bare);
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_stdio_command(command: &str) -> String {
+    #[cfg(windows)]
+    {
+        let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let home = std::path::PathBuf::from(profile);
+            dirs.push(home.join(".opencode").join("bin"));
+            dirs.push(home.join(".bun").join("bin"));
+            dirs.push(home.join(".local").join("bin"));
+            dirs.push(home.join(".cargo").join("bin"));
+            dirs.push(home.join("scoop").join("shims"));
+        }
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                std::path::PathBuf::from(local_app)
+                    .join("Programs")
+                    .join("opencode"),
+            );
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            dirs.push(std::path::PathBuf::from(pf).join("nodejs"));
+        }
+
+        if let Some(found) =
+            resolve_command_in_dirs(command, &dirs, &[".exe", ".cmd", ".bat", ".com"])
+        {
+            return found.to_string_lossy().to_string();
+        }
+    }
+
+    command.to_string()
+}
+
 impl StdioTransport {
     pub async fn spawn(
         command: String,
@@ -149,7 +240,8 @@ impl StdioTransport {
         working_dir: Option<String>,
         on_stderr: Option<StderrCallback>,
     ) -> Result<Self> {
-        let mut cmd = Command::new(command);
+        let resolved_command = resolve_stdio_command(&command);
+        let mut cmd = Command::new(resolved_command);
         cmd.args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

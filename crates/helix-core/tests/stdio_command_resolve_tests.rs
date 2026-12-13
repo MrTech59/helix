@@ -1,0 +1,56 @@
+use helix_core::acp::transports::resolve_command_in_dirs;
+use std::fs;
+use std::path::PathBuf;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "helix-cmd-resolve-{}-{}",
+        name,
+        uuid::Uuid::new_v4()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn resolves_bare_command_to_cmd_shim_in_search_dirs() {
+    let dir = temp_dir("cmd-shim");
+    let shim = dir.join("opencode.cmd");
+    fs::write(&shim, "@echo off\r\n").unwrap();
+
+    let found = resolve_command_in_dirs("opencode", &[dir.clone()], &[".exe", ".cmd", ".bat"]);
+    assert_eq!(found, Some(shim));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prefers_exe_over_cmd_when_both_exist_in_same_dir() {
+    let dir = temp_dir("prefer-exe");
+    let exe = dir.join("opencode.exe");
+    let cmd = dir.join("opencode.cmd");
+    fs::write(&exe, b"MZ").unwrap();
+    fs::write(&cmd, "@echo off\r\n").unwrap();
+
+    let found = resolve_command_in_dirs("opencode", &[dir.clone()], &[".exe", ".cmd", ".bat"]);
+    assert_eq!(found, Some(exe));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolves_path_without_extension_to_cmd_and_returns_none_when_missing() {
+    let dir = temp_dir("path-no-ext");
+    let shim = dir.join("opencode.cmd");
+    fs::write(&shim, "@echo off\r\n").unwrap();
+
+    let path_without_ext = dir.join("opencode").to_string_lossy().to_string();
+    let found = resolve_command_in_dirs(&path_without_ext, &[], &[".exe", ".cmd"]);
+    assert_eq!(found, Some(shim));
+
+    let missing = resolve_command_in_dirs("nonexistent-bin", &[dir.clone()], &[".exe", ".cmd"]);
+    assert_eq!(missing, None);
+
+    let _ = fs::remove_dir_all(&dir);
+}
