@@ -1,6 +1,6 @@
 [package]
 name = "helix-core"
-version = "0.1.16"
+version = "0.1.17"
 description = "Shared core for Helix ACP harness (ACP client, SQLite DB, auth, and session services)"
 edition = "2024"
 
