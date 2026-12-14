@@ -7,6 +7,7 @@ import {
   Clock,
   Database,
   ExternalLink,
+  Eye,
   FileCode2,
   FileDiff,
   Loader2,
@@ -37,14 +38,17 @@ import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import {
   clearWorkerLiveStreaming,
   getWorkerLiveSnapshot,
+  isFileToolCall,
   subscribeWorkerStreamStore,
 } from "./workerStreamStore";
 
 interface TeamworkWorkerStreamProps {
   task: TeamworkTask;
   taskStats?: TeamworkTaskStats | null;
+  workspaceDir?: string | null;
   onRetryTask?: (taskId: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
+  onOpenWorkspaceFile?: (path: string) => void;
 }
 
 function parseToolMessage(content: string): ToolCallState | null {
@@ -140,18 +144,131 @@ function WorkerChangesCard({ entries }: { entries: FileChangeEntry[] }) {
   );
 }
 
+function normalizeFilePathString(raw: string): string {
+  let clean = raw.trim().replace(/^['"]|['"]$/g, "");
+  if (/^\/[a-zA-Z]:[\\/]/.test(clean)) {
+    clean = clean.slice(1);
+  }
+  return clean;
+}
+
+export function extractFileToolMeta(
+  tc: ToolCallState,
+  workspaceDir?: string | null,
+): {
+  fullPath: string;
+  displayPath: string;
+  opLabel: "Read" | "Write" | "Edit";
+} | null {
+  if (!isFileToolCall(tc.name, tc.title, tc.kind)) {
+    return null;
+  }
+
+  let candidate = "";
+  if (tc.title && tc.title.startsWith("File ")) {
+    candidate = tc.title.slice("File ".length).trim();
+  }
+  if (!candidate && tc.command) {
+    try {
+      const parsed = JSON.parse(tc.command) as Record<string, unknown>;
+      const p =
+        parsed.Path ??
+        parsed.path ??
+        parsed.TargetFile ??
+        parsed.target_file ??
+        parsed.filePath;
+      if (typeof p === "string") candidate = p;
+    } catch {
+      // ignore non-JSON command
+    }
+  }
+  if (!candidate) return null;
+
+  const fullPath = normalizeFilePathString(candidate);
+  const fullPosix = fullPath.replace(/\\/g, "/");
+  let displayPath = fullPosix;
+  if (workspaceDir) {
+    const rootPosix = normalizeFilePathString(workspaceDir)
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    if (fullPosix.toLowerCase().startsWith(`${rootPosix.toLowerCase()}/`)) {
+      displayPath = fullPosix.slice(rootPosix.length + 1);
+    }
+  }
+
+  const nameLower = (tc.name || "").toLowerCase();
+  const kindLower = (tc.kind || "").toLowerCase();
+  const opLabel: "Read" | "Write" | "Edit" =
+    nameLower.includes("write") ||
+    nameLower.includes("create") ||
+    kindLower === "write"
+      ? "Write"
+      : nameLower.includes("edit") ||
+          nameLower.includes("replace") ||
+          kindLower === "edit"
+        ? "Edit"
+        : "Read";
+
+  return { fullPath, displayPath, opLabel };
+}
+
 function ToolCallItem({
   tc,
   taskStatus,
+  workspaceDir,
+  onOpenWorkspaceFile,
 }: {
   tc: ToolCallState;
   taskStatus?: string;
+  workspaceDir?: string | null;
+  onOpenWorkspaceFile?: (path: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const status = (tc.status || "pending").toLowerCase();
   const isDone = status === "completed" || status === "done";
   const isFailed =
     status === "failed" || status === "error" || status === "cancelled";
+
+  const fileMeta = extractFileToolMeta(tc, workspaceDir);
+  if (fileMeta) {
+    return (
+      <div className="rounded-lg border border-border/80 bg-card/50 text-[11px] overflow-hidden">
+        <button
+          type="button"
+          title={fileMeta.fullPath}
+          onClick={() => onOpenWorkspaceFile?.(fileMeta.fullPath)}
+          disabled={!onOpenWorkspaceFile}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left disabled:cursor-default"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {isDone ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+            ) : isFailed ? (
+              <XCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
+            ) : taskStatus === "in_progress" ? (
+              <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+            ) : taskStatus === "completed" ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500/70 shrink-0" />
+            ) : (
+              <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            )}
+            <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="font-mono text-foreground truncate">
+              {fileMeta.displayPath}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="px-1.5 py-0 rounded bg-muted text-[9px] uppercase text-muted-foreground font-medium">
+              {fileMeta.opLabel}
+            </span>
+            {onOpenWorkspaceFile && (
+              <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+            )}
+          </div>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-lg border border-border/80 bg-card/50 text-[11px] overflow-hidden">
@@ -210,8 +327,10 @@ function ToolCallItem({
 export default function TeamworkWorkerStream({
   task,
   taskStats,
+  workspaceDir,
   onRetryTask,
   onOpenWorkerSession,
+  onOpenWorkspaceFile,
 }: TeamworkWorkerStreamProps) {
   const workerSessionId = task.worker_session_id;
   const [messages, setMessages] = useState<Message[]>([]);
@@ -416,7 +535,15 @@ export default function TeamworkWorkerStream({
               if (m.role === "tool") {
                 const tc = parseToolMessage(m.content);
                 if (!tc) return null;
-                return <ToolCallItem key={m.id} tc={tc} taskStatus={task.status} />;
+                return (
+                  <ToolCallItem
+                    key={m.id}
+                    tc={tc}
+                    taskStatus={task.status}
+                    workspaceDir={workspaceDir}
+                    onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  />
+                );
               }
               if (m.role === "changes") {
                 try {
@@ -496,7 +623,13 @@ export default function TeamworkWorkerStream({
             {liveToolCalls.length > 0 && (
               <div className="space-y-1.5">
                 {liveToolCalls.map((tc) => (
-                  <ToolCallItem key={tc.toolCallId} tc={tc} taskStatus={task.status} />
+                  <ToolCallItem
+                    key={tc.toolCallId}
+                    tc={tc}
+                    taskStatus={task.status}
+                    workspaceDir={workspaceDir}
+                    onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  />
                 ))}
               </div>
             )}

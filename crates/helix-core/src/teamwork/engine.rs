@@ -839,6 +839,11 @@ async fn run_single_worker_task(
             .insert(child_session.id.clone());
     }
 
+    acp_manager
+        .browser_pool
+        .mark_headless_only(&child_session.id)
+        .await;
+
     acp_manager.teamwork_session_bindings.lock().await.insert(
         child_session.id.clone(),
         TeamworkSessionBinding::Worker {
@@ -916,6 +921,11 @@ async fn run_single_worker_task(
         .lock()
         .await
         .remove(&child_session.id);
+
+    acp_manager
+        .browser_pool
+        .close_session(&child_session.id)
+        .await;
 
     // Check if worker reported outcome via MCP
     if let Ok(current) = get_teamwork_task(&db, &task.id).await {

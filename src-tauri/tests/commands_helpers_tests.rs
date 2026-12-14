@@ -608,3 +608,64 @@ fn build_acp_mcp_server_descriptor_formats_stdio_and_http() {
     assert_eq!(http_desc["headers"][0]["name"], "Authorization");
     assert_eq!(http_desc["headers"][0]["value"], "Bearer x");
 }
+
+#[test]
+fn read_workspace_file_at_reads_normalizes_detects_binary_and_blocks_traversal() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-read-ws-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(tmp_dir.join("src")).unwrap();
+
+    std::fs::write(tmp_dir.join("src/app.ts"), "export const x = 42;\n").unwrap();
+    std::fs::write(tmp_dir.join("README.md"), "# Hello\n").unwrap();
+    std::fs::write(tmp_dir.join("bin.dat"), &[0u8, 1, 2, 3]).unwrap();
+
+    let ts = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        "src/app.ts",
+    )
+    .expect("should read relative ts file");
+    assert_eq!(ts.relative_path, "src/app.ts");
+    assert_eq!(ts.language, "typescript");
+    assert_eq!(ts.content, "export const x = 42;\n");
+    assert!(!ts.is_binary);
+    assert!(!ts.truncated);
+
+    // Leading slash before drive letter on Windows (e.g. /C:/...)
+    let abs_with_leading_slash = format!(
+        "/{}",
+        tmp_dir
+            .join("README.md")
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    let md = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        &abs_with_leading_slash,
+    )
+    .expect("should normalize leading slash on Windows absolute path");
+    assert_eq!(md.relative_path, "README.md");
+    assert_eq!(md.language, "markdown");
+
+    let bin = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        "bin.dat",
+    )
+    .expect("should detect binary file");
+    assert!(bin.is_binary);
+    assert!(bin.content.is_empty());
+
+    let outside = std::env::temp_dir().join("helix-outside-secret.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    let err = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        outside.to_str().unwrap(),
+    )
+    .unwrap_err();
+    assert!(err.contains("outside the workspace"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = std::fs::remove_file(&outside);
+}

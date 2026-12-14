@@ -18,6 +18,7 @@ import {
   FileDiff,
   FileText,
   FolderKanban,
+  FolderOpen,
   Gauge,
   GitBranch,
   GitFork,
@@ -84,6 +85,7 @@ import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
 import PlanChecklistCard from "./PlanChecklistCard";
+import WorkspaceFilesView from "./WorkspaceFilesView";
 import {
   extractPendingQuestions,
   QuestionChoiceCard,
@@ -396,6 +398,13 @@ export default function SessionView({
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [projectMcpIds, setProjectMcpIds] = useState<string[] | null>(null);
+  const [projectWorkingDir, setProjectWorkingDir] = useState<string | null>(
+    null,
+  );
+  const [workspaceFileRequest, setWorkspaceFileRequest] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
   const [sessionMcpOverride, setSessionMcpOverride] = useState<string[] | null>(
     () => parseMcpIdList(session.enabled_mcp_server_ids),
   );
@@ -435,9 +444,9 @@ export default function SessionView({
   const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
     number | null
   >(0);
-  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<"chat" | "dag">(
-    "chat",
-  );
+  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<
+    "chat" | "dag" | "files"
+  >("chat");
   const [teamworkDrawerTab, setTeamworkDrawerTab] = useState<
     "board" | "workers" | "feed"
   >("board");
@@ -562,12 +571,17 @@ export default function SessionView({
       .catch(() => {});
     if (session.project_id) {
       getProject(session.project_id)
-        .then((proj) =>
-          setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids)),
-        )
-        .catch(() => setProjectMcpIds(null));
+        .then((proj) => {
+          setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids));
+          setProjectWorkingDir(proj.working_dir || null);
+        })
+        .catch(() => {
+          setProjectMcpIds(null);
+          setProjectWorkingDir(null);
+        });
     } else {
       setProjectMcpIds(null);
+      setProjectWorkingDir(null);
     }
 
     let unlistenPrompt: UnlistenFn | undefined;
@@ -2520,6 +2534,21 @@ export default function SessionView({
                 </Button>
               )}
               <Button
+                type="button"
+                variant={teamworkCanvasTab === "files" ? "secondary" : "outline"}
+                size="xs"
+                aria-label="Workspace files"
+                title="Browse workspace files"
+                onClick={() =>
+                  setTeamworkCanvasTab((prev) =>
+                    prev === "files" ? "chat" : "files",
+                  )
+                }
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span className={compact ? "sr-only" : ""}>Files</span>
+              </Button>
+              <Button
                 variant={
                   showSidePanel && sidePanelTab === "browser"
                     ? "secondary"
@@ -2625,7 +2654,9 @@ export default function SessionView({
           />
         )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {(teamworkEnabled || activeTeamworkRun) && (
+          {(teamworkEnabled ||
+            activeTeamworkRun ||
+            teamworkCanvasTab === "files") && (
             <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
               <div className="inline-flex items-center rounded-lg border border-border/80 bg-background/60 p-0.5 text-xs">
                 <button
@@ -2641,40 +2672,63 @@ export default function SessionView({
                   <MessageSquare className="h-3.5 w-3.5" />
                   <span>Chat</span>
                 </button>
+                {(teamworkEnabled || activeTeamworkRun) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTeamworkCanvasTab("dag");
+                      if (showTeamworkDrawer && teamworkDrawerTab === "board") {
+                        if (
+                          teamworkTasks.some((t) => Boolean(t.worker_session_id))
+                        ) {
+                          setTeamworkDrawerTab("workers");
+                        } else {
+                          setShowTeamworkDrawer(false);
+                        }
+                      }
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
+                      teamworkCanvasTab === "dag"
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span>Execution Graph (DAG)</span>
+                    {teamworkTasks.length > 0 && (
+                      <span className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px]">
+                        {teamworkTasks.length}
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setTeamworkCanvasTab("dag");
-                    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
-                      if (
-                        teamworkTasks.some((t) => Boolean(t.worker_session_id))
-                      ) {
-                        setTeamworkDrawerTab("workers");
-                      } else {
-                        setShowTeamworkDrawer(false);
-                      }
-                    }
-                  }}
+                  onClick={() => setTeamworkCanvasTab("files")}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
-                    teamworkCanvasTab === "dag"
+                    teamworkCanvasTab === "files"
                       ? "bg-card text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  <span>Execution Graph (DAG)</span>
-                  {teamworkTasks.length > 0 && (
-                    <span className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px]">
-                      {teamworkTasks.length}
-                    </span>
-                  )}
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>Files</span>
                 </button>
               </div>
             </div>
           )}
 
-          {teamworkCanvasTab === "dag" && (teamworkEnabled || activeTeamworkRun) ? (
+          {teamworkCanvasTab === "files" ? (
+            <WorkspaceFilesView
+              sessionId={session.id}
+              workspaceDir={projectWorkingDir}
+              requestedFile={workspaceFileRequest}
+              onClose={() => setTeamworkCanvasTab("chat")}
+            />
+          ) : teamworkCanvasTab === "dag" &&
+            (teamworkEnabled || activeTeamworkRun) ? (
             activeTeamworkRun && teamworkTasks.length > 0 ? (
               <TeamworkDagGraph
                 run={activeTeamworkRun}
@@ -4982,6 +5036,11 @@ export default function SessionView({
               );
             }}
             onOpenWorkerSession={onOpenSession}
+            workspaceDir={projectWorkingDir}
+            onOpenWorkspaceFile={(filePath) => {
+              setWorkspaceFileRequest({ path: filePath, nonce: Date.now() });
+              setTeamworkCanvasTab("files");
+            }}
           />
         )}
       </div>

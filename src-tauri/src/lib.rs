@@ -262,6 +262,7 @@ pub fn run() {
             commands::delete_permission_rule,
             commands::cancel_prompt,
             commands::list_session_workspace_files,
+            commands::read_session_workspace_file,
             commands::send_prompt,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,

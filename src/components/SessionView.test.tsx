@@ -75,6 +75,7 @@ vi.mock("../api", () => ({
   listMessagesForSession: vi.fn(),
   listSessionAvailableCommands: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
+  readSessionWorkspaceFile: vi.fn(),
   readSubagentActivity: vi.fn(),
   respondPermission: vi.fn(),
   retainMemory: vi.fn(),

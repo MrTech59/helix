@@ -417,6 +417,16 @@ export interface TeamPresetInput {
   isDefault?: boolean;
 }
 
+export interface WorkspaceFileContent {
+  path: string;
+  relativePath: string;
+  content: string;
+  sizeBytes: number;
+  truncated: boolean;
+  isBinary: boolean;
+  language: string;
+}
+
 export interface GenerateTeamPresetInput {
   description: string;
   projectId?: string | null;

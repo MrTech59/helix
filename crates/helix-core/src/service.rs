@@ -3741,6 +3741,147 @@ pub async fn list_session_workspace_files(
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileContent {
+    pub path: String,
+    pub relative_path: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub is_binary: bool,
+    pub language: String,
+}
+
+fn normalize_requested_workspace_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        trimmed[1..].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn infer_language_from_path(path: &std::path::Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" => "javascript",
+        "jsx" => "jsx",
+        "rs" => "rust",
+        "py" => "python",
+        "md" | "markdown" | "mdx" => "markdown",
+        "json" | "jsonc" => "json",
+        "css" | "scss" => "css",
+        "html" | "htm" => "html",
+        "toml" => "toml",
+        "yml" | "yaml" => "yaml",
+        "sql" => "sql",
+        "gd" => "gdscript",
+        "sh" | "bash" | "zsh" => "shell",
+        "ps1" => "powershell",
+        _ => "text",
+    }
+    .to_string()
+}
+
+pub fn read_workspace_file_at(
+    working_dir: &str,
+    requested_path: &str,
+) -> Result<WorkspaceFileContent, String> {
+    const MAX_READ_BYTES: usize = 512 * 1024;
+    let norm_req = normalize_requested_workspace_path(requested_path);
+    if norm_req.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+
+    let root = std::fs::canonicalize(working_dir)
+        .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
+    let req_p = std::path::PathBuf::from(&norm_req);
+    let candidate = if req_p.is_absolute() {
+        req_p
+    } else {
+        root.join(req_p)
+    };
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
+
+    if !canonical.starts_with(&root) {
+        return Err("Path is outside the workspace directory".to_string());
+    }
+
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", norm_req, e))?;
+    if !meta.is_file() {
+        return Err("Selected path is not a file".to_string());
+    }
+
+    let size_bytes = meta.len();
+    let raw_bytes = std::fs::read(&canonical)
+        .map_err(|e| format!("Failed to read '{}': {}", norm_req, e))?;
+    let truncated = raw_bytes.len() > MAX_READ_BYTES;
+    let slice = if truncated {
+        &raw_bytes[..MAX_READ_BYTES]
+    } else {
+        &raw_bytes[..]
+    };
+
+    let probe_len = slice.len().min(8192);
+    let is_binary = slice[..probe_len].contains(&0);
+    let content = if is_binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(slice).to_string()
+    };
+
+    let rel = canonical
+        .strip_prefix(&root)
+        .unwrap_or(&canonical)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    Ok(WorkspaceFileContent {
+        path: canonical.to_string_lossy().to_string(),
+        relative_path: rel,
+        content,
+        size_bytes,
+        truncated,
+        is_binary,
+        language: infer_language_from_path(&canonical),
+    })
+}
+
+pub async fn read_session_workspace_file(
+    db: &Db,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileContent, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    read_workspace_file_at(&cwd, &path)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FileChangeEntry {
     pub path: String,
     pub status: String,

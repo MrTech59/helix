@@ -690,6 +690,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "read_session_workspace_file" => {
+            let res = service::read_session_workspace_file(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "path")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "send_prompt" => {
             let attachments: Option<Vec<service::PromptAttachment>> = args
                 .get("attachments")

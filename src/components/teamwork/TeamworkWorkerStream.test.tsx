@@ -238,4 +238,55 @@ describe("TeamworkWorkerStream", () => {
     ).toBeInTheDocument();
     keepaliveUnsub();
   });
+
+  it("renders file tool calls as lightweight non-expanding relative-path rows and opens them on click", async () => {
+    const onOpenWorkspaceFile = vi.fn();
+    render(
+      <TeamworkWorkerStream
+        task={task}
+        workspaceDir="C:\\temp\\test-agents-2"
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onOpenWorkerSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Initial analysis complete.")).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "toolCall",
+          toolCallId: "tc-file-1",
+          name: "write_file",
+          kind: "write",
+          title: "File /C:/temp/test-agents-2/src/timer/controller.test.ts",
+          status: "completed",
+          command: JSON.stringify({
+            Path: "/C:/temp/test-agents-2/src/timer/controller.test.ts",
+            Content: "SUPER_SECRET_RAW_PAYLOAD_NOT_IN_DOM",
+          }),
+        },
+      });
+    });
+
+    const fileBtn = screen.getByRole("button", {
+      name: /src\/timer\/controller\.test\.ts/i,
+    });
+    expect(fileBtn).toBeInTheDocument();
+    expect(screen.getByText("Write")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/SUPER_SECRET_RAW_PAYLOAD_NOT_IN_DOM/),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(fileBtn);
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith(
+      "C:/temp/test-agents-2/src/timer/controller.test.ts",
+    );
+    expect(
+      screen.queryByText(/SUPER_SECRET_RAW_PAYLOAD_NOT_IN_DOM/),
+    ).not.toBeInTheDocument();
+  });
 });

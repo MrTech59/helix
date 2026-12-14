@@ -1,7 +1,7 @@
 pub mod cdp;
 pub mod mcp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -1242,6 +1242,7 @@ pub struct BrowserManagerPool {
     default_manager: Arc<BrowserManager>,
     sessions: TokioMutex<HashMap<String, Arc<BrowserManager>>>,
     native_driver: TokioMutex<Option<Arc<dyn NativeBrowserDriver>>>,
+    headless_only_sessions: TokioMutex<HashSet<String>>,
 }
 
 impl BrowserManagerPool {
@@ -1253,14 +1254,39 @@ impl BrowserManagerPool {
         self.default_manager.clone()
     }
 
+    pub async fn mark_headless_only(&self, session_id: &str) {
+        let sid = session_id.trim();
+        if !sid.is_empty() {
+            self.headless_only_sessions
+                .lock()
+                .await
+                .insert(sid.to_string());
+        }
+    }
+
+    pub async fn close_session(&self, session_id: &str) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        self.headless_only_sessions.lock().await.remove(sid);
+        let mgr = self.sessions.lock().await.remove(sid);
+        if let Some(m) = mgr {
+            let _ = m.close().await;
+        }
+    }
+
     pub async fn set_native_driver(&self, driver: Arc<dyn NativeBrowserDriver>) {
         {
             let mut guard = self.native_driver.lock().await;
             *guard = Some(driver.clone());
         }
+        let headless_only = self.headless_only_sessions.lock().await.clone();
         let sessions = self.sessions.lock().await;
-        for mgr in sessions.values() {
-            mgr.set_native_driver(driver.clone()).await;
+        for (sid, mgr) in sessions.iter() {
+            if !headless_only.contains(sid) {
+                mgr.set_native_driver(driver.clone()).await;
+            }
         }
     }
 
@@ -1268,7 +1294,12 @@ impl BrowserManagerPool {
         let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return self.default_manager.clone();
         };
-        let native_driver = self.native_driver.lock().await.clone();
+        let is_headless_only = self.headless_only_sessions.lock().await.contains(sid);
+        let native_driver = if is_headless_only {
+            None
+        } else {
+            self.native_driver.lock().await.clone()
+        };
         let mut guard = self.sessions.lock().await;
         let mgr = guard
             .entry(sid.to_string())

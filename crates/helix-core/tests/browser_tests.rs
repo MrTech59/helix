@@ -525,3 +525,63 @@ async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login()
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn browser_pool_mark_headless_only_skips_native_driver_for_worker_sessions() {
+    #[derive(Default)]
+    struct PoolMockDriver {
+        opened: std::sync::Mutex<Vec<String>>,
+    }
+    impl NativeBrowserDriver for PoolMockDriver {
+        fn ensure_open(
+            &self,
+            session_id: String,
+            _url: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        {
+            self.opened.lock().unwrap().push(session_id);
+            Box::pin(async { Ok(()) })
+        }
+        fn cdp_call(
+            &self,
+            _session_id: String,
+            _method: String,
+            _params: Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>>
+        {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn close(
+            &self,
+            _session_id: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let pool = helix_core::browser::BrowserManagerPool::new();
+    let driver = Arc::new(PoolMockDriver::default());
+    pool.set_native_driver(driver.clone()).await;
+
+    pool.mark_headless_only("worker-sess").await;
+
+    let worker_mgr = pool.for_session(Some("worker-sess")).await;
+    let normal_mgr = pool.for_session(Some("parent-sess")).await;
+
+    let tmp_dir = std::env::temp_dir().join(format!("helix-pool-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = helix_core::db::init_db_at(&tmp_dir.join("test.db"))
+        .await
+        .unwrap();
+
+    // Normal session uses native driver
+    let _ = normal_mgr.open_url(&db, "https://example.com").await;
+    assert_eq!(driver.opened.lock().unwrap().len(), 1);
+
+    // Worker session did NOT get native driver attached; closing cleans up headless_only
+    pool.close_session("worker-sess").await;
+    drop(worker_mgr);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

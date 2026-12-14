@@ -64,6 +64,8 @@ interface TeamworkDrawerProps {
   onMergeWorktree: (taskId: string) => void;
   onAddNote: (runId: string, content: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
+  workspaceDir?: string | null;
+  onOpenWorkspaceFile?: (path: string) => void;
 }
 
 type DrawerTab = "board" | "workers" | "feed";
@@ -120,6 +122,8 @@ export default function TeamworkDrawer({
   onMergeWorktree,
   onAddNote,
   onOpenWorkerSession,
+  workspaceDir,
+  onOpenWorkspaceFile,
 }: TeamworkDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>(initialTab);
   useEffect(() => {
@@ -302,8 +306,10 @@ export default function TeamworkDrawer({
                     key={activeWorkerTask.id}
                     task={activeWorkerTask}
                     taskStats={stats?.byTask?.[activeWorkerTask.id] ?? null}
+                    workspaceDir={workspaceDir}
                     onRetryTask={(taskId) => onRetryTask(taskId)}
                     onOpenWorkerSession={onOpenWorkerSession}
+                    onOpenWorkspaceFile={onOpenWorkspaceFile}
                   />
                 </div>
               )}

@@ -22,6 +22,30 @@ export interface WorkerLiveSnapshot {
   doneVersion: number;
 }
 
+export function isFileToolCall(
+  name?: string,
+  title?: string,
+  kind?: string,
+): boolean {
+  const n = (name || "").toLowerCase();
+  const k = (kind || "").toLowerCase();
+  if (
+    n === "read_file" ||
+    n === "write_file" ||
+    n === "edit_file" ||
+    n === "view_file" ||
+    n === "create_file" ||
+    n === "replace_file_content" ||
+    n === "multi_replace_file_content" ||
+    k === "read" ||
+    k === "edit" ||
+    k === "write"
+  ) {
+    return true;
+  }
+  return Boolean(title && title.startsWith("File "));
+}
+
 const EMPTY_SNAPSHOT: WorkerLiveSnapshot = {
   streamingText: "",
   streamingThought: "",
@@ -87,17 +111,33 @@ function ensureListeners() {
           (t) => t.toolCallId === callId,
         );
         const existing = idx >= 0 ? prev.liveToolCalls[idx] : undefined;
+        const resolvedTitle =
+          p.title && (p.title !== "Tool call" || !existing?.title)
+            ? p.title
+            : existing?.title ?? p.name ?? "Tool call";
+        const resolvedName = p.name ?? existing?.name;
+        const resolvedKind = p.kind ?? existing?.kind;
+        const isFile = isFileToolCall(
+          resolvedName,
+          resolvedTitle,
+          resolvedKind,
+        );
         const merged: ToolCallState = {
           toolCallId: callId,
-          title:
-            p.title && (p.title !== "Tool call" || !existing?.title)
-              ? p.title
-              : existing?.title ?? p.name ?? "Tool call",
-          name: p.name ?? existing?.name,
+          title: resolvedTitle,
+          name: resolvedName,
           status: p.status ?? existing?.status ?? "pending",
-          kind: p.kind ?? existing?.kind,
-          command: p.command && p.command.trim() ? p.command : existing?.command,
-          output: p.output && p.output.trim() ? p.output : existing?.output,
+          kind: resolvedKind,
+          command: isFile
+            ? undefined
+            : p.command && p.command.trim()
+              ? p.command
+              : existing?.command,
+          output: isFile
+            ? undefined
+            : p.output && p.output.trim()
+              ? p.output
+              : existing?.output,
         };
         const nextCalls =
           idx >= 0

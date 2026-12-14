@@ -41,6 +41,7 @@ import type {
   UpsertTeamworkTaskInput,
   UsageReport,
   UsageTimeframe,
+  WorkspaceFileContent,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
 
@@ -242,6 +243,15 @@ export const listSessionWorkspaceFiles = (
   invoke("list_session_workspace_files", {
     sessionId,
     query: query ?? null,
+  });
+
+export const readSessionWorkspaceFile = (
+  sessionId: string,
+  path: string,
+): Promise<WorkspaceFileContent> =>
+  invoke("read_session_workspace_file", {
+    sessionId,
+    path,
   });
 
 export const deleteMessage = (id: string): Promise<void> =>

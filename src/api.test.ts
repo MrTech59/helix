@@ -474,5 +474,11 @@ describe("api Tauri invoke wrappers", () => {
       runId: "run-1",
       feedback: "Split T2 into smaller tasks",
     });
+
+    await api.readSessionWorkspaceFile("s1", "src/main.ts");
+    expect(mockedInvoke).toHaveBeenCalledWith("read_session_workspace_file", {
+      sessionId: "s1",
+      path: "src/main.ts",
+    });
   });
 });

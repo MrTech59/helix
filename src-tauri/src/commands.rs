@@ -1098,6 +1098,15 @@ pub async fn list_session_workspace_files(
 }
 
 #[tauri::command]
+pub async fn read_session_workspace_file(
+    db: State<'_, Db>,
+    session_id: String,
+    path: String,
+) -> Result<helix_core::service::WorkspaceFileContent, String> {
+    service::read_session_workspace_file(&db, session_id, path).await
+}
+
+#[tauri::command]
 pub async fn send_prompt(
     app: AppHandle,
     db: State<'_, Db>,
