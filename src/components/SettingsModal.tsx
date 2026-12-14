@@ -396,10 +396,10 @@ export default function SettingsModal({
                   aria-selected={selected}
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer",
+                    "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-l-2",
                     selected
-                      ? "bg-primary/15 text-primary"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                      ? "border-blue-500 bg-white/[0.06] text-foreground rounded-l-none"
+                      : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                   )}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -1145,9 +1145,14 @@ export default function SettingsModal({
               Reset to defaults
             </Button>
           </div>
-          <Button type="button" size="sm" onClick={onClose}>
-            Done
-          </Button>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-muted-foreground">
+              All changes saved
+            </span>
+            <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          </div>
         </div>
       </div>
     </div>

@@ -7,6 +7,7 @@ import {
   FlaskConical,
   FolderOpen,
   Pencil,
+  Plus,
   Star,
   Trash2,
   X,
@@ -30,7 +31,6 @@ import {
   updateAgentConnection,
 } from "../api";
 import { getActiveRemoteBackend, isTauriEnv } from "../backend";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -561,20 +561,47 @@ export default function AgentConnectionPanel({
             </button>
           )}
         </div>
+        {!editing && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: "antigravity", label: "Antigravity" },
+              { id: "devin-cli", label: "Devin CLI" },
+              { id: "deepseek-harness", label: "DeepSeek Harness" },
+              { id: "claude-code", label: "Claude Code" },
+              { id: "custom", label: "Custom stdio" },
+            ].map((chip) => {
+              const active = presetId === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => handlePresetChange(chip.id)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                    active
+                      ? "border-blue-500/40 bg-blue-500/15 text-blue-400"
+                      : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
+                  }`}
+                >
+                  <span>+ {chip.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
         {error && (
           <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
             {error}
           </div>
         )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label className="text-[11px] font-medium text-muted-foreground">
                   Preset
                 </label>
                 <select
                   aria-label="Agent preset"
-                  className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
                   value={presetId}
                   onChange={(e) => handlePresetChange(e.target.value)}
                 >
@@ -589,14 +616,38 @@ export default function AgentConnectionPanel({
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label className="text-[11px] font-medium text-muted-foreground">
                   Agent name
                 </label>
                 <Input
+                  className="h-8 text-xs"
                   placeholder="Agent name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" className="h-8" onClick={save}>
+                  {editing ? (
+                    "Update agent"
+                  ) : (
+                    <>
+                      <Plus className="h-3.5 w-3.5" />
+                      Add agent
+                    </>
+                  )}
+                </Button>
+                {editing && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-8"
+                    onClick={reset}
+                  >
+                    Cancel
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -973,16 +1024,6 @@ export default function AgentConnectionPanel({
               </div>
             )}
 
-            <div className="flex gap-2 pt-1">
-              <Button size="sm" onClick={save}>
-                {editing ? "Update agent" : "Add agent"}
-              </Button>
-              {editing && (
-                <Button size="sm" variant="secondary" onClick={reset}>
-                  Cancel
-                </Button>
-              )}
-            </div>
           </div>
 
           <div className="space-y-3">
@@ -999,42 +1040,104 @@ export default function AgentConnectionPanel({
                 No agents configured yet. Pick a preset above to get started.
               </p>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 {connections.map((conn) => {
                   const summary = summarizeConfig(conn.transport, conn.config);
                   const isExpanded = !!expandedCards[conn.id];
+                  const lastTest = testResults[conn.id];
                   return (
                     <div
                       key={conn.id}
-                      className="rounded-xl border border-border/70 bg-card/40 hover:border-border transition-colors p-3.5 space-y-2.5"
+                      className="group rounded-xl border border-border/70 bg-card/40 hover:border-border transition-colors px-3.5 py-2.5 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
+                          <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                           <span className="font-medium text-sm truncate">
                             {conn.name}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md bg-muted text-muted-foreground text-[11px] font-mono shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-muted/80 text-muted-foreground text-[10px] font-mono shrink-0">
                             {conn.transport}
                           </span>
                         </div>
-                        {conn.is_default && (
-                          <Badge variant="default" className="gap-1 shrink-0">
-                            <Star className="h-3 w-3 fill-current" />
-                            Default
-                          </Badge>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {conn.is_default ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 border border-blue-500/30 text-[10px] font-medium">
+                              <Star className="h-2.5 w-2.5 fill-current" />
+                              Default
+                            </span>
+                          ) : (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => makeDefault(conn.id)}
+                              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                            >
+                              Set default
+                            </Button>
+                          )}
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            aria-label={`Test ${conn.name}`}
+                            disabled={testingAgentId === conn.id}
+                            onClick={() => runAgentTest(conn.id)}
+                            className="h-6 px-2 text-[11px]"
+                          >
+                            <FlaskConical className="h-3 w-3" />
+                            {testingAgentId === conn.id ? "Testing…" : "Test"}
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label="Edit"
+                            title="Edit agent"
+                            onClick={() => startEditing(conn)}
+                            className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label="Delete"
+                            title="Delete agent"
+                            className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                            onClick={() => remove(conn.id)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2">
-                        {summary ? (
-                          <code className="text-xs font-mono text-muted-foreground truncate">
-                            {summary}
-                          </code>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">
-                            Custom configuration
+                      <div className="flex items-center justify-between gap-2 pl-5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {summary ? (
+                            <code className="text-[11px] font-mono text-muted-foreground truncate">
+                              {summary}
+                            </code>
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground">
+                              Custom configuration
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground/80 shrink-0">
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                lastTest
+                                  ? lastTest.ok
+                                    ? "bg-emerald-500"
+                                    : lastTest.needsAuth
+                                      ? "bg-amber-500"
+                                      : "bg-destructive"
+                                  : "bg-emerald-500/70"
+                              }`}
+                            />
+                            <span>
+                              {lastTest?.ok ? "Last tested: OK" : "Ready"}
+                            </span>
                           </span>
-                        )}
+                        </div>
                         <button
                           type="button"
                           onClick={() =>
@@ -1049,17 +1152,17 @@ export default function AgentConnectionPanel({
                         </button>
                       </div>
 
-                      {testResults[conn.id] && (
+                      {lastTest && (
                         <div
                           className={`text-xs px-2.5 py-1.5 rounded-md border ${
-                            testResults[conn.id].ok
+                            lastTest.ok
                               ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                              : testResults[conn.id].needsAuth
+                              : lastTest.needsAuth
                                 ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
                                 : "bg-destructive/10 text-destructive border-destructive/30"
                           }`}
                         >
-                          {testResults[conn.id].message}
+                          {lastTest.message}
                         </div>
                       )}
 
@@ -1068,49 +1171,6 @@ export default function AgentConnectionPanel({
                           {conn.config}
                         </pre>
                       )}
-
-                      <div className="pt-2 border-t border-border/40 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            aria-label={`Test ${conn.name}`}
-                            disabled={testingAgentId === conn.id}
-                            onClick={() => runAgentTest(conn.id)}
-                          >
-                            <FlaskConical className="h-3 w-3" />
-                            {testingAgentId === conn.id ? "Testing…" : "Test"}
-                          </Button>
-                          {!conn.is_default && (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => makeDefault(conn.id)}
-                            >
-                              Set default
-                            </Button>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => startEditing(conn)}
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Edit
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            onClick={() => remove(conn.id)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Delete
-                          </Button>
-                        </div>
-                      </div>
                     </div>
                   );
                 })}

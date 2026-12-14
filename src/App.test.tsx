@@ -164,12 +164,14 @@ describe("App", () => {
       expect(api.listProjects).toHaveBeenCalled();
     });
 
+    expect(screen.getByText(/Welcome to Helix/i)).toBeInTheDocument();
+    expect(screen.getByText("Connect an ACP Agent")).toBeInTheDocument();
     expect(
-      screen.getByText(/Select or create a project in the sidebar/i),
+      screen.getByText("Start a Quick Chat or Multi-Agent Squad"),
     ).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: "Configure ACP agents" }),
+      screen.getByRole("button", { name: "Configure your first ACP agent" }),
     );
     await waitFor(() => {
       expect(
@@ -926,5 +928,28 @@ describe("App", () => {
     expect(
       screen.queryByRole("heading", { level: 2, name: "Chat Two" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders ready-state Bento cards and agent status footer when ACP agents are configured", async () => {
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: JSON.stringify({ command: "agy", args: ["acp"] }),
+        default_config_options: "{}",
+        is_default: true,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    render(<App />);
+
+    expect(await screen.findByText("New Quick Chat")).toBeInTheDocument();
+    expect(screen.getByText("Orchestrate a Team")).toBeInTheDocument();
+    expect(screen.getByText("Workspace & Projects")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Antigravity ready · 1 agent configured · Local/i),
+    ).toBeInTheDocument();
   });
 });

@@ -212,6 +212,7 @@ interface SessionViewProps {
   onResumeSession?: (session: Session) => void;
   initialQuote?: string | null;
   initialParentContext?: { title: string; context: string } | null;
+  initialTeamwork?: boolean;
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
   onOpenSession?: (sessionId: string) => void;
@@ -338,6 +339,7 @@ export default function SessionView({
   onResumeSession,
   initialQuote,
   initialParentContext,
+  initialTeamwork,
   onConsumeInitialDraft,
   onOpenAgents,
   onOpenSession,
@@ -2032,7 +2034,7 @@ export default function SessionView({
   }, [session.id]);
 
   useEffect(() => {
-    if (!initialQuote && !initialParentContext) return;
+    if (!initialQuote && !initialParentContext && !initialTeamwork) return;
     if (initialQuote?.trim()) {
       const snippet = initialQuote.replace(/\s+/g, " ").trim();
       setQuotedSnippets((prev) =>
@@ -2043,8 +2045,12 @@ export default function SessionView({
     if (initialParentContext) {
       setPendingParentContext(initialParentContext);
     }
+    if (initialTeamwork) {
+      setTeamworkEnabled(true);
+      setShowTeamworkSetup(true);
+    }
     onConsumeInitialDraft?.();
-  }, [session.id, initialQuote, initialParentContext]);
+  }, [session.id, initialQuote, initialParentContext, initialTeamwork]);
 
   useEffect(() => {
     const onSelectionChange = () => {

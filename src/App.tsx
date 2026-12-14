@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, GripVertical, X } from "lucide-react";
 import {
+  Bot,
+  CheckCircle2,
+  Download,
+  FolderKanban,
+  GripVertical,
+  MessageSquarePlus,
+  Plus,
+  Server,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  createAgentConnection,
   createMessage,
   createProject,
   createSession,
@@ -75,7 +87,12 @@ function App() {
   const [btwDrafts, setBtwDrafts] = useState<
     Record<
       string,
-      { quote?: string; parentTitle?: string; parentContext?: string }
+      {
+        quote?: string;
+        parentTitle?: string;
+        parentContext?: string;
+        initialTeamwork?: boolean;
+      }
     >
   >({});
 
@@ -318,6 +335,9 @@ function App() {
       });
   };
 
+  const quickChatShortcutRef = useRef<() => void>(() => {});
+  const teamworkShortcutRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -326,6 +346,13 @@ function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         setShowSettings((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          teamworkShortcutRef.current();
+        } else {
+          quickChatShortcutRef.current();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -761,6 +788,45 @@ function App() {
     openSession(created, "focus");
   };
 
+  const handleStartTeamworkSession = async () => {
+    const created = await createSession(null, "Team session");
+    setBtwDrafts((prev) => ({
+      ...prev,
+      [created.id]: { initialTeamwork: true },
+    }));
+    try {
+      const standalone = await listStandaloneSessions();
+      setStandaloneSessions(standalone);
+    } catch {
+      setStandaloneSessions((prev) => [created, ...prev]);
+    }
+    openSession(created, "focus");
+  };
+
+  quickChatShortcutRef.current = () => {
+    void handleCreateStandaloneSession();
+  };
+  teamworkShortcutRef.current = () => {
+    void handleStartTeamworkSession();
+  };
+
+  const handleQuickConnectPreset = async (preset: {
+    label: string;
+    config: Record<string, unknown>;
+  }) => {
+    try {
+      await createAgentConnection(
+        preset.label,
+        "stdio",
+        JSON.stringify(preset.config, null, 2),
+      );
+      const agents = await listAgentConnections();
+      setAgentConnections(agents);
+    } catch {
+      openSettings("agents");
+    }
+  };
+
   const handleDeleteSession = async (session: Session) => {
     await deleteSession(session.id);
     setOpenSessions((prev) => {
@@ -1191,6 +1257,7 @@ function App() {
                           }
                         : null
                     }
+                    initialTeamwork={Boolean(btwDrafts[sess.id]?.initialTeamwork)}
                     onConsumeInitialDraft={() =>
                       setBtwDrafts((prev) => {
                         if (!prev[sess.id]) return prev;
@@ -1320,32 +1387,230 @@ function App() {
                 )}
               </div>
             );
-          })() : (
-            <div className="h-full flex flex-col items-center justify-center p-8 text-center">
-              <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center text-2xl font-bold mb-4">
-                H
+          })() : (() => {
+            const defaultAgent =
+              agentConnections.find((a) => a.is_default) ??
+              agentConnections[0] ??
+              null;
+            return agentConnections.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center p-6 sm:p-8 text-center">
+                <div className="w-full max-w-[560px] flex flex-col items-center">
+                  <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/25 text-primary flex items-center justify-center text-xl font-bold mb-4">
+                    H
+                  </div>
+                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mb-2">
+                    Welcome to Helix
+                  </h1>
+                  <p className="text-sm text-muted-foreground mb-6 max-w-md">
+                    Connect your first ACP-compatible agent to start chatting,
+                    browsing, or coordinating a multi-agent squad.
+                  </p>
+
+                  <div className="w-full rounded-xl border border-border/80 bg-card/40 p-4 text-left space-y-3 mb-5">
+                    <div className="flex items-start gap-3">
+                      <span className="h-5 w-5 rounded-full bg-blue-500/15 border border-blue-500/35 text-blue-400 text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                        1
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-foreground">
+                          Connect an ACP Agent
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Antigravity, Devin CLI, Claude Code, DeepSeek Harness,
+                          or custom stdio/HTTP.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-start gap-3">
+                      <CheckCircle2 className="h-5 w-5 text-muted-foreground/50 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-foreground/80">
+                          Start a Quick Chat or Multi-Agent Squad
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Chat single-pane, tile up to 4 windows, or run a DAG
+                          team.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap justify-center gap-2 mb-5">
+                    <Button onClick={() => openSettings("agents")}>
+                      <Bot className="h-4 w-4" />
+                      Configure your first ACP agent
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setShowBackends(true)}
+                    >
+                      <Server className="h-4 w-4" />
+                      Servers ({activeBackendLabel})
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
+                    <span className="text-[11px] text-muted-foreground mr-1">
+                      Quick connect:
+                    </span>
+                    {[
+                      {
+                        label: "Antigravity",
+                        config: { command: "agy", args: ["acp"] },
+                      },
+                      {
+                        label: "Devin CLI",
+                        config: { command: "devin", args: ["acp"] },
+                      },
+                      {
+                        label: "Claude Code",
+                        config: {
+                          command: "npx",
+                          args: ["-y", "@agentclientprotocol/claude-agent-acp"],
+                        },
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => void handleQuickConnectPreset(preset)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-border/80 bg-card/60 hover:bg-accent text-xs text-foreground transition-colors"
+                      >
+                        <Plus className="h-3 w-3 text-muted-foreground" />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => openSettings("agents")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-border/80 bg-card/60 hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>DeepSeek Harness</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-              <h1 className="text-3xl font-bold tracking-tight mb-2">Helix</h1>
-              <p className="text-base text-muted-foreground mb-6 max-w-md">
-                Select or create a project in the sidebar to start chatting with
-                an ACP agent, or tile multiple sessions side-by-side.
-              </p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <Button onClick={handleCreateStandaloneSession}>
-                  Start a quick chat
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => openSettings("agents")}
-                >
-                  Configure ACP agents
-                </Button>
-                <Button variant="outline" onClick={() => setShowBackends(true)}>
-                  Servers ({activeBackendLabel})
-                </Button>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center p-6 sm:p-8">
+                <div className="w-full max-w-[680px] flex flex-col items-center text-center">
+                  <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/25 text-primary flex items-center justify-center text-xl font-bold mb-3">
+                    H
+                  </div>
+                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mb-1.5">
+                    Helix
+                  </h1>
+                  <p className="text-sm text-muted-foreground mb-6 max-w-md">
+                    Start a quick chat, orchestrate a multi-agent squad, or open
+                    a workspace project.
+                  </p>
+
+                  <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 text-left mb-6">
+                    <button
+                      type="button"
+                      onClick={handleCreateStandaloneSession}
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-blue-500/40 p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="w-full flex items-center justify-between gap-2">
+                        <div className="h-8 w-8 rounded-lg bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
+                          <MessageSquarePlus className="h-4 w-4" />
+                        </div>
+                        <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
+                          Ctrl+N
+                        </kbd>
+                      </div>
+                      <div className="w-full text-left">
+                        <div className="text-sm font-semibold text-foreground group-hover:text-blue-400 transition-colors">
+                          New Quick Chat
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                          Start a session with {defaultAgent?.name ?? "your default agent"}.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleStartTeamworkSession}
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-violet-500/40 p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="w-full flex items-center justify-between gap-2">
+                        <div className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
+                          <Users className="h-4 w-4" />
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-[10px] font-medium text-violet-400/90 px-1.5 py-0.5 rounded bg-violet-500/10">
+                            DAG
+                          </span>
+                          <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60">
+                            Ctrl+Shift+N
+                          </kbd>
+                        </div>
+                      </div>
+                      <div className="w-full text-left">
+                        <div className="text-sm font-semibold text-foreground group-hover:text-violet-400 transition-colors">
+                          Orchestrate a Team
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                          Launch a multi-agent squad with custom roles.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowPalette(true)}
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-emerald-500/40 p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="w-full flex items-center justify-between gap-2">
+                        <div className="h-8 w-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                          <FolderKanban className="h-4 w-4" />
+                        </div>
+                        <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
+                          Ctrl+K
+                        </kbd>
+                      </div>
+                      <div className="w-full text-left">
+                        <div className="text-sm font-semibold text-foreground group-hover:text-emerald-400 transition-colors">
+                          Workspace &amp; Projects
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                          Jump to a project, switch chats, or run commands.
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+                    <button
+                      type="button"
+                      onClick={() => openSettings("agents")}
+                      className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border/70 bg-card/40 hover:bg-accent/60 hover:text-foreground transition-colors"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      <span>
+                        {defaultAgent?.name ?? "Agent"} ready ·{" "}
+                        {agentConnections.length}{" "}
+                        {agentConnections.length === 1 ? "agent" : "agents"}{" "}
+                        configured · {activeBackendLabel}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBackends(true)}
+                      className="hover:text-foreground transition-colors"
+                    >
+                      Servers ({activeBackendLabel})
+                    </button>
+                    <span className="hidden sm:inline text-muted-foreground/60">
+                      <kbd className="font-mono">Ctrl+K</kbd> Palette ·{" "}
+                      <kbd className="font-mono">Ctrl+,</kbd> Settings
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </main>
       </div>
       </div>

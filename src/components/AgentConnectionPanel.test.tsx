@@ -69,6 +69,11 @@ describe("AgentConnectionPanel", () => {
     // JSON editor is collapsed by default
     expect(screen.queryByPlaceholderText(/"command": "agy"/)).not.toBeInTheDocument();
 
+    // Quick-add preset chip populates preset and agent name in one click
+    await user.click(screen.getByRole("button", { name: "+ Antigravity" }));
+    expect(screen.getByLabelText("Agent preset")).toHaveValue("antigravity");
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue("Antigravity");
+
     // Selecting a preset populates name and config while keeping JSON collapsed
     await user.selectOptions(
       screen.getByLabelText("Agent preset"),

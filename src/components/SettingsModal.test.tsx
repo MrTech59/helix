@@ -188,7 +188,8 @@ describe("SettingsModal", () => {
     await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
     expect(onResetSettings).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
