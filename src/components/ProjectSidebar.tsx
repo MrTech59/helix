@@ -100,6 +100,7 @@ interface ProjectSidebarProps {
   sessionActivity: Record<string, SessionActivity>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, description: string, workingDir: string) => void;
+  onOpenCreateProject?: () => void;
   onCreateSession: (projectId: string) => void;
   onCreateStandaloneSession: () => void;
   onDeleteSession: (session: Session) => void;
@@ -128,6 +129,7 @@ export default function ProjectSidebar({
   sessionActivity,
   onSelectProject,
   onCreateProject,
+  onOpenCreateProject,
   onCreateSession,
   onCreateStandaloneSession,
   onDeleteSession,
@@ -680,7 +682,13 @@ export default function ProjectSidebar({
             type="button"
             aria-label="Project"
             title="New project"
-            onClick={() => setIsCreating((v) => !v)}
+            onClick={() => {
+              if (onOpenCreateProject) {
+                onOpenCreateProject();
+              } else {
+                setIsCreating((v) => !v);
+              }
+            }}
             className={cn(
               "h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0",
               isCreating && "bg-accent text-foreground border-border/60",
@@ -957,9 +965,26 @@ export default function ProjectSidebar({
 
             <div className="space-y-1.5">
               {!isFiltering && projects.length === 0 && (
-                <p className="p-3 text-xs text-muted-foreground">
-                  No projects yet.
-                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenCreateProject) {
+                      onOpenCreateProject();
+                    } else {
+                      setIsCreating(true);
+                    }
+                  }}
+                  className="w-full text-left p-3 rounded-lg border border-dashed border-border/70 bg-card/30 hover:bg-white/[0.04] hover:border-border transition-colors space-y-1 cursor-pointer"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <FolderPlus className="h-3.5 w-3.5 text-primary shrink-0" />
+                    <span>Create a Project</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Bind a local folder, shared instructions, MCP servers, and
+                    reusable skills across multiple chats.
+                  </p>
+                </button>
               )}
               {filteredProjects.map(({ project, sessions }) => {
                 const isExpanded = isFiltering

@@ -558,4 +558,39 @@ describe("ProjectSidebar", () => {
     expect(onDeleteSession).toHaveBeenCalledTimes(1);
     expect(onOpenSession).not.toHaveBeenCalled();
   });
+
+  it("renders clickable Create a Project callout when empty and triggers onOpenCreateProject", async () => {
+    const user = userEvent.setup();
+    const onOpenCreateProject = vi.fn();
+
+    render(
+      <ProjectSidebar
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onOpenCreateProject={onOpenCreateProject}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const callout = screen.getByRole("button", { name: /Create a Project/i });
+    expect(callout).toBeInTheDocument();
+    await user.click(callout);
+    expect(onOpenCreateProject).toHaveBeenCalledTimes(1);
+  });
 });

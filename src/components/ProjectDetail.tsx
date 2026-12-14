@@ -1,5 +1,17 @@
-import { useEffect, useState } from "react";
-import { Columns2, FolderOpen } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Bot,
+  Columns2,
+  FolderOpen,
+  MessageSquarePlus,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
 import type {
   AgentConnection,
   ConfigOptionChoice,
@@ -13,6 +25,8 @@ import type {
 } from "../types";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
+import { Input } from "./ui/input";
+import { cn } from "../lib/utils";
 import {
   createSession,
   createSkill,
@@ -81,6 +95,14 @@ function groupConfigChoices(
   return groups;
 }
 
+function projectInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  return (words[0]?.slice(0, 2) || "P").toUpperCase();
+}
+
 interface ProjectDetailProps {
   project: Project;
   onProjectUpdated: (p: Project) => void;
@@ -89,6 +111,44 @@ interface ProjectDetailProps {
   onSessionTiled?: (session: Session) => void;
   onSessionDeleted?: (id: string) => void;
   onOpenMemory?: (projectId: string) => void;
+  onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
+}
+
+type ProjectTab = "sessions" | "instructions" | "config";
+
+function getQuickStartPrompts(project: {
+  name: string;
+  description: string;
+  instructions: string;
+}): string[] {
+  const text = `${project.name} ${project.description} ${project.instructions}`.toLowerCase();
+  const isDocsOrGeneral =
+    /\b(health|doc|docs|document|form|forms|note|notes|research|finance|legal|personal|medical|tax|hr|resume)\b/.test(
+      text,
+    );
+  const isCode =
+    /\b(code|repo|app|api|cli|server|test|rust|python|typescript|javascript|react|tauri|web|src|dev)\b/.test(
+      text,
+    );
+  if (isDocsOrGeneral && !isCode) {
+    return [
+      "Summarize files in this folder",
+      "Draft a document from workspace files",
+      "Start a multi-agent task",
+    ];
+  }
+  if (isCode) {
+    return [
+      "Explain this codebase",
+      "Run tests and fix failures",
+      "Start a multi-agent feature build",
+    ];
+  }
+  return [
+    "Summarize files in this folder",
+    "Plan and organize next steps",
+    "Start a multi-agent task",
+  ];
 }
 
 export default function ProjectDetail({
@@ -99,12 +159,18 @@ export default function ProjectDetail({
   onSessionTiled,
   onSessionDeleted,
   onOpenMemory,
+  onStartTeamwork,
 }: ProjectDetailProps) {
+  const [activeTab, setActiveTab] = useState<ProjectTab>("sessions");
   const [skills, setSkills] = useState<Skill[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [name, setName] = useState(project.name);
+  const [isRenamingTitle, setIsRenamingTitle] = useState(false);
   const [description, setDescription] = useState(project.description);
   const [instructions, setInstructions] = useState(project.instructions);
+  const [instructionsSaveState, setInstructionsSaveState] = useState<
+    "idle" | "saving" | "saved"
+  >("idle");
   const [workingDir, setWorkingDir] = useState(project.working_dir);
   const [defaultAgentId, setDefaultAgentId] = useState<string | null>(
     project.default_agent_connection_id,
@@ -126,24 +192,30 @@ export default function ProjectDetail({
   const [memoryBankId, setMemoryBankId] = useState<string>(
     project.memory_bank_id ?? "",
   );
-  const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
+  const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
+    [],
+  );
   const [agentConfigOptions, setAgentConfigOptions] = useState<
     SessionConfigOption[]
   >([]);
   const [isProbingAgent, setIsProbingAgent] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
-  const [isEditingProject, setIsEditingProject] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
+  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
+  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Skill form
+  const [showSkillForm, setShowSkillForm] = useState(false);
   const [skillName, setSkillName] = useState("");
   const [skillContent, setSkillContent] = useState("");
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
 
   useEffect(() => {
     setName(project.name);
+    setIsRenamingTitle(false);
     setDescription(project.description);
     setInstructions(project.instructions);
+    setInstructionsSaveState("idle");
     setWorkingDir(project.working_dir);
     setDefaultAgentId(project.default_agent_connection_id);
     setDefaultConfigOptions(
@@ -153,8 +225,11 @@ export default function ProjectDetail({
     setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
     setMemoryProvider(project.memory_provider ?? "");
     setMemoryBankId(project.memory_bank_id ?? "");
-    setIsEditingProject(false);
     setProjectError(null);
+    setShowSkillForm(false);
+    setEditingSkill(null);
+    setSkillName("");
+    setSkillContent("");
     loadSkills();
     loadSessions();
     loadAgents();
@@ -166,7 +241,7 @@ export default function ProjectDetail({
 
   useEffect(() => {
     let active = true;
-    if (!isEditingProject || !defaultAgentId) {
+    if (!defaultAgentId) {
       setAgentConfigOptions([]);
       setIsProbingAgent(false);
       setProbeError(null);
@@ -192,7 +267,28 @@ export default function ProjectDetail({
     return () => {
       active = false;
     };
-  }, [isEditingProject, defaultAgentId]);
+  }, [defaultAgentId, workingDir]);
+
+  useEffect(() => {
+    if (!showOverflowMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        overflowMenuRef.current &&
+        !overflowMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowOverflowMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowOverflowMenu(false);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showOverflowMenu]);
 
   const loadAgents = async () => {
     const data = await listAgentConnections();
@@ -219,64 +315,99 @@ export default function ProjectDetail({
     setSessions(data);
   };
 
-  const saveProject = async () => {
-    if (!name.trim()) {
+  const persistProjectFields = async (
+    overrides: Partial<{
+      name: string;
+      description: string;
+      instructions: string;
+      workingDir: string;
+      defaultAgentId: string | null;
+      defaultConfigOptions: Record<string, string>;
+      permissionPolicy: PermissionPolicy;
+    }> = {},
+  ) => {
+    const nextName = (overrides.name ?? name).trim();
+    if (!nextName) {
       setProjectError("Project name cannot be empty.");
       return;
     }
     setProjectError(null);
+    const nextDesc = (overrides.description ?? description).trim();
+    const nextInstructions = overrides.instructions ?? instructions;
+    const nextWorkingDir = (overrides.workingDir ?? workingDir).trim();
+    const nextAgentId =
+      overrides.defaultAgentId !== undefined
+        ? overrides.defaultAgentId
+        : defaultAgentId;
+    const nextConfigOpts =
+      overrides.defaultConfigOptions ?? defaultConfigOptions;
+    const nextPolicy = overrides.permissionPolicy ?? permissionPolicy;
+
     try {
-      let updated = await updateProject(
+      const updated = await updateProject(
         project.id,
-        name.trim(),
-        description.trim(),
-        instructions,
-        workingDir.trim(),
-        defaultAgentId,
-        JSON.stringify(defaultConfigOptions),
-        permissionPolicy,
+        nextName,
+        nextDesc,
+        nextInstructions,
+        nextWorkingDir,
+        nextAgentId,
+        JSON.stringify(nextConfigOpts),
+        nextPolicy,
       );
-      const prevIds = parseMcpServerIds(project.enabled_mcp_server_ids);
-      if (
-        prevIds.length !== enabledMcpIds.length ||
-        prevIds.some((id, idx) => id !== enabledMcpIds[idx])
-      ) {
-        updated = await updateProjectMcpServers(project.id, enabledMcpIds);
-      }
-      const prevProvider = project.memory_provider ?? "";
-      const prevBank = project.memory_bank_id ?? "";
-      if (
-        memoryProvider.trim() !== prevProvider ||
-        memoryBankId.trim() !== prevBank
-      ) {
-        updated = await updateProjectMemory(
-          project.id,
-          memoryProvider.trim() || null,
-          memoryBankId.trim() || null,
-        );
-      }
       onProjectUpdated(updated);
-      setIsEditingProject(false);
     } catch (err) {
       setProjectError(String(err));
     }
   };
 
-  const cancelEditProject = () => {
-    setName(project.name);
-    setDescription(project.description);
-    setInstructions(project.instructions);
-    setWorkingDir(project.working_dir);
-    setDefaultAgentId(project.default_agent_connection_id);
-    setDefaultConfigOptions(
-      parseDefaultConfigOptions(project.default_config_options),
-    );
-    setPermissionPolicy(project.permission_policy);
-    setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
-    setMemoryProvider(project.memory_provider ?? "");
-    setMemoryBankId(project.memory_bank_id ?? "");
-    setProjectError(null);
-    setIsEditingProject(false);
+  const commitTitleRename = async () => {
+    setIsRenamingTitle(false);
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setName(project.name);
+      return;
+    }
+    if (trimmed !== project.name) {
+      await persistProjectFields({ name: trimmed });
+    }
+  };
+
+  const handleBrowseWorkingDir = async () => {
+    try {
+      const picked = await pickDirectory();
+      if (picked) {
+        setWorkingDir(picked);
+        await persistProjectFields({ workingDir: picked });
+      }
+    } catch {
+      // ignore cancelled/unsupported pick
+    }
+  };
+
+  const handleToggleMcpServer = async (serverId: string, checked: boolean) => {
+    const nextIds = checked
+      ? [...enabledMcpIds, serverId]
+      : enabledMcpIds.filter((id) => id !== serverId);
+    setEnabledMcpIds(nextIds);
+    try {
+      const updated = await updateProjectMcpServers(project.id, nextIds);
+      onProjectUpdated(updated);
+    } catch (err) {
+      setProjectError(String(err));
+    }
+  };
+
+  const handleSaveMemoryOverride = async () => {
+    try {
+      const updated = await updateProjectMemory(
+        project.id,
+        memoryProvider.trim() || null,
+        memoryBankId.trim() || null,
+      );
+      onProjectUpdated(updated);
+    } catch (err) {
+      setProjectError(String(err));
+    }
   };
 
   const saveSkill = async () => {
@@ -289,6 +420,7 @@ export default function ProjectDetail({
     setSkillName("");
     setSkillContent("");
     setEditingSkill(null);
+    setShowSkillForm(false);
     await loadSkills();
   };
 
@@ -297,12 +429,12 @@ export default function ProjectDetail({
     await loadSkills();
   };
 
-  const startNewSession = async () => {
+  const startNewSession = async (title = "New chat") => {
     try {
       const session = await createSession(
         project.id,
-        "New chat",
-        project.default_agent_connection_id ?? undefined,
+        title,
+        defaultAgentId ?? project.default_agent_connection_id ?? undefined,
       );
       await loadSessions();
       onSessionSelected(session.id);
@@ -326,556 +458,759 @@ export default function ProjectDetail({
   };
 
   return (
-    <div className="flex-1 h-full overflow-auto p-6">
-      <div className="max-w-3xl mx-auto space-y-6">
-        {isEditingProject ? (
-          <div className="p-4 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Edit project</h2>
-            </div>
-            {projectError && (
-              <div className="p-2 text-sm rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
-                {projectError}
+    <div className="flex-1 h-full overflow-auto p-5 sm:p-6">
+      <div className="max-w-[920px] mx-auto space-y-5">
+        {projectError && (
+          <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+            {projectError}
+          </div>
+        )}
+
+        {/* Top Hero Header (Always Live) */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center text-sm font-bold shrink-0">
+                {projectInitials(name || project.name)}
               </div>
-            )}
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Project name
-              </label>
-              <input
-                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Project name"
-              />
+              <div className="min-w-0 space-y-1">
+                {isRenamingTitle ? (
+                  <Input
+                    aria-label="Project name"
+                    autoFocus
+                    className="h-8 text-lg font-semibold px-2 w-64"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    onBlur={() => void commitTitleRename()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void commitTitleRename();
+                      } else if (e.key === "Escape") {
+                        setName(project.name);
+                        setIsRenamingTitle(false);
+                      }
+                    }}
+                  />
+                ) : (
+                  <div className="group flex items-center gap-1.5 min-w-0">
+                    <h2
+                      onDoubleClick={() => setIsRenamingTitle(true)}
+                      className="text-xl font-bold tracking-tight truncate cursor-pointer"
+                      title="Click pencil or double-click to rename"
+                    >
+                      {name}
+                    </h2>
+                    <button
+                      type="button"
+                      aria-label="Rename project"
+                      title="Rename project"
+                      onClick={() => setIsRenamingTitle(true)}
+                      className="opacity-60 group-hover:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleBrowseWorkingDir()}
+                    title="Click to change working directory"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border/80 bg-card/50 hover:bg-accent text-xs font-mono text-muted-foreground hover:text-foreground transition-colors max-w-full"
+                  >
+                    <FolderOpen className="h-3 w-3 shrink-0 text-blue-400" />
+                    <span className="truncate">
+                      {workingDir || "Set working directory…"}
+                    </span>
+                  </button>
+                  {description && (
+                    <span className="text-xs text-muted-foreground truncate max-w-md">
+                      {description}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Description
-              </label>
-              <input
-                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Project description"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Working directory
-              </label>
-              <div className="flex gap-2 items-center">
-                <input
-                  className="flex-1 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono text-sm"
-                  value={workingDir}
-                  onChange={(e) => setWorkingDir(e.target.value)}
-                  placeholder="C:\path\to\workspace"
-                />
+
+            <div className="flex items-center gap-2 shrink-0">
+              <Button size="sm" onClick={() => void startNewSession()}>
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                + New chat
+              </Button>
+              {onStartTeamwork && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onStartTeamwork(project.id)}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  Orchestrate Team
+                </Button>
+              )}
+              <div ref={overflowMenuRef} className="relative">
                 <Button
                   type="button"
                   size="icon"
                   variant="outline"
-                  aria-label="Browse working directory"
-                  title="Browse folder"
-                  onClick={async () => {
-                    try {
-                      const picked = await pickDirectory(workingDir);
-                      if (picked) {
-                        setWorkingDir(picked);
-                      }
-                    } catch {
-                      // Ignore on web/remote backends where native folder dialog is unavailable
-                    }
-                  }}
+                  aria-label="Project actions"
+                  aria-expanded={showOverflowMenu}
+                  title="Project actions"
+                  onClick={() => setShowOverflowMenu((v) => !v)}
+                  className="h-8 w-8"
                 >
-                  <FolderOpen className="h-4 w-4" />
+                  <MoreHorizontal className="h-4 w-4" />
                 </Button>
+                {showOverflowMenu && (
+                  <div
+                    role="menu"
+                    aria-label="Project actions menu"
+                    className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 z-50 text-xs"
+                  >
+                    {onOpenMemory && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowOverflowMenu(false);
+                          onOpenMemory(project.id);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded hover:bg-accent transition-colors"
+                      >
+                        View Project Memory
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        void removeProject();
+                      }}
+                      className="w-full flex items-center gap-2 text-left px-2.5 py-1.5 rounded text-destructive hover:bg-destructive/10 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete project</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Default ACP agent
+          </div>
+
+          {/* Live Quick-Config Pill Strip */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <div className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
+              <Bot className="h-3 w-3 text-muted-foreground shrink-0" />
+              <label
+                htmlFor="project-quick-agent"
+                className="text-muted-foreground select-none"
+              >
+                Agent:
               </label>
               <select
+                id="project-quick-agent"
                 aria-label="Default ACP agent"
-                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
                 value={defaultAgentId ?? ""}
                 onChange={(e) => {
                   const next = e.target.value || null;
                   setDefaultAgentId(next);
-                  if (next !== project.default_agent_connection_id) {
-                    setDefaultConfigOptions({});
-                  }
+                  setDefaultConfigOptions({});
+                  void persistProjectFields({
+                    defaultAgentId: next,
+                    defaultConfigOptions: {},
+                  });
                 }}
+                className="bg-transparent text-foreground font-medium focus:outline-none cursor-pointer"
               >
-                <option value="">None (Local only)</option>
+                <option value="" className="bg-card text-foreground">
+                  Global default
+                </option>
                 {agentConnections.map((conn) => (
-                  <option key={conn.id} value={conn.id}>
-                    {conn.name} ({conn.transport})
+                  <option
+                    key={conn.id}
+                    value={conn.id}
+                    className="bg-card text-foreground"
+                  >
+                    {conn.name}
                   </option>
                 ))}
               </select>
             </div>
-            {defaultAgentId && (
-              <div className="space-y-2 pl-3 border-l-2 border-neutral-200 dark:border-neutral-700">
-                <div className="text-xs font-medium text-neutral-500">
-                  Default agent options
-                </div>
-                {isProbingAgent && (
-                  <p className="text-xs text-neutral-500">
-                    Loading agent options…
-                  </p>
-                )}
-                {probeError && (
-                  <p className="text-xs text-red-600">{probeError}</p>
-                )}
-                {!isProbingAgent &&
-                  agentConfigOptions.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {agentConfigOptions.map((opt) => (
-                        <div key={opt.id}>
-                          <label className="block text-xs text-neutral-500 mb-1">
-                            {opt.name}
-                          </label>
-                          <select
-                            aria-label={`Default ${opt.name}`}
-                            className="w-full px-2 py-1.5 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
-                            value={defaultConfigOptions[opt.id] ?? ""}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setDefaultConfigOptions((prev) => {
-                                const next = { ...prev };
-                                if (val) {
-                                  next[opt.id] = val;
-                                } else {
-                                  delete next[opt.id];
-                                }
-                                return next;
-                              });
-                            }}
-                          >
-                            <option value="">Agent default</option>
-                            {groupConfigChoices(opt.options).map((grp, idx) =>
-                              grp.label ? (
-                                <optgroup
-                                  key={`${grp.label}-${idx}`}
-                                  label={grp.label}
-                                >
-                                  {grp.items.map((choice) => (
-                                    <option
-                                      key={choice.value}
-                                      value={choice.value}
-                                      title={choice.description}
-                                    >
-                                      {choice.name}
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              ) : (
-                                grp.items.map((choice) => (
-                                  <option
-                                    key={choice.value}
-                                    value={choice.value}
-                                    title={choice.description}
-                                  >
-                                    {choice.name}
-                                  </option>
-                                ))
-                              ),
-                            )}
-                          </select>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-              </div>
+
+            {isProbingAgent && (
+              <span className="text-[11px] text-muted-foreground px-2">
+                Loading options…
+              </span>
             )}
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Tool permissions
+
+            {agentConfigOptions.map((opt) => (
+              <div
+                key={opt.id}
+                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]"
+              >
+                <label
+                  htmlFor={`project-quick-opt-${opt.id}`}
+                  className="text-muted-foreground select-none"
+                >
+                  {opt.name.replace(/\s+Level$/i, "")}:
+                </label>
+                <select
+                  id={`project-quick-opt-${opt.id}`}
+                  aria-label={`Default ${opt.name}`}
+                  value={defaultConfigOptions[opt.id] ?? ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nextOpts = { ...defaultConfigOptions };
+                    if (val) nextOpts[opt.id] = val;
+                    else delete nextOpts[opt.id];
+                    setDefaultConfigOptions(nextOpts);
+                    void persistProjectFields({
+                      defaultConfigOptions: nextOpts,
+                    });
+                  }}
+                  className="bg-transparent text-foreground font-medium focus:outline-none cursor-pointer max-w-[160px]"
+                >
+                  <option value="" className="bg-card text-foreground">
+                    Default
+                  </option>
+                  {groupConfigChoices(opt.options).map((grp, idx) =>
+                    grp.label ? (
+                      <optgroup
+                        key={`${grp.label}-${idx}`}
+                        label={grp.label}
+                        className="bg-card text-foreground"
+                      >
+                        {grp.items.map((choice) => (
+                          <option
+                            key={choice.value}
+                            value={choice.value}
+                            className="bg-card text-foreground"
+                          >
+                            {choice.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : (
+                      grp.items.map((choice) => (
+                        <option
+                          key={choice.value}
+                          value={choice.value}
+                          className="bg-card text-foreground"
+                        >
+                          {choice.name}
+                        </option>
+                      ))
+                    ),
+                  )}
+                </select>
+              </div>
+            ))}
+
+            <div className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
+              <label
+                htmlFor="project-quick-permissions"
+                className="text-muted-foreground select-none"
+              >
+                Permissions:
               </label>
               <select
+                id="project-quick-permissions"
                 aria-label="Tool permissions"
-                className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
                 value={permissionPolicy}
-                onChange={(e) =>
-                  setPermissionPolicy(e.target.value as PermissionPolicy)
-                }
+                onChange={(e) => {
+                  const next = e.target.value as PermissionPolicy;
+                  setPermissionPolicy(next);
+                  void persistProjectFields({ permissionPolicy: next });
+                }}
+                className="bg-transparent text-foreground font-medium focus:outline-none cursor-pointer"
               >
-                <option value="ask">Ask every time</option>
-                <option value="allow_all">Allow all tool calls</option>
+                <option value="ask" className="bg-card text-foreground">
+                  Ask
+                </option>
+                <option value="allow_all" className="bg-card text-foreground">
+                  Allow all
+                </option>
               </select>
             </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Project MCP Servers
-              </label>
-              {mcpServers.length === 0 ? (
-                <p className="text-xs text-neutral-500">
-                  No global MCP servers configured. Use the MCP Servers button in the sidebar to add some.
-                </p>
-              ) : (
-                <div className="space-y-1.5 rounded border border-neutral-300 dark:border-neutral-700 p-2.5 bg-white dark:bg-neutral-800">
-                  {mcpServers.map((srv) => {
-                    const checked = enabledMcpIds.includes(srv.id);
-                    return (
-                      <label
-                        key={srv.id}
-                        className="flex items-center gap-2 text-xs cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setEnabledMcpIds((prev) =>
-                              prev.includes(srv.id)
-                                ? prev.filter((id) => id !== srv.id)
-                                : [...prev, srv.id],
-                            )
-                          }
-                        />
-                        <span className="font-medium">{srv.name}</span>
-                        <span className="text-neutral-500">({srv.transport})</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Project Memory Override
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <select
-                  aria-label="Project memory provider"
-                  className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
-                  value={memoryProvider}
-                  onChange={(e) => setMemoryProvider(e.target.value)}
-                >
-                  <option value="">Global default</option>
-                  <option value="local">Local SQLite</option>
-                  <option value="hindsight">Hindsight</option>
-                  <option value="disabled">Disabled</option>
-                </select>
-                <input
-                  type="text"
-                  aria-label="Project memory bank ID"
-                  className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm"
-                  value={memoryBankId}
-                  onChange={(e) => setMemoryBankId(e.target.value)}
-                  placeholder="Optional Hindsight bank ID"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Instructions
-              </label>
-              <textarea
-                className="w-full h-32 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-                value={instructions}
-                onChange={(e) => setInstructions(e.target.value)}
-                placeholder="Instructions applied to every chat in this project..."
-              />
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={saveProject}
-                className="px-4 py-1.5 rounded bg-blue-600 text-white hover:bg-blue-700"
-              >
-                Save
-              </button>
-              <button
-                onClick={cancelEditProject}
-                className="px-4 py-1.5 rounded bg-neutral-300 dark:bg-neutral-700"
-              >
-                Cancel
-              </button>
-            </div>
+
+            {probeError && (
+              <span className="text-[11px] text-amber-500">{probeError}</span>
+            )}
           </div>
-        ) : (
-          <>
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex-1 space-y-1">
-                <h1 className="text-2xl font-bold">{project.name}</h1>
-                {project.description && (
-                  <p className="text-sm text-neutral-500">
-                    {project.description}
-                  </p>
+        </div>
+
+        {/* Workspace Hub Sub-Tabs */}
+        <div
+          role="tablist"
+          aria-label="Project sections"
+          className="flex items-center gap-1 border-b border-border"
+        >
+          {[
+            {
+              id: "sessions" as const,
+              label: `Sessions (${sessions.length})`,
+            },
+            {
+              id: "instructions" as const,
+              label: `Instructions & Skills (${skills.length})`,
+            },
+            { id: "config" as const, label: "Configuration" },
+          ].map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "px-3.5 py-2 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer",
+                  selected
+                    ? "border-blue-500 text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
-                <p className="text-xs text-neutral-500">
-                  Working directory:{" "}
-                  {project.working_dir ? (
-                    <span className="font-mono text-neutral-700 dark:text-neutral-300">
-                      {project.working_dir}
-                    </span>
-                  ) : (
-                    <span>Not set (defaults to app directory)</span>
-                  )}
-                </p>
-                <p className="text-xs text-neutral-500">
-                  Default agent:{" "}
-                  {(() => {
-                    const matched = agentConnections.find(
-                      (a) => a.id === project.default_agent_connection_id,
-                    );
-                    if (matched) {
-                      return (
-                        <span className="font-medium text-neutral-700 dark:text-neutral-300">
-                          {matched.name} ({matched.transport})
-                        </span>
-                      );
-                    }
-                    return <span>None (Local only)</span>;
-                  })()}
-                </p>
-                {(() => {
-                  const entries = Object.entries(
-                    parseDefaultConfigOptions(project.default_config_options),
-                  );
-                  if (entries.length === 0) return null;
-                  return (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {entries.map(([k, v]) => (
-                        <span
-                          key={k}
-                          className="text-xs px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-mono"
-                        >
-                          {k}: {v}
-                        </span>
-                      ))}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tab 1: Sessions */}
+        {activeTab === "sessions" && (
+          <div className="space-y-3">
+            {sessions.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border/80 bg-card/30 p-6 text-center space-y-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-foreground">
+                    No sessions in this project yet
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Start a chat or kick off a multi-agent squad with one of
+                    these quick-start prompts.
+                  </p>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {getQuickStartPrompts({
+                    name,
+                    description,
+                    instructions,
+                  }).map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => {
+                        if (
+                          prompt.toLowerCase().includes("multi-agent") &&
+                          onStartTeamwork
+                        ) {
+                          onStartTeamwork(project.id, prompt);
+                        } else {
+                          void startNewSession(prompt);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border/80 bg-card/60 hover:bg-accent text-xs text-foreground transition-colors"
+                    >
+                      <Sparkles className="h-3 w-3 text-blue-400" />
+                      <span>{prompt}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    onClick={() => onSessionSelected(s.id)}
+                    className="group flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-border/70 bg-card/40 hover:bg-card/80 hover:border-border transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-foreground truncate">
+                        {s.title}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {new Date(s.created_at).toLocaleString()}
+                      </div>
                     </div>
-                  );
-                })()}
-                <p className="text-xs text-neutral-500">
-                  Permissions:{" "}
-                  <span className="font-medium text-neutral-700 dark:text-neutral-300">
-                    {project.permission_policy === "allow_all"
-                      ? "Allow all tool calls"
-                      : "Ask every time"}
-                  </span>
-                </p>
-                {permissionRules.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {permissionRules.map((rule) => (
-                      <span
-                        key={rule.id}
-                        className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-100 font-mono"
-                      >
-                        {rule.tool_name} ({rule.scope})
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onSessionTiled && (
                         <button
                           type="button"
-                          aria-label={`Remove rule ${rule.tool_name}`}
-                          onClick={() => removePermissionRule(rule.id)}
-                          className="text-amber-700 dark:text-amber-300 hover:text-red-600 ml-0.5"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSessionTiled(s);
+                          }}
+                          title="Open in side-by-side tile"
+                          aria-label={`Tile ${s.title}`}
+                          className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-60 group-hover:opacity-100"
                         >
-                          ×
+                          <Columns2 className="h-3.5 w-3.5" />
                         </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {(() => {
-                  const projIds = parseMcpServerIds(project.enabled_mcp_server_ids);
-                  const activeServers = mcpServers.filter((s) =>
-                    projIds.includes(s.id),
-                  );
-                  if (activeServers.length === 0) return null;
-                  return (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <span className="text-xs text-neutral-500">MCP:</span>
-                      {activeServers.map((srv) => (
-                        <Badge key={srv.id} variant="outline" className="text-xs">
-                          {srv.name}
-                        </Badge>
-                      ))}
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => void removeSession(e, s.id)}
+                        title="Delete session"
+                        aria-label={`Delete ${s.title}`}
+                        className="p-1.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive opacity-60 group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
-                  );
-                })()}
-                {(project.memory_provider || project.memory_bank_id) && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span className="text-xs text-neutral-500">Memory:</span>
-                    <Badge variant="outline" className="text-xs">
-                      {project.memory_provider || "global"}
-                      {project.memory_bank_id
-                        ? ` (${project.memory_bank_id})`
-                        : ""}
-                    </Badge>
                   </div>
-                )}
+                ))}
               </div>
-              <div className="flex gap-2">
-                {onOpenMemory && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenMemory(project.id)}
-                    className="px-3 py-1 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                  >
-                    View Project Memory
-                  </button>
-                )}
-                <button
-                  onClick={() => setIsEditingProject(true)}
-                  className="px-3 py-1 text-sm rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                >
-                  Edit
-                </button>
-                <button
-                  onClick={removeProject}
-                  className="px-3 py-1 text-sm rounded bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900 dark:text-red-100"
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block text-sm font-medium">
-                  Instructions
-                </label>
-                <button
-                  onClick={() => setIsEditingProject(true)}
-                  className="text-xs text-blue-600 hover:underline"
-                >
-                  Edit
-                </button>
-              </div>
-              <div className="p-3 rounded border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-sm whitespace-pre-wrap">
-                {project.instructions ? (
-                  project.instructions
-                ) : (
-                  <span className="text-neutral-500">No instructions set.</span>
-                )}
-              </div>
-            </div>
-          </>
+            )}
+          </div>
         )}
 
-        <div>
-          <h3 className="font-semibold mb-2">Skills</h3>
-          <div className="space-y-2 mb-4">
-            {skills.map((skill) => (
-              <div
-                key={skill.id}
-                className="p-3 rounded border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900"
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-medium">{skill.name}</span>
-                  <div className="flex gap-2">
+        {/* Tab 2: Instructions & Skills */}
+        {activeTab === "instructions" && (
+          <div className="space-y-6">
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <label
+                    htmlFor="project-system-instructions"
+                    className="block text-sm font-semibold text-foreground select-none"
+                  >
+                    System Instructions
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    Automatically prepended as workspace context for every chat
+                    in this project. Auto-saves when you leave the field.
+                  </p>
+                </div>
+                {instructionsSaveState !== "idle" && (
+                  <span className="text-[11px] text-muted-foreground">
+                    {instructionsSaveState === "saving" ? "Saving…" : "Saved"}
+                  </span>
+                )}
+              </div>
+              <textarea
+                id="project-system-instructions"
+                rows={4}
+                placeholder="Project system instructions..."
+                value={instructions}
+                onChange={(e) => {
+                  setInstructions(e.target.value);
+                  setInstructionsSaveState("idle");
+                }}
+                onBlur={async () => {
+                  if (instructions === project.instructions) return;
+                  setInstructionsSaveState("saving");
+                  await persistProjectFields({ instructions });
+                  setInstructionsSaveState("saved");
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-border bg-card/40 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Reusable Skills
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Prompt fragments injected into sessions for this project.
+                  </p>
+                </div>
+                {!showSkillForm && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setEditingSkill(null);
+                      setSkillName("");
+                      setSkillContent("");
+                      setShowSkillForm(true);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add skill
+                  </Button>
+                )}
+              </div>
+
+              {showSkillForm && (
+                <div className="rounded-xl border border-border bg-card/50 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold">
+                      {editingSkill ? "Edit skill" : "New skill"}
+                    </span>
                     <button
+                      type="button"
+                      aria-label="Close skill form"
                       onClick={() => {
-                        setEditingSkill(skill);
-                        setSkillName(skill.name);
-                        setSkillContent(skill.content);
+                        setShowSkillForm(false);
+                        setEditingSkill(null);
+                        setSkillName("");
+                        setSkillContent("");
                       }}
-                      className="text-xs text-blue-600 hover:underline"
+                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                     >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => removeSkill(skill.id)}
-                      className="text-xs text-red-600 hover:underline"
-                    >
-                      Delete
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                </div>
-                <p className="text-sm text-neutral-600 dark:text-neutral-400 whitespace-pre-wrap">
-                  {skill.content}
-                </p>
-              </div>
-            ))}
-          </div>
-          <div className="space-y-2">
-            <input
-              className="w-full px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-              placeholder={editingSkill ? "Edit skill name" : "New skill name"}
-              value={skillName}
-              onChange={(e) => setSkillName(e.target.value)}
-            />
-            <textarea
-              className="w-full h-24 px-3 py-2 rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-              placeholder="Skill content / prompt fragment"
-              value={skillContent}
-              onChange={(e) => setSkillContent(e.target.value)}
-            />
-            <div className="flex gap-2">
-              <button
-                onClick={saveSkill}
-                className="px-3 py-1 rounded bg-blue-600 text-white hover:bg-blue-700"
-              >
-                {editingSkill ? "Update skill" : "Add skill"}
-              </button>
-              {editingSkill && (
-                <button
-                  onClick={() => {
-                    setEditingSkill(null);
-                    setSkillName("");
-                    setSkillContent("");
-                  }}
-                  className="px-3 py-1 rounded bg-neutral-300 dark:bg-neutral-700"
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="font-semibold">Sessions</h3>
-            <button
-              onClick={startNewSession}
-              className="px-3 py-1 rounded bg-green-600 text-white hover:bg-green-700"
-            >
-              + New chat
-            </button>
-          </div>
-          {sessions.length === 0 && (
-            <p className="text-sm text-neutral-500">No chats yet.</p>
-          )}
-          <div className="space-y-2">
-            {sessions.map((session) => (
-              <div
-                key={session.id}
-                className="w-full flex items-center justify-between p-3 rounded-lg border border-border bg-card hover:bg-accent/50 transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={() => onSessionSelected(session.id)}
-                  className="flex-1 text-left font-medium"
-                >
-                  {session.title}
-                </button>
-                <div className="flex items-center gap-2">
-                  {session.agent_connection_id && (
-                    <Badge variant="secondary">ACP</Badge>
-                  )}
-                  {onSessionTiled && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      aria-label={`Tile ${session.title}`}
-                      onClick={() => onSessionTiled(session)}
-                    >
-                      <Columns2 className="h-3.5 w-3.5" />
-                      Tile
+                  <Input
+                    placeholder="New skill name"
+                    value={skillName}
+                    onChange={(e) => setSkillName(e.target.value)}
+                  />
+                  <textarea
+                    rows={3}
+                    placeholder="Skill content / prompt fragment"
+                    value={skillContent}
+                    onChange={(e) => setSkillContent(e.target.value)}
+                    className="w-full px-3 py-2 rounded-md border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => void saveSkill()}>
+                      {editingSkill ? "Update skill" : "Save skill"}
                     </Button>
-                  )}
-                  <button
-                    onClick={(e) => removeSession(e, session.id)}
-                    className="text-xs text-destructive hover:underline px-1"
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setShowSkillForm(false);
+                        setEditingSkill(null);
+                        setSkillName("");
+                        setSkillContent("");
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {skills.length === 0 && !showSkillForm ? (
+                <p className="text-xs text-muted-foreground py-4 px-4 rounded-xl border border-dashed border-border/70 text-center">
+                  No skills yet. Click &ldquo;Add skill&rdquo; to save reusable
+                  prompts.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {skills.map((sk) => (
+                    <div
+                      key={sk.id}
+                      className="rounded-xl border border-border/70 bg-card/40 p-3.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-sm">{sk.name}</span>
+                        <div className="flex items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSkill(sk);
+                              setSkillName(sk.name);
+                              setSkillContent(sk.content);
+                              setShowSkillForm(true);
+                            }}
+                            className="text-blue-400 hover:underline"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeSkill(sk.id)}
+                            className="text-destructive hover:underline"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground whitespace-pre-wrap">
+                        {sk.content}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* Tab 3: Configuration */}
+        {activeTab === "config" && (
+          <div className="space-y-5">
+            <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="project-config-description"
+                  className="block text-xs font-medium text-muted-foreground select-none"
+                >
+                  Description
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="project-config-description"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Project description"
+                    className="flex-1"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void persistProjectFields({ description })}
                   >
-                    Delete
-                  </button>
+                    Save
+                  </Button>
                 </div>
               </div>
-            ))}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="project-config-workdir"
+                  className="block text-xs font-medium text-muted-foreground select-none"
+                >
+                  Working directory
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="project-config-workdir"
+                    className="font-mono text-xs flex-1"
+                    value={workingDir}
+                    onChange={(e) => setWorkingDir(e.target.value)}
+                    placeholder="C:\path\to\workspace"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="Browse working directory"
+                    onClick={() => void handleBrowseWorkingDir()}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    Browse
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void persistProjectFields({ workingDir })}
+                  >
+                    Apply
+                  </Button>
+                </div>
+              </div>
+
+              {mcpServers.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-border/50">
+                  <label className="block text-xs font-medium text-muted-foreground select-none">
+                    Project MCP Servers
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {mcpServers.map((srv) => {
+                      const checked = enabledMcpIds.includes(srv.id);
+                      return (
+                        <label
+                          key={srv.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-background/70 text-xs cursor-pointer select-none"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              void handleToggleMcpServer(
+                                srv.id,
+                                e.target.checked,
+                              )
+                            }
+                          />
+                          <span>{srv.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2 pt-2 border-t border-border/50">
+                <label className="block text-xs font-medium text-muted-foreground select-none">
+                  Project Memory Override
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="project-memory-provider"
+                      className="block text-[11px] text-muted-foreground select-none"
+                    >
+                      Provider
+                    </label>
+                    <select
+                      id="project-memory-provider"
+                      aria-label="Project memory provider"
+                      className="w-full h-9 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                      value={memoryProvider}
+                      onChange={(e) => setMemoryProvider(e.target.value)}
+                    >
+                      <option value="">Use global setting</option>
+                      <option value="local">Local SQLite</option>
+                      <option value="hindsight">Hindsight</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="project-memory-bank"
+                      className="block text-[11px] text-muted-foreground select-none"
+                    >
+                      Hindsight Bank ID
+                    </label>
+                    <Input
+                      id="project-memory-bank"
+                      aria-label="Project memory bank ID"
+                      placeholder="Optional bank ID"
+                      value={memoryBankId}
+                      onChange={(e) => setMemoryBankId(e.target.value)}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleSaveMemoryOverride()}
+                  >
+                    Save memory
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {permissionRules.length > 0 && (
+              <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Saved tool approvals
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {permissionRules.map((rule) => (
+                    <Badge
+                      key={rule.id}
+                      variant="secondary"
+                      className="gap-1.5"
+                    >
+                      <span className="font-mono">{rule.tool_name}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove rule ${rule.tool_name}`}
+                        onClick={() => void removePermissionRule(rule.id)}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        ×
+                      </button>
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

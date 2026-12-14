@@ -81,7 +81,7 @@ describe("ProjectDetail", () => {
     ]);
   });
 
-  it("displays project details and supports editing with working directory", async () => {
+  it("displays live quick-config pills, supports inline rename, and updates working directory", async () => {
     const user = userEvent.setup();
     const onProjectUpdated = vi.fn();
     const updated: Project = {
@@ -105,25 +105,29 @@ describe("ProjectDetail", () => {
     });
     expect(screen.getByText("C:\\temp")).toBeInTheDocument();
 
-    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-    const nameInput = screen.getByPlaceholderText("Project name");
+    // Inline click-to-rename in the hero header
+    await user.click(screen.getByRole("button", { name: "Rename project" }));
+    const nameInput = screen.getByLabelText("Project name");
     await user.clear(nameInput);
-    await user.type(nameInput, "Renamed");
-
-    const dirInput = screen.getByPlaceholderText("C:\\path\\to\\workspace");
-    vi.mocked(api.pickDirectory).mockResolvedValueOnce("C:\\dev");
-    await user.click(
-      screen.getByRole("button", { name: "Browse working directory" }),
+    await user.type(nameInput, "Renamed{Enter}");
+    expect(api.updateProject).toHaveBeenCalledWith(
+      "p1",
+      "Renamed",
+      "Desc",
+      "Be helpful",
+      "C:\\temp",
+      null,
+      "{}",
+      "ask",
     );
-    expect(dirInput).toHaveValue("C:\\dev");
 
+    // Quick-config pills update live without entering a separate Edit mode
     await user.selectOptions(
       screen.getByLabelText("Default ACP agent"),
       "a1",
     );
-
     await waitFor(() => {
-      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("a1", "C:\\dev");
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("a1", "C:\\temp");
     });
 
     await user.selectOptions(
@@ -139,19 +143,26 @@ describe("ProjectDetail", () => {
       "allow_all",
     );
 
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(api.updateProject).toHaveBeenCalledWith(
+    expect(api.updateProject).toHaveBeenLastCalledWith(
       "p1",
       "Renamed",
       "Desc",
       "Be helpful",
-      "C:\\dev",
+      "C:\\temp",
       "a1",
       JSON.stringify({ model: "claude-sonnet-5-5", thought_level: "medium" }),
       "allow_all",
     );
-    expect(onProjectUpdated).toHaveBeenCalledWith(updated);
+
+    // Configuration tab allows browsing working directory
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+    const dirInput = screen.getByPlaceholderText("C:\\path\\to\\workspace");
+    vi.mocked(api.pickDirectory).mockResolvedValueOnce("C:\\dev");
+    await user.click(
+      screen.getByRole("button", { name: "Browse working directory" }),
+    );
+    expect(dirInput).toHaveValue("C:\\dev");
+    expect(onProjectUpdated).toHaveBeenCalled();
   });
 
   it("creates skills and sessions using project default agent", async () => {
@@ -183,12 +194,16 @@ describe("ProjectDetail", () => {
       />,
     );
 
+    await user.click(
+      screen.getByRole("tab", { name: /Instructions & Skills/i }),
+    );
+    await user.click(screen.getByRole("button", { name: "Add skill" }));
     await user.type(screen.getByPlaceholderText("New skill name"), "Testing");
     await user.type(
       screen.getByPlaceholderText("Skill content / prompt fragment"),
       "Write tests",
     );
-    await user.click(screen.getByRole("button", { name: "Add skill" }));
+    await user.click(screen.getByRole("button", { name: "Save skill" }));
     expect(api.createSkill).toHaveBeenCalledWith("p1", "Testing", "Write tests");
 
     await user.click(screen.getByRole("button", { name: "+ New chat" }));
@@ -207,7 +222,6 @@ describe("ProjectDetail", () => {
       memory_provider: "hindsight",
       memory_bank_id: "proj-bank",
     };
-    vi.mocked(api.updateProject).mockResolvedValue(project);
     vi.mocked(api.updateProjectMemory).mockResolvedValue(updated);
 
     render(
@@ -220,10 +234,13 @@ describe("ProjectDetail", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "View Project Memory" }));
+    await user.click(screen.getByRole("button", { name: "Project actions" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: "View Project Memory" }),
+    );
     expect(onOpenMemory).toHaveBeenCalledWith("p1");
 
-    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
     await user.selectOptions(
       screen.getByLabelText("Project memory provider"),
       "hindsight",
@@ -232,7 +249,7 @@ describe("ProjectDetail", () => {
       screen.getByLabelText("Project memory bank ID"),
       "proj-bank",
     );
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: "Save memory" }));
 
     await waitFor(() => {
       expect(api.updateProjectMemory).toHaveBeenCalledWith(
@@ -242,5 +259,30 @@ describe("ProjectDetail", () => {
       );
       expect(onProjectUpdated).toHaveBeenCalledWith(updated);
     });
+  });
+
+  it("adapts quick-start prompts for non-code document projects", async () => {
+    render(
+      <ProjectDetail
+        project={{
+          ...project,
+          name: "Health",
+          description: "Health docs and forms",
+          instructions: "",
+        }}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Summarize files in this folder",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Explain this codebase" }),
+    ).not.toBeInTheDocument();
   });
 });

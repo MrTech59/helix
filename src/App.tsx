@@ -23,6 +23,9 @@ import {
   listSessionsForProject,
   listStandaloneSessions,
   sendPrompt,
+  updateProject,
+  updateProjectMcpServers,
+  updateProjectMemory,
   updateSessionTitle,
 } from "./api";
 import {
@@ -40,6 +43,9 @@ import AppTooltipLayer from "./components/AppTooltipLayer";
 import CommandPalette from "./components/CommandPalette";
 import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
+import ProjectCreateModal, {
+  type ProjectCreatePayload,
+} from "./components/ProjectCreateModal";
 import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
   type SessionActivity,
@@ -98,6 +104,7 @@ function App() {
 
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showCreateProject, setShowCreateProject] = useState(false);
   const [showMcpServers, setShowMcpServers] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const [showUsageReport, setShowUsageReport] = useState(false);
@@ -519,6 +526,65 @@ function App() {
     await loadProjects();
     setSelectedProjectId(project.id);
     setFocusedSessionId(null);
+  };
+
+  const handleCreateProjectFromModal = async (
+    payload: ProjectCreatePayload,
+  ) => {
+    const created = await createProject(
+      payload.name,
+      payload.description,
+      payload.instructions,
+      payload.workingDir,
+    );
+    if (
+      payload.defaultAgentConnectionId !== null ||
+      Object.keys(payload.defaultConfigOptions).length > 0 ||
+      payload.permissionPolicy !== "ask"
+    ) {
+      await updateProject(
+        created.id,
+        payload.name,
+        payload.description,
+        payload.instructions,
+        payload.workingDir,
+        payload.defaultAgentConnectionId,
+        JSON.stringify(payload.defaultConfigOptions),
+        payload.permissionPolicy,
+      );
+    }
+    if (payload.enabledMcpServerIds.length > 0) {
+      await updateProjectMcpServers(created.id, payload.enabledMcpServerIds);
+    }
+    if (payload.memoryProvider || payload.memoryBankId) {
+      await updateProjectMemory(
+        created.id,
+        payload.memoryProvider,
+        payload.memoryBankId,
+      );
+    }
+    await loadProjects();
+    setSelectedProjectId(created.id);
+    setFocusedSessionId(null);
+    setShowCreateProject(false);
+  };
+
+  const handleStartProjectTeamwork = async (
+    projectId: string,
+    initialPrompt?: string,
+  ) => {
+    const project = projects.find((p) => p.id === projectId);
+    const created = await createSession(
+      projectId,
+      initialPrompt ? initialPrompt : "Team session",
+      project?.default_agent_connection_id ?? undefined,
+    );
+    setBtwDrafts((prev) => ({
+      ...prev,
+      [created.id]: { initialTeamwork: true },
+    }));
+    await refreshProjectSessions(projectId);
+    openSession(created, "focus");
   };
 
   const handleProjectUpdated = (updated: Project) => {
@@ -980,6 +1046,7 @@ function App() {
         closeSidebarOnMobile();
       }}
       onCreateProject={handleCreateProject}
+      onOpenCreateProject={() => setShowCreateProject(true)}
       onCreateSession={handleQuickCreateSession}
       onCreateStandaloneSession={handleCreateStandaloneSession}
       onDeleteSession={handleDeleteSession}
@@ -1146,6 +1213,9 @@ function App() {
                 setSelectedProjectId(pid);
                 setShowMemory(true);
               }}
+              onStartTeamwork={(pid, initialPrompt) =>
+                void handleStartProjectTeamwork(pid, initialPrompt)
+              }
             />
           ) : visibleSessions.length > 0 ? (() => {
             const renderSessionPane = (
@@ -1614,6 +1684,13 @@ function App() {
         </main>
       </div>
       </div>
+
+      {showCreateProject && (
+        <ProjectCreateModal
+          onCreate={handleCreateProjectFromModal}
+          onClose={() => setShowCreateProject(false)}
+        />
+      )}
 
       {showSettings && (
         <SettingsModal
