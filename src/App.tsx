@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, X } from "lucide-react";
+import { Download, GripVertical, X } from "lucide-react";
 import {
   createMessage,
   createProject,
@@ -188,6 +188,20 @@ function App() {
   useEffect(() => {
     localStorage.setItem("helix_split_row_ratio", String(splitRowRatio));
   }, [splitRowRatio]);
+
+  const [draggedTileId, setDraggedTileId] = useState<string | null>(null);
+  const [dragOverTileId, setDragOverTileId] = useState<string | null>(null);
+  const [tileDragCursor, setTileDragCursor] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const dragOverTileIdRef = useRef<string | null>(null);
+  const pendingTileDragRef = useRef<{
+    sessionId: string;
+    title: string;
+    startX: number;
+    startY: number;
+  } | null>(null);
 
   const startSidebarResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -533,6 +547,116 @@ function App() {
       return next;
     });
   };
+
+  const swapSessions = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    setOpenSessions((prev) => {
+      const fromIdx = prev.findIndex((s) => s.id === sourceId);
+      const toIdx = prev.findIndex((s) => s.id === targetId);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const next = [...prev];
+      const temp = next[fromIdx];
+      next[fromIdx] = next[toIdx];
+      next[toIdx] = temp;
+      return next;
+    });
+  };
+
+  const handleTileHeaderPointerDown = (
+    sess: Session,
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.button !== 0 || visibleSessions.length <= 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, [role="menu"]')) return;
+    pendingTileDragRef.current = {
+      sessionId: sess.id,
+      title: sess.title,
+      startX: e.clientX,
+      startY: e.clientY,
+    };
+  };
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      const pending = pendingTileDragRef.current;
+      let activeId = draggedTileId;
+
+      if (pending && !activeId) {
+        const dx = e.clientX - pending.startX;
+        const dy = e.clientY - pending.startY;
+        if (Math.hypot(dx, dy) <= 5) return;
+        activeId = pending.sessionId;
+        dragOverTileIdRef.current = pending.sessionId;
+        setDraggedTileId(pending.sessionId);
+        setDragOverTileId(pending.sessionId);
+        setTileDragCursor({ x: e.clientX, y: e.clientY });
+      } else if (activeId) {
+        setTileDragCursor({ x: e.clientX, y: e.clientY });
+      }
+
+      if (!activeId) return;
+      const container = tilesContainerRef.current;
+      if (!container) return;
+      const tileEls = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-tile-session-id]"),
+      );
+      let matchedId: string | null = null;
+      for (const el of tileEls) {
+        const idAttr = el.getAttribute("data-tile-session-id");
+        if (!idAttr) continue;
+        const rect = el.getBoundingClientRect();
+        if (
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          matchedId = idAttr;
+          break;
+        }
+      }
+      if (matchedId) {
+        dragOverTileIdRef.current = matchedId;
+        setDragOverTileId(matchedId);
+      }
+    };
+
+    const handlePointerEnd = () => {
+      const activeId = draggedTileId;
+      const targetId = dragOverTileIdRef.current;
+      if (activeId && targetId && targetId !== activeId) {
+        swapSessions(activeId, targetId);
+        setFocusedSessionId(activeId);
+      }
+      pendingTileDragRef.current = null;
+      dragOverTileIdRef.current = null;
+      setDraggedTileId(null);
+      setDragOverTileId(null);
+      setTileDragCursor(null);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+    };
+  }, [draggedTileId]);
+
+  useEffect(() => {
+    if (!draggedTileId) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "grabbing";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+    };
+  }, [draggedTileId]);
 
   const openSession = (session: Session, mode: "focus" | "tile") => {
     setSelectedProjectId(session.project_id);
@@ -901,21 +1025,38 @@ function App() {
               extraClass?: string,
             ) => {
               const isFocused = focusedSessionId === sess.id;
+              const isDraggingThisTile = draggedTileId === sess.id;
+              const isTileDropTarget =
+                draggedTileId !== null &&
+                dragOverTileId === sess.id &&
+                draggedTileId !== sess.id;
               return (
                 <div
                   key={sess.id}
+                  data-tile-session-id={sess.id}
                   onClick={() => setFocusedSessionId(sess.id)}
                   onFocusCapture={() => setFocusedSessionId(sess.id)}
                   style={style}
                   className={cn(
-                    "min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
+                    "relative min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
                     visibleSessions.length > 1 &&
                       (isFocused
                         ? "relative z-10 border border-blue-500/45 shadow-[0_0_0_1px_rgba(59,130,246,0.12),0_0_18px_-4px_rgba(59,130,246,0.22),inset_0_1px_0_0_rgba(147,197,253,0.12)] transition-[border-color,box-shadow] duration-150"
                         : "border border-transparent transition-[border-color,box-shadow] duration-150"),
+                    isDraggingThisTile && "opacity-50",
                     extraClass,
                   )}
                 >
+                  {isTileDropTarget && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 z-30 pointer-events-none bg-blue-500/10 border-2 border-dashed border-blue-500/70 flex items-center justify-center"
+                    >
+                      <span className="px-3 py-1 rounded-full bg-background/95 border border-blue-500/40 text-xs font-medium text-blue-400 shadow-lg">
+                        Swap with {sess.title}
+                      </span>
+                    </div>
+                  )}
                   <SessionView
                     session={sess}
                     projectName={
@@ -934,6 +1075,11 @@ function App() {
                     onSessionUpdated={handleSessionUpdated}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
+                    onTileHeaderPointerDown={
+                      visibleSessions.length > 1
+                        ? (e) => handleTileHeaderPointerDown(sess, e)
+                        : undefined
+                    }
                     onExpandTile={
                       visibleSessions.length > 1
                         ? () => {
@@ -1092,6 +1238,22 @@ function App() {
                       )}
                     </div>
                   </>
+                )}
+                {draggedTileId && tileDragCursor && (
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      left: tileDragCursor.x + 12,
+                      top: tileDragCursor.y + 12,
+                    }}
+                    className="fixed pointer-events-none z-50 px-3 py-1.5 rounded-lg bg-card/95 border border-blue-500/50 shadow-xl text-xs font-medium text-foreground flex items-center gap-1.5"
+                  >
+                    <GripVertical className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="truncate max-w-[180px]">
+                      {openSessions.find((s) => s.id === draggedTileId)?.title ??
+                        "Move tile"}
+                    </span>
+                  </div>
                 )}
               </div>
             );

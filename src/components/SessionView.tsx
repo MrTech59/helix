@@ -22,6 +22,7 @@ import {
   GitBranch,
   GitFork,
   Globe,
+  GripVertical,
   LayoutGrid,
   Maximize2,
   MessageSquare,
@@ -193,6 +194,7 @@ interface SessionViewProps {
   compact?: boolean;
   isFocused?: boolean;
   onExpandTile?: () => void;
+  onTileHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   settings?: AppSettings;
   onDelegateToAgent?: (opts: {
     agentConnectionId: string;
@@ -327,6 +329,7 @@ export default function SessionView({
   compact = false,
   isFocused = true,
   onExpandTile,
+  onTileHeaderPointerDown,
   settings,
   onDelegateToAgent,
   onBtwQuestion,
@@ -2248,12 +2251,20 @@ export default function SessionView({
       className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
     >
       <div
+        onPointerDown={onTileHeaderPointerDown}
         className={cn(
           "shrink-0 flex items-center justify-between border-b border-border bg-background gap-2",
           compact ? "h-8 px-2.5 py-0" : "px-2.5 py-1.5 sm:px-3 sm:py-2",
+          onTileHeaderPointerDown && "cursor-grab active:cursor-grabbing select-none",
         )}
       >
         <div className="flex items-center gap-1.5 min-w-0">
+          {onTileHeaderPointerDown && (
+            <GripVertical
+              className="h-3.5 w-3.5 text-muted-foreground/50 shrink-0"
+              aria-hidden="true"
+            />
+          )}
           {compact && (
             <span
               aria-hidden="true"

@@ -258,10 +258,49 @@ describe("App", () => {
       "Chat Two",
     ]);
 
+    // Dragging Chat One's header onto Chat Two swaps their tile positions
+    const tileOne = headings[1].closest("[data-tile-session-id]") as HTMLElement;
+    const tileTwo = headings[2].closest("[data-tile-session-id]") as HTMLElement;
+    const tileOneHeader = headings[1].closest("[class*='border-b']") as HTMLElement;
+
+    vi.spyOn(tileOne, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 400,
+      top: 0,
+      bottom: 600,
+      width: 400,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+    vi.spyOn(tileTwo, "getBoundingClientRect").mockReturnValue({
+      left: 400,
+      right: 800,
+      top: 0,
+      bottom: 600,
+      width: 400,
+      height: 600,
+      x: 400,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    fireEvent.pointerDown(tileOneHeader, { button: 0, clientX: 80, clientY: 16 });
+    fireEvent.pointerMove(window, { clientX: 520, clientY: 100 });
+    fireEvent.pointerUp(window, { clientX: 520, clientY: 100 });
+
+    const swappedHeadings = screen.getAllByRole("heading", { level: 2 });
+    expect(swappedHeadings.map((h) => h.textContent)).toEqual([
+      "Helix",
+      "Chat Two",
+      "Chat One",
+    ]);
+
     // Expanding a tile switches to single-pane mode and restores the tab strip
     const expandButtons = screen.getAllByRole("button", { name: "Expand tile" });
     expect(expandButtons).toHaveLength(2);
-    await user.click(expandButtons[0]);
+    await user.click(expandButtons[1]);
     expect(
       screen.getByRole("button", { name: "Close tab Chat One" }),
     ).toBeInTheDocument();
