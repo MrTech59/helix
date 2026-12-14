@@ -449,5 +449,18 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("merge_teamwork_task_worktree", {
       taskId: "t1",
     });
+
+    await api.generateTeamPreset({
+      description: "Build a 2D game",
+      projectId: "p1",
+      agentConnectionId: "a1",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("generate_team_preset", {
+      input: {
+        description: "Build a 2D game",
+        projectId: "p1",
+        agentConnectionId: "a1",
+      },
+    });
   });
 });

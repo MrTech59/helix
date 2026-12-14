@@ -8,11 +8,13 @@ import {
   Code2,
   Compass,
   GripVertical,
+  Loader2,
   Minus,
   Plus,
   Save,
   ScanSearch,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -25,7 +27,7 @@ import type {
   TeamPresetInput,
   TeamRoleConfig,
 } from "../../types";
-import { probeAgentConfigOptions } from "../../api";
+import { generateTeamPreset, probeAgentConfigOptions } from "../../api";
 import { resolveConfigOptionForCommand } from "../../utils/slashCommands";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -49,44 +51,56 @@ interface RoleVisualMeta {
 }
 
 export function getRoleVisualMeta(roleKey: string): RoleVisualMeta {
-  switch (roleKey.toLowerCase()) {
+  const key = roleKey.toLowerCase();
+  const plannerStyle: RoleVisualMeta = {
+    Icon: Compass,
+    dotClass: "bg-violet-500 ring-violet-500/25",
+    dotColorClass: "bg-violet-500",
+    iconBgClass: "bg-violet-500/15 text-violet-400 border-violet-500/30",
+    activeCardClass: "border-violet-500/50 bg-violet-500/5",
+    activePillClass: "border-violet-500/60 bg-violet-500/15 text-violet-300",
+  };
+  const implementerStyle: RoleVisualMeta = {
+    Icon: Code2,
+    dotClass: "bg-sky-500 ring-sky-500/25",
+    dotColorClass: "bg-sky-500",
+    iconBgClass: "bg-sky-500/15 text-sky-400 border-sky-500/30",
+    activeCardClass: "border-sky-500/50 bg-sky-500/5",
+    activePillClass: "border-sky-500/60 bg-sky-500/15 text-sky-300",
+  };
+  const testerStyle: RoleVisualMeta = {
+    Icon: ShieldCheck,
+    dotClass: "bg-emerald-500 ring-emerald-500/25",
+    dotColorClass: "bg-emerald-500",
+    iconBgClass: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+    activeCardClass: "border-emerald-500/50 bg-emerald-500/5",
+    activePillClass: "border-emerald-500/60 bg-emerald-500/15 text-emerald-300",
+  };
+  const reviewerStyle: RoleVisualMeta = {
+    Icon: ScanSearch,
+    dotClass: "bg-amber-500 ring-amber-500/25",
+    dotColorClass: "bg-amber-500",
+    iconBgClass: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+    activeCardClass: "border-amber-500/50 bg-amber-500/5",
+    activePillClass: "border-amber-500/60 bg-amber-500/15 text-amber-300",
+  };
+
+  switch (key) {
     case "planner":
-      return {
-        Icon: Compass,
-        dotClass: "bg-violet-500 ring-violet-500/25",
-        dotColorClass: "bg-violet-500",
-        iconBgClass: "bg-violet-500/15 text-violet-400 border-violet-500/30",
-        activeCardClass: "border-violet-500/50 bg-violet-500/5",
-        activePillClass: "border-violet-500/60 bg-violet-500/15 text-violet-300",
-      };
+      return plannerStyle;
     case "implementer":
-      return {
-        Icon: Code2,
-        dotClass: "bg-sky-500 ring-sky-500/25",
-        dotColorClass: "bg-sky-500",
-        iconBgClass: "bg-sky-500/15 text-sky-400 border-sky-500/30",
-        activeCardClass: "border-sky-500/50 bg-sky-500/5",
-        activePillClass: "border-sky-500/60 bg-sky-500/15 text-sky-300",
-      };
+      return implementerStyle;
     case "tester":
-      return {
-        Icon: ShieldCheck,
-        dotClass: "bg-emerald-500 ring-emerald-500/25",
-        dotColorClass: "bg-emerald-500",
-        iconBgClass: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-        activeCardClass: "border-emerald-500/50 bg-emerald-500/5",
-        activePillClass: "border-emerald-500/60 bg-emerald-500/15 text-emerald-300",
-      };
+      return testerStyle;
     case "reviewer":
-      return {
-        Icon: ScanSearch,
-        dotClass: "bg-amber-500 ring-amber-500/25",
-        dotColorClass: "bg-amber-500",
-        iconBgClass: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-        activeCardClass: "border-amber-500/50 bg-amber-500/5",
-        activePillClass: "border-amber-500/60 bg-amber-500/15 text-amber-300",
-      };
+      return reviewerStyle;
     default:
+      if (/plan|architect|producer|design/.test(key)) return plannerStyle;
+      if (/test|qa|playtest|verify/.test(key)) return testerStyle;
+      if (/review|audit|critic/.test(key)) return reviewerStyle;
+      if (/implement|engineer|dev|code|gameplay|system/.test(key)) {
+        return implementerStyle;
+      }
       return {
         Icon: Bot,
         dotClass: "bg-primary ring-primary/25",
@@ -145,6 +159,17 @@ export default function TeamworkSetupPanel({
   const [presetName, setPresetName] = useState("");
   const [showPresetSave, setShowPresetSave] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
+  const [showAiBuilder, setShowAiBuilder] = useState(false);
+  const [aiGoalPrompt, setAiGoalPrompt] = useState("");
+  const [aiAgentId, setAiAgentId] = useState(
+    () => defaultAgentId ?? agents[0]?.id ?? "",
+  );
+  const [generatingTeam, setGeneratingTeam] = useState(false);
+  const [aiGenerateError, setAiGenerateError] = useState<string | null>(null);
+  const [generatedMeta, setGeneratedMeta] = useState<{
+    name: string;
+    description: string;
+  } | null>(null);
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [dragPointer, setDragPointer] = useState<{
@@ -429,7 +454,7 @@ export default function TeamworkSetupPanel({
       const saved = await onSavePreset(
         {
           name,
-          description: "",
+          description: generatedMeta?.description ?? "",
           projectId: projectId ?? null,
           roles: config.roles,
           maxParallelWorkers: config.maxParallelWorkers,
@@ -442,6 +467,70 @@ export default function TeamworkSetupPanel({
       );
       onChangeConfig({ ...config, presetId: saved.id });
       setPresetName("");
+      setGeneratedMeta(null);
+      setShowPresetSave(false);
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleGenerateTeam = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const desc = aiGoalPrompt.trim();
+    if (!desc || generatingTeam) return;
+    setGeneratingTeam(true);
+    setAiGenerateError(null);
+    try {
+      const generated = await generateTeamPreset({
+        description: desc,
+        projectId: projectId ?? null,
+        agentConnectionId: aiAgentId || defaultAgentId || null,
+      });
+      onChangeConfig({
+        presetId: null,
+        roles: generated.roles,
+        maxParallelWorkers: generated.maxParallelWorkers,
+        maxRetries: generated.maxRetries,
+        autoRunPlan: generated.autoRunPlan,
+        autoApproveWorkers: generated.autoApproveWorkers,
+      });
+      setExpandedRoleIdx(null);
+      setPresetName(generated.name);
+      setGeneratedMeta({
+        name: generated.name,
+        description: generated.description,
+      });
+      setShowAiBuilder(false);
+    } catch (err) {
+      setAiGenerateError(
+        err instanceof Error ? err.message : String(err || "Failed to generate team"),
+      );
+    } finally {
+      setGeneratingTeam(false);
+    }
+  };
+
+  const handleQuickSaveGenerated = async () => {
+    if (!onSavePreset || !generatedMeta || savingPreset) return;
+    setSavingPreset(true);
+    try {
+      const saved = await onSavePreset(
+        {
+          name: generatedMeta.name || "AI Generated Team",
+          description: generatedMeta.description,
+          projectId: projectId ?? null,
+          roles: config.roles,
+          maxParallelWorkers: config.maxParallelWorkers,
+          maxRetries: config.maxRetries,
+          autoRunPlan: config.autoRunPlan,
+          autoApproveWorkers: config.autoApproveWorkers,
+          isDefault: false,
+        },
+        null,
+      );
+      onChangeConfig({ ...config, presetId: saved.id });
+      setPresetName("");
+      setGeneratedMeta(null);
       setShowPresetSave(false);
     } finally {
       setSavingPreset(false);
@@ -504,6 +593,21 @@ export default function TeamworkSetupPanel({
               {!isPresetDirty && activePreset ? "Saved" : "Save Preset"}
             </Button>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant={showAiBuilder ? "secondary" : "outline"}
+            aria-expanded={showAiBuilder}
+            aria-label="Build team with AI"
+            onClick={() => {
+              setShowAiBuilder((v) => !v);
+              setAiGenerateError(null);
+            }}
+            className="h-7 px-2 text-[11px] shrink-0"
+          >
+            <Sparkles className="h-3 w-3 mr-1 text-primary" />
+            Build with AI
+          </Button>
           {activePreset && onDeletePreset && (
             <Button
               type="button"
@@ -540,6 +644,146 @@ export default function TeamworkSetupPanel({
               Save
             </Button>
           </form>
+        )}
+
+        {showAiBuilder && (
+          <form
+            onSubmit={handleGenerateTeam}
+            className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                <Sparkles className="h-3 w-3 text-primary" />
+                Describe your project or workflow
+              </span>
+              <button
+                type="button"
+                aria-label="Close AI team builder"
+                onClick={() => setShowAiBuilder(false)}
+                className="text-muted-foreground hover:text-foreground p-0.5 rounded"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+
+            <textarea
+              rows={2}
+              aria-label="Describe what you are building"
+              placeholder="Describe what you're building (e.g. a 2D game in Godot, a full-stack web app, a security audit)..."
+              value={aiGoalPrompt}
+              onChange={(e) => setAiGoalPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleGenerateTeam();
+                }
+              }}
+              className="w-full p-2 rounded border border-border/80 bg-background text-[11px] text-foreground resize-none focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+
+            <div className="flex flex-wrap items-center gap-1">
+              {[
+                {
+                  label: "Game Dev",
+                  text: "I am building a game and want a pipeline covering game architecture, gameplay systems, UI/audio polish, and playtest QA.",
+                },
+                {
+                  label: "Full-Stack Feature",
+                  text: "I am building a full-stack web feature with backend API, frontend UI, automated tests, and code review.",
+                },
+                {
+                  label: "Refactor & Audit",
+                  text: "I want to refactor and audit an existing codebase for reliability, performance, test coverage, and edge cases.",
+                },
+              ].map((starter) => (
+                <button
+                  key={starter.label}
+                  type="button"
+                  onClick={() => setAiGoalPrompt(starter.text)}
+                  className="px-2 py-0.5 rounded-full border border-border/80 bg-background/80 hover:bg-accent text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {starter.label}
+                </button>
+              ))}
+            </div>
+
+            {aiGenerateError && (
+              <div
+                role="alert"
+                className="rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
+              >
+                {aiGenerateError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              {agents.length > 1 ? (
+                <select
+                  aria-label="Agent for AI team builder"
+                  value={aiAgentId}
+                  onChange={(e) => setAiAgentId(e.target.value)}
+                  className="min-w-0 flex-1 h-7 px-2 rounded border border-input bg-background text-[11px] truncate"
+                >
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-[10px] text-muted-foreground">
+                  Ctrl+Enter to generate
+                </span>
+              )}
+
+              <Button
+                type="submit"
+                size="sm"
+                className="h-7 px-2.5 text-[11px] shrink-0"
+                disabled={generatingTeam || !aiGoalPrompt.trim()}
+              >
+                {generatingTeam ? (
+                  <>
+                    <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                    Designing team…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3 w-3 mr-1" />
+                    Generate Team
+                  </>
+                )}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {generatedMeta && !activePreset && (
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 flex items-start justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[11px] font-semibold text-emerald-300 truncate">
+                Generated: {generatedMeta.name}
+              </div>
+              {generatedMeta.description && (
+                <p className="text-[10px] text-muted-foreground line-clamp-2">
+                  {generatedMeta.description}
+                </p>
+              )}
+            </div>
+            {onSavePreset && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-6 px-2 text-[10px] shrink-0"
+                disabled={savingPreset}
+                onClick={handleQuickSaveGenerated}
+              >
+                <Save className="h-3 w-3 mr-1" />
+                Save as Preset
+              </Button>
+            )}
+          </div>
         )}
       </div>
 

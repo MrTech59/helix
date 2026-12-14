@@ -395,3 +395,103 @@ async fn merge_teamwork_task_worktree_merges_branch_into_repo() {
     assert!(repo_dir.join("feature.txt").exists());
     let _ = std::fs::remove_dir_all(repo_dir);
 }
+
+#[test]
+fn build_team_generator_prompt_includes_description_project_and_planner_rule() {
+    let prompt = helix_core::teamwork::build_team_generator_prompt(
+        "I am building a 2D roguelike game in Godot",
+        Some(("RogueQuest", "Top-down dungeon crawler")),
+    );
+    assert!(prompt.contains("I am building a 2D roguelike game in Godot"));
+    assert!(prompt.contains("RogueQuest"));
+    assert!(prompt.contains("Top-down dungeon crawler"));
+    assert!(prompt.contains(r#""role": "planner""#));
+}
+
+#[test]
+fn parse_generated_team_preset_handles_fenced_camel_case_game_pipeline() {
+    let reply = r#"Here is your tailored game development team:
+```json
+{
+  "name": "Godot Game Pipeline",
+  "description": "End-to-end 2D game dev team",
+  "maxParallelWorkers": 4,
+  "maxRetries": 2,
+  "autoRunPlan": false,
+  "autoApproveWorkers": true,
+  "roles": [
+    {
+      "role": "planner",
+      "label": "Game Architect",
+      "instructions": "Break game features into gameplay, UI, and QA tasks."
+    },
+    {
+      "role": "gameplay_engineer",
+      "label": "Gameplay Engineer",
+      "instructions": "Implement core mechanics and physics."
+    },
+    {
+      "role": "qa_playtester",
+      "label": "QA Playtester",
+      "instructions": "Verify mechanics and report regressions."
+    }
+  ]
+}
+```"#;
+
+    let parsed = helix_core::teamwork::parse_generated_team_preset(reply, Some("agent-1".into()))
+        .expect("should parse fenced JSON");
+
+    assert_eq!(parsed.name, "Godot Game Pipeline");
+    assert_eq!(parsed.description, "End-to-end 2D game dev team");
+    assert_eq!(parsed.max_parallel_workers, 4);
+    assert_eq!(parsed.max_retries, 2);
+    assert!(!parsed.auto_run_plan);
+    assert!(parsed.auto_approve_workers);
+    assert_eq!(parsed.roles.len(), 3);
+    assert_eq!(parsed.roles[0].role, "planner");
+    assert_eq!(parsed.roles[0].agent_connection_id.as_deref(), Some("agent-1"));
+    assert_eq!(parsed.roles[1].role, "gameplay_engineer");
+    assert_eq!(parsed.roles[2].role, "qa_playtester");
+    assert!(parsed.roles.iter().all(|r| r.enabled));
+}
+
+#[test]
+fn parse_generated_team_preset_normalizes_snake_case_missing_planner_duplicates_and_clamps() {
+    let raw = r#"Sure! {
+        "name": "",
+        "max_parallel_workers": 99,
+        "max_retries": -3,
+        "auto_run_plan": true,
+        "roles": [
+            { "role": "Gameplay Dev!", "label": "Gameplay Dev", "instructions": "Build loop" },
+            { "role": "Gameplay Dev!", "label": "Gameplay Dev 2", "instructions": "Build AI" }
+        ]
+    }"#;
+
+    let parsed = helix_core::teamwork::parse_generated_team_preset(raw, None)
+        .expect("should normalize raw snake_case JSON");
+
+    assert_eq!(parsed.name, "AI Generated Team");
+    assert_eq!(parsed.max_parallel_workers, 8);
+    assert_eq!(parsed.max_retries, 0);
+    assert!(parsed.auto_run_plan);
+    // Planner auto-prepended at index 0
+    assert_eq!(parsed.roles.len(), 3);
+    assert_eq!(parsed.roles[0].role, "planner");
+    assert_eq!(parsed.roles[1].role, "gameplay_dev");
+    assert_eq!(parsed.roles[2].role, "gameplay_dev_2");
+}
+
+#[test]
+fn parse_generated_team_preset_rejects_invalid_or_workerless_json() {
+    assert!(helix_core::teamwork::parse_generated_team_preset("no json here", None).is_err());
+
+    let only_planner = r#"```json
+    {
+      "name": "Solo",
+      "roles": [{ "role": "planner", "label": "Planner", "instructions": "Plan" }]
+    }
+    ```"#;
+    assert!(helix_core::teamwork::parse_generated_team_preset(only_planner, None).is_err());
+}

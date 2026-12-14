@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TeamworkSetupPanel from "./TeamworkSetupPanel";
 import { buildDefaultTeamRoles } from "./TeamworkComposerControl";
 
+import * as api from "../../api";
+
 const { probedOpts } = vi.hoisted(() => ({
   probedOpts: [
     {
@@ -33,6 +35,7 @@ const { probedOpts } = vi.hoisted(() => ({
 
 vi.mock("../../api", () => ({
   probeAgentConfigOptions: vi.fn().mockResolvedValue(probedOpts),
+  generateTeamPreset: vi.fn(),
 }));
 
 describe("TeamworkSetupPanel", () => {
@@ -174,5 +177,171 @@ describe("TeamworkSetupPanel", () => {
       onChangeConfig.mock.calls[onChangeConfig.mock.calls.length - 1][0];
     expect(dragReorderCall.roles[0].role).toBe("implementer");
     expect(dragReorderCall.roles[1].role).toBe("planner");
+  });
+
+  it("generates a domain team pipeline via Build with AI and supports saving as preset", async () => {
+    const onChangeConfig = vi.fn();
+    const onSavePreset = vi.fn().mockResolvedValue({
+      id: "preset-game-1",
+      name: "Game Dev Pipeline",
+      description: "Pipeline for building a 2D game",
+      project_id: "proj-1",
+      roles_json: "[]",
+      max_parallel_workers: 4,
+      max_retries: 2,
+      auto_run_plan: false,
+      auto_approve_workers: false,
+      is_default: false,
+      created_at: "",
+      updated_at: "",
+    });
+
+    vi.mocked(api.generateTeamPreset).mockResolvedValueOnce({
+      name: "Game Dev Pipeline",
+      description: "Pipeline for building a 2D game",
+      maxParallelWorkers: 4,
+      maxRetries: 2,
+      autoRunPlan: false,
+      autoApproveWorkers: false,
+      roles: [
+        {
+          role: "planner",
+          label: "Game Architect",
+          agentConnectionId: "a1",
+          configOptions: {},
+          instructions: "Plan gameplay and QA milestones.",
+          enabled: true,
+        },
+        {
+          role: "gameplay_engineer",
+          label: "Gameplay Engineer",
+          agentConnectionId: "a1",
+          configOptions: {},
+          instructions: "Implement core game loop and physics.",
+          enabled: true,
+        },
+        {
+          role: "qa_playtester",
+          label: "QA Playtester",
+          agentConnectionId: "a1",
+          configOptions: {},
+          instructions: "Test gameplay scenarios and report bugs.",
+          enabled: true,
+        },
+      ],
+    });
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: false,
+        }}
+        onChangeConfig={onChangeConfig}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Claude Code",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        projectId="proj-1"
+        defaultAgentId="a1"
+        defaultAgentConfigOptions={probedOpts}
+        onSavePreset={onSavePreset}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /build team with ai/i }));
+    const textarea = screen.getByLabelText(/describe what you are building/i);
+    fireEvent.change(textarea, {
+      target: { value: "I am building a 2D roguelike game" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /generate team/i }));
+
+    await waitFor(() => {
+      expect(api.generateTeamPreset).toHaveBeenCalledWith({
+        description: "I am building a 2D roguelike game",
+        projectId: "proj-1",
+        agentConnectionId: "a1",
+      });
+    });
+
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        presetId: null,
+        maxParallelWorkers: 4,
+        maxRetries: 2,
+        roles: expect.arrayContaining([
+          expect.objectContaining({ role: "planner", label: "Game Architect" }),
+          expect.objectContaining({
+            role: "gameplay_engineer",
+            label: "Gameplay Engineer",
+          }),
+          expect.objectContaining({
+            role: "qa_playtester",
+            label: "QA Playtester",
+          }),
+        ]),
+      }),
+    );
+
+    expect(screen.getByText(/generated: game dev pipeline/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /save as preset/i }));
+    await waitFor(() => {
+      expect(onSavePreset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Game Dev Pipeline",
+          description: "Pipeline for building a 2D game",
+          projectId: "proj-1",
+        }),
+        null,
+      );
+    });
+  });
+
+  it("displays an error alert when AI team generation fails", async () => {
+    vi.mocked(api.generateTeamPreset).mockRejectedValueOnce(
+      new Error("No agent configured"),
+    );
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: false,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /build team with ai/i }));
+    fireEvent.change(screen.getByLabelText(/describe what you are building/i), {
+      target: { value: "Build a game" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /generate team/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("No agent configured");
+    });
   });
 });

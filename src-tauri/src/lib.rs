@@ -273,6 +273,7 @@ pub fn run() {
             commands::create_team_preset,
             commands::update_team_preset,
             commands::delete_team_preset,
+            commands::generate_team_preset,
             commands::start_teamwork_run,
             commands::list_teamwork_runs_for_session,
             commands::get_teamwork_run_snapshot,

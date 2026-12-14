@@ -9,6 +9,8 @@ import type {
   DetectedShell,
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
+  GenerateTeamPresetInput,
+  GeneratedTeamPreset,
   HindsightBank,
   McpServer,
   MemoryConfig,
@@ -696,6 +698,10 @@ export const updateTeamPreset = (
 
 export const deleteTeamPreset = (id: string): Promise<void> =>
   invoke("delete_team_preset", { id });
+
+export const generateTeamPreset = (
+  input: GenerateTeamPresetInput,
+): Promise<GeneratedTeamPreset> => invoke("generate_team_preset", { input });
 
 export const startTeamworkRun = (
   input: StartTeamworkRunInput,

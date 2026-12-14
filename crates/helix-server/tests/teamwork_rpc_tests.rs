@@ -85,4 +85,24 @@ async fn teamwork_presets_and_board_rpc_roundtrip() {
         .await
         .unwrap();
     assert!(del_res.status().is_success());
+
+    // Blank description should return an error
+    let blank_gen = rpc(
+        "generate_team_preset",
+        json!({ "input": { "description": "   " } }),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert!(!blank_gen.status().is_success());
+
+    // Non-blank description with no configured agent should return an informative error
+    let no_agent_gen = rpc(
+        "generate_team_preset",
+        json!({ "input": { "description": "Build a 2D game" } }),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert!(!no_agent_gen.status().is_success());
 }

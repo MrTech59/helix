@@ -1085,6 +1085,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             helix_core::teamwork::delete_team_preset(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        "generate_team_preset" => {
+            let input: helix_core::teamwork::GenerateTeamPresetInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = helix_core::teamwork::engine::generate_team_preset(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "start_teamwork_run" => {
             let input: helix_core::teamwork::StartTeamworkRunInput =
                 serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))

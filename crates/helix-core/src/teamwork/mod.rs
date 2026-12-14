@@ -196,6 +196,33 @@ pub struct TeamPresetInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GenerateTeamPresetInput {
+    pub description: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub agent_connection_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedTeamPreset {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub roles: Vec<TeamRoleConfig>,
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel_workers: i64,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: i64,
+    #[serde(default)]
+    pub auto_run_plan: bool,
+    #[serde(default)]
+    pub auto_approve_workers: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StartTeamworkRunInput {
     pub session_id: String,
     pub goal_prompt: String,
@@ -422,6 +449,306 @@ pub fn parse_json_plan_fallback(text: &str) -> Option<Vec<UpsertTeamworkTaskInpu
     }
 
     None
+}
+
+// ---------------------------------------------------------------------------
+// AI Team / Preset Builder helpers
+// ---------------------------------------------------------------------------
+
+pub fn build_team_generator_prompt(
+    description: &str,
+    project_context: Option<(&str, &str)>,
+) -> String {
+    let context_block = match project_context {
+        Some((proj_name, proj_desc)) if !proj_name.trim().is_empty() => {
+            if proj_desc.trim().is_empty() {
+                format!("\nProject context:\n- Name: {}\n", proj_name.trim())
+            } else {
+                format!(
+                    "\nProject context:\n- Name: {}\n- Description: {}\n",
+                    proj_name.trim(),
+                    proj_desc.trim()
+                )
+            }
+        }
+        _ => String::new(),
+    };
+
+    format!(
+        r#"You are designing a multi-agent orchestration team preset for Helix Agent Teamwork.
+
+User's goal / workflow description:
+{desc}
+{context_block}
+How Helix Agent Teamwork works:
+1. The first role in `roles` MUST have `"role": "planner"`. The Planner decomposes the user's goal into a DAG of tasks (`taskKey`, `dependsOn`, `acceptanceCriteria`, `useWorktree`) and assigns each task to one of the worker roles.
+2. Include 2 to 5 worker roles tailored to the user's domain (e.g., for game development: gameplay engineer, graphics/UI/audio engineer, playtester/QA, code reviewer).
+3. Each role needs:
+   - `role`: lowercase snake_case identifier (e.g. `planner`, `gameplay_engineer`, `qa_playtester`, `reviewer`)
+   - `label`: short human-readable title (e.g. `Game Architect`, `Gameplay Engineer`)
+   - `instructions`: clear, actionable instructions for that role, including handoff and rework/verification expectations.
+   - The `planner` role's instructions should explain how to break down work for this domain and which worker `role` keys to assign tasks to.
+4. Also choose sensible execution guardrails:
+   - `maxParallelWorkers`: integer 1..=8 (typically 2-4)
+   - `maxRetries`: integer 0..=10 (typically 1-3)
+   - `autoRunPlan`: boolean (usually `false` so the user can review the plan)
+   - `autoApproveWorkers`: boolean (usually `false`)
+
+IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with a single fenced ```json``` code block matching this exact schema:
+```json
+{{
+  "name": "Short Preset Name",
+  "description": "One-sentence summary of this pipeline",
+  "maxParallelWorkers": 3,
+  "maxRetries": 2,
+  "autoRunPlan": false,
+  "autoApproveWorkers": false,
+  "roles": [
+    {{
+      "role": "planner",
+      "label": "Planner",
+      "instructions": "..."
+    }},
+    {{
+      "role": "implementer",
+      "label": "Implementer",
+      "instructions": "..."
+    }}
+  ]
+}}
+```"#,
+        desc = description.trim(),
+        context_block = context_block
+    )
+}
+
+fn sanitize_role_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_underscore = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_underscore = false;
+        } else if !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn extract_json_object_candidates(text: &str) -> Vec<&str> {
+    let mut candidates = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("```") {
+        let after_fence = &rest[start + 3..];
+        let Some(nl) = after_fence.find('\n') else {
+            break;
+        };
+        let lang = after_fence[..nl].trim().to_ascii_lowercase();
+        let body_start = &after_fence[nl + 1..];
+        let Some(end) = body_start.find("```") else {
+            break;
+        };
+        let body = body_start[..end].trim();
+        if lang == "json" || lang.is_empty() || lang.contains("json") {
+            candidates.push(body);
+        }
+        rest = &body_start[end + 3..];
+    }
+
+    let mut ordered: Vec<&str> = candidates.into_iter().rev().collect();
+    if let (Some(first_brace), Some(last_brace)) = (text.find('{'), text.rfind('}')) {
+        if first_brace < last_brace {
+            ordered.push(text[first_brace..=last_brace].trim());
+        }
+    }
+    ordered
+}
+
+fn value_i64(val: &Value, keys: &[&str]) -> Option<i64> {
+    for k in keys {
+        if let Some(v) = val.get(*k).and_then(|v| v.as_i64()) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn value_bool(val: &Value, keys: &[&str]) -> Option<bool> {
+    for k in keys {
+        if let Some(v) = val.get(*k).and_then(|v| v.as_bool()) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn value_str<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for k in keys {
+        if let Some(s) = val.get(*k).and_then(|v| v.as_str()) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+pub fn parse_generated_team_preset(
+    text: &str,
+    default_agent_id: Option<String>,
+) -> Result<GeneratedTeamPreset, String> {
+    let candidates = extract_json_object_candidates(text);
+    let mut parsed_root: Option<Value> = None;
+
+    for candidate in candidates {
+        if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+            if val.get("roles").and_then(|r| r.as_array()).is_some() {
+                parsed_root = Some(val);
+                break;
+            }
+        }
+    }
+
+    let root = parsed_root.ok_or_else(|| {
+        "AI response did not contain a valid team preset JSON object with a 'roles' array."
+            .to_string()
+    })?;
+
+    let raw_roles = root
+        .get("roles")
+        .and_then(|r| r.as_array())
+        .ok_or_else(|| "Generated preset is missing a 'roles' array.".to_string())?;
+
+    let mut used_keys: HashSet<String> = HashSet::new();
+    let mut roles: Vec<TeamRoleConfig> = Vec::new();
+
+    for (idx, item) in raw_roles.iter().enumerate() {
+        let raw_label = value_str(item, &["label", "name"]).unwrap_or("").trim();
+        let raw_role = value_str(item, &["role", "key", "id"]).unwrap_or("").trim();
+        let instructions = value_str(item, &["instructions", "prompt"])
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let mut base_key = sanitize_role_key(raw_role);
+        if base_key.is_empty() {
+            base_key = sanitize_role_key(raw_label);
+        }
+        if base_key.is_empty() {
+            base_key = format!("specialist_{}", idx + 1);
+        }
+
+        let mut unique_key = base_key.clone();
+        let mut suffix = 2;
+        while !used_keys.insert(unique_key.clone()) {
+            unique_key = format!("{}_{}", base_key, suffix);
+            suffix += 1;
+        }
+
+        let label = if raw_label.is_empty() {
+            unique_key
+                .split('_')
+                .filter(|s| !s.is_empty())
+                .map(|w| {
+                    let mut chars = w.chars();
+                    match chars.next() {
+                        Some(first) => {
+                            format!("{}{}", first.to_uppercase(), chars.as_str())
+                        }
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            raw_label.to_string()
+        };
+
+        let explicit_agent = value_str(item, &["agentConnectionId", "agent_connection_id"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        roles.push(TeamRoleConfig {
+            role: unique_key,
+            label,
+            agent_connection_id: explicit_agent.or_else(|| default_agent_id.clone()),
+            config_options: HashMap::new(),
+            instructions,
+            enabled: true,
+        });
+    }
+
+    if let Some(planner_idx) = roles.iter().position(|r| r.role == "planner") {
+        if planner_idx != 0 {
+            let planner = roles.remove(planner_idx);
+            roles.insert(0, planner);
+        }
+    } else {
+        let worker_keys: Vec<String> = roles.iter().map(|r| r.role.clone()).collect();
+        let worker_list = if worker_keys.is_empty() {
+            "implementer, tester".to_string()
+        } else {
+            worker_keys.join(", ")
+        };
+        roles.insert(
+            0,
+            TeamRoleConfig {
+                role: "planner".to_string(),
+                label: "Planner".to_string(),
+                agent_connection_id: default_agent_id.clone(),
+                config_options: HashMap::new(),
+                instructions: format!(
+                    "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments across: {}.",
+                    worker_list
+                ),
+                enabled: true,
+            },
+        );
+    }
+
+    let worker_count = roles.iter().filter(|r| r.role != "planner").count();
+    if worker_count == 0 {
+        return Err(
+            "Generated preset must include at least one worker role in addition to Planner."
+                .to_string(),
+        );
+    }
+
+    let name = value_str(&root, &["name", "title"])
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let name = if name.is_empty() {
+        "AI Generated Team".to_string()
+    } else {
+        name
+    };
+
+    let description = value_str(&root, &["description", "summary"])
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let max_parallel_workers =
+        value_i64(&root, &["maxParallelWorkers", "max_parallel_workers"])
+            .unwrap_or_else(default_max_parallel)
+            .clamp(1, 8);
+    let max_retries = value_i64(&root, &["maxRetries", "max_retries"])
+        .unwrap_or_else(default_max_retries)
+        .clamp(0, 10);
+    let auto_run_plan = value_bool(&root, &["autoRunPlan", "auto_run_plan"]).unwrap_or(false);
+    let auto_approve_workers =
+        value_bool(&root, &["autoApproveWorkers", "auto_approve_workers"]).unwrap_or(false);
+
+    Ok(GeneratedTeamPreset {
+        name,
+        description,
+        roles,
+        max_parallel_workers,
+        max_retries,
+        auto_run_plan,
+        auto_approve_workers,
+    })
 }
 
 // ---------------------------------------------------------------------------

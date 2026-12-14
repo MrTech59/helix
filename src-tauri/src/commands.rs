@@ -1240,6 +1240,14 @@ pub async fn delete_team_preset(db: State<'_, Db>, id: String) -> Result<(), Str
 }
 
 #[tauri::command]
+pub async fn generate_team_preset(
+    db: State<'_, Db>,
+    input: helix_core::teamwork::GenerateTeamPresetInput,
+) -> Result<helix_core::teamwork::GeneratedTeamPreset, String> {
+    helix_core::teamwork::engine::generate_team_preset(&db, input).await
+}
+
+#[tauri::command]
 pub async fn start_teamwork_run(
     app: AppHandle,
     db: State<'_, Db>,

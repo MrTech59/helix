@@ -1324,6 +1324,165 @@ pub async fn probe_agent_config_options_with_timeout(
     Ok(options)
 }
 
+pub async fn run_ephemeral_acp_prompt(
+    db: &Db,
+    agent_connection_id: Option<String>,
+    working_dir: Option<String>,
+    prompt: String,
+    timeout: std::time::Duration,
+) -> Result<(String, String), String> {
+    let resolved_agent_id = match agent_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => id.to_string(),
+        None => match fetch_default_agent_id(db).await {
+            Some(id) => id,
+            None => list_agent_connections(db)
+                .await?
+                .into_iter()
+                .next()
+                .map(|a| a.id)
+                .ok_or_else(|| {
+                    "No agent connection configured. Add an agent in Settings first.".to_string()
+                })?,
+        },
+    };
+
+    let agent = fetch_agent_connection(db, &resolved_agent_id).await?;
+    let cwd = working_dir
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string())
+        });
+
+    let stderr_tail: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+    let stderr_buf = stderr_tail.clone();
+    let on_stderr: StderrCallback = Arc::new(move |line: String| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = stderr_buf.lock() {
+            guard.push(trimmed.to_string());
+            if guard.len() > 8 {
+                let overflow = guard.len() - 8;
+                guard.drain(0..overflow);
+            }
+        }
+    });
+
+    let format_stderr_suffix = || -> String {
+        let lines = stderr_tail
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!(" (last stderr: {})", lines.last().cloned().unwrap_or_default())
+        }
+    };
+
+    let client = build_acp_client(&agent, Some(cwd.clone()), Some(on_stderr)).await?;
+    let init_timeout = std::time::Duration::from_secs(30);
+
+    match tokio::time::timeout(init_timeout, client.initialize()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            let _ = client.close().await;
+            return Err(format!("{}{}", e, format_stderr_suffix()));
+        }
+        Err(_) => {
+            let _ = client.close().await;
+            return Err(format!(
+                "Timed out waiting for ACP initialize after {}s{}",
+                init_timeout.as_secs(),
+                format_stderr_suffix()
+            ));
+        }
+    }
+
+    let new_res = match tokio::time::timeout(init_timeout, client.session_new(cwd)).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            let _ = client.close().await;
+            return Err(format!("{}{}", e, format_stderr_suffix()));
+        }
+        Err(_) => {
+            let _ = client.close().await;
+            return Err(format!(
+                "ACP initialize succeeded, but session/new timed out after {}s{}",
+                init_timeout.as_secs(),
+                format_stderr_suffix()
+            ));
+        }
+    };
+
+    let reply_buf: Arc<StdMutex<String>> = Arc::new(StdMutex::new(String::new()));
+    let reply_buf_cb = reply_buf.clone();
+    let on_server_request: ServerRequestHandler =
+        Arc::new(move |method: String, _params: Value| {
+            Box::pin(async move {
+                if method == "session/request_permission" {
+                    Ok(serde_json::json!({
+                        "outcome": {
+                            "outcome": "cancelled"
+                        }
+                    }))
+                } else {
+                    Err((-32601, format!("Method not supported: {}", method)))
+                }
+            })
+        });
+
+    let prompt_res = tokio::time::timeout(
+        timeout,
+        client.prompt_streaming_with_handlers(
+            new_res.session_id,
+            prompt,
+            move |update| {
+                if let SessionUpdate::TextDelta { delta } = update {
+                    if let Ok(mut guard) = reply_buf_cb.lock() {
+                        guard.push_str(&delta);
+                    }
+                }
+            },
+            Some(on_server_request),
+            None,
+        ),
+    )
+    .await;
+
+    let _ = client.close().await;
+
+    match prompt_res {
+        Ok(Ok(_)) => {
+            let reply_text = reply_buf
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if reply_text.trim().is_empty() {
+                Err(format!(
+                    "Agent returned an empty response{}",
+                    format_stderr_suffix()
+                ))
+            } else {
+                Ok((reply_text, resolved_agent_id))
+            }
+        }
+        Ok(Err(e)) => Err(format!("{}{}", e, format_stderr_suffix())),
+        Err(_) => Err(format!(
+            "Timed out waiting for AI team generation after {}s{}",
+            timeout.as_secs(),
+            format_stderr_suffix()
+        )),
+    }
+}
+
 async fn ensure_acp_session(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
