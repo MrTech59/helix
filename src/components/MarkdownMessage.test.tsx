@@ -88,4 +88,17 @@ describe("MarkdownMessage", () => {
     await user.click(screen.getByRole("button", { name: "Copy code" }));
     expect(writeText).toHaveBeenCalledWith("const x = 42;\n");
   });
+
+  it("keeps paragraph DOM nodes mounted across re-renders", () => {
+    const { rerender } = render(<MarkdownMessage content="First paragraph" />);
+    const pBefore = screen.getByText("First paragraph");
+
+    rerender(<MarkdownMessage content="First paragraph" />);
+    expect(pBefore.isConnected).toBe(true);
+    expect(screen.getByText("First paragraph")).toBe(pBefore);
+
+    rerender(<MarkdownMessage content="First paragraph updated" />);
+    expect(pBefore.isConnected).toBe(true);
+    expect(screen.getByText("First paragraph updated")).toBe(pBefore);
+  });
 });
