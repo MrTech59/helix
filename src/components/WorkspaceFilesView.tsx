@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Code2,
   Copy,
-  Check,
   Eye,
   FileCode2,
+  FileJson,
+  FileSpreadsheet,
   FileText,
   Folder,
   FolderOpen,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   Search,
+  Table2,
   X,
 } from "lucide-react";
 import {
@@ -21,7 +25,9 @@ import {
 } from "../api";
 import type { WorkspaceFileContent } from "../types";
 import { cn } from "../lib/utils";
+import { highlightCodeToHtml } from "../utils/highlightCode";
 import MarkdownMessage from "./MarkdownMessage";
+import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 
 interface TreeNode {
   name: string;
@@ -83,6 +89,89 @@ function buildFileTree(paths: string[]): TreeNode[] {
   return root;
 }
 
+type PreviewKind = "markdown" | "svg" | "html" | "json" | "csv" | null;
+
+function getPreviewKind(path: string, language?: string): PreviewKind {
+  const lower = path.toLowerCase();
+  if (language === "markdown" || /\.(md|markdown|mdx)$/.test(lower)) {
+    return "markdown";
+  }
+  if (lower.endsWith(".svg")) return "svg";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
+  if (language === "json" || lower.endsWith(".json")) return "json";
+  if (lower.endsWith(".csv")) return "csv";
+  return null;
+}
+
+function getFileIconMeta(name: string): {
+  Icon: typeof FileCode2;
+  colorClass: string;
+} {
+  const lower = name.toLowerCase();
+  if (/\.(ts|tsx|mts|cts)$/.test(lower)) {
+    return { Icon: FileCode2, colorClass: "text-sky-400" };
+  }
+  if (/\.(js|jsx|mjs|cjs)$/.test(lower)) {
+    return { Icon: FileCode2, colorClass: "text-amber-300" };
+  }
+  if (/\.(json|jsonc|toml|yml|yaml)$/.test(lower)) {
+    return { Icon: FileJson, colorClass: "text-amber-400" };
+  }
+  if (/\.(md|markdown|mdx)$/.test(lower)) {
+    return { Icon: FileText, colorClass: "text-violet-400" };
+  }
+  if (/\.(css|scss)$/.test(lower)) {
+    return { Icon: FileCode2, colorClass: "text-pink-400" };
+  }
+  if (/\.(html|htm)$/.test(lower)) {
+    return { Icon: FileCode2, colorClass: "text-orange-400" };
+  }
+  if (lower.endsWith(".rs")) {
+    return { Icon: FileCode2, colorClass: "text-orange-300" };
+  }
+  if (lower.endsWith(".py")) {
+    return { Icon: FileCode2, colorClass: "text-emerald-400" };
+  }
+  if (lower.endsWith(".svg")) {
+    return { Icon: ImageIcon, colorClass: "text-cyan-400" };
+  }
+  if (lower.endsWith(".csv")) {
+    return { Icon: FileSpreadsheet, colorClass: "text-emerald-400" };
+  }
+  return { Icon: FileCode2, colorClass: "text-muted-foreground" };
+}
+
+function parseCsvRows(text: string): string[][] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.length > 0)
+    .slice(0, 200);
+  return lines.map((line) => {
+    const cells: string[] = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === "," && !inQuotes) {
+        cells.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  });
+}
+
 interface OpenFileTab {
   key: string;
   label: string;
@@ -92,10 +181,16 @@ interface OpenFileTab {
   viewMode: "preview" | "code";
 }
 
+export interface ModifiedFileBadge {
+  taskKey: string;
+  op: string;
+}
+
 interface WorkspaceFilesViewProps {
   sessionId: string;
   workspaceDir?: string | null;
   requestedFile?: { path: string; nonce: number } | null;
+  modifiedFiles?: Record<string, ModifiedFileBadge>;
   onClose?: () => void;
 }
 
@@ -119,10 +214,55 @@ function normalizeForKey(p: string, workspaceDir?: string | null): string {
   return clean;
 }
 
+function ShikiCodeBlock({
+  code,
+  language,
+}: {
+  code: string;
+  language: string;
+}) {
+  const [html, setHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setHtml(null);
+    highlightCodeToHtml(code, language).then((res) => {
+      if (active) setHtml(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [code, language]);
+
+  if (html) {
+    return (
+      <div
+        className="helix-shiki-code overflow-x-auto"
+        // Shiki escapes code tokens safely
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+
+  return (
+    <pre className="font-mono text-xs leading-relaxed text-foreground/95 overflow-x-auto">
+      {code.split("\n").map((line, i) => (
+        <div key={i} className="flex hover:bg-muted/30">
+          <span className="select-none w-11 shrink-0 pr-3 text-right text-muted-foreground/50 tabular-nums">
+            {i + 1}
+          </span>
+          <span className="whitespace-pre">{line}</span>
+        </div>
+      ))}
+    </pre>
+  );
+}
+
 export default function WorkspaceFilesView({
   sessionId,
   workspaceDir,
   requestedFile,
+  modifiedFiles,
 }: WorkspaceFilesViewProps) {
   const [files, setFiles] = useState<string[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -132,6 +272,8 @@ export default function WorkspaceFilesView({
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([]);
   const [activeTab, setActiveTab] = useState<string>("__files__");
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [justUpdatedKey, setJustUpdatedKey] = useState<string | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadFiles = useCallback(async () => {
     setLoadingList(true);
@@ -153,48 +295,62 @@ export default function WorkspaceFilesView({
   }, [loadFiles]);
 
   const openFile = useCallback(
-    async (rawPath: string) => {
+    async (rawPath: string, opts?: { background?: boolean }) => {
       const key = normalizeForKey(rawPath, workspaceDir);
       if (!key) return;
       const label = fileBasename(key);
-      const isMd = /\.(md|markdown|mdx)$/i.test(label);
+      const previewKind = getPreviewKind(label);
+      const defaultMode: "preview" | "code" =
+        previewKind === "markdown" || previewKind === "svg" ? "preview" : "code";
 
-      setActiveTab(key);
-      setOpenTabs((prev) => {
-        const exists = prev.some((t) => t.key === key);
-        if (exists) {
-          return prev.map((t) =>
-            t.key === key ? { ...t, loading: true, error: null } : t,
-          );
-        }
-        return [
-          ...prev,
-          {
-            key,
-            label,
-            loading: true,
-            error: null,
-            data: null,
-            viewMode: isMd ? "preview" : "code",
-          },
-        ];
-      });
+      if (!opts?.background) {
+        setActiveTab(key);
+        setOpenTabs((prev) => {
+          const exists = prev.some((t) => t.key === key);
+          if (exists) {
+            return prev.map((t) =>
+              t.key === key ? { ...t, loading: true, error: null } : t,
+            );
+          }
+          return [
+            ...prev,
+            {
+              key,
+              label,
+              loading: true,
+              error: null,
+              data: null,
+              viewMode: defaultMode,
+            },
+          ];
+        });
+      }
 
       try {
         const data = await readSessionWorkspaceFile(sessionId, rawPath);
         setOpenTabs((prev) =>
-          prev.map((t) =>
-            t.key === key ? { ...t, loading: false, data, error: null } : t,
-          ),
+          prev.map((t) => {
+            if (t.key !== key) return t;
+            const changed = t.data && t.data.content !== data.content;
+            if (changed) {
+              setJustUpdatedKey(key);
+              setTimeout(() => setJustUpdatedKey(null), 1500);
+            }
+            return { ...t, loading: false, data, error: null };
+          }),
         );
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : String(err || "Failed to read file");
-        setOpenTabs((prev) =>
-          prev.map((t) =>
-            t.key === key ? { ...t, loading: false, error: msg } : t,
-          ),
-        );
+        if (!opts?.background) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : String(err || "Failed to read file");
+          setOpenTabs((prev) =>
+            prev.map((t) =>
+              t.key === key ? { ...t, loading: false, error: msg } : t,
+            ),
+          );
+        }
       }
     },
     [sessionId, workspaceDir],
@@ -205,6 +361,27 @@ export default function WorkspaceFilesView({
       void openFile(requestedFile.path);
     }
   }, [requestedFile?.nonce, requestedFile?.path, openFile]);
+
+  // Live follow: auto-refresh active file / explorer when worker stream updates
+  useEffect(() => {
+    if (openTabs.length === 0 && activeTab === "__files__") return;
+    return subscribeWorkerStreamStore(() => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        if (activeTab === "__files__") {
+          void loadFiles();
+        } else {
+          void openFile(activeTab, { background: true });
+        }
+      }, 600);
+    });
+  }, [activeTab, openTabs.length, loadFiles, openFile]);
+
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, []);
 
   const closeTab = (key: string) => {
     setOpenTabs((prev) => {
@@ -228,6 +405,45 @@ export default function WorkspaceFilesView({
     activeTab !== "__files__"
       ? openTabs.find((t) => t.key === activeTab) ?? null
       : null;
+
+  const activePreviewKind = activeFileTab
+    ? getPreviewKind(
+        activeFileTab.label,
+        activeFileTab.data?.language,
+      )
+    : null;
+
+  const renderFileRowActions = (filePath: string) => {
+    const norm = filePath.replace(/\\/g, "/");
+    const mod = modifiedFiles?.[norm];
+    return (
+      <span className="ml-auto flex items-center gap-1.5 shrink-0">
+        {mod && (
+          <span className="px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium">
+            {mod.taskKey} · {mod.op}
+          </span>
+        )}
+        <button
+          type="button"
+          aria-label={`Copy path ${filePath}`}
+          title="Copy relative path"
+          onClick={(e) => {
+            e.stopPropagation();
+            void navigator.clipboard?.writeText(filePath);
+            setCopiedPath(filePath);
+            setTimeout(() => setCopiedPath(null), 1200);
+          }}
+          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity"
+        >
+          {copiedPath === filePath ? (
+            <Check className="h-3 w-3 text-emerald-500" />
+          ) : (
+            <Copy className="h-3 w-3" />
+          )}
+        </button>
+      </span>
+    );
+  };
 
   const renderTreeNodes = (nodes: TreeNode[], depth = 0) =>
     nodes.map((node) => {
@@ -256,29 +472,33 @@ export default function WorkspaceFilesView({
               ) : (
                 <Folder className="h-3.5 w-3.5 text-amber-400 shrink-0" />
               )}
-              <span className="truncate">{node.name}</span>
+              <span className="truncate font-medium">{node.name}</span>
             </button>
             {isOpen && renderTreeNodes(node.children, depth + 1)}
           </div>
         );
       }
 
-      const isMd = /\.(md|markdown|mdx)$/i.test(node.name);
+      const { Icon, colorClass } = getFileIconMeta(node.name);
       return (
-        <button
+        <div
           key={node.path}
-          type="button"
+          role="button"
+          tabIndex={0}
           onClick={() => void openFile(node.path)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              void openFile(node.path);
+            }
+          }}
           style={{ paddingLeft: `${26 + depth * 14}px` }}
-          className="w-full flex items-center gap-1.5 py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground/90"
+          className="group w-full flex items-center gap-1.5 py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground/90 cursor-pointer"
         >
-          {isMd ? (
-            <FileText className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-          ) : (
-            <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          )}
+          <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
           <span className="truncate">{node.name}</span>
-        </button>
+          {renderFileRowActions(node.path)}
+        </div>
       );
     });
 
@@ -303,35 +523,38 @@ export default function WorkspaceFilesView({
           <span>Files</span>
         </button>
 
-        {openTabs.map((t) => (
-          <div
-            key={t.key}
-            className={cn(
-              "inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-md shrink-0 transition-colors",
-              activeTab === t.key
-                ? "bg-card text-foreground shadow-xs border border-border/70"
-                : "text-muted-foreground hover:text-foreground hover:bg-muted/40",
-            )}
-          >
-            <button
-              type="button"
-              onClick={() => setActiveTab(t.key)}
-              className="inline-flex items-center gap-1.5 max-w-[160px]"
-              title={t.key}
+        {openTabs.map((t) => {
+          const { Icon, colorClass } = getFileIconMeta(t.label);
+          return (
+            <div
+              key={t.key}
+              className={cn(
+                "inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-md shrink-0 transition-colors",
+                activeTab === t.key
+                  ? "bg-card text-foreground shadow-xs border border-border/70"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted/40",
+              )}
             >
-              <FileCode2 className="h-3 w-3 shrink-0" />
-              <span className="truncate">{t.label}</span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Close ${t.label}`}
-              onClick={() => closeTab(t.key)}
-              className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
-        ))}
+              <button
+                type="button"
+                onClick={() => setActiveTab(t.key)}
+                className="inline-flex items-center gap-1.5 max-w-[160px]"
+                title={t.key}
+              >
+                <Icon className={cn("h-3 w-3 shrink-0", colorClass)} />
+                <span className="truncate">{t.label}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Close ${t.label}`}
+                onClick={() => closeTab(t.key)}
+                className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       {activeTab === "__files__" ? (
@@ -385,17 +608,28 @@ export default function WorkspaceFilesView({
               </div>
             )}
             {searchQuery.trim()
-              ? filteredFiles.map((filePath) => (
-                  <button
-                    key={filePath}
-                    type="button"
-                    onClick={() => void openFile(filePath)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90"
-                  >
-                    <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <span className="truncate">{filePath}</span>
-                  </button>
-                ))
+              ? filteredFiles.map((filePath) => {
+                  const { Icon, colorClass } = getFileIconMeta(filePath);
+                  return (
+                    <div
+                      key={filePath}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void openFile(filePath)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void openFile(filePath);
+                        }
+                      }}
+                      className="group w-full flex items-center gap-2 px-2.5 py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90 cursor-pointer"
+                    >
+                      <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
+                      <span className="truncate">{filePath}</span>
+                      {renderFileRowActions(filePath)}
+                    </div>
+                  );
+                })
               : renderTreeNodes(tree)}
           </div>
         </div>
@@ -403,19 +637,27 @@ export default function WorkspaceFilesView({
         <div className="flex-1 flex flex-col min-h-0">
           {/* File Viewer Sub-header */}
           <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-border/60 bg-card/20 text-xs">
-            <span
-              title={activeFileTab.data?.path ?? activeFileTab.key}
-              className="font-mono text-[11px] text-muted-foreground truncate"
-            >
-              {activeFileTab.data?.relativePath ?? activeFileTab.key}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                title={activeFileTab.data?.path ?? activeFileTab.key}
+                className="font-mono text-[11px] text-muted-foreground truncate"
+              >
+                {activeFileTab.data?.relativePath ?? activeFileTab.key}
+              </span>
+              {activeFileTab.data && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium shrink-0">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  {justUpdatedKey === activeFileTab.key ? "Updated" : "Synced"}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {activeFileTab.data?.language && (
                 <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground capitalize">
                   {activeFileTab.data.language}
                 </span>
               )}
-              {activeFileTab.data?.language === "markdown" && (
+              {activePreviewKind && (
                 <div className="inline-flex rounded-md border border-border/80 overflow-hidden">
                   <button
                     type="button"
@@ -435,8 +677,16 @@ export default function WorkspaceFilesView({
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
-                    <Eye className="h-3 w-3" />
-                    Preview
+                    {activePreviewKind === "csv" ? (
+                      <Table2 className="h-3 w-3" />
+                    ) : (
+                      <Eye className="h-3 w-3" />
+                    )}
+                    {activePreviewKind === "json"
+                      ? "Formatted"
+                      : activePreviewKind === "csv"
+                        ? "Table"
+                        : "Preview"}
                   </button>
                   <button
                     type="button"
@@ -457,7 +707,7 @@ export default function WorkspaceFilesView({
                     )}
                   >
                     <Code2 className="h-3 w-3" />
-                    Code
+                    {activePreviewKind === "markdown" ? "Raw" : "Code"}
                   </button>
                 </div>
               )}
@@ -521,22 +771,78 @@ export default function WorkspaceFilesView({
                     bytes).
                   </div>
                 )}
-                {activeFileTab.data.language === "markdown" &&
-                activeFileTab.viewMode === "preview" ? (
+                {activeFileTab.viewMode === "preview" &&
+                activePreviewKind === "markdown" ? (
                   <div className="max-w-4xl mx-auto text-sm">
                     <MarkdownMessage content={activeFileTab.data.content} />
                   </div>
+                ) : activeFileTab.viewMode === "preview" &&
+                  activePreviewKind === "svg" ? (
+                  <div className="flex items-center justify-center p-6 rounded-xl border border-border/70 bg-card/40">
+                    <img
+                      src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(activeFileTab.data.content)}`}
+                      alt={activeFileTab.label}
+                      className="max-w-full max-h-[70vh] object-contain"
+                    />
+                  </div>
+                ) : activeFileTab.viewMode === "preview" &&
+                  activePreviewKind === "html" ? (
+                  <iframe
+                    sandbox=""
+                    srcDoc={activeFileTab.data.content}
+                    title={activeFileTab.label}
+                    className="w-full h-[70vh] rounded-lg border border-border bg-white"
+                  />
+                ) : activeFileTab.viewMode === "preview" &&
+                  activePreviewKind === "json" ? (
+                  <ShikiCodeBlock
+                    code={(() => {
+                      try {
+                        return JSON.stringify(
+                          JSON.parse(activeFileTab.data.content),
+                          null,
+                          2,
+                        );
+                      } catch {
+                        return activeFileTab.data.content;
+                      }
+                    })()}
+                    language="json"
+                  />
+                ) : activeFileTab.viewMode === "preview" &&
+                  activePreviewKind === "csv" ? (
+                  <div className="overflow-auto rounded-lg border border-border">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <tbody>
+                        {parseCsvRows(activeFileTab.data.content).map(
+                          (row, rIdx) => (
+                            <tr
+                              key={rIdx}
+                              className={cn(
+                                "border-b border-border/50",
+                                rIdx === 0 &&
+                                  "bg-muted/50 font-semibold text-foreground",
+                              )}
+                            >
+                              {row.map((cell, cIdx) => (
+                                <td
+                                  key={cIdx}
+                                  className="px-2.5 py-1.5 border-r border-border/40 last:border-r-0 font-mono"
+                                >
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 ) : (
-                  <pre className="font-mono text-xs leading-relaxed text-foreground/95 overflow-x-auto">
-                    {activeFileTab.data.content.split("\n").map((line, i) => (
-                      <div key={i} className="flex hover:bg-muted/30">
-                        <span className="select-none w-11 shrink-0 pr-3 text-right text-muted-foreground/50 tabular-nums">
-                          {i + 1}
-                        </span>
-                        <span className="whitespace-pre">{line}</span>
-                      </div>
-                    ))}
-                  </pre>
+                  <ShikiCodeBlock
+                    code={activeFileTab.data.content}
+                    language={activeFileTab.data.language}
+                  />
                 )}
               </>
             ) : null}

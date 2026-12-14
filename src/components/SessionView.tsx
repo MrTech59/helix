@@ -78,14 +78,20 @@ import TeamworkMissionCard from "./teamwork/TeamworkMissionCard";
 import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
-import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
 import PlanChecklistCard from "./PlanChecklistCard";
-import WorkspaceFilesView from "./WorkspaceFilesView";
+import WorkspaceFilesView, {
+  type ModifiedFileBadge,
+} from "./WorkspaceFilesView";
+import { extractFileToolMeta } from "./teamwork/TeamworkWorkerStream";
+import {
+  getWorkerLiveSnapshot,
+  subscribeWorkerStreamStore,
+} from "./teamwork/workerStreamStore";
 import {
   extractPendingQuestions,
   QuestionChoiceCard,
@@ -405,6 +411,9 @@ export default function SessionView({
     path: string;
     nonce: number;
   } | null>(null);
+  const [modifiedFilesByPath, setModifiedFilesByPath] = useState<
+    Record<string, ModifiedFileBadge>
+  >({});
   const [sessionMcpOverride, setSessionMcpOverride] = useState<string[] | null>(
     () => parseMcpIdList(session.enabled_mcp_server_ids),
   );
@@ -979,6 +988,32 @@ export default function SessionView({
       return subscribeWorkerStreamStore(() => {});
     }
   }, [activeTeamworkRun?.status]);
+
+  useEffect(() => {
+    if (teamworkTasks.length === 0) {
+      setModifiedFilesByPath({});
+      return;
+    }
+    const recompute = () => {
+      const next: Record<string, ModifiedFileBadge> = {};
+      for (const t of teamworkTasks) {
+        if (!t.worker_session_id) continue;
+        const snap = getWorkerLiveSnapshot(t.worker_session_id);
+        for (const tc of snap.liveToolCalls) {
+          const meta = extractFileToolMeta(tc, projectWorkingDir);
+          if (meta && (meta.opLabel === "Write" || meta.opLabel === "Edit")) {
+            next[meta.displayPath] = {
+              taskKey: t.task_key,
+              op: meta.opLabel,
+            };
+          }
+        }
+      }
+      setModifiedFilesByPath(next);
+    };
+    recompute();
+    return subscribeWorkerStreamStore(recompute);
+  }, [teamworkTasks, projectWorkingDir]);
 
   useEffect(() => {
     if (!isLoading) {
@@ -2065,6 +2100,32 @@ export default function SessionView({
   }, [activeTeamworkRun?.status]);
 
   useEffect(() => {
+    if (teamworkTasks.length === 0) {
+      setModifiedFilesByPath({});
+      return;
+    }
+    const recompute = () => {
+      const next: Record<string, ModifiedFileBadge> = {};
+      for (const t of teamworkTasks) {
+        if (!t.worker_session_id) continue;
+        const snap = getWorkerLiveSnapshot(t.worker_session_id);
+        for (const tc of snap.liveToolCalls) {
+          const meta = extractFileToolMeta(tc, projectWorkingDir);
+          if (meta && (meta.opLabel === "Write" || meta.opLabel === "Edit")) {
+            next[meta.displayPath] = {
+              taskKey: t.task_key,
+              op: meta.opLabel,
+            };
+          }
+        }
+      }
+      setModifiedFilesByPath(next);
+    };
+    recompute();
+    return subscribeWorkerStreamStore(recompute);
+  }, [teamworkTasks, projectWorkingDir]);
+
+  useEffect(() => {
     if (!initialQuote && !initialParentContext && !initialTeamwork) return;
     if (initialQuote?.trim()) {
       const snippet = initialQuote.replace(/\s+/g, " ").trim();
@@ -2534,21 +2595,6 @@ export default function SessionView({
                 </Button>
               )}
               <Button
-                type="button"
-                variant={teamworkCanvasTab === "files" ? "secondary" : "outline"}
-                size="xs"
-                aria-label="Workspace files"
-                title="Browse workspace files"
-                onClick={() =>
-                  setTeamworkCanvasTab((prev) =>
-                    prev === "files" ? "chat" : "files",
-                  )
-                }
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                <span className={compact ? "sr-only" : ""}>Files</span>
-              </Button>
-              <Button
                 variant={
                   showSidePanel && sidePanelTab === "browser"
                     ? "secondary"
@@ -2656,6 +2702,7 @@ export default function SessionView({
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {(teamworkEnabled ||
             activeTeamworkRun ||
+            Boolean(session.project_id) ||
             teamworkCanvasTab === "files") && (
             <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
               <div className="inline-flex items-center rounded-lg border border-border/80 bg-background/60 p-0.5 text-xs">
@@ -2725,6 +2772,7 @@ export default function SessionView({
               sessionId={session.id}
               workspaceDir={projectWorkingDir}
               requestedFile={workspaceFileRequest}
+              modifiedFiles={modifiedFilesByPath}
               onClose={() => setTeamworkCanvasTab("chat")}
             />
           ) : teamworkCanvasTab === "dag" &&

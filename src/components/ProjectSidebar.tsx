@@ -11,6 +11,7 @@ import {
   GitBranch,
   Layers,
   ListFilter,
+  Loader2,
   MessageSquarePlus,
   Moon,
   Pencil,
@@ -361,10 +362,11 @@ export default function ProjectSidebar({
       ...projects.flatMap((p) => sessionsByProject[p.id] ?? []),
     ];
     return all.filter((s) => {
+      if (isNestedChild(s)) return false;
       const act = sessionActivity[s.id];
       return Boolean(act?.hasPendingPermission || act?.isLoading);
     });
-  }, [standaloneSessions, projects, sessionsByProject, sessionActivity]);
+  }, [standaloneSessions, projects, sessionsByProject, sessionActivity, childrenByParentId]);
 
   const allFilteredEntries = useMemo(() => {
     const entries: Array<{ session: Session; project?: Project }> = [
@@ -928,6 +930,9 @@ export default function ProjectSidebar({
                                     {children.length} agent{" "}
                                     {children.length === 1 ? "run" : "runs"}
                                   </span>
+                                  {children.some((c) => sessionActivity[c.id]?.isLoading) && (
+                                    <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
+                                  )}
                                 </button>
                                 {childOpen && (
                                   <div className="ml-3 pl-2.5 border-l border-border/60 space-y-0.5">
@@ -1084,6 +1089,9 @@ export default function ProjectSidebar({
                                           {children.length} agent{" "}
                                           {children.length === 1 ? "run" : "runs"}
                                         </span>
+                                        {children.some((c) => sessionActivity[c.id]?.isLoading) && (
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
+                                        )}
                                       </button>
                                       {childOpen && (
                                         <div className="ml-3 pl-2.5 border-l border-border/60 space-y-0.5">

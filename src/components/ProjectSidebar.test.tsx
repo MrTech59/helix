@@ -593,4 +593,56 @@ describe("ProjectSidebar", () => {
     await user.click(callout);
     expect(onOpenCreateProject).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps live running worker child sessions nested under agent runs instead of top-level Working strip", () => {
+    const parentSession: Session = {
+      id: "parent-1",
+      project_id: "p1",
+      title: "Neon Pomodoro App Planning",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const workerSession: Session = {
+      id: "worker-1",
+      project_id: "p1",
+      parent_session_id: "parent-1",
+      title: "[T1] Scaffold Vite",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:01:00Z",
+      updated_at: "2026-01-01T00:01:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: [parentSession, workerSession] }}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={["parent-1"]}
+        focusedSessionId="parent-1"
+        sessionActivity={{
+          "worker-1": { isLoading: true, hasPendingPermission: false },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("1 agent run")).toBeInTheDocument();
+    expect(screen.queryByText("[T1] Scaffold Vite")).not.toBeInTheDocument();
+    expect(screen.queryByText("Working")).not.toBeInTheDocument();
+  });
 });

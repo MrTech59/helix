@@ -84,3 +84,38 @@ body,
 *::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+.helix-shiki-code pre {
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.625;
+}
+
+.helix-shiki-code code {
+  counter-reset: shiki-line;
+  display: block;
+}
+
+.helix-shiki-code code .line {
+  display: inline-block;
+  width: 100%;
+}
+
+.helix-shiki-code code .line:hover {
+  background-color: hsl(var(--muted) / 0.3);
+}
+
+.helix-shiki-code code .line::before {
+  counter-increment: shiki-line;
+  content: counter(shiki-line);
+  display: inline-block;
+  width: 2.5rem;
+  margin-right: 0.75rem;
+  text-align: right;
+  color: hsl(var(--muted-foreground) / 0.5);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}

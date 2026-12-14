@@ -8,6 +8,8 @@ vi.mock("../api", () => ({
     "README.md",
     "src/main.ts",
     "src/timer/controller.ts",
+    "data/stats.csv",
+    "config.json",
   ]),
   readSessionWorkspaceFile: vi.fn(async (_sid: string, path: string) => {
     if (path.endsWith("README.md")) {
@@ -19,6 +21,28 @@ vi.mock("../api", () => ({
         truncated: false,
         isBinary: false,
         language: "markdown",
+      };
+    }
+    if (path.endsWith(".csv")) {
+      return {
+        path: `C:/dev/proj/${path}`,
+        relativePath: path,
+        content: "mode,minutes\nfocus,25\nbreak,5",
+        sizeBytes: 28,
+        truncated: false,
+        isBinary: false,
+        language: "text",
+      };
+    }
+    if (path.endsWith(".json")) {
+      return {
+        path: `C:/dev/proj/${path}`,
+        relativePath: path,
+        content: '{"name":"pomodoro","version":1}',
+        sizeBytes: 31,
+        truncated: false,
+        isBinary: false,
+        language: "json",
       };
     }
     return {
@@ -34,34 +58,48 @@ vi.mock("../api", () => ({
 }));
 
 describe("WorkspaceFilesView", () => {
-  it("renders folder tree, filters files, opens files from disk, and supports Markdown preview/code toggle", async () => {
+  it("renders folder tree, modified badges, filters files, opens files, and supports Raw/Preview toggles", async () => {
     render(
-      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+      <WorkspaceFilesView
+        sessionId="s1"
+        workspaceDir="C:\\dev\\proj"
+        modifiedFiles={{
+          "README.md": { taskKey: "T1", op: "Write" },
+        }}
+      />,
     );
 
     await waitFor(() => {
       expect(screen.getByText("README.md")).toBeInTheDocument();
       expect(screen.getByText("src")).toBeInTheDocument();
+      expect(screen.getByText("T1 · Write")).toBeInTheDocument();
     });
 
     // Expand src folder
     fireEvent.click(screen.getByRole("button", { name: /^src$/i }));
     expect(screen.getByText("main.ts")).toBeInTheDocument();
 
-    // Open README.md -> Markdown preview by default, toggle to Code
-    fireEvent.click(screen.getByRole("button", { name: /README\.md/i }));
+    // Open README.md -> Markdown preview by default + Synced indicator, toggle to Raw
+    fireEvent.click(screen.getByText("README.md"));
     await waitFor(() => {
       expect(screen.getByText("Neon Pomodoro")).toBeInTheDocument();
+      expect(screen.getByText("Synced")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /^code$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^raw$/i }));
     expect(screen.getByText("# Neon Pomodoro")).toBeInTheDocument();
 
-    // Switch back to Files and filter
+    // Switch back to Files and open CSV -> Table toggle
     fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
     fireEvent.change(screen.getByLabelText(/filter workspace files/i), {
-      target: { value: "controller" },
+      target: { value: "stats.csv" },
     });
-    expect(screen.getByText("src/timer/controller.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("data/stats.csv"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^table$/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^table$/i }));
+    expect(screen.getByText("focus")).toBeInTheDocument();
+    expect(screen.getByText("25")).toBeInTheDocument();
   });
 
   it("auto-opens a requested file tab when requestedFile prop updates", async () => {
