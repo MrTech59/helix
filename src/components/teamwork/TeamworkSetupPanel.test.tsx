@@ -278,6 +278,12 @@ describe("TeamworkSetupPanel", () => {
         description: "I am building a 2D roguelike game",
         projectId: "proj-1",
         agentConnectionId: "a1",
+        currentConfig: expect.objectContaining({
+          roles: expect.any(Array),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+        }),
+        currentPresetName: null,
       });
     });
 

@@ -17,13 +17,13 @@ use crate::service::{
 };
 
 use super::{
-    add_teamwork_note, build_team_generator_prompt, default_team_roles, emit_run_updated,
-    emit_stats_updated, emit_task_updated, get_team_preset, get_teamwork_run,
+    add_teamwork_note, build_team_generator_prompt_with_current, default_team_roles,
+    emit_run_updated, emit_stats_updated, emit_task_updated, get_team_preset, get_teamwork_run,
     get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes, list_teamwork_tasks,
     normalize_max_retries, parse_generated_team_preset, parse_json_plan_fallback,
-    upsert_teamwork_tasks,
-    validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput,
-    TeamRoleConfig, TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
+    preserve_existing_role_bindings, upsert_teamwork_tasks, validate_task_dag,
+    GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput, TeamRoleConfig,
+    TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
     UpsertTeamworkTaskInput,
 };
 
@@ -1637,7 +1637,12 @@ pub async fn generate_team_preset(
     let project_ctx = project
         .as_ref()
         .map(|p| (p.name.as_str(), p.description.as_str()));
-    let prompt = build_team_generator_prompt(description, project_ctx);
+    let prompt = build_team_generator_prompt_with_current(
+        description,
+        project_ctx,
+        input.current_config.as_ref(),
+        input.current_preset_name.as_deref(),
+    );
 
     let agent_id = input
         .agent_connection_id
@@ -1664,5 +1669,7 @@ pub async fn generate_team_preset(
     )
     .await?;
 
-    parse_generated_team_preset(&reply_text, Some(resolved_agent_id))
+    let mut parsed = parse_generated_team_preset(&reply_text, Some(resolved_agent_id))?;
+    preserve_existing_role_bindings(&mut parsed, input.current_config.as_ref());
+    Ok(parsed)
 }

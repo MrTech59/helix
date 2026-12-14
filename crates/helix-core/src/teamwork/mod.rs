@@ -220,6 +220,10 @@ pub struct GenerateTeamPresetInput {
     pub project_id: Option<String>,
     #[serde(default)]
     pub agent_connection_id: Option<String>,
+    #[serde(default)]
+    pub current_config: Option<TeamworkRunConfig>,
+    #[serde(default)]
+    pub current_preset_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,6 +481,15 @@ pub fn build_team_generator_prompt(
     description: &str,
     project_context: Option<(&str, &str)>,
 ) -> String {
+    build_team_generator_prompt_with_current(description, project_context, None, None)
+}
+
+pub fn build_team_generator_prompt_with_current(
+    description: &str,
+    project_context: Option<(&str, &str)>,
+    current_config: Option<&TeamworkRunConfig>,
+    current_preset_name: Option<&str>,
+) -> String {
     let context_block = match project_context {
         Some((proj_name, proj_desc)) if !proj_name.trim().is_empty() => {
             if proj_desc.trim().is_empty() {
@@ -492,12 +505,48 @@ pub fn build_team_generator_prompt(
         _ => String::new(),
     };
 
+    let current_block = match current_config {
+        Some(cfg) if !cfg.roles.is_empty() => {
+            let preset_line = current_preset_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|n| format!("- Preset name: {}\n", n))
+                .unwrap_or_default();
+            let roles_lines = cfg
+                .roles
+                .iter()
+                .map(|r| {
+                    let state = if r.enabled { "enabled" } else { "disabled" };
+                    let instr = if r.instructions.trim().is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        r.instructions.trim().replace('\n', " ")
+                    };
+                    format!(
+                        "  - role: `{}`, label: \"{}\", {} — instructions: {}",
+                        r.role, r.label, state, instr
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "\nCurrent team configuration:\n{preset_line}- Guardrails: maxParallelWorkers={}, maxRetries={}, autoRunPlan={}, autoApproveWorkers={}\n- Roles:\n{}\n\nEditing guidance:\n- If the user is asking to update, tweak, or extend this existing team (e.g. add/modify/remove a role or refine instructions), preserve existing `role` keys, unchanged roles, and guardrails unless the user asked to change them.\n- If the user describes a completely new or unrelated workflow, design a fresh team.\n",
+                cfg.max_parallel_workers,
+                cfg.max_retries,
+                cfg.auto_run_plan,
+                cfg.auto_approve_workers,
+                roles_lines,
+            )
+        }
+        _ => String::new(),
+    };
+
     format!(
         r#"You are designing a multi-agent orchestration team preset for Helix Agent Teamwork.
 
 User's goal / workflow description:
 {desc}
-{context_block}
+{context_block}{current_block}
 How Helix Agent Teamwork works:
 1. The first role in `roles` MUST have `"role": "planner"`. The Planner decomposes the user's goal into a DAG of tasks (`taskKey`, `dependsOn`, `acceptanceCriteria`, `useWorktree`) and assigns each task to one of the worker roles.
 2. Include 2 to 5 worker roles tailored to the user's domain (e.g., for game development: gameplay engineer, graphics/UI/audio engineer, playtester/QA, code reviewer).
@@ -536,8 +585,28 @@ IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with
 }}
 ```"#,
         desc = description.trim(),
-        context_block = context_block
+        context_block = context_block,
+        current_block = current_block
     )
+}
+
+pub fn preserve_existing_role_bindings(
+    generated: &mut GeneratedTeamPreset,
+    current_config: Option<&TeamworkRunConfig>,
+) {
+    let Some(cfg) = current_config else {
+        return;
+    };
+    for role in &mut generated.roles {
+        if let Some(existing) = cfg.roles.iter().find(|r| r.role == role.role) {
+            if existing.agent_connection_id.is_some() {
+                role.agent_connection_id = existing.agent_connection_id.clone();
+            }
+            if !existing.config_options.is_empty() {
+                role.config_options = existing.config_options.clone();
+            }
+        }
+    }
 }
 
 fn sanitize_role_key(raw: &str) -> String {

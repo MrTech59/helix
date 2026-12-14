@@ -690,3 +690,100 @@ async fn teamwork_defaults_unlimited_retries_and_update_run_config() {
     let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
     assert_eq!(snap.tasks[0].max_retries, -1);
 }
+
+#[test]
+fn build_team_generator_prompt_with_current_includes_roles_and_preserves_bindings() {
+    let mut cfg = helix_core::teamwork::TeamworkRunConfig {
+        roles: vec![
+            helix_core::teamwork::TeamRoleConfig {
+                role: "planner".into(),
+                label: "Planner".into(),
+                agent_connection_id: Some("ag-1".into()),
+                config_options: std::collections::HashMap::from([(
+                    "model".into(),
+                    "gemini-4-neon".into(),
+                )]),
+                instructions: "Plan tasks".into(),
+                enabled: true,
+            },
+            helix_core::teamwork::TeamRoleConfig {
+                role: "implementer".into(),
+                label: "Implementer".into(),
+                agent_connection_id: Some("ag-2".into()),
+                config_options: std::collections::HashMap::from([(
+                    "model".into(),
+                    "claude-sonnet".into(),
+                )]),
+                instructions: "Implement code".into(),
+                enabled: true,
+            },
+        ],
+        max_parallel_workers: 2,
+        max_retries: 10,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+    };
+
+    let prompt = helix_core::teamwork::build_team_generator_prompt_with_current(
+        "Add a security reviewer role",
+        Some(("Helix", "ACP workbench")),
+        Some(&cfg),
+        Some("Dev Squad"),
+    );
+    assert!(prompt.contains("Current team configuration:"));
+    assert!(prompt.contains("Preset name: Dev Squad"));
+    assert!(prompt.contains("role: `implementer`"));
+    assert!(prompt.contains("maxParallelWorkers=2, maxRetries=10"));
+
+    let mut generated = helix_core::teamwork::GeneratedTeamPreset {
+        name: "Dev Squad + Security".into(),
+        description: "Updated team".into(),
+        roles: vec![
+            helix_core::teamwork::TeamRoleConfig {
+                role: "planner".into(),
+                label: "Planner".into(),
+                agent_connection_id: Some("ag-fallback".into()),
+                config_options: std::collections::HashMap::new(),
+                instructions: "Plan tasks".into(),
+                enabled: true,
+            },
+            helix_core::teamwork::TeamRoleConfig {
+                role: "implementer".into(),
+                label: "Implementer".into(),
+                agent_connection_id: Some("ag-fallback".into()),
+                config_options: std::collections::HashMap::new(),
+                instructions: "Implement code".into(),
+                enabled: true,
+            },
+            helix_core::teamwork::TeamRoleConfig {
+                role: "security_reviewer".into(),
+                label: "Security Reviewer".into(),
+                agent_connection_id: Some("ag-fallback".into()),
+                config_options: std::collections::HashMap::new(),
+                instructions: "Audit security".into(),
+                enabled: true,
+            },
+        ],
+        max_parallel_workers: 2,
+        max_retries: 10,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+    };
+
+    cfg.roles[0].instructions = "Plan".into();
+    helix_core::teamwork::preserve_existing_role_bindings(&mut generated, Some(&cfg));
+    assert_eq!(generated.roles[0].agent_connection_id.as_deref(), Some("ag-1"));
+    assert_eq!(
+        generated.roles[0].config_options.get("model").map(String::as_str),
+        Some("gemini-4-neon")
+    );
+    assert_eq!(generated.roles[1].agent_connection_id.as_deref(), Some("ag-2"));
+    assert_eq!(
+        generated.roles[1].config_options.get("model").map(String::as_str),
+        Some("claude-sonnet")
+    );
+    assert_eq!(
+        generated.roles[2].agent_connection_id.as_deref(),
+        Some("ag-fallback")
+    );
+}

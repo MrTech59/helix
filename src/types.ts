@@ -432,6 +432,14 @@ export interface GenerateTeamPresetInput {
   description: string;
   projectId?: string | null;
   agentConnectionId?: string | null;
+  currentConfig?: {
+    roles: TeamRoleConfig[];
+    maxParallelWorkers: number;
+    maxRetries: number;
+    autoRunPlan: boolean;
+    autoApproveWorkers: boolean;
+  } | null;
+  currentPresetName?: string | null;
 }
 
 export interface GeneratedTeamPreset {

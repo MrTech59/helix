@@ -489,9 +489,17 @@ export default function TeamworkSetupPanel({
         description: desc,
         projectId: projectId ?? null,
         agentConnectionId: aiAgentId || defaultAgentId || null,
+        currentConfig: {
+          roles: config.roles,
+          maxParallelWorkers: config.maxParallelWorkers,
+          maxRetries: config.maxRetries,
+          autoRunPlan: config.autoRunPlan,
+          autoApproveWorkers: config.autoApproveWorkers,
+        },
+        currentPresetName: activePreset?.name ?? null,
       });
       onChangeConfig({
-        presetId: null,
+        presetId: config.presetId ?? null,
         roles: generated.roles,
         maxParallelWorkers: generated.maxParallelWorkers,
         maxRetries: generated.maxRetries,
@@ -681,7 +689,7 @@ export default function TeamworkSetupPanel({
             <textarea
               rows={2}
               aria-label="Describe what you are building"
-              placeholder="Describe what you're building (e.g. a 2D game in Godot, a full-stack web app, a security audit)..."
+              placeholder="Describe what you're building or how to update this team (e.g. add a security reviewer, or design a 2D Godot team)..."
               value={aiGoalPrompt}
               onChange={(e) => setAiGoalPrompt(e.target.value)}
               onKeyDown={(e) => {
