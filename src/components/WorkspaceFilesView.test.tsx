@@ -102,7 +102,8 @@ describe("WorkspaceFilesView", () => {
     expect(screen.getByText("25")).toBeInTheDocument();
   });
 
-  it("auto-opens a requested file tab when requestedFile prop updates", async () => {
+  it("auto-opens a requested file tab when requestedFile prop updates and calls onConsumeRequestedFile", async () => {
+    const onConsume = vi.fn();
     render(
       <WorkspaceFilesView
         sessionId="s1"
@@ -111,6 +112,7 @@ describe("WorkspaceFilesView", () => {
           path: "C:/dev/proj/src/timer/controller.ts",
           nonce: 1,
         }}
+        onConsumeRequestedFile={onConsume}
       />,
     );
 
@@ -121,5 +123,55 @@ describe("WorkspaceFilesView", () => {
       );
       expect(screen.getByText("export const ok = true;")).toBeInTheDocument();
     });
+    expect(onConsume).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes file tabs on middle-click and supports right-click context menu actions", async () => {
+    render(
+      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("README.md")).toBeInTheDocument();
+      expect(screen.getByText("config.json")).toBeInTheDocument();
+    });
+
+    // Open README.md, config.json, and src/main.ts
+    fireEvent.click(screen.getByText("README.md"));
+    fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
+    fireEvent.click(screen.getByText("config.json"));
+    fireEvent.click(screen.getByRole("button", { name: /^files$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^src$/i }));
+    fireEvent.click(screen.getByText("main.ts"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Close README.md" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Close config.json" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Close main.ts" })).toBeInTheDocument();
+    });
+
+    // Middle-click main.ts tab closes it
+    const mainTabBtn = screen.getByRole("button", { name: "main.ts" });
+    fireEvent(
+      mainTabBtn.parentElement!,
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+    expect(screen.queryByRole("button", { name: "Close main.ts" })).not.toBeInTheDocument();
+
+    // Right-click README.md -> Close other tabs
+    const readmeTabBtn = screen.getByRole("button", { name: "README.md" });
+    fireEvent.contextMenu(readmeTabBtn.parentElement!, { clientX: 50, clientY: 50 });
+    expect(screen.getByRole("menu", { name: "File tab actions" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+    expect(screen.queryByRole("button", { name: "Close config.json" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close README.md" })).toBeInTheDocument();
+
+    // Right-click README.md -> Close all tabs
+    fireEvent.contextMenu(screen.getByRole("button", { name: "README.md" }).parentElement!, {
+      clientX: 50,
+      clientY: 50,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close all tabs" }));
+    expect(screen.queryByRole("button", { name: "Close README.md" })).not.toBeInTheDocument();
   });
 });

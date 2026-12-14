@@ -191,6 +191,7 @@ interface WorkspaceFilesViewProps {
   workspaceDir?: string | null;
   requestedFile?: { path: string; nonce: number } | null;
   modifiedFiles?: Record<string, ModifiedFileBadge>;
+  onConsumeRequestedFile?: () => void;
   onClose?: () => void;
 }
 
@@ -263,6 +264,7 @@ export default function WorkspaceFilesView({
   workspaceDir,
   requestedFile,
   modifiedFiles,
+  onConsumeRequestedFile,
 }: WorkspaceFilesViewProps) {
   const [files, setFiles] = useState<string[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -273,6 +275,12 @@ export default function WorkspaceFilesView({
   const [activeTab, setActiveTab] = useState<string>("__files__");
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [justUpdatedKey, setJustUpdatedKey] = useState<string | null>(null);
+  const [fileTabContextMenu, setFileTabContextMenu] = useState<{
+    key: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadFiles = useCallback(async () => {
@@ -359,8 +367,33 @@ export default function WorkspaceFilesView({
   useEffect(() => {
     if (requestedFile?.path) {
       void openFile(requestedFile.path);
+      onConsumeRequestedFile?.();
     }
-  }, [requestedFile?.nonce, requestedFile?.path, openFile]);
+  }, [requestedFile?.nonce, requestedFile?.path, openFile, onConsumeRequestedFile]);
+
+  useEffect(() => {
+    if (!fileTabContextMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        contextMenuRef.current &&
+        !contextMenuRef.current.contains(e.target as Node)
+      ) {
+        setFileTabContextMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFileTabContextMenu(null);
+    };
+    const handleScroll = () => setFileTabContextMenu(null);
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [fileTabContextMenu]);
 
   // Live follow: auto-refresh active file / explorer when worker stream updates
   useEffect(() => {
@@ -383,14 +416,20 @@ export default function WorkspaceFilesView({
     };
   }, []);
 
-  const closeTab = (key: string) => {
+  const closeTabs = (keys: string[]) => {
+    if (keys.length === 0) return;
+    const keySet = new Set(keys);
     setOpenTabs((prev) => {
-      const next = prev.filter((t) => t.key !== key);
-      if (activeTab === key) {
+      const next = prev.filter((t) => !keySet.has(t.key));
+      if (keySet.has(activeTab)) {
         setActiveTab(next.length > 0 ? next[next.length - 1].key : "__files__");
       }
       return next;
     });
+  };
+
+  const closeTab = (key: string) => {
+    closeTabs([key]);
   };
 
   const filteredFiles = useMemo(() => {
@@ -528,6 +567,23 @@ export default function WorkspaceFilesView({
           return (
             <div
               key={t.key}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault();
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  closeTab(t.key);
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setFileTabContextMenu({
+                  key: t.key,
+                  x: Math.min(e.clientX, window.innerWidth - 196),
+                  y: Math.min(e.clientY, window.innerHeight - 160),
+                });
+              }}
               className={cn(
                 "inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-md shrink-0 transition-colors",
                 activeTab === t.key
@@ -849,6 +905,78 @@ export default function WorkspaceFilesView({
           </div>
         </div>
       ) : null}
+
+      {fileTabContextMenu &&
+        (() => {
+          const targetIdx = openTabs.findIndex(
+            (t) => t.key === fileTabContextMenu.key,
+          );
+          if (targetIdx === -1) return null;
+          const otherKeys = openTabs
+            .filter((t) => t.key !== fileTabContextMenu.key)
+            .map((t) => t.key);
+          const rightKeys = openTabs.slice(targetIdx + 1).map((t) => t.key);
+          const allKeys = openTabs.map((t) => t.key);
+
+          return (
+            <div
+              ref={contextMenuRef}
+              role="menu"
+              aria-label="File tab actions"
+              style={{ left: fileTabContextMenu.x, top: fileTabContextMenu.y }}
+              className="fixed z-50 min-w-[180px] rounded-lg border border-border bg-card text-card-foreground shadow-xl py-1 text-xs"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const key = fileTabContextMenu.key;
+                  setFileTabContextMenu(null);
+                  closeTab(key);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={otherKeys.length === 0}
+                onClick={() => {
+                  setFileTabContextMenu(null);
+                  closeTabs(otherKeys);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
+              >
+                Close other tabs
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={rightKeys.length === 0}
+                onClick={() => {
+                  setFileTabContextMenu(null);
+                  closeTabs(rightKeys);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
+              >
+                Close tabs to the right
+              </button>
+              <div className="my-1 border-t border-border" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileTabContextMenu(null);
+                  closeTabs(allKeys);
+                }}
+                className="w-full text-left px-3 py-1.5 text-destructive hover:bg-destructive/10 transition-colors"
+              >
+                Close all tabs
+              </button>
+            </div>
+          );
+        })()}
     </div>
   );
 }

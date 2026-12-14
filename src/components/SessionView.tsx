@@ -456,6 +456,7 @@ export default function SessionView({
   const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<
     "chat" | "dag" | "files"
   >("chat");
+  const [hasOpenedFilesView, setHasOpenedFilesView] = useState(false);
   const [teamworkDrawerTab, setTeamworkDrawerTab] = useState<
     "board" | "workers" | "feed"
   >("board");
@@ -2752,7 +2753,10 @@ export default function SessionView({
                 )}
                 <button
                   type="button"
-                  onClick={() => setTeamworkCanvasTab("files")}
+                  onClick={() => {
+                    setHasOpenedFilesView(true);
+                    setTeamworkCanvasTab("files");
+                  }}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
                     teamworkCanvasTab === "files"
@@ -2767,15 +2771,26 @@ export default function SessionView({
             </div>
           )}
 
-          {teamworkCanvasTab === "files" ? (
-            <WorkspaceFilesView
-              sessionId={session.id}
-              workspaceDir={projectWorkingDir}
-              requestedFile={workspaceFileRequest}
-              modifiedFiles={modifiedFilesByPath}
-              onClose={() => setTeamworkCanvasTab("chat")}
-            />
-          ) : teamworkCanvasTab === "dag" &&
+          {(hasOpenedFilesView || teamworkCanvasTab === "files") && (
+            <div
+              className={
+                teamworkCanvasTab === "files"
+                  ? "flex-1 flex flex-col min-w-0 min-h-0"
+                  : "hidden"
+              }
+            >
+              <WorkspaceFilesView
+                sessionId={session.id}
+                workspaceDir={projectWorkingDir}
+                requestedFile={workspaceFileRequest}
+                modifiedFiles={modifiedFilesByPath}
+                onConsumeRequestedFile={() => setWorkspaceFileRequest(null)}
+                onClose={() => setTeamworkCanvasTab("chat")}
+              />
+            </div>
+          )}
+
+          {teamworkCanvasTab === "files" ? null : teamworkCanvasTab === "dag" &&
             (teamworkEnabled || activeTeamworkRun) ? (
             activeTeamworkRun && teamworkTasks.length > 0 ? (
               <TeamworkDagGraph
@@ -5086,6 +5101,7 @@ export default function SessionView({
             onOpenWorkerSession={onOpenSession}
             workspaceDir={projectWorkingDir}
             onOpenWorkspaceFile={(filePath) => {
+              setHasOpenedFilesView(true);
               setWorkspaceFileRequest({ path: filePath, nonce: Date.now() });
               setTeamworkCanvasTab("files");
             }}
