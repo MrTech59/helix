@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bot,
-  CheckCircle2,
   Download,
   FolderKanban,
   GripVertical,
@@ -1473,7 +1472,7 @@ function App() {
                   </h1>
                   <p className="text-sm text-muted-foreground mb-6 max-w-md">
                     Connect your first ACP-compatible agent to start chatting,
-                    browsing, or coordinating a multi-agent squad.
+                    browsing, or coordinating a multi-agent team.
                   </p>
 
                   <div className="w-full rounded-xl border border-border/80 bg-card/40 p-4 text-left space-y-3 mb-5">
@@ -1492,14 +1491,16 @@ function App() {
                       </div>
                     </div>
                     <div className="flex items-start gap-3">
-                      <CheckCircle2 className="h-5 w-5 text-muted-foreground/50 shrink-0 mt-0.5" />
+                      <span className="h-5 w-5 rounded-full bg-muted/40 border border-border text-muted-foreground text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                        2
+                      </span>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-foreground/80">
-                          Start a Quick Chat or Multi-Agent Squad
+                          Start a Quick Chat or Multi-Agent Team
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          Chat single-pane, tile up to 4 windows, or run a DAG
-                          team.
+                          Chat single-pane, tile up to 4 windows, or run a
+                          multi-agent team.
                         </p>
                       </div>
                     </div>
@@ -1571,7 +1572,7 @@ function App() {
                     Helix
                   </h1>
                   <p className="text-sm text-muted-foreground mb-6 max-w-md">
-                    Start a quick chat, orchestrate a multi-agent squad, or open
+                    Start a quick chat, orchestrate a multi-agent team, or open
                     a workspace project.
                   </p>
 
@@ -1579,7 +1580,7 @@ function App() {
                     <button
                       type="button"
                       onClick={handleCreateStandaloneSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-blue-500/40 p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-blue-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
                     >
                       <div className="w-full flex items-center justify-between gap-2">
                         <div className="h-8 w-8 rounded-lg bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
@@ -1602,7 +1603,7 @@ function App() {
                     <button
                       type="button"
                       onClick={handleStartTeamworkSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-violet-500/40 p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-violet-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                     >
                       <div className="w-full flex items-center justify-between gap-2">
                         <div className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
@@ -1610,7 +1611,7 @@ function App() {
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           <span className="text-[10px] font-medium text-violet-400/90 px-1.5 py-0.5 rounded bg-violet-500/10">
-                            DAG
+                            Team
                           </span>
                           <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60">
                             Ctrl+Shift+N
@@ -1622,7 +1623,8 @@ function App() {
                           Orchestrate a Team
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Launch a multi-agent squad with custom roles.
+                          Plan tasks and run a multi-agent team in
+                          parallel.
                         </p>
                       </div>
                     </button>
@@ -1630,7 +1632,7 @@ function App() {
                     <button
                       type="button"
                       onClick={() => setShowPalette(true)}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-emerald-500/40 p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-emerald-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
                     >
                       <div className="w-full flex items-center justify-between gap-2">
                         <div className="h-8 w-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
@@ -1670,7 +1672,7 @@ function App() {
                       onClick={() => setShowBackends(true)}
                       className="hover:text-foreground transition-colors"
                     >
-                      Servers ({activeBackendLabel})
+                      Manage servers
                     </button>
                     <span className="hidden sm:inline text-muted-foreground/60">
                       <kbd className="font-mono">Ctrl+K</kbd> Palette ·{" "}

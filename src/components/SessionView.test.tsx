@@ -3006,6 +3006,10 @@ describe("SessionView", () => {
     const teamBoardBtn = await screen.findByRole("button", {
       name: "Team Board",
     });
+    // Below lg the text label collapses to icon-only so the title keeps width
+    expect(
+      teamBoardBtn.querySelector("span")?.className ?? "",
+    ).toContain("max-lg:hidden");
     expect(
       screen.queryByRole("complementary", { name: "Teamwork drawer" }),
     ).not.toBeInTheDocument();
@@ -3013,6 +3017,9 @@ describe("SessionView", () => {
     await user.click(teamBoardBtn);
     expect(
       screen.getByRole("complementary", { name: "Teamwork drawer" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close teamwork board" }),
     ).toBeInTheDocument();
 
     await user.click(teamBoardBtn);
@@ -3062,6 +3069,11 @@ describe("SessionView", () => {
     await user.click(teamToggle);
     expect(
       screen.getByRole("complementary", { name: /team setup & guardrails/i }),
+    ).toBeInTheDocument();
+
+    // Context-aware submit CTA for a new team run
+    expect(
+      screen.getByRole("button", { name: "Launch Team" }),
     ).toBeInTheDocument();
 
     // Submitting a goal starts teamwork run and auto-closes left Team Setup sidebar
@@ -3189,5 +3201,97 @@ describe("SessionView", () => {
         }),
       );
     });
+  });
+
+  it("dismisses the teamwork run confirmation modal with Escape and restores composer text", async () => {
+    const user = userEvent.setup();
+    const awaitingRun = {
+      id: "run-await",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Initial goal",
+      status: "awaiting_approval" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T18:00:00Z",
+      updated_at: "2026-12-14T18:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      awaitingRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: awaitingRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const composer = await screen.findByPlaceholderText(/follow up with team/i);
+    await user.type(composer, "Replace the plan{Enter}");
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    expect(dialog).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
+    ).not.toBeInTheDocument();
+    expect(composer).toHaveValue("Replace the plan");
+    expect(api.startTeamworkRun).not.toHaveBeenCalled();
+  });
+
+  it("exposes Chat, Execution Graph and Files as tabs with aria-selected state", async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Session views",
+    });
+    const dagTab = await within(tablist).findByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(3);
+
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+    expect(chatTab).toHaveAttribute("aria-selected", "true");
+    expect(dagTab).toHaveAttribute("aria-selected", "false");
+
+    await user.click(dagTab);
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
   });
 });

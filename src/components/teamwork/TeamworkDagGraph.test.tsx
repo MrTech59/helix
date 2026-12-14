@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import TeamworkDagGraph, { computeDagStages } from "./TeamworkDagGraph";
-import type { TeamworkRun, TeamworkTask } from "../../types";
+import type {
+  TeamworkRun,
+  TeamworkRunStats,
+  TeamworkTask,
+} from "../../types";
 
 const run: TeamworkRun = {
   id: "run-1",
@@ -75,7 +79,7 @@ describe("TeamworkDagGraph", () => {
     );
 
     expect(screen.getByText("2 parallel tasks")).toBeInTheDocument();
-    const watchBtns = screen.getAllByRole("button", { name: /watch live/i });
+    const watchBtns = screen.getAllByRole("button", { name: "Watch Live" });
     expect(watchBtns).toHaveLength(2);
     fireEvent.click(watchBtns[0]);
     expect(onInspect).toHaveBeenCalledWith("2");
@@ -146,7 +150,9 @@ describe("TeamworkDagGraph", () => {
     expect(screen.queryByRole("button", { name: /^less$/i })).not.toBeInTheDocument();
 
     // View Output button on card calls onInspectWorker without opening modal
-    const viewOutputBtns = screen.getAllByRole("button", { name: /view output/i });
+    const viewOutputBtns = screen.getAllByRole("button", {
+      name: "View Output",
+    });
     fireEvent.click(viewOutputBtns[0]);
     expect(onInspectWorker).toHaveBeenCalledWith("1");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -160,7 +166,7 @@ describe("TeamworkDagGraph", () => {
     expect(dialog).toHaveTextContent("Files (2)");
 
     // Open Worker Session inside modal
-    fireEvent.click(screen.getByRole("button", { name: /open worker session/i }));
+    fireEvent.click(screen.getByRole("button", { name: /open in chat/i }));
     expect(onOpenWorkerSession).toHaveBeenCalledWith("ws-T1");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
@@ -205,5 +211,144 @@ describe("TeamworkDagGraph", () => {
     expect(screen.getByText("Reworked ×1")).toBeInTheDocument();
     expect(screen.getByText("Retry 1/2")).toBeInTheDocument();
     expect(screen.getByText("Missing test coverage for reset")).toBeInTheDocument();
+  });
+
+  it("opens the Task Inspector from a DAG task card via keyboard Enter", () => {
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[makeTask("1", "T1", "implementer", [], "in_progress")]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByRole("button", { name: /Task T1/i });
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(
+      screen.getByRole("dialog", { name: "T1 task details" }),
+    ).toBeInTheDocument();
+  });
+
+  it("places Watch Live / View Output in the telemetry footer, even without stats", () => {
+    const onInspectWorker = vi.fn();
+    const stats: TeamworkRunStats = {
+      runId: "run-1",
+      totalTurns: 1,
+      totalSteps: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedReadTokens: 0,
+      totalTokens: 15,
+      totalLlmMs: 1200,
+      totalToolMs: 300,
+      plannerTokens: 0,
+      byTask: {
+        "1": {
+          taskId: "1",
+          turns: 1,
+          steps: 1,
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedReadTokens: 0,
+          totalTokens: 15,
+          llmMs: 1200,
+          toolMs: 300,
+        },
+      },
+    };
+
+    const { unmount } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[makeTask("1", "T1", "implementer", [], "completed")]}
+        stats={stats}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={onInspectWorker}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const viewBtn = screen.getByRole("button", { name: "View Output" });
+    const footer = viewBtn.parentElement!;
+    // Action sits in the telemetry footer, opposite the tok/duration readout...
+    expect(footer.querySelector("span.tabular-nums")).toHaveTextContent(/tok/);
+    // ...and not in the wrapping metadata badges row.
+    const badgeRow = screen.getByText("Implementer").parentElement!;
+    expect(badgeRow.className).toContain("flex-wrap");
+    expect(badgeRow).not.toContainElement(viewBtn);
+
+    fireEvent.click(viewBtn);
+    expect(onInspectWorker).toHaveBeenCalledWith("1");
+
+    // Footer (and its action) renders whenever a worker session exists, stats or not.
+    unmount();
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[makeTask("1", "T1", "implementer", [], "in_progress")]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Watch Live" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers Merge only for completed worktree tasks and marks in_progress branches active", () => {
+    const onMerge = vi.fn();
+    const inProgress = {
+      ...makeTask("1", "T1", "implementer", [], "in_progress"),
+      title: "Implement API",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t1",
+    };
+    const completed = {
+      ...makeTask("2", "T2", "tester", ["T1"], "completed"),
+      title: "Review docs",
+      use_worktree: true,
+      worktree_branch: "helix-tw-run1-t2",
+    };
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[inProgress, completed]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+      />,
+    );
+
+    const t1Card = screen.getByText("Implement API").closest(
+      "[data-stage]",
+    ) as HTMLElement;
+    const t2Card = screen.getByText("Review docs").closest(
+      "[data-stage]",
+    ) as HTMLElement;
+    expect(
+      within(t1Card).queryByRole("button", { name: /^merge$/i }),
+    ).toBeNull();
+    expect(within(t1Card).getByText("active branch")).toBeInTheDocument();
+
+    const mergeBtn = within(t2Card).getByRole("button", {
+      name: /^merge$/i,
+    });
+    fireEvent.click(mergeBtn);
+    expect(onMerge).toHaveBeenCalledWith("2");
   });
 });

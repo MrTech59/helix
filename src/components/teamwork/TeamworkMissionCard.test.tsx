@@ -175,4 +175,136 @@ describe("TeamworkMissionCard", () => {
 
     expect(screen.getByText("1 rework")).toBeInTheDocument();
   });
+
+  it("renders a single clock: live elapsed while active, total stats as fallback", () => {
+    const createdAgo = new Date(Date.now() - 65_200).toISOString();
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "running", created_at: createdAgo }}
+        tasks={[]}
+        stats={{
+          runId: "run-1",
+          totalTurns: 1,
+          totalSteps: 1,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          totalTokens: 0,
+          totalLlmMs: 5000,
+          totalToolMs: 0,
+          plannerTokens: 0,
+          byTask: {},
+        }}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    // Live elapsed wins; the total-duration clock must not render alongside it
+    expect(screen.getByText("1m 05s")).toBeInTheDocument();
+    expect(screen.queryByText("5.0s")).not.toBeInTheDocument();
+  });
+
+  it("wraps the awaiting-approval action row for narrow panes", () => {
+    render(
+      <TeamworkMissionCard
+        run={baseRun}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const row = screen.getByText(/plan ready for review/i).parentElement!;
+    expect(row).toHaveClass(
+      "flex",
+      "flex-wrap",
+      "items-center",
+      "justify-between",
+      "gap-2",
+    );
+  });
+
+  it("uses high-contrast red tokens for the failed badge, error banner, and progress bar", () => {
+    const { container } = render(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "failed",
+          error: "Worker T2 exceeded max retries",
+        }}
+        tasks={[{ ...baseTasks[0], status: "failed" }]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("failed").className).toContain("text-red-400");
+    expect(
+      screen.getByText("Worker T2 exceeded max retries").parentElement!
+        .className,
+    ).toContain("text-red-400");
+
+    const fill = Array.from(
+      container.querySelectorAll<HTMLDivElement>("div[style]"),
+    ).find((d) => d.style.width === "0%");
+    expect(fill?.className).toContain("bg-red-500");
+  });
+
+  it("renders the active-run Cancel button in high-contrast red", () => {
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "running" }}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: /cancel/i }).className,
+    ).toContain("text-red-400");
+  });
+
+  it("formats role labels with acronym casing and configured run labels", () => {
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={baseRun}
+        tasks={[{ ...baseTasks[0], assigned_role: "qa" }]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("QA")).toBeInTheDocument();
+    expect(screen.queryByText("Qa")).toBeNull();
+
+    rerender(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "running",
+          config_json: JSON.stringify({
+            roles: [{ role: "qa", label: "QA Verifier" }],
+          }),
+        }}
+        tasks={[
+          { ...baseTasks[0], assigned_role: "qa", status: "in_progress" },
+        ]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("QA Verifier")).toBeInTheDocument();
+  });
 });

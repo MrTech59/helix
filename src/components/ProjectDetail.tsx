@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Columns2,
@@ -147,6 +147,20 @@ export default function ProjectDetail({
   const [activeTab, setActiveTab] = useState<ProjectTab>("sessions");
   const [skills, setSkills] = useState<Skill[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const topLevelSessions = useMemo(
+    () => sessions.filter((s) => !s.parent_session_id),
+    [sessions],
+  );
+  const childrenByParentId = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    for (const s of sessions) {
+      if (!s.parent_session_id) continue;
+      const list = map.get(s.parent_session_id);
+      if (list) list.push(s);
+      else map.set(s.parent_session_id, [s]);
+    }
+    return map;
+  }, [sessions]);
   const [name, setName] = useState(project.name);
   const [isRenamingTitle, setIsRenamingTitle] = useState(false);
   const [description, setDescription] = useState(project.description);
@@ -520,15 +534,16 @@ export default function ProjectDetail({
             <div className="flex items-center gap-2 shrink-0">
               <Button size="sm" onClick={() => void startNewSession()}>
                 <MessageSquarePlus className="h-3.5 w-3.5" />
-                + New chat
+                New chat
               </Button>
               {onStartTeamwork && (
                 <Button
                   size="sm"
                   variant="outline"
                   onClick={() => onStartTeamwork(project.id)}
+                  className="hover:border-violet-500/40 hover:bg-violet-500/5"
                 >
-                  <Users className="h-3.5 w-3.5" />
+                  <Users className="h-3.5 w-3.5 text-violet-400" />
                   Orchestrate Team
                 </Button>
               )}
@@ -695,7 +710,7 @@ export default function ProjectDetail({
           {[
             {
               id: "sessions" as const,
-              label: `Sessions (${sessions.length})`,
+              label: `Sessions (${topLevelSessions.length})`,
             },
             {
               id: "instructions" as const,
@@ -727,14 +742,14 @@ export default function ProjectDetail({
         {/* Tab 1: Sessions */}
         {activeTab === "sessions" && (
           <div className="space-y-3">
-            {sessions.length === 0 ? (
+            {topLevelSessions.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border/80 bg-card/30 p-6 text-center space-y-4">
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-foreground">
                     No sessions in this project yet
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Start a chat or kick off a multi-agent squad with one of
+                    Start a chat or kick off a multi-agent team with one of
                     these quick-start prompts.
                   </p>
                 </div>
@@ -743,31 +758,45 @@ export default function ProjectDetail({
                     name,
                     description,
                     instructions,
-                  }).map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => {
-                        if (
-                          prompt.toLowerCase().includes("multi-agent") &&
-                          onStartTeamwork
-                        ) {
-                          onStartTeamwork(project.id, prompt);
-                        } else {
-                          void startNewSession(prompt);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border/80 bg-card/60 hover:bg-accent text-xs text-foreground transition-colors"
-                    >
-                      <Sparkles className="h-3 w-3 text-blue-400" />
-                      <span>{prompt}</span>
-                    </button>
-                  ))}
+                  }).map((prompt) => {
+                    const isMultiAgent = prompt
+                      .toLowerCase()
+                      .includes("multi-agent");
+                    return (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => {
+                          if (isMultiAgent && onStartTeamwork) {
+                            onStartTeamwork(project.id, prompt);
+                          } else {
+                            void startNewSession(prompt);
+                          }
+                        }}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs transition-colors focus-visible:outline-none focus-visible:ring-2",
+                          isMultiAgent
+                            ? "border-violet-500/30 bg-violet-500/5 text-foreground hover:bg-violet-500/10 focus-visible:ring-violet-500/50"
+                            : "border-border/80 bg-card/60 hover:bg-accent text-foreground focus-visible:ring-primary/50",
+                        )}
+                      >
+                        {isMultiAgent ? (
+                          <Users className="h-3 w-3 text-violet-400" />
+                        ) : (
+                          <Sparkles className="h-3 w-3 text-blue-400" />
+                        )}
+                        <span>{prompt}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ) : (
               <div className="space-y-2">
-                {sessions.map((s) => (
+                {topLevelSessions.map((s) => {
+                  const childRunCount =
+                    childrenByParentId.get(s.id)?.length ?? 0;
+                  return (
                   <div
                     key={s.id}
                     onClick={() => onSessionSelected(s.id)}
@@ -777,8 +806,18 @@ export default function ProjectDetail({
                       <div className="text-sm font-medium text-foreground truncate">
                         {s.title}
                       </div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {new Date(s.created_at).toLocaleString()}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span>{new Date(s.created_at).toLocaleString()}</span>
+                        {childRunCount > 0 && (
+                          <span
+                            title="Child agent runs are nested under this session"
+                            className="inline-flex items-center gap-1 px-1.5 py-px rounded-full border border-violet-500/30 bg-violet-500/10 text-violet-300 text-[10px] font-medium"
+                          >
+                            <Users className="h-2.5 w-2.5" />
+                            {childRunCount} agent{" "}
+                            {childRunCount === 1 ? "run" : "runs"}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -807,7 +846,7 @@ export default function ProjectDetail({
                       </button>
                     </div>
                   </div>
-                ))}
+                );})}
               </div>
             )}
           </div>

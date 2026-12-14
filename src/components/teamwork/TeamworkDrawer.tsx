@@ -28,6 +28,7 @@ import type {
   UpsertTeamworkTaskInput,
 } from "../../types";
 import { cn } from "../../lib/utils";
+import { resolveRoleLabel } from "../../utils/roleLabels";
 import {
   formatCompactTokens,
   formatStatDuration,
@@ -40,7 +41,7 @@ import TeamworkNoteModal, {
   formatFeedNotePreview,
   parseReworkSummary,
 } from "./TeamworkNoteModal";
-import TeamworkTaskModal from "./TeamworkTaskModal";
+import TeamworkTaskModal, { taskStatusPillClass } from "./TeamworkTaskModal";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
 import { subscribeWorkerStreamStore } from "./workerStreamStore";
 
@@ -164,7 +165,7 @@ export default function TeamworkDrawer({
   const activeWorkerTask =
     workerTasks.find((t) => t.id === selectedWorkerTaskId) ??
     workerTasks.find((t) => t.status === "in_progress") ??
-    workerTasks[workerTasks.length - 1] ??
+    workerTasks[0] ??
     null;
 
   const handleAddTask = (e: React.FormEvent) => {
@@ -195,27 +196,31 @@ export default function TeamworkDrawer({
         "bg-background flex flex-col h-full min-h-0",
         embedded
           ? "flex-1 w-full"
-          : "w-[420px] max-w-full border-l border-border shrink-0",
+          : "w-[380px] xl:w-[420px] max-w-[48vw] border-l border-border shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-20 max-xl:shadow-2xl",
       )}
     >
       {!embedded && (
         <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/60">
           <div className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-primary" />
+            <Users className="h-4 w-4 text-violet-400" />
             <span className="text-xs font-semibold">Teamwork Board</span>
           </div>
           <button
             type="button"
             aria-label="Close teamwork drawer"
             onClick={onClose}
-            className="text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-foreground rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      <div className="shrink-0 flex border-b border-border text-xs">
+      <div
+        role="tablist"
+        aria-label="Teamwork board tabs"
+        className="shrink-0 flex border-b border-border text-xs"
+      >
         {(
           [
             ["board", `Tasks (${tasks.length})`],
@@ -226,11 +231,13 @@ export default function TeamworkDrawer({
           <button
             key={id}
             type="button"
+            role="tab"
+            aria-selected={tab === id}
             onClick={() => changeTab(id)}
             className={cn(
-              "flex-1 py-2 text-center font-medium border-b-2 transition-colors",
+              "flex-1 py-2 text-center font-medium border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50",
               tab === id
-                ? "border-primary text-primary"
+                ? "border-violet-500 text-violet-400"
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
@@ -242,12 +249,19 @@ export default function TeamworkDrawer({
       {tab === "workers" ? (
         <div className="flex-1 min-h-0 flex flex-col p-3 text-xs space-y-2.5">
           {workerTasks.length === 0 ? (
-            <div className="text-muted-foreground text-center py-6">
-              No worker sessions have started yet.
+            <div className="flex flex-col items-center gap-2 text-center py-8 text-muted-foreground">
+              <Users className="h-5 w-5 opacity-40" />
+              <p className="text-xs font-medium text-foreground/80">
+                No worker sessions yet
+              </p>
+              <p className="text-[11px] max-w-[230px]">
+                Workers appear here once the Planner dispatches tasks to the
+                team.
+              </p>
             </div>
           ) : (
             <>
-              <div className="shrink-0 flex flex-wrap gap-1.5">
+              <div className="shrink-0 flex flex-wrap items-center gap-1.5">
                 {workerTasks.map((wt) => {
                   const roleMeta = getRoleVisualMeta(wt.assigned_role);
                   const isActive = activeWorkerTask?.id === wt.id;
@@ -257,7 +271,7 @@ export default function TeamworkDrawer({
                       type="button"
                       onClick={() => setSelectedWorkerTaskId(wt.id)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition-colors",
+                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition-colors shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                         isActive
                           ? roleMeta.activePillClass
                           : "border-border text-muted-foreground hover:text-foreground",
@@ -275,7 +289,7 @@ export default function TeamworkDrawer({
                         />
                       )}
                       <span>
-                        {wt.task_key} · {wt.assigned_role}
+                        {wt.task_key} · {resolveRoleLabel(wt.assigned_role, run.config_json)}
                       </span>
                     </button>
                   );
@@ -335,8 +349,9 @@ export default function TeamworkDrawer({
                   </span>
                   <Button
                     type="button"
+                    variant="outline"
                     size="sm"
-                    className="h-7 px-2.5 text-[11px]"
+                    className="h-7 px-2.5 text-[11px] border-amber-500/40 text-amber-300 hover:bg-amber-500/15 hover:text-amber-200"
                     onClick={() => onApprove(run.id)}
                   >
                     <Play className="h-3 w-3 mr-1" />
@@ -360,9 +375,17 @@ export default function TeamworkDrawer({
                 return (
                   <div
                     key={task.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setInspectedTaskId(task.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setInspectedTaskId(task.id);
+                      }
+                    }}
                     className={cn(
-                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors",
+                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                       task.status === "in_progress"
                         ? roleMeta.activeCardClass
                         : "border-border",
@@ -385,9 +408,14 @@ export default function TeamworkDrawer({
                         )}
                       </div>
 
-                      <span className="shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                      <span
+                        className={cn(
+                          "shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded border",
+                          taskStatusPillClass(task.status),
+                        )}
+                      >
                         {task.status === "in_progress" && (
-                          <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
+                          <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
                         )}
                         {task.status === "completed" && (
                           <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
@@ -446,7 +474,7 @@ export default function TeamworkDrawer({
                               e.stopPropagation();
                               onDeleteTask(task.id);
                             }}
-                            className="ml-auto text-muted-foreground hover:text-destructive"
+                            className="ml-auto text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -455,11 +483,11 @@ export default function TeamworkDrawer({
                         <>
                           <span
                             className={cn(
-                              "px-2 py-0.5 rounded-full border capitalize font-medium",
+                              "px-2 py-0.5 rounded-full border font-medium",
                               roleMeta.activePillClass,
                             )}
                           >
-                            {task.assigned_role}
+                            {resolveRoleLabel(task.assigned_role, run.config_json)}
                           </span>
                           {task.retry_count > 0 && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
@@ -511,7 +539,12 @@ export default function TeamworkDrawer({
                             setSelectedWorkerTaskId(task.id);
                             changeTab("workers");
                           }}
-                          className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
+                          className={cn(
+                            "ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                            task.status === "in_progress"
+                              ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
+                              : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
+                          )}
                         >
                           <Eye className="h-2.5 w-2.5" />
                           <span>
@@ -533,7 +566,7 @@ export default function TeamworkDrawer({
                           <span className="text-emerald-500 font-medium">
                             Merged
                           </span>
-                        ) : (
+                        ) : task.status === "completed" ? (
                           <Button
                             type="button"
                             size="sm"
@@ -547,7 +580,11 @@ export default function TeamworkDrawer({
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                             Merge
                           </Button>
-                        )}
+                        ) : task.status === "in_progress" ? (
+                          <span className="text-muted-foreground/80">
+                            active branch
+                          </span>
+                        ) : null}
                       </div>
                     )}
 
@@ -645,8 +682,15 @@ export default function TeamworkDrawer({
           {tab === "feed" && (
             <div className="space-y-2">
               {notes.length === 0 ? (
-                <div className="text-muted-foreground text-center py-6">
-                  No handoff notes yet.
+                <div className="flex flex-col items-center gap-2 text-center py-8 text-muted-foreground">
+                  <MessageSquare className="h-5 w-5 opacity-40" />
+                  <p className="text-xs font-medium text-foreground/80">
+                    No handoff notes yet
+                  </p>
+                  <p className="text-[11px] max-w-[230px]">
+                    Steering notes, handoffs, and rework requests will stream
+                    here as the team works.
+                  </p>
                 </div>
               ) : (
                 notes.map((n) => {
@@ -747,6 +791,11 @@ export default function TeamworkDrawer({
               )}
             </div>
           )}
+        </div>
+      )}
+      {tab === "feed" && hideNoteInput && (
+        <div className="shrink-0 px-3 py-2 border-t border-border bg-card/40 text-[11px] text-muted-foreground">
+          Team is active — send steering instructions from the chat composer.
         </div>
       )}
 

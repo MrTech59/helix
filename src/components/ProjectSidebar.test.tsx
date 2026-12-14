@@ -495,9 +495,64 @@ describe("ProjectSidebar", () => {
     expect(screen.getByText("Markdown Note Taking CLI")).toBeInTheDocument();
     expect(screen.queryByText("[T1] Scaffold")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /2 agent runs/i }));
+    const disclosure = screen.getByRole("button", {
+      name: /2 agent runs/i,
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("[T1] Scaffold")).toBeInTheDocument();
     expect(screen.getByText("[T2] Parser")).toBeInTheDocument();
+  });
+
+  it("marks the agent runs disclosure when a nested worker session is focused", () => {
+    const parentSession: Session = {
+      id: "parent-2",
+      project_id: "p1",
+      title: "Parent Two",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "",
+      updated_at: "",
+    };
+    const child: Session = {
+      id: "child-9",
+      project_id: "p1",
+      parent_session_id: "parent-2",
+      title: "[T1] Worker",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "",
+      updated_at: "",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: [parentSession, child] }}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId="child-9"
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const disclosure = screen.getByRole("button", { name: /1 agent run/i });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(disclosure.className).toContain("text-violet-300");
   });
 
   it("opens chat when clicking anywhere on the card without bubbling action buttons", async () => {

@@ -472,7 +472,7 @@ export default function WorkspaceFilesView({
             setCopiedPath(filePath);
             setTimeout(() => setCopiedPath(null), 1200);
           }}
-          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity"
+          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity"
         >
           {copiedPath === filePath ? (
             <Check className="h-3 w-3 text-emerald-500" />
@@ -546,7 +546,9 @@ export default function WorkspaceFilesView({
       className="flex-1 flex flex-col min-w-0 min-h-0 bg-background"
       aria-label="Workspace files explorer"
     >
-      {/* Tab Bar */}
+      {/* Tab Bar — hidden while no file tabs are open (SessionView already
+          exposes the Chat/Files switch) */}
+      {openTabs.length > 0 && (
       <div className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 border-b border-border bg-card/40 overflow-x-auto text-xs">
         <button
           type="button"
@@ -612,6 +614,7 @@ export default function WorkspaceFilesView({
           );
         })}
       </div>
+      )}
 
       {activeTab === "__files__" ? (
         <div className="flex-1 flex flex-col min-h-0">
@@ -623,6 +626,11 @@ export default function WorkspaceFilesView({
                 className="hidden sm:inline-block font-mono text-[11px] text-muted-foreground truncate max-w-[240px]"
               >
                 {workspaceDir}
+              </span>
+            )}
+            {modifiedFiles && Object.keys(modifiedFiles).length > 0 && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium shrink-0 whitespace-nowrap">
+                {Object.keys(modifiedFiles).length} modified by team
               </span>
             )}
             <div className="relative flex-1 min-w-0">
@@ -717,6 +725,7 @@ export default function WorkspaceFilesView({
                 <div className="inline-flex rounded-md border border-border/80 overflow-hidden">
                   <button
                     type="button"
+                    aria-pressed={activeFileTab.viewMode === "preview"}
                     onClick={() =>
                       setOpenTabs((prev) =>
                         prev.map((t) =>
@@ -727,7 +736,7 @@ export default function WorkspaceFilesView({
                       )
                     }
                     className={cn(
-                      "inline-flex items-center gap-1 px-2 py-0.5 text-[10px]",
+                      "inline-flex items-center gap-1 px-2 py-0.5 text-[10px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                       activeFileTab.viewMode === "preview"
                         ? "bg-primary/15 text-primary font-medium"
                         : "text-muted-foreground hover:text-foreground",
@@ -746,6 +755,7 @@ export default function WorkspaceFilesView({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={activeFileTab.viewMode === "code"}
                     onClick={() =>
                       setOpenTabs((prev) =>
                         prev.map((t) =>
@@ -756,7 +766,7 @@ export default function WorkspaceFilesView({
                       )
                     }
                     className={cn(
-                      "inline-flex items-center gap-1 px-2 py-0.5 text-[10px] border-l border-border/80",
+                      "inline-flex items-center gap-1 px-2 py-0.5 text-[10px] border-l border-border/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                       activeFileTab.viewMode === "code"
                         ? "bg-primary/15 text-primary font-medium"
                         : "text-muted-foreground hover:text-foreground",

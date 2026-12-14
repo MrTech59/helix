@@ -95,7 +95,7 @@ function WorkerChangesCard({ entries }: { entries: FileChangeEntry[] }) {
                     [entry.path]: !prev[entry.path],
                   }))
                 }
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/30 transition-colors text-left"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/30 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <span className="flex items-center gap-1.5 min-w-0">
                   {isOpen ? (
@@ -235,10 +235,10 @@ function ToolCallItem({
       <div className="rounded-lg border border-border/80 bg-card/50 text-[11px] overflow-hidden">
         <button
           type="button"
-          title={fileMeta.fullPath}
+          title={`Open in Files viewer — ${fileMeta.fullPath}`}
           onClick={() => onOpenWorkspaceFile?.(fileMeta.fullPath)}
           disabled={!onOpenWorkspaceFile}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left disabled:cursor-default"
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
         >
           <div className="flex items-center gap-1.5 min-w-0">
             {isDone ? (
@@ -258,7 +258,16 @@ function ToolCallItem({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="px-1.5 py-0 rounded bg-muted text-[9px] uppercase text-muted-foreground font-medium">
+            <span
+              className={cn(
+                "px-1.5 py-0 rounded text-[9px] uppercase font-medium",
+                fileMeta.opLabel === "Write"
+                  ? "bg-emerald-500/15 text-emerald-400"
+                  : fileMeta.opLabel === "Edit"
+                    ? "bg-amber-500/15 text-amber-400"
+                    : "bg-muted text-muted-foreground",
+              )}
+            >
               {fileMeta.opLabel}
             </span>
             {onOpenWorkspaceFile && (
@@ -275,7 +284,7 @@ function ToolCallItem({
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           {isDone ? (
@@ -431,7 +440,7 @@ export default function TeamworkWorkerStream({
             </span>
           </div>
           {isRunning && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-primary/15 text-primary text-[10px] font-medium shrink-0 tabular-nums">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-violet-500/15 text-violet-300 text-[10px] font-medium shrink-0 tabular-nums">
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
               Live {elapsedMs > 0 ? `· ${formatElapsedDuration(elapsedMs)}` : ""}
             </span>
@@ -602,7 +611,7 @@ export default function TeamworkWorkerStream({
                 <button
                   type="button"
                   onClick={() => setShowThought((v) => !v)}
-                  className="flex items-center gap-1.5 w-full text-left font-medium text-muted-foreground"
+                  className="flex items-center gap-1.5 w-full text-left font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                 >
                   <Brain className="h-3.5 w-3.5 text-primary" />
                   <span>{isRunning ? "Thinking…" : "Thought"}</span>

@@ -149,7 +149,7 @@ export default function TeamworkSetupPanel({
   onClose,
 }: TeamworkSetupPanelProps) {
   const [internalExpandedIdx, setInternalExpandedIdx] = useState<number | null>(
-    0,
+    null,
   );
   const expandedRoleIdx =
     controlledExpandedIdx !== undefined
@@ -548,12 +548,12 @@ export default function TeamworkSetupPanel({
   return (
     <aside
       aria-label="Team Setup & Guardrails"
-      className="w-[400px] max-w-[46vw] shrink-0 border-r border-border bg-card/30 flex flex-col min-h-0"
+      className="w-[400px] max-w-[46vw] shrink-0 border-r border-border bg-card/30 flex flex-col min-h-0 max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-20 max-xl:w-[380px] max-xl:max-w-full max-xl:bg-card max-xl:shadow-2xl"
     >
       {/* Panel Header (40px height to align with workspace tab bar) */}
       <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/60">
         <div className="flex items-center gap-2 min-w-0">
-          <Users className="h-4 w-4 text-primary shrink-0" />
+          <Users className="h-4 w-4 text-violet-400 shrink-0" />
           <span className="font-semibold text-xs truncate">
             Team Setup &amp; Guardrails
           </span>
@@ -562,14 +562,16 @@ export default function TeamworkSetupPanel({
           type="button"
           aria-label="Close team setup"
           onClick={onClose}
-          className="text-muted-foreground hover:text-foreground p-0.5 rounded"
+          className="text-muted-foreground hover:text-foreground p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto">
+
       {/* Preset Bar */}
-      <div className="shrink-0 px-3.5 py-2.5 border-b border-border/60 space-y-2">
+      <div className="px-3.5 py-2.5 border-b border-border/60 space-y-2">
         <div className="flex items-center gap-1.5">
           <SearchableConfigSelect
             ariaLabel="Team preset"
@@ -584,34 +586,6 @@ export default function TeamworkSetupPanel({
             triggerClassName="flex-1 min-w-0 h-7 px-2 rounded-md text-xs"
             onChange={handleSelectPreset}
           />
-          {onSavePreset && (
-            <Button
-              type="button"
-              size="sm"
-              variant={isPresetDirty ? "default" : "ghost"}
-              className="h-7 px-2 text-[11px] shrink-0"
-              disabled={!isPresetDirty && Boolean(activePreset)}
-              onClick={() => setShowPresetSave((v) => !v)}
-            >
-              <Plus className="h-3 w-3 mr-1" />
-              {!isPresetDirty && activePreset ? "Saved" : "Save Preset"}
-            </Button>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant={showAiBuilder ? "secondary" : "outline"}
-            aria-expanded={showAiBuilder}
-            aria-label="Build team with AI"
-            onClick={() => {
-              setShowAiBuilder((v) => !v);
-              setAiGenerateError(null);
-            }}
-            className="h-7 px-2 text-[11px] shrink-0"
-          >
-            <Sparkles className="h-3 w-3 mr-1 text-primary" />
-            Build with AI
-          </Button>
           {activePreset && onDeletePreset && (
             <Button
               type="button"
@@ -625,6 +599,40 @@ export default function TeamworkSetupPanel({
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={showAiBuilder ? "secondary" : "outline"}
+            aria-expanded={showAiBuilder}
+            aria-label="Build team with AI"
+            onClick={() => {
+              setShowAiBuilder((v) => !v);
+              setAiGenerateError(null);
+            }}
+            className="h-7 px-2 text-[11px] flex-1 min-w-0"
+          >
+            <Sparkles className="h-3 w-3 mr-1 text-violet-400" />
+            Build with AI
+          </Button>
+          {onSavePreset && (
+            <Button
+              type="button"
+              size="sm"
+              variant={isPresetDirty ? "outline" : "ghost"}
+              className={cn(
+                "h-7 px-2 text-[11px] shrink-0",
+                isPresetDirty &&
+                  "border-violet-500/40 text-violet-600 dark:text-violet-300",
+              )}
+              disabled={!isPresetDirty && Boolean(activePreset)}
+              onClick={() => setShowPresetSave((v) => !v)}
+            >
+              <Plus className="h-3 w-3 mr-1" />
+              {!isPresetDirty && activePreset ? "Saved" : "Save Preset"}
             </Button>
           )}
         </div>
@@ -653,18 +661,18 @@ export default function TeamworkSetupPanel({
         {showAiBuilder && (
           <form
             onSubmit={handleGenerateTeam}
-            className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 space-y-2"
+            className="rounded-lg border border-violet-500/30 bg-violet-500/5 p-2.5 space-y-2"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
-                <Sparkles className="h-3 w-3 text-primary" />
+                <Sparkles className="h-3 w-3 text-violet-400" />
                 Describe your project or workflow
               </span>
               <button
                 type="button"
                 aria-label="Close AI team builder"
                 onClick={() => setShowAiBuilder(false)}
-                className="text-muted-foreground hover:text-foreground p-0.5 rounded"
+                className="text-muted-foreground hover:text-foreground p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -704,7 +712,7 @@ export default function TeamworkSetupPanel({
                   key={starter.label}
                   type="button"
                   onClick={() => setAiGoalPrompt(starter.text)}
-                  className="px-2 py-0.5 rounded-full border border-border/80 bg-background/80 hover:bg-accent text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                  className="px-2 py-0.5 rounded-full border border-border/80 bg-background/80 hover:bg-accent text-[10px] text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                 >
                   {starter.label}
                 </button>
@@ -792,7 +800,7 @@ export default function TeamworkSetupPanel({
       </div>
 
       {/* Connected Pipeline Role Roster */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
+      <div className="px-3.5 py-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-foreground">
             Role Roster
@@ -800,11 +808,14 @@ export default function TeamworkSetupPanel({
           <button
             type="button"
             onClick={addCustomRole}
-            className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline font-medium"
+            className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline font-medium rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
           >
             <Plus className="h-3 w-3" /> Add Role
           </button>
         </div>
+        <p className="text-[10px] text-muted-foreground -mt-1">
+          Order guides handoffs; Planner parallelizes independent tasks.
+        </p>
 
         <div ref={rosterRef} className="relative pl-4 space-y-2.5">
           {/* Vertical pipeline rail */}
@@ -921,7 +932,7 @@ export default function TeamworkSetupPanel({
                     onClick={() =>
                       setExpandedRoleIdx(isExpanded ? null : idx)
                     }
-                    className="w-full text-left p-2.5 hover:bg-muted/30 transition-colors space-y-1.5"
+                    className="w-full text-left p-2.5 hover:bg-muted/30 transition-colors space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -976,11 +987,11 @@ export default function TeamworkSetupPanel({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="px-2 py-0.5 rounded-full border border-border/80 bg-muted/60 text-[10px] text-muted-foreground font-medium">
-                          {thoughtLabel
-                            ? `Thinking: ${thoughtLabel}`
-                            : inheritThoughtLabel}
-                        </span>
+                        {thoughtValue ? (
+                          <span className="px-2 py-0.5 rounded-full border border-border/80 bg-muted/60 text-[10px] text-muted-foreground font-medium truncate max-w-[110px]">
+                            Thinking: {thoughtLabel}
+                          </span>
+                        ) : null}
                         {isExpanded ? (
                           <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
                         ) : (
@@ -998,12 +1009,7 @@ export default function TeamworkSetupPanel({
                           </p>
                         )}
                         <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                          {isRoleEnabled ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                              Included
-                            </span>
-                          ) : (
+                          {!isRoleEnabled && (
                             <span
                               title="Skipped on next run"
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium"
@@ -1015,7 +1021,7 @@ export default function TeamworkSetupPanel({
                           <span className="px-1.5 py-0.5 rounded-full border border-border/70 text-[10px] text-muted-foreground">
                             {agentName}
                           </span>
-                          {modelValue && (
+                          {(modelValue || thoughtValue) && (
                             <span className="px-1.5 py-0.5 rounded-full border border-border/70 text-[10px] text-muted-foreground">
                               Custom
                             </span>
@@ -1130,7 +1136,7 @@ export default function TeamworkSetupPanel({
                               updateRole(idx, { enabled: !isRoleEnabled })
                             }
                             className={cn(
-                              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                               isRoleEnabled
                                 ? "bg-emerald-500"
                                 : "bg-muted-foreground/30",
@@ -1164,7 +1170,7 @@ export default function TeamworkSetupPanel({
                             title="Move up"
                             disabled={idx === 0}
                             onClick={() => reorderRoles(idx, idx - 1)}
-                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                           >
                             <ArrowUp className="h-3 w-3" />
                           </button>
@@ -1174,7 +1180,7 @@ export default function TeamworkSetupPanel({
                             title="Move down"
                             disabled={idx === config.roles.length - 1}
                             onClick={() => reorderRoles(idx, idx + 1)}
-                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                           >
                             <ArrowDown className="h-3 w-3" />
                           </button>
@@ -1183,7 +1189,7 @@ export default function TeamworkSetupPanel({
                             aria-label={`Remove ${role.label}`}
                             disabled={config.roles.length <= 1}
                             onClick={() => removeRole(idx)}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                           >
                             <Trash2 className="h-3 w-3" />
                             <span>Remove role</span>
@@ -1200,7 +1206,7 @@ export default function TeamworkSetupPanel({
       </div>
 
       {/* Execution Guardrails Footer */}
-      <div className="shrink-0 px-3.5 py-3 border-t border-border/60 bg-card/40 space-y-2.5 text-[11px]">
+      <div className="px-3.5 py-2.5 border-t border-border/60 bg-card/40 space-y-2 text-[11px]">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground whitespace-nowrap">
             Execution Guardrails
@@ -1225,7 +1231,7 @@ export default function TeamworkSetupPanel({
                     maxParallelWorkers: Math.max(1, config.maxParallelWorkers - 1),
                   })
                 }
-                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <Minus className="h-3 w-3" />
               </button>
@@ -1241,7 +1247,7 @@ export default function TeamworkSetupPanel({
                     maxParallelWorkers: Math.min(8, config.maxParallelWorkers + 1),
                   })
                 }
-                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <Plus className="h-3 w-3" />
               </button>
@@ -1262,7 +1268,7 @@ export default function TeamworkSetupPanel({
                     maxRetries: Math.max(0, config.maxRetries - 1),
                   })
                 }
-                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <Minus className="h-3 w-3" />
               </button>
@@ -1278,7 +1284,7 @@ export default function TeamworkSetupPanel({
                     maxRetries: Math.min(10, config.maxRetries + 1),
                   })
                 }
-                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <Plus className="h-3 w-3" />
               </button>
@@ -1328,7 +1334,7 @@ export default function TeamworkSetupPanel({
               })
             }
             className={cn(
-              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+              "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
               config.autoApproveWorkers
                 ? "bg-primary"
                 : "bg-muted-foreground/30",
@@ -1344,6 +1350,7 @@ export default function TeamworkSetupPanel({
             />
           </button>
         </label>
+      </div>
       </div>
 
       {draggedIdx !== null &&

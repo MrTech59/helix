@@ -58,4 +58,66 @@ describe("TeamworkComposerControl", () => {
     fireEvent.click(btn);
     expect(onToggleSetup).toHaveBeenCalled();
   });
+
+  it("counts only enabled roles in the setup trigger and shows preset names with truncation", () => {
+    const roles = buildDefaultTeamRoles("a1");
+    const baseConfig = {
+      maxParallelWorkers: 3,
+      maxRetries: 2,
+      autoRunPlan: false,
+      autoApproveWorkers: false,
+    };
+    const { rerender } = render(
+      <TeamworkComposerControl
+        enabled={true}
+        onToggleEnabled={vi.fn()}
+        config={{ presetId: "p1", roles, ...baseConfig }}
+        presets={[
+          {
+            id: "p1",
+            name: "Extremely Long Preset Name That Should Truncate",
+            description: "",
+            roles_json: "[]",
+            max_parallel_workers: 3,
+            max_retries: 2,
+            auto_run_plan: false,
+            auto_approve_workers: false,
+            is_default: false,
+            created_at: "",
+            updated_at: "",
+          },
+        ]}
+        setupOpen={false}
+        onToggleSetup={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: /configure team setup/i,
+    });
+    expect(trigger).toHaveTextContent(
+      "Extremely Long Preset Name That Should Truncate",
+    );
+    expect(trigger.querySelector("span.truncate")).toHaveClass(
+      "max-w-[110px]",
+      "whitespace-nowrap",
+    );
+
+    // Without a preset, the trigger counts only enabled (non-skipped) roles
+    rerender(
+      <TeamworkComposerControl
+        enabled={true}
+        onToggleEnabled={vi.fn()}
+        config={{
+          presetId: null,
+          roles: roles.map((r, i) => (i === 3 ? { ...r, enabled: false } : r)),
+          ...baseConfig,
+        }}
+        presets={[]}
+        setupOpen={false}
+        onToggleSetup={vi.fn()}
+      />,
+    );
+    expect(trigger).toHaveTextContent("3 roles");
+  });
 });

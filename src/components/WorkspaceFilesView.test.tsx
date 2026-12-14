@@ -74,6 +74,9 @@ describe("WorkspaceFilesView", () => {
       expect(screen.getByText("src")).toBeInTheDocument();
       expect(screen.getByText("T1 · Write")).toBeInTheDocument();
     });
+    expect(
+      screen.getByText("1 modified by team"),
+    ).toBeInTheDocument();
 
     // Expand src folder
     fireEvent.click(screen.getByRole("button", { name: /^src$/i }));
@@ -85,7 +88,9 @@ describe("WorkspaceFilesView", () => {
       expect(screen.getByText("Neon Pomodoro")).toBeInTheDocument();
       expect(screen.getByText("Synced")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /^raw$/i }));
+    const rawBtn = screen.getByRole("button", { name: /^raw$/i });
+    fireEvent.click(rawBtn);
+    expect(rawBtn).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("# Neon Pomodoro")).toBeInTheDocument();
 
     // Switch back to Files and open CSV -> Table toggle
@@ -173,5 +178,26 @@ describe("WorkspaceFilesView", () => {
     });
     fireEvent.click(screen.getByRole("menuitem", { name: "Close all tabs" }));
     expect(screen.queryByRole("button", { name: "Close README.md" })).not.toBeInTheDocument();
+  });
+
+  it("hides the inner Files tab bar until a file tab is open", async () => {
+    render(
+      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("README.md")).toBeInTheDocument();
+    });
+    // SessionView already exposes the Chat/Files switch; no redundant strip
+    expect(
+      screen.queryByRole("button", { name: /^files$/i }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("README.md"));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /^files$/i }),
+      ).toBeInTheDocument();
+    });
   });
 });

@@ -21,6 +21,7 @@ import type {
   TeamworkTask,
 } from "../../types";
 import { cn } from "../../lib/utils";
+import { resolveRoleLabel } from "../../utils/roleLabels";
 import {
   formatCompactTokens,
   formatStatDuration,
@@ -28,7 +29,7 @@ import {
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
-import TeamworkTaskModal from "./TeamworkTaskModal";
+import TeamworkTaskModal, { taskStatusPillClass } from "./TeamworkTaskModal";
 
 interface TeamworkDagGraphProps {
   run: TeamworkRun;
@@ -169,9 +170,9 @@ export default function TeamworkDagGraph({
       {run.status === "synthesizing" && (
         <div
           role="status"
-          className="max-w-5xl mx-auto flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-xs text-primary"
+          className="max-w-5xl mx-auto flex items-center gap-2 rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-2.5 text-xs text-violet-300"
         >
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-300 shrink-0" />
           <span className="font-medium">
             All stages complete — Planner is synthesizing the final report in
             the Chat tab…
@@ -224,9 +225,17 @@ export default function TeamworkDagGraph({
                   <div
                     key={task.id}
                     data-stage={stageIdx + 1}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setInspectedTaskId(task.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setInspectedTaskId(task.id);
+                      }
+                    }}
                     className={cn(
-                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors",
+                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                       task.status === "in_progress"
                         ? roleMeta.activeCardClass
                         : "border-border/80",
@@ -255,9 +264,14 @@ export default function TeamworkDagGraph({
                         </div>
                       </div>
 
-                      <span className="shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                      <span
+                        className={cn(
+                          "shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded border",
+                          taskStatusPillClass(task.status),
+                        )}
+                      >
                         {task.status === "in_progress" && (
-                          <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
+                          <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
                         )}
                         {task.status === "completed" && (
                           <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
@@ -280,11 +294,11 @@ export default function TeamworkDagGraph({
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                       <span
                         className={cn(
-                          "px-2 py-0.5 rounded-full border capitalize font-medium",
+                          "px-2 py-0.5 rounded-full border font-medium",
                           roleMeta.activePillClass,
                         )}
                       >
-                        {task.assigned_role}
+                        {resolveRoleLabel(task.assigned_role, run.config_json)}
                       </span>
                       {task.retry_count > 0 && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
@@ -303,33 +317,47 @@ export default function TeamworkDagGraph({
                           after {d}
                         </span>
                       ))}
-                      {tStats && (tStats.totalTokens > 0 || tMs > 0) && (
-                        <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono tabular-nums">
-                          {tStats.totalTokens > 0
-                            ? `${formatCompactTokens(tStats.totalTokens)} tok`
-                            : ""}
-                          {tStats.totalTokens > 0 && tMs > 0 ? " · " : ""}
-                          {tMs > 0 ? formatStatDuration(tMs) : ""}
-                        </span>
-                      )}
-                      {task.worker_session_id && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onInspectWorker(task.id);
-                          }}
-                          className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
-                        >
-                          <Eye className="h-2.5 w-2.5" />
-                          <span>
-                            {task.status === "in_progress"
-                              ? "Watch Live"
-                              : "View Output"}
-                          </span>
-                        </button>
-                      )}
                     </div>
+
+                    {/* Telemetry footer row (Watch/View action aligned opposite telemetry) */}
+                    {((tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
+                      task.worker_session_id) && (
+                      <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                        {tStats && (tStats.totalTokens > 0 || tMs > 0) ? (
+                          <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono tabular-nums">
+                            {tStats.totalTokens > 0
+                              ? `${formatCompactTokens(tStats.totalTokens)} tok`
+                              : ""}
+                            {tStats.totalTokens > 0 && tMs > 0 ? " · " : ""}
+                            {tMs > 0 ? formatStatDuration(tMs) : ""}
+                          </span>
+                        ) : (
+                          <span aria-hidden="true" />
+                        )}
+                        {task.worker_session_id && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInspectWorker(task.id);
+                            }}
+                            className={cn(
+                              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
+                              task.status === "in_progress"
+                                ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
+                                : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
+                            )}
+                          >
+                            <Eye className="h-2.5 w-2.5" />
+                            <span>
+                              {task.status === "in_progress"
+                                ? "Watch Live"
+                                : "View Output"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {task.worktree_branch && (
                       <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px]">
@@ -341,7 +369,7 @@ export default function TeamworkDagGraph({
                           <span className="text-emerald-500 font-medium">
                             Merged
                           </span>
-                        ) : (
+                        ) : task.status === "completed" ? (
                           <Button
                             type="button"
                             size="sm"
@@ -355,7 +383,11 @@ export default function TeamworkDagGraph({
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                             Merge
                           </Button>
-                        )}
+                        ) : task.status === "in_progress" ? (
+                          <span className="text-muted-foreground/80">
+                            active branch
+                          </span>
+                        ) : null}
                       </div>
                     )}
 

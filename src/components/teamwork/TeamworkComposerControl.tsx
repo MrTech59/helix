@@ -75,6 +75,9 @@ export default function TeamworkComposerControl({
   const [showTooltip, setShowTooltip] = useState(false);
 
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
+  const enabledRolesCount = config.roles.filter(
+    (r) => r.enabled !== false,
+  ).length;
 
   return (
     <div className="relative inline-flex items-center">
@@ -91,7 +94,7 @@ export default function TeamworkComposerControl({
           onBlur={() => setShowTooltip(false)}
           onClick={() => onToggleEnabled(true)}
           className={cn(
-            "inline-flex items-center gap-1 px-2 py-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors",
+            "inline-flex items-center gap-1 px-2 py-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
             disabled && "opacity-50 cursor-not-allowed",
           )}
         >
@@ -102,7 +105,7 @@ export default function TeamworkComposerControl({
           )}
         </button>
       ) : (
-        <div className="inline-flex items-center rounded-md border border-primary/40 bg-primary/15 text-primary overflow-hidden">
+        <div className="inline-flex items-center rounded-md border border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 overflow-hidden">
           <button
             type="button"
             role="switch"
@@ -113,7 +116,7 @@ export default function TeamworkComposerControl({
             onMouseLeave={() => setShowTooltip(false)}
             onClick={() => onToggleEnabled(false)}
             className={cn(
-              "inline-flex items-center gap-1 px-2 py-1 hover:bg-primary/20 transition-colors font-medium",
+              "inline-flex items-center gap-1 px-2 py-1 hover:bg-violet-500/20 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50",
               disabled && "opacity-50 cursor-not-allowed",
             )}
           >
@@ -126,12 +129,12 @@ export default function TeamworkComposerControl({
               onClick={onToggleSetup}
               aria-expanded={setupOpen}
               aria-label="Configure team setup"
-              className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-primary/30 hover:bg-primary/20 transition-colors text-[11px]"
+              className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-violet-500/30 hover:bg-violet-500/20 transition-colors text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
             >
-              <span>
+              <span className="truncate max-w-[110px] whitespace-nowrap">
                 {activePreset
                   ? activePreset.name
-                  : `${config.roles.length} roles`}
+                  : `${enabledRolesCount} roles`}
               </span>
               {setupOpen ? (
                 <ChevronUp className="h-3 w-3" />
@@ -146,7 +149,7 @@ export default function TeamworkComposerControl({
       {showTooltip && (
         <div
           role="tooltip"
-          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 rounded-lg bg-zinc-900 text-zinc-100 px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-zinc-700 z-50 pointer-events-none"
+          className="absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg bg-zinc-900 text-zinc-100 px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-zinc-700 z-50 pointer-events-none"
         >
           Coordinate work and progress across agents with a shared task board
           for better results on complex tasks, with correspondingly higher token

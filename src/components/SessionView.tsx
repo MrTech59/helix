@@ -455,9 +455,21 @@ export default function SessionView({
   const [pendingTeamworkGoal, setPendingTeamworkGoal] = useState<string | null>(
     null,
   );
+  useEffect(() => {
+    if (pendingTeamworkGoal === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setInput(pendingTeamworkGoal);
+        setPendingTeamworkGoal(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingTeamworkGoal]);
   const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
     number | null
-  >(0);
+  >(null);
   const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<
     "chat" | "dag" | "files"
   >("chat");
@@ -2599,7 +2611,9 @@ export default function SessionView({
                   onClick={() => setShowTeamworkDrawer((v) => !v)}
                 >
                   <Users className="h-3.5 w-3.5" />
-                  <span className={compact ? "sr-only" : ""}>Team Board</span>
+                  <span className={compact ? "sr-only" : "max-lg:hidden"}>
+                    Team Board
+                  </span>
                   {activeTeamworkRun.status === "running" && (
                     <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
                   )}
@@ -2627,7 +2641,7 @@ export default function SessionView({
                   }}
                 >
                   <GitBranch className="h-3.5 w-3.5" />
-                  <span className={compact ? "sr-only" : ""}>
+                  <span className={compact ? "sr-only" : "max-lg:hidden"}>
                     {isCreatingWorktree ? "Creating…" : "Worktree"}
                   </span>
                 </Button>
@@ -2642,7 +2656,9 @@ export default function SessionView({
                   onClick={() => setShowDelegateModal(true)}
                 >
                   <GitFork className="h-3.5 w-3.5" />
-                  <span className={compact ? "sr-only" : ""}>Delegate</span>
+                  <span className={compact ? "sr-only" : "max-lg:hidden"}>
+                    Delegate
+                  </span>
                 </Button>
               )}
               <Button
@@ -2664,7 +2680,9 @@ export default function SessionView({
                 }}
               >
                 <Globe className="h-3.5 w-3.5" />
-                <span className={compact ? "sr-only" : ""}>Browser</span>
+                <span className={compact ? "sr-only" : "max-lg:hidden"}>
+                  Browser
+                </span>
                 {browserState.isOpen && (
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 )}
@@ -2677,9 +2695,14 @@ export default function SessionView({
                 onClick={() => setShowSidePanel((v) => !v)}
               >
                 <Terminal className="h-3.5 w-3.5" />
-                <span className={compact ? "sr-only" : ""}>
+                <span className={compact ? "sr-only" : "max-lg:hidden"}>
                   Console ({consoleEntries.length})
                 </span>
+                {consoleEntries.length > 0 && (
+                  <span className="text-[10px] font-mono text-muted-foreground lg:hidden">
+                    {consoleEntries.length}
+                  </span>
+                )}
               </Button>
             </>
           )}
@@ -2713,9 +2736,17 @@ export default function SessionView({
         </div>
       </div>
 
-      <div className="flex-1 flex min-h-0">
+      <div className="relative flex-1 flex min-h-0">
         {teamworkEnabled && showTeamworkSetup && (
-          <TeamworkSetupPanel
+          <>
+            <button
+              type="button"
+              aria-label="Close team setup"
+              tabIndex={-1}
+              onClick={() => setShowTeamworkSetup(false)}
+              className="hidden max-xl:block max-xl:absolute max-xl:inset-0 max-xl:z-10 max-xl:bg-black/50 max-xl:cursor-default"
+            />
+            <TeamworkSetupPanel
             config={teamworkConfig}
             onChangeConfig={setTeamworkConfig}
             presets={teamPresets}
@@ -2749,6 +2780,7 @@ export default function SessionView({
             }}
             onClose={() => setShowTeamworkSetup(false)}
           />
+          </>
         )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {(teamworkEnabled ||
@@ -2756,15 +2788,21 @@ export default function SessionView({
             Boolean(session.project_id) ||
             teamworkCanvasTab === "files") && (
             <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
-              <div className="inline-flex items-center rounded-lg border border-border/80 bg-background/60 p-0.5 text-xs">
+              <div
+                role="tablist"
+                aria-label="Session views"
+                className="inline-flex items-center rounded-lg border border-border/80 bg-background/60 p-0.5 text-xs"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={teamworkCanvasTab === "chat"}
                   onClick={() => setTeamworkCanvasTab("chat")}
                   className={cn(
-                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
                     teamworkCanvasTab === "chat"
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
+                      ? "bg-card text-foreground shadow-xs border-primary"
+                      : "text-muted-foreground hover:text-foreground border-transparent",
                   )}
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
@@ -2773,6 +2811,8 @@ export default function SessionView({
                 {(teamworkEnabled || activeTeamworkRun) && (
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={teamworkCanvasTab === "dag"}
                     onClick={() => {
                       setTeamworkCanvasTab("dag");
                       if (showTeamworkDrawer && teamworkDrawerTab === "board") {
@@ -2786,32 +2826,40 @@ export default function SessionView({
                       }
                     }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
+                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
                       teamworkCanvasTab === "dag"
-                        ? "bg-card text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
+                        ? "bg-card text-foreground shadow-xs border-violet-500"
+                        : "text-muted-foreground hover:text-foreground border-transparent",
                     )}
                   >
                     <LayoutGrid className="h-3.5 w-3.5" />
-                    <span>Execution Graph (DAG)</span>
+                    <span>{compact ? "Graph" : "Execution Graph"}</span>
                     {teamworkTasks.length > 0 && (
-                      <span className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px]">
+                      <span className="px-1.5 py-0 rounded-full bg-violet-500/15 text-violet-400 text-[10px]">
                         {teamworkTasks.length}
                       </span>
+                    )}
+                    {teamworkTasks.some((t) => t.status === "in_progress") && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse"
+                      />
                     )}
                   </button>
                 )}
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={teamworkCanvasTab === "files"}
                   onClick={() => {
                     setHasOpenedFilesView(true);
                     setTeamworkCanvasTab("files");
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors font-medium",
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
                     teamworkCanvasTab === "files"
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
+                      ? "bg-card text-foreground shadow-xs border-primary"
+                      : "text-muted-foreground hover:text-foreground border-transparent",
                   )}
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
@@ -2889,9 +2937,19 @@ export default function SessionView({
                 </div>
                 <p className="text-xs max-w-md">
                   Describe your goal in the composer below to let your{" "}
-                  {teamworkConfig.roles.length}-agent team generate a parallel
-                  DAG execution graph.
+                  {teamworkConfig.roles.filter((r) => r.enabled !== false)
+                    .length}
+                  -agent team generate a parallel DAG execution graph.
                 </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setTeamworkCanvasTab("chat")}
+                >
+                  <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                  Back to Chat
+                </Button>
               </div>
             )
           ) : (
@@ -2919,9 +2977,9 @@ export default function SessionView({
         {messages.length === 0 && (
           teamworkEnabled ? (
             <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-10 space-y-5">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2.5 text-xs font-medium text-violet-300">
-                  DAG Plan
+                  Team Plan
                 </div>
                 <ArrowRight className="h-4 w-4 text-muted-foreground" />
                 <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs font-medium text-sky-300">
@@ -2938,9 +2996,21 @@ export default function SessionView({
                   {teamworkConfig.roles.filter((r) => r.enabled !== false).length}
                   -agent team orchestrate the solution.
                 </h3>
-                <p className="text-xs text-muted-foreground">
-                  Configure roles &amp; guardrails on the left, then describe your task below.
-                </p>
+                {showTeamworkSetup ? (
+                  <p className="text-xs text-muted-foreground">
+                    Roles &amp; guardrails are set on the left — describe your
+                    task below to launch the run.
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowTeamworkSetup(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-violet-500/40 text-violet-300 hover:bg-violet-500/10 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                  >
+                    <Users className="h-3 w-3" />
+                    Configure Team &amp; Roles
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {(() => {
@@ -3385,8 +3455,8 @@ export default function SessionView({
                           className="h-7 px-2.5 text-[11px]"
                           onClick={() => setTeamworkCanvasTab("dag")}
                         >
-                          <LayoutGrid className="h-3 w-3 mr-1" />
-                          Inspect Plan
+                          <LayoutGrid className="h-3 w-3 mr-1 text-violet-400" />
+                          Open Execution Graph
                         </Button>
                       </div>
                       <details className="rounded-lg border border-border/70 bg-background/50 px-2.5 py-1.5">
@@ -4337,7 +4407,14 @@ export default function SessionView({
                 }
               >
                 <Send className="h-3 w-3" />
-                Send
+                {activeTeamworkRun &&
+                (activeTeamworkRun.status === "planning" ||
+                  activeTeamworkRun.status === "running" ||
+                  activeTeamworkRun.status === "synthesizing")
+                  ? "Steer"
+                  : teamworkEnabled && !activeTeamworkRun
+                    ? "Launch Team"
+                    : "Send"}
               </Button>
             ) : null}
           </div>
@@ -4350,9 +4427,9 @@ export default function SessionView({
             {teamworkEnabled && (
               <span
                 title="Used when a role is set to Inherit session model"
-                className="px-1.5 py-0.5 rounded bg-muted/80 text-[10px] font-medium text-muted-foreground"
+                className="text-[11px] text-muted-foreground shrink-0"
               >
-                Fallback
+                Role default:
               </span>
             )}
             <div className={cn("relative", teamworkEnabled && "opacity-65 hover:opacity-100 transition-opacity")}>
@@ -5104,7 +5181,15 @@ export default function SessionView({
         )}
 
         {showTeamworkDrawer && activeTeamworkRun && (
-          <TeamworkDrawer
+          <>
+            <button
+              type="button"
+              aria-label="Close teamwork board"
+              tabIndex={-1}
+              onClick={() => setShowTeamworkDrawer(false)}
+              className="hidden max-xl:block max-xl:absolute max-xl:inset-0 max-xl:z-10 max-xl:bg-black/50 max-xl:cursor-default"
+            />
+            <TeamworkDrawer
             initialTab={teamworkDrawerTab}
             onTabChange={setTeamworkDrawerTab}
             hideNoteInput={
@@ -5166,6 +5251,7 @@ export default function SessionView({
               setTeamworkCanvasTab("files");
             }}
           />
+          </>
         )}
       </div>
 
@@ -5476,7 +5562,14 @@ export default function SessionView({
 
               <Button
                 type="button"
-                variant="destructive"
+                variant={
+                  activeTeamworkRun.status === "planning" ||
+                  activeTeamworkRun.status === "awaiting_approval" ||
+                  activeTeamworkRun.status === "running" ||
+                  activeTeamworkRun.status === "synthesizing"
+                    ? "destructive"
+                    : "default"
+                }
                 size="sm"
                 onClick={async () => {
                   const goal = pendingTeamworkGoal;

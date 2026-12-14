@@ -110,13 +110,13 @@ describe("TeamworkDrawer", () => {
     expect(screen.getByText(/3\.5k tok/i)).toBeInTheDocument();
     expect(screen.getByText(/2\.5k tok/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledWith("t1");
 
-    fireEvent.click(screen.getByRole("button", { name: /skip/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     expect(onSkip).toHaveBeenCalledWith("t1");
 
-    fireEvent.click(screen.getByRole("button", { name: /feed \(1\)/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /feed \(1\)/i }));
     expect(screen.getByText("69/69 tests")).toBeInTheDocument();
     expect(screen.getByText("mdnotes/search.py")).toBeInTheDocument();
     expect(screen.getByText("tests/test_search.py")).toBeInTheDocument();
@@ -303,13 +303,26 @@ describe("TeamworkDrawer", () => {
     expect(screen.queryByRole("button", { name: /^less$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Details for T1" })).not.toBeInTheDocument();
 
+    // Keyboard: Enter on a focused task card opens the Task Inspector
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: /Scaffold Vite/i }),
+      { key: "Enter" },
+    );
+    expect(
+      screen.getByRole("dialog", { name: "T1 task details" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
     // Clicking View Output directly on card switches to Workers tab without opening modal
-    const viewOutputBtns = screen.getAllByRole("button", { name: /view output/i });
+    const viewOutputBtns = screen.getAllByRole("button", {
+      name: "View Output",
+    });
     fireEvent.click(viewOutputBtns[0]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     // Switch back to Tasks tab and click the T1 card body to open Task Inspector Modal
-    fireEvent.click(screen.getByRole("button", { name: /tasks \(2\)/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /tasks \(2\)/i }));
     fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
 
     const dialog = screen.getByRole("dialog", { name: "T1 task details" });
@@ -328,10 +341,10 @@ describe("TeamworkDrawer", () => {
     expect(onOpenWorkspaceFile).toHaveBeenCalledWith("src/timer.test.ts");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Re-open by clicking card and test Open Worker Session
+    // Re-open by clicking card and test Open in Chat handoff
     fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
     expect(screen.getByRole("dialog", { name: "T1 task details" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /open worker session/i }));
+    fireEvent.click(screen.getByRole("button", { name: /open in chat/i }));
     expect(onOpenWorkerSession).toHaveBeenCalledWith("ws-t1");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
@@ -372,7 +385,7 @@ describe("TeamworkDrawer", () => {
     );
 
     // User manually switches to Tasks tab
-    fireEvent.click(screen.getByRole("button", { name: /tasks \(1\)/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /tasks \(1\)/i }));
     expect(onTabChange).toHaveBeenCalledWith("board");
     expect(screen.getByText("Ensure all green")).toBeInTheDocument();
 
@@ -417,9 +430,9 @@ describe("TeamworkDrawer", () => {
     );
 
     expect(screen.queryByText("Ensure all green")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /workers \(1\)/i }).className).toContain(
-      "text-primary",
-    );
+    expect(
+      screen.getByRole("tab", { name: /workers \(1\)/i }).className,
+    ).toContain("text-violet-400");
   });
 
   it("keeps Feed cards compact without Show more and opens TeamworkNoteModal on card click", () => {
@@ -467,9 +480,7 @@ describe("TeamworkDrawer", () => {
     expect(within(dialog).getByText("Note Content")).toBeInTheDocument();
     expect(within(dialog).getByText("Referenced Files (2)")).toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "src/timer.ts" }));
-    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("src/timer.ts");
-
+    // Open Task hands off to the Task Inspector modal
     fireEvent.click(within(dialog).getByRole("button", { name: /Open Task \(T1\)/i }));
     expect(
       screen.queryByRole("dialog", { name: /Tester \(T1\) handoff note/i }),
@@ -481,6 +492,17 @@ describe("TeamworkDrawer", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(
       screen.queryByRole("dialog", { name: /T1 task details/i }),
+    ).not.toBeInTheDocument();
+
+    // Re-open the note: clicking a referenced file opens the viewer and closes the modal
+    fireEvent.click(screen.getByText(/Handoff summary for the team/i));
+    const noteDialog = screen.getByRole("dialog", {
+      name: /Tester \(T1\) handoff note/i,
+    });
+    fireEvent.click(within(noteDialog).getByRole("button", { name: "src/timer.ts" }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("src/timer.ts");
+    expect(
+      screen.queryByRole("dialog", { name: /Tester \(T1\) handoff note/i }),
     ).not.toBeInTheDocument();
   });
 
@@ -536,5 +558,157 @@ describe("TeamworkDrawer", () => {
     const taskDialog = screen.getByRole("dialog", { name: /T1 task details/i });
     expect(within(taskDialog).getByText("Reworked ×1")).toBeInTheDocument();
     expect(within(taskDialog).getByText("Rework History (1)")).toBeInTheDocument();
+  });
+
+  it("shows the steering hint in Feed and hides the note input while the team is active", () => {
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={[]}
+        notes={[]}
+        agents={[]}
+        initialTab="feed"
+        hideNoteInput={true}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText(/send steering instructions from the chat composer/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText(/post steering note/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/no handoff notes yet/i)).toBeInTheDocument();
+  });
+
+  it("overlays the chat column below xl while docked as a sibling at xl", () => {
+    const props = {
+      run,
+      tasks: [] as TeamworkTask[],
+      notes: [] as TeamworkNote[],
+      agents: [],
+      onClose: vi.fn(),
+      onApprove: vi.fn(),
+      onUpdateTask: vi.fn(),
+      onAddTask: vi.fn(),
+      onDeleteTask: vi.fn(),
+      onRetryTask: vi.fn(),
+      onSkipTask: vi.fn(),
+      onMergeWorktree: vi.fn(),
+      onAddNote: vi.fn(),
+    };
+    const { container } = render(<TeamworkDrawer {...props} />);
+    expect(container.querySelector("aside")?.className).toContain(
+      "max-xl:absolute",
+    );
+    const embedded = render(<TeamworkDrawer {...props} embedded />);
+    expect(embedded.container.querySelector("aside")?.className).not.toContain(
+      "max-xl:absolute",
+    );
+  });
+
+  it("gates Merge on completed tasks, wraps worker pills, ambers needs_rework, and strips markdown headings in Feed", () => {
+    const onMerge = vi.fn();
+    const inProgressTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t2",
+      task_key: "T2",
+      title: "Implement API",
+      status: "in_progress",
+      worktree_branch: "helix-tw-run1-t2",
+      worker_session_id: "ws2",
+    };
+    const completedTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t3",
+      task_key: "T3",
+      title: "Review docs",
+      status: "completed",
+      worktree_branch: "helix-tw-run1-t3",
+      worker_session_id: "ws3",
+    };
+    const reworkTask: TeamworkTask = {
+      ...tasks[0],
+      id: "t4",
+      task_key: "T4",
+      title: "Audit auth",
+      status: "needs_rework",
+      retry_count: 1,
+    };
+    const headingNote: TeamworkNote = {
+      id: "n2",
+      run_id: "run-1",
+      task_id: "t2",
+      author_role: "tester",
+      author_label: "tester (T2)",
+      kind: "handoff",
+      content:
+        "### Auth Audit Handoff · Token refresh endpoint\n- refreshes tokens",
+      created_at: "",
+    };
+
+    render(
+      <TeamworkDrawer
+        run={run}
+        tasks={[inProgressTask, completedTask, reworkTask]}
+        notes={[headingNote]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={onMerge}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    // Merge only offered on completed worktree tasks; in_progress is passive
+    const t2Card = screen.getByText("Implement API").closest(
+      '[role="button"]',
+    ) as HTMLElement;
+    expect(
+      within(t2Card).queryByRole("button", { name: /^merge$/i }),
+    ).toBeNull();
+    expect(within(t2Card).getByText("active branch")).toBeInTheDocument();
+
+    const t3Card = screen.getByText("Review docs").closest(
+      '[role="button"]',
+    ) as HTMLElement;
+    const mergeBtn = within(t3Card).getByRole("button", {
+      name: /^merge$/i,
+    });
+    fireEvent.click(mergeBtn);
+    expect(onMerge).toHaveBeenCalledWith("t3");
+
+    // needs_rework gets amber warning styling instead of neutral gray
+    expect(screen.getByText("needs rework").className).toContain(
+      "bg-amber-500/15",
+    );
+
+    // Worker pills wrap (no horizontal scrollbar) and default to the active worker
+    fireEvent.click(screen.getByRole("tab", { name: /workers \(3\)/i }));
+    const t2Pill = screen.getByText("T2 · Tester").closest("button")!;
+    const strip = t2Pill.parentElement!;
+    expect(strip.className).toContain("flex-wrap");
+    expect(strip.className).not.toContain("overflow-x-auto");
+    expect(t2Pill.className).toContain("border-emerald-500/60");
+
+    // Feed previews strip leading markdown heading markers
+    fireEvent.click(screen.getByRole("tab", { name: /feed \(1\)/i }));
+    const preview = screen.getByText(/Auth Audit Handoff/);
+    expect(preview.textContent).not.toContain("#");
+    expect(preview.textContent).toContain("Token refresh endpoint");
   });
 });

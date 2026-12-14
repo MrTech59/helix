@@ -88,7 +88,12 @@ export function formatFeedNotePreview(content: string): string {
   return content
     .replace(/\r\n/g, "\n")
     .split("\n")
-    .map((line) => line.replace(/^\s*[-*•]\s+/, "").trim())
+    .map((line) =>
+      line
+        .replace(/^\s*#{1,6}\s+/, "")
+        .replace(/^\s*[-*•]\s+/, "")
+        .trim(),
+    )
     .filter(Boolean)
     .join(" · ")
     .replace(/`([^`]+)`/g, "$1")
@@ -187,7 +192,7 @@ export default function TeamworkNoteModal({
               type="button"
               aria-label="Close note details"
               onClick={onClose}
-              className="shrink-0 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+              className="shrink-0 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
             >
               <X className="h-4 w-4" />
             </button>
@@ -265,11 +270,14 @@ export default function TeamworkNoteModal({
                     key={f}
                     type="button"
                     disabled={!onOpenWorkspaceFile}
-                    onClick={() => onOpenWorkspaceFile?.(f)}
+                    onClick={() => {
+                      onOpenWorkspaceFile?.(f);
+                      onClose();
+                    }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border/80 bg-muted/40 font-mono text-[11px] text-foreground transition-colors",
+                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border/80 bg-muted/40 font-mono text-[11px] text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                       onOpenWorkspaceFile
-                        ? "hover:bg-accent hover:border-primary/40 cursor-pointer"
+                        ? "hover:bg-accent hover:border-violet-500/40 cursor-pointer"
                         : "opacity-80 cursor-default",
                     )}
                   >
@@ -283,34 +291,32 @@ export default function TeamworkNoteModal({
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 px-5 py-3 border-t border-border bg-card/40 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {linkedTask && onInspectTask && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onInspectTask(linkedTask.id)}
-              >
-                <ListChecks className="h-3.5 w-3.5 mr-1.5" />
-                Open Task ({linkedTask.task_key})
-              </Button>
-            )}
-            {linkedTask?.worker_session_id && onViewWorkerOutput && (
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                onClick={() => onViewWorkerOutput(linkedTask.id)}
-              >
-                <Eye className="h-3.5 w-3.5 mr-1.5" />
-                View Worker Output
-              </Button>
-            )}
-          </div>
+        <div className="shrink-0 px-5 py-3 border-t border-border bg-card/40 flex items-center justify-end gap-2">
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>
             Close
           </Button>
+          {linkedTask && onInspectTask && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onInspectTask(linkedTask.id)}
+            >
+              <ListChecks className="h-3.5 w-3.5 mr-1.5" />
+              Open Task ({linkedTask.task_key})
+            </Button>
+          )}
+          {linkedTask?.worker_session_id && onViewWorkerOutput && (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              onClick={() => onViewWorkerOutput(linkedTask.id)}
+            >
+              <Eye className="h-3.5 w-3.5 mr-1.5" />
+              View Output
+            </Button>
+          )}
         </div>
       </div>
     </div>

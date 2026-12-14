@@ -203,7 +203,7 @@ describe("ProjectDetail", () => {
     await user.click(screen.getByRole("button", { name: "Save skill" }));
     expect(api.createSkill).toHaveBeenCalledWith("p1", "Testing", "Write tests");
 
-    await user.click(screen.getByRole("button", { name: "+ New chat" }));
+    await user.click(screen.getByRole("button", { name: "New chat" }));
     expect(api.createSession).toHaveBeenCalledWith("p1", "New chat", "a1");
     await waitFor(() => {
       expect(onSessionSelected).toHaveBeenCalledWith("s1");
@@ -279,5 +279,46 @@ describe("ProjectDetail", () => {
     expect(
       screen.queryByRole("button", { name: "Explain this codebase" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("hides child worker sessions from the flat list and badges parents with agent-run counts", async () => {
+    const session = (
+      id: string,
+      title: string,
+      parent_session_id: string | null,
+    ) => ({
+      id,
+      project_id: "p1",
+      title,
+      agent_connection_id: null,
+      acp_session_id: null,
+      worktree_path: null,
+      worktree_branch: null,
+      parent_session_id,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      session("s1", "Auth & Session Hardening", null),
+      session("s2", "[T1] Audit auth flow", "s1"),
+      session("s3", "[T2] Implement hardening", "s1"),
+    ]);
+
+    render(
+      <ProjectDetail
+        project={project}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Sessions (1)")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("[T1] Audit auth flow")).toBeNull();
+    expect(screen.queryByText("[T2] Implement hardening")).toBeNull();
+    expect(screen.getByText("Auth & Session Hardening")).toBeInTheDocument();
+    expect(screen.getByText(/2 agent runs/)).toBeInTheDocument();
   });
 });

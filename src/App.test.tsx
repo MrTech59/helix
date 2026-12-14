@@ -167,7 +167,13 @@ describe("App", () => {
     expect(screen.getByText(/Welcome to Helix/i)).toBeInTheDocument();
     expect(screen.getByText("Connect an ACP Agent")).toBeInTheDocument();
     expect(
-      screen.getByText("Start a Quick Chat or Multi-Agent Squad"),
+      screen.getByText("Start a Quick Chat or Multi-Agent Team"),
+    ).toBeInTheDocument();
+    // Step 2 is a circled number (not a checkmark) and drops DAG jargon
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText(/DAG/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/run a multi-agent team/i),
     ).toBeInTheDocument();
 
     await user.click(
@@ -951,5 +957,12 @@ describe("App", () => {
     expect(
       screen.getByText(/Antigravity ready · 1 agent configured · Local/i),
     ).toBeInTheDocument();
+    // Team badge replaces DAG jargon; server link avoids repeating the label
+    expect(screen.getByText("Team")).toBeInTheDocument();
+    expect(screen.queryByText(/^DAG$/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /manage servers/i }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Servers \(/i)).not.toBeInTheDocument();
   });
 });

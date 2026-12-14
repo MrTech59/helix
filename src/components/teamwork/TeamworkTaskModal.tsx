@@ -26,6 +26,7 @@ import {
 import MarkdownMessage from "../MarkdownMessage";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { formatRoleLabel } from "../../utils/roleLabels";
 
 interface TeamworkTaskModalProps {
   task: TeamworkTask;
@@ -118,6 +119,23 @@ export function extractTaskFiles(
   return files;
 }
 
+export function taskStatusPillClass(status: string): string {
+  switch (status) {
+    case "completed":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "in_progress":
+      return "bg-violet-500/15 text-violet-300 border-violet-500/30";
+    case "needs_rework":
+    case "rework":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+    case "failed":
+    case "blocked":
+      return "bg-destructive/15 text-destructive border-destructive/30";
+    default:
+      return "bg-muted text-muted-foreground border-border/60";
+  }
+}
+
 export default function TeamworkTaskModal({
   task,
   allTasks,
@@ -206,16 +224,21 @@ export default function TeamworkTaskModal({
               type="button"
               aria-label="Close task details"
               onClick={onClose}
-              className="shrink-0 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+              className="shrink-0 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted text-muted-foreground uppercase font-medium">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border uppercase font-medium",
+                taskStatusPillClass(task.status),
+              )}
+            >
               {task.status === "in_progress" && (
-                <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                <Loader2 className="h-3 w-3 animate-spin text-violet-400" />
               )}
               {task.status === "completed" && (
                 <CheckCircle2 className="h-3 w-3 text-emerald-500" />
@@ -228,11 +251,11 @@ export default function TeamworkTaskModal({
 
             <span
               className={cn(
-                "px-2 py-0.5 rounded-full border capitalize font-medium",
+                "px-2 py-0.5 rounded-full border font-medium",
                 roleMeta.activePillClass,
               )}
             >
-              {task.assigned_role}
+              {formatRoleLabel(task.assigned_role)}
             </span>
 
             <span className="px-2 py-0.5 rounded-full border border-border text-muted-foreground">
@@ -368,7 +391,7 @@ export default function TeamworkTaskModal({
                           onOpenWorkspaceFile(file);
                           onClose();
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/70 hover:bg-accent border border-border/60 font-mono text-[11px] text-foreground transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted/70 hover:bg-accent border border-border/60 font-mono text-[11px] text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                       >
                         <FileCode2 className="h-3 w-3 text-muted-foreground shrink-0" />
                         <span>{file}</span>
@@ -400,6 +423,15 @@ export default function TeamworkTaskModal({
             )}
           </div>
           <div className="flex items-center gap-2 ml-auto">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-8 text-xs"
+              onClick={onClose}
+            >
+              Close
+            </Button>
             {task.worker_session_id && onOpenWorkerSession && (
               <Button
                 type="button"
@@ -412,7 +444,7 @@ export default function TeamworkTaskModal({
                 }}
               >
                 <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
-                Open Worker Session
+                Open in Chat
               </Button>
             )}
             {task.worker_session_id && (

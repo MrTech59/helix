@@ -23,6 +23,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import type { AgentConnection, Project, Session } from "../types";
@@ -660,6 +661,62 @@ export default function ProjectSidebar({
     );
   };
 
+  const renderChildRunsDisclosure = (
+    s: Session,
+    children: Session[],
+    project?: Project,
+  ) => {
+    const childOpen = Boolean(expandedChildGroups[s.id]);
+    const hasFocusedChild = children.some((c) => c.id === focusedSessionId);
+    const anyRunning = children.some((c) => sessionActivity[c.id]?.isLoading);
+    return (
+      <div className="pl-3 space-y-0.5">
+        <button
+          type="button"
+          aria-expanded={childOpen}
+          aria-label={`${children.length} agent ${children.length === 1 ? "run" : "runs"}`}
+          onClick={() =>
+            setExpandedChildGroups((prev) => ({
+              ...prev,
+              [s.id]: !prev[s.id],
+            }))
+          }
+          className={cn(
+            "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
+            hasFocusedChild && !childOpen
+              ? "text-violet-300"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {childOpen ? (
+            <ChevronDown className="h-3 w-3" />
+          ) : (
+            <ChevronRight className="h-3 w-3" />
+          )}
+          <Users className="h-2.5 w-2.5 text-violet-400 shrink-0" />
+          <span>
+            {children.length} agent{" "}
+            {children.length === 1 ? "run" : "runs"}
+          </span>
+          {anyRunning && (
+            <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
+          )}
+          {hasFocusedChild && !childOpen && !anyRunning && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full bg-violet-400"
+            />
+          )}
+        </button>
+        {childOpen && (
+          <div className="ml-3 pl-2.5 border-l border-violet-500/25 space-y-0.5">
+            {children.map((child) => renderSessionRow(child, project))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <aside
       style={width ? { width: `${width}px` } : undefined}
@@ -943,43 +1000,11 @@ export default function ProjectSidebar({
                         : filteredStandalone.slice(0, DEFAULT_SECTION_CAP)
                       ).map((s) => {
                         const children = childrenByParentId[s.id] ?? [];
-                        const childOpen = Boolean(expandedChildGroups[s.id]);
                         return (
                           <div key={s.id} className="space-y-0.5">
                             {renderSessionRow(s)}
                             {children.length > 0 && (
-                              <div className="pl-3 space-y-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedChildGroups((prev) => ({
-                                      ...prev,
-                                      [s.id]: !prev[s.id],
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
-                                >
-                                  {childOpen ? (
-                                    <ChevronDown className="h-3 w-3" />
-                                  ) : (
-                                    <ChevronRight className="h-3 w-3" />
-                                  )}
-                                  <span>
-                                    {children.length} agent{" "}
-                                    {children.length === 1 ? "run" : "runs"}
-                                  </span>
-                                  {children.some((c) => sessionActivity[c.id]?.isLoading) && (
-                                    <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
-                                  )}
-                                </button>
-                                {childOpen && (
-                                  <div className="ml-3 pl-2.5 border-l border-border/60 space-y-0.5">
-                                    {children.map((child) =>
-                                      renderSessionRow(child),
-                                    )}
-                                  </div>
-                                )}
-                              </div>
+                              renderChildRunsDisclosure(s, children)
                             )}
                           </div>
                         );
@@ -1116,43 +1141,15 @@ export default function ProjectSidebar({
                           <>
                             {displayedSessions.map((s) => {
                               const children = childrenByParentId[s.id] ?? [];
-                              const childOpen = Boolean(expandedChildGroups[s.id]);
                               return (
                                 <div key={s.id} className="space-y-0.5">
                                   {renderSessionRow(s, project)}
                                   {children.length > 0 && (
-                                    <div className="pl-3 space-y-0.5">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setExpandedChildGroups((prev) => ({
-                                            ...prev,
-                                            [s.id]: !prev[s.id],
-                                          }))
-                                        }
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
-                                      >
-                                        {childOpen ? (
-                                          <ChevronDown className="h-3 w-3" />
-                                        ) : (
-                                          <ChevronRight className="h-3 w-3" />
-                                        )}
-                                        <span>
-                                          {children.length} agent{" "}
-                                          {children.length === 1 ? "run" : "runs"}
-                                        </span>
-                                        {children.some((c) => sessionActivity[c.id]?.isLoading) && (
-                                          <Loader2 className="h-2.5 w-2.5 animate-spin text-primary" />
-                                        )}
-                                      </button>
-                                      {childOpen && (
-                                        <div className="ml-3 pl-2.5 border-l border-border/60 space-y-0.5">
-                                          {children.map((child) =>
-                                            renderSessionRow(child, project),
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
+                                    renderChildRunsDisclosure(
+                                      s,
+                                      children,
+                                      project,
+                                    )
                                   )}
                                 </div>
                               );

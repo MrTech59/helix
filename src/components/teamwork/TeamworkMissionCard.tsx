@@ -22,6 +22,7 @@ import type {
 } from "../../types";
 import { cn } from "../../lib/utils";
 import { formatElapsedDuration } from "../../lib/duration";
+import { resolveRoleLabel } from "../../utils/roleLabels";
 import {
   formatCompactTokens,
   formatStatDuration,
@@ -56,7 +57,7 @@ const STATUS_BADGE: Record<string, string> = {
   synthesizing: "bg-violet-500/15 text-violet-400 border-violet-500/30",
   completed: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
   paused: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-  failed: "bg-destructive/15 text-destructive border-destructive/30",
+  failed: "bg-red-500/15 text-red-400 border-red-500/35",
   cancelled: "bg-muted text-muted-foreground border-border",
 };
 
@@ -114,9 +115,9 @@ export default function TeamworkMissionCard({
       className="rounded-xl border border-border/80 bg-card/70 p-3 text-xs space-y-2.5"
       aria-label="Agent teamwork mission"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Users className="h-4 w-4 text-primary shrink-0" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <Users className="h-4 w-4 text-violet-400 shrink-0" />
           <span className="font-semibold text-foreground truncate">
             Agent Teamwork
           </span>
@@ -139,26 +140,25 @@ export default function TeamworkMissionCard({
               {totalReworks} {totalReworks === 1 ? "rework" : "reworks"}
             </span>
           )}
-          {isActive && elapsedMs > 0 && (
+          {isActive && elapsedMs > 0 ? (
             <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
               <Clock className="h-3 w-3 opacity-70" />
               {formatElapsedDuration(elapsedMs)}
             </span>
+          ) : (
+            hasStats &&
+            stats &&
+            totalMs > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
+                <Clock className="h-3 w-3 opacity-70" />
+                {formatStatDuration(totalMs)}
+              </span>
+            )
           )}
-          {hasStats && stats && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-muted-foreground font-mono tabular-nums">
-              {stats.totalTokens > 0 && (
-                <span className="inline-flex items-center gap-1">
-                  <Database className="h-3 w-3 opacity-70" />
-                  {formatCompactTokens(stats.totalTokens)} tok
-                </span>
-              )}
-              {totalMs > 0 && (
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="h-3 w-3 opacity-70" />
-                  {formatStatDuration(totalMs)}
-                </span>
-              )}
+          {hasStats && stats && stats.totalTokens > 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-mono tabular-nums">
+              <Database className="h-3 w-3 opacity-70" />
+              {formatCompactTokens(stats.totalTokens)} tok
             </span>
           )}
         </div>
@@ -166,7 +166,7 @@ export default function TeamworkMissionCard({
         <div className="flex items-center gap-1.5 shrink-0">
           <Button
             type="button"
-            variant={isBoardOpen ? "default" : "secondary"}
+            variant={isBoardOpen ? "secondary" : "outline"}
             size="sm"
             className="h-7 px-2.5 text-[11px]"
             onClick={onOpenBoard}
@@ -179,7 +179,7 @@ export default function TeamworkMissionCard({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 px-2 text-[11px] text-destructive"
+              className="h-7 px-2 text-[11px] text-red-400 hover:text-red-300 hover:bg-red-500/15"
               onClick={() => onCancel(run.id)}
             >
               <Square className="h-3 w-3 mr-1" />
@@ -194,7 +194,11 @@ export default function TeamworkMissionCard({
           <div
             className={cn(
               "h-full transition-all duration-300",
-              run.status === "completed" ? "bg-emerald-500" : "bg-primary",
+              run.status === "completed"
+                ? "bg-emerald-500"
+                : run.status === "failed"
+                  ? "bg-red-500"
+                  : "bg-violet-500",
             )}
             style={{ width: `${percent}%` }}
           />
@@ -202,7 +206,7 @@ export default function TeamworkMissionCard({
       )}
 
       {run.error && (
-        <div className="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-destructive">
+        <div className="flex items-start gap-1.5 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-red-400">
           <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           <span>{run.error}</span>
         </div>
@@ -238,13 +242,13 @@ export default function TeamworkMissionCard({
                 title="Click to watch live worker activity"
                 onClick={() => onInspectWorker?.(w.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer hover:opacity-90",
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                   roleMeta.activePillClass,
                 )}
               >
                 <Loader2 className="h-3 w-3 animate-spin" />
                 <span className="font-medium">{w.task_key}</span>
-                <span>{w.assigned_role}</span>
+                <span>{resolveRoleLabel(w.assigned_role, run.config_json)}</span>
               </button>
             );
           })}
@@ -253,7 +257,7 @@ export default function TeamworkMissionCard({
 
       {run.status === "awaiting_approval" && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">
               Plan ready for review ({tasks.length} tasks)
             </span>
@@ -350,8 +354,8 @@ export default function TeamworkMissionCard({
                       <GitBranch className="h-2.5 w-2.5" /> worktree
                     </span>
                   )}
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize">
-                    {t.assigned_role}
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                    {resolveRoleLabel(t.assigned_role, run.config_json)}
                   </span>
                 </span>
               </li>

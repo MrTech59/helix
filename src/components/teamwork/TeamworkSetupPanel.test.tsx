@@ -77,6 +77,9 @@ describe("TeamworkSetupPanel", () => {
       screen.getByRole("complementary", { name: /team setup & guardrails/i }),
     ).toBeInTheDocument();
 
+    // Roles start collapsed; open the Planner editor to reach its controls
+    fireEvent.click(screen.getByLabelText("Configure Planner role"));
+
     // Explicit model inheritance & token multiplier badge
     expect(
       screen.getAllByText(/Inherits \(Claude Opus 4\.6\)/i).length,
@@ -85,7 +88,7 @@ describe("TeamworkSetupPanel", () => {
       screen.getByText(/~4x–12x token usage · Max 2 retries/i),
     ).toBeInTheDocument();
 
-    // Planner is expanded by default: instructions appear once (in the textarea), not duplicated in a <p>
+    // Planner editor opens on click: instructions appear once (in the textarea), not duplicated in a <p>
     const plannerInstrMatches = screen.getAllByDisplayValue(
       roles[0].instructions,
     );
@@ -387,6 +390,8 @@ describe("TeamworkSetupPanel", () => {
       />,
     );
 
+    fireEvent.click(screen.getByLabelText("Configure Planner role"));
+
     fireEvent.click(screen.getByLabelText("Agent for Planner"));
 
     const agyOption = screen.getByRole("option", {
@@ -398,5 +403,49 @@ describe("TeamworkSetupPanel", () => {
       name: "Claude Code",
     }) as HTMLButtonElement;
     expect(supportedOption).not.toBeDisabled();
+  });
+
+  it("starts with all roles collapsed, opens a role editor on click, and overlays below xl", () => {
+    const { container } = render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: false,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByLabelText("Configure Planner role"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Configure Implementer role"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Configure Tester role"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Configure Reviewer role"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Instructions for Reviewer"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("Configure Reviewer role"));
+    expect(
+      screen.getByLabelText("Instructions for Reviewer"),
+    ).toBeInTheDocument();
+
+    expect(container.querySelector("aside")?.className).toContain(
+      "max-xl:absolute",
+    );
   });
 });
