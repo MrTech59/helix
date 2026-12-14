@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -67,6 +67,18 @@ describe("SecretsPanel", () => {
     render(<SecretsPanel />);
     await screen.findByText("hermes-token");
 
+    // Add Secret form is hidden by default until Add Secret is clicked
+    expect(
+      screen.queryByRole("dialog", { name: "Add secret" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Secret Name")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add secret/i }));
+    const addDialog = screen.getByRole("dialog", { name: "Add secret" });
+    expect(addDialog).toBeInTheDocument();
+    expect(within(addDialog).getByText(/Reference syntax:/i)).toBeInTheDocument();
+    expect(within(addDialog).getByText("{{secret:name}}")).toBeInTheDocument();
+
     fireEvent.change(screen.getByLabelText("Secret Name"), {
       target: { value: "github pat!" },
     });
@@ -79,7 +91,7 @@ describe("SecretsPanel", () => {
     fireEvent.change(screen.getByLabelText("Secret Value"), {
       target: { value: "ghp_12345" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /add secret/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save secret/i }));
 
     await waitFor(() => {
       expect(apiMocks.createSecret).toHaveBeenCalledWith(
@@ -87,10 +99,24 @@ describe("SecretsPanel", () => {
         "ghp_12345",
         "GitHub MCP",
       );
+      expect(
+        screen.queryByRole("dialog", { name: "Add secret" }),
+      ).not.toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Rotate hermes-token" }));
-    fireEvent.change(screen.getByLabelText("New value for hermes-token"), {
+    const rotateInput = screen.getByLabelText("New value for hermes-token");
+    expect(rotateInput).toHaveAttribute("type", "password");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show new value for hermes-token" }),
+    );
+    expect(rotateInput).toHaveAttribute("type", "text");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide new value for hermes-token" }),
+    );
+    expect(rotateInput).toHaveAttribute("type", "password");
+
+    fireEvent.change(rotateInput, {
       target: { value: "new-token-xyz" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -105,12 +131,39 @@ describe("SecretsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete hermes-token" }));
     expect(apiMocks.deleteSecret).not.toHaveBeenCalled();
     expect(
-      screen.getByText(/Referenced by ACP: Hermes Prod/i),
+      screen.getByText(
+        /Referenced by ACP: Hermes Prod\. Deleting this secret will break authentication until replaced\./i,
+      ),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
     await waitFor(() => {
       expect(apiMocks.deleteSecret).toHaveBeenCalledWith("sec-1");
     });
+  });
+
+  it("closes Add Secret modal with Cancel or Escape", async () => {
+    render(<SecretsPanel />);
+    await screen.findByText("hermes-token");
+
+    fireEvent.click(screen.getByRole("button", { name: /add secret/i }));
+    expect(
+      screen.getByRole("dialog", { name: "Add secret" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Add secret" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add secret/i }));
+    expect(
+      screen.getByRole("dialog", { name: "Add secret" }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Add secret" }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -76,6 +76,14 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    // By default only saved agents and Add Agent button are shown (no inline form)
+    expect(
+      screen.queryByRole("dialog", { name: "Add agent connection" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Agent preset")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+
     // JSON editor is collapsed by default
     expect(screen.queryByPlaceholderText(/"command": "agy"/)).not.toBeInTheDocument();
 
@@ -103,7 +111,8 @@ describe("AgentConnectionPanel", () => {
       ),
     );
 
-    // Expanding Advanced JSON config allows manual editing & validation
+    // Re-open modal and expand Advanced JSON config for manual editing & validation
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(
       screen.getByRole("button", { name: /Advanced JSON config/i }),
     );
@@ -176,6 +185,7 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(screen.getByRole("option", { name: "DeepSeek Harness" }));
 
@@ -223,6 +233,7 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(screen.getByRole("option", { name: "DeepSeek Harness" }));
 
@@ -248,6 +259,7 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     expect(
       screen.getByRole("option", { name: "Devin CLI" }),
@@ -333,6 +345,7 @@ describe("AgentConnectionPanel", () => {
     });
 
     // 1. Hermes (Local)
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(screen.getByRole("option", { name: "Hermes (Local)" }));
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
@@ -346,6 +359,7 @@ describe("AgentConnectionPanel", () => {
     );
 
     // 2. Hermes (Remote SSH) validates SSH host and builds ssh -T config
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(
       screen.getByRole("option", { name: "Hermes (Remote SSH)" }),
@@ -388,6 +402,7 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(
       screen.getByRole("option", { name: "Hermes (Remote HTTP Gateway)" }),
@@ -496,6 +511,7 @@ describe("AgentConnectionPanel", () => {
       screen.queryByRole("button", { name: "Close ACP Agents" }),
     ).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(screen.getByRole("option", { name: "Claude Code" }));
     await user.click(screen.getByRole("button", { name: "Add agent" }));
@@ -520,6 +536,7 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
     await user.click(screen.getByLabelText("Agent preset"));
     await user.click(screen.getByRole("option", { name: "OpenCode" }));
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue("OpenCode");
@@ -530,5 +547,44 @@ describe("AgentConnectionPanel", () => {
       "stdio",
       JSON.stringify({ command: "opencode", args: ["acp"] }, null, 2),
     );
+  });
+
+  it("opens Add/Edit Agent modal on demand and closes with Cancel or Escape", async () => {
+    const user = userEvent.setup();
+    render(<AgentConnectionPanel embedded onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.queryByRole("dialog", { name: "Add agent connection" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+    expect(
+      screen.getByRole("dialog", { name: "Add agent connection" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Add agent connection" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+    expect(
+      screen.getByRole("dialog", { name: "Add agent connection" }),
+    ).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Add agent connection" }),
+    ).not.toBeInTheDocument();
+
+    const editButtons = screen.getAllByRole("button", { name: "Edit" });
+    await user.click(editButtons[0]);
+    expect(
+      screen.getByRole("dialog", { name: "Edit agent connection" }),
+    ).toBeInTheDocument();
   });
 });

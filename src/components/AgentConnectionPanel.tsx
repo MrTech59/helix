@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Bot,
@@ -214,6 +215,7 @@ export default function AgentConnectionPanel({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<AgentConnection | null>(null);
+  const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [defaultConfigOptions, setDefaultConfigOptions] = useState<
     Record<string, string>
   >({});
@@ -491,9 +493,28 @@ export default function AgentConnectionPanel({
     setDetectWarning(null);
     setShowAdvanced(false);
     setEditing(null);
+    setIsFormModalOpen(false);
     setDefaultConfigOptions({});
     setError(null);
   };
+
+  const openAddModal = () => {
+    reset();
+    setIsFormModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (!isFormModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        reset();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFormModalOpen]);
 
   const runAgentTest = async (id: string) => {
     setTestingAgentId(id);
@@ -519,6 +540,7 @@ export default function AgentConnectionPanel({
   };
 
   const startEditing = async (conn: AgentConnection) => {
+    setIsFormModalOpen(true);
     setEditing(conn);
     setName(conn.name);
     setTransport(conn.transport);
@@ -597,122 +619,117 @@ export default function AgentConnectionPanel({
   const canBrowseLocal = isTauriEnv() && !getActiveRemoteBackend();
   const configSummary = summarizeConfig(transport, config);
 
-  const content = (
-    <div className={embedded ? "space-y-5" : "p-5 overflow-auto space-y-5"}>
-      {embedded && (
-        <div>
-          <h3 className="text-sm font-semibold">ACP Agents</h3>
-          <p className="text-xs text-muted-foreground">
-            Configure local or remote ACP agent connections.
-          </p>
-        </div>
-      )}
-      <div className="rounded-xl border border-border/70 bg-card/50 p-4 space-y-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-foreground">
-            {editing ? `Editing: ${editing.name}` : "Add agent connection"}
-          </span>
-          {editing && (
-            <button
-              type="button"
-              onClick={reset}
-              className="text-xs text-muted-foreground hover:text-foreground transition-colors"
-            >
-              Cancel edit
-            </button>
-          )}
-        </div>
-        {!editing && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: "antigravity", label: "Antigravity" },
-              { id: "devin-cli", label: "Devin CLI" },
-              { id: "deepseek-harness", label: "DeepSeek Harness" },
-              { id: "claude-code", label: "Claude Code" },
-              { id: "custom", label: "Custom stdio" },
-            ].map((chip) => {
-              const active = presetId === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => handlePresetChange(chip.id)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
-                    active
-                      ? "border-blue-500/40 bg-blue-500/15 text-blue-400"
-                      : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
-                  }`}
-                >
-                  <span>+ {chip.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {error && (
-          <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
-            {error}
-          </div>
-        )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
-              <div className="space-y-1">
-                <label className="text-[11px] font-medium text-muted-foreground">
-                  Preset
-                </label>
-                <SearchableConfigSelect
-                  ariaLabel="Agent preset"
-                  optionName="Preset"
-                  choices={[
-                    ...ACP_PRESETS.map((preset) => ({
-                      value: preset.id,
-                      name: preset.label,
-                    })),
-                    { value: "custom", name: "Custom (manual config)" },
-                  ]}
-                  value={presetId}
-                  emptyOptionLabel="Select a preset..."
-                  variant="compact"
-                  triggerClassName="h-8 px-2.5 rounded-md text-xs"
-                  onChange={handlePresetChange}
-                />
+  const formModal = isFormModalOpen
+    ? createPortal(
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) reset();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={editing ? "Edit agent connection" : "Add agent connection"}
+            className="w-full max-w-xl max-h-[85vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <Bot className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold leading-tight truncate">
+                    {editing ? `Editing: ${editing.name}` : "Add agent connection"}
+                  </h2>
+                  <p className="text-xs text-muted-foreground truncate">
+                    {editing
+                      ? "Update connection settings and default options"
+                      : "Pick a preset or customize your agent connection"}
+                  </p>
+                </div>
               </div>
-
-              <div className="space-y-1">
-                <label className="text-[11px] font-medium text-muted-foreground">
-                  Agent name
-                </label>
-                <Input
-                  className="h-8 text-xs"
-                  placeholder="Agent name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <Button size="sm" className="h-8" onClick={save}>
-                  {editing ? (
-                    "Update agent"
-                  ) : (
-                    <>
-                      <Plus className="h-3.5 w-3.5" />
-                      Add agent
-                    </>
-                  )}
-                </Button>
-                {editing && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-8"
-                    onClick={reset}
-                  >
-                    Cancel
-                  </Button>
-                )}
-              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close agent form"
+                onClick={reset}
+                className="h-7 w-7 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </Button>
             </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {!editing && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: "antigravity", label: "Antigravity" },
+                    { id: "devin-cli", label: "Devin CLI" },
+                    { id: "deepseek-harness", label: "DeepSeek Harness" },
+                    { id: "claude-code", label: "Claude Code" },
+                    { id: "custom", label: "Custom stdio" },
+                  ].map((chip) => {
+                    const active = presetId === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => handlePresetChange(chip.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                          active
+                            ? "border-blue-500/40 bg-blue-500/15 text-blue-400"
+                            : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
+                        }`}
+                      >
+                        <span>+ {chip.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {error && (
+                <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+                  {error}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">
+                    Preset
+                  </label>
+                  <SearchableConfigSelect
+                    ariaLabel="Agent preset"
+                    optionName="Preset"
+                    choices={[
+                      ...ACP_PRESETS.map((preset) => ({
+                        value: preset.id,
+                        name: preset.label,
+                      })),
+                      { value: "custom", name: "Custom (manual config)" },
+                    ]}
+                    value={presetId}
+                    emptyOptionLabel="Select a preset..."
+                    variant="compact"
+                    triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                    onChange={handlePresetChange}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">
+                    Agent name
+                  </label>
+                  <Input
+                    className="h-8 text-xs"
+                    placeholder="Agent name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+              </div>
 
             {selectedPreset?.requiresLocalBinary && (
               <div className="space-y-2.5 pt-1 border-t border-border/60">
@@ -1114,7 +1131,45 @@ export default function AgentConnectionPanel({
               </div>
             )}
 
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-border bg-card/40 flex items-center justify-end gap-2 shrink-0">
+              <Button type="button" variant="ghost" size="sm" onClick={reset}>
+                Cancel
+              </Button>
+              <Button type="button" size="sm" onClick={save}>
+                {editing ? (
+                  "Update agent"
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" />
+                    Add agent
+                  </>
+                )}
+              </Button>
+            </div>
           </div>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const content = (
+    <div className={embedded ? "space-y-4" : "p-5 overflow-auto space-y-4"}>
+      {embedded && (
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold">ACP Agents</h3>
+            <p className="text-xs text-muted-foreground">
+              Configure local or remote ACP agent connections.
+            </p>
+          </div>
+          <Button type="button" size="sm" onClick={openAddModal}>
+            <Plus className="h-3.5 w-3.5" />
+            Add Agent
+          </Button>
+        </div>
+      )}
 
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -1126,9 +1181,20 @@ export default function AgentConnectionPanel({
               </span>
             </div>
             {connections.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-3 px-4 rounded-xl border border-dashed border-border/70 text-center">
-                No agents configured yet. Pick a preset above to get started.
-              </p>
+              <div className="py-6 px-4 rounded-xl border border-dashed border-border/70 text-center space-y-2.5">
+                <p className="text-xs text-muted-foreground">
+                  No agents configured yet.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={openAddModal}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add your first agent
+                </Button>
+              </div>
             ) : (
               <div className="space-y-2">
                 {connections.map((conn) => {
@@ -1271,37 +1337,51 @@ export default function AgentConnectionPanel({
   );
 
   if (embedded) {
-    return content;
+    return (
+      <>
+        {content}
+        {formModal}
+      </>
+    );
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-              <Bot className="h-4 w-4" />
+    <>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2.5">
+              <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+                <Bot className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold leading-tight">ACP Agents</h2>
+                <p className="text-xs text-muted-foreground">
+                  Configure local or remote ACP agent connections
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-base font-semibold leading-tight">ACP Agents</h2>
-              <p className="text-xs text-muted-foreground">
-                Pick a preset or customize your agent connection
-              </p>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" onClick={openAddModal}>
+                <Plus className="h-3.5 w-3.5" />
+                Add Agent
+              </Button>
+              {onClose && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close ACP Agents"
+                  onClick={onClose}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
             </div>
           </div>
-          {onClose && (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Close ACP Agents"
-              onClick={onClose}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          )}
+          {content}
         </div>
-        {content}
       </div>
-    </div>
+      {formModal}
+    </>
   );
 }
