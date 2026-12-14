@@ -1961,8 +1961,17 @@ describe("SessionView", () => {
       />,
     );
 
-    await screen.findByText("Historical reply");
+    const userPromptEl = await screen.findByText("Hello");
+    const userBubble = userPromptEl.parentElement!;
+    expect(userBubble.className).toContain("dark:bg-[#1a1d24]");
+    expect(userBubble.className).not.toContain("bg-blue-600");
+
+    const replyEl = await screen.findByText("Historical reply");
+    expect(replyEl.closest(".group")!.className).not.toContain(
+      "border-neutral-800",
+    );
     expect(screen.getByLabelText("Response time: 2.5s")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeInTheDocument();
 
     const input = screen.getByPlaceholderText("Type a message...");
     await user.type(input, "Next question");
@@ -2812,5 +2821,101 @@ describe("SessionView", () => {
     expect(screen.getByText("1/3 completed")).toBeInTheDocument();
 
     resolvePrompt();
+  });
+
+  it("collapses inactive tiled composer, flattens assistant cards, and moves actions to overflow menu when narrow", async () => {
+    const user = userEvent.setup();
+    const onExpandTile = vi.fn();
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "user",
+        content: "Hi",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Flat tiled response",
+        created_at: "2026-01-01T00:00:05Z",
+      },
+    ]);
+
+    try {
+      render(
+        <SessionView
+          session={baseSession}
+          compact={true}
+          isFocused={false}
+          onExpandTile={onExpandTile}
+          onDelegateToAgent={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByPlaceholderText(`Reply to ${baseSession.title}...`),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Select agent" }),
+      ).not.toBeInTheDocument();
+
+      // Assistant message card is flattened (no bordered dark card wrapper)
+      const msgText = screen.getByText("Flat tiled response");
+      const msgWrapper = msgText.closest(".group");
+      expect(msgWrapper).not.toBeNull();
+      expect(msgWrapper!.className).not.toContain("border-neutral-800");
+      expect(screen.getByLabelText("Response time: 5.0s")).toHaveAttribute(
+        "title",
+        "Response time: 5.0s",
+      );
+
+      // Expand button invokes onExpandTile
+      await user.click(screen.getByRole("button", { name: "Expand tile" }));
+      expect(onExpandTile).toHaveBeenCalledTimes(1);
+
+      // Simulate narrow pane (< 650px) via ResizeObserver
+      act(() => {
+        resizeCallback?.(
+          [{ contentRect: { width: 500 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      });
+
+      const moreBtn = await screen.findByRole("button", {
+        name: "More tile actions",
+      });
+      expect(
+        screen.queryByRole("button", { name: "Delegate to agent" }),
+      ).not.toBeInTheDocument();
+
+      await user.click(moreBtn);
+      expect(
+        screen.getByRole("menuitem", { name: "Delegate to agent" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Browser" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: /Console/ }),
+      ).toBeInTheDocument();
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver;
+    }
   });
 });

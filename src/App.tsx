@@ -832,20 +832,23 @@ function App() {
           ))}
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
-        <SessionTabBar
-          openSessions={openSessions}
-          focusedSessionId={focusedSessionId}
-          projects={projects}
-          agentConnections={agentConnections}
-          sessionActivity={sessionActivity}
-          onSelectSession={(s) => {
-            setSelectedProjectId(s.project_id);
-            setFocusedSessionId(s.id);
-          }}
-          onCloseSession={closeSession}
-          onCloseManySessions={closeManySessions}
-          onNewTab={handleCreateStandaloneSession}
-        />
+        {(visibleSessions.length <= 1 ||
+          openSessions.length > visibleSessions.length) && (
+          <SessionTabBar
+            openSessions={openSessions}
+            focusedSessionId={focusedSessionId}
+            projects={projects}
+            agentConnections={agentConnections}
+            sessionActivity={sessionActivity}
+            onSelectSession={(s) => {
+              setSelectedProjectId(s.project_id);
+              setFocusedSessionId(s.id);
+            }}
+            onCloseSession={closeSession}
+            onCloseManySessions={closeManySessions}
+            onNewTab={handleCreateStandaloneSession}
+          />
+        )}
 
         <main className="flex-1 min-h-0 overflow-hidden">
           {showProjectDetail && selectedProject ? (
@@ -883,13 +886,13 @@ function App() {
                 <div
                   key={sess.id}
                   onClick={() => setFocusedSessionId(sess.id)}
+                  onFocusCapture={() => setFocusedSessionId(sess.id)}
                   style={style}
                   className={cn(
                     "min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
                     visibleSessions.length > 1 &&
-                      (isFocused
-                        ? "border-t-2 border-t-primary"
-                        : "border-t-2 border-t-transparent"),
+                      isFocused &&
+                      "ring-1 ring-inset ring-blue-500/40",
                     extraClass,
                   )}
                 >
@@ -910,6 +913,15 @@ function App() {
                     }
                     onSessionUpdated={handleSessionUpdated}
                     compact={visibleSessions.length > 1}
+                    isFocused={isFocused}
+                    onExpandTile={
+                      visibleSessions.length > 1
+                        ? () => {
+                            setFocusedSessionId(sess.id);
+                            setLayoutMode("single");
+                          }
+                        : undefined
+                    }
                     settings={settings}
                     onDelegateToAgent={(opts) =>
                       handleDelegateToAgent(sess, opts)

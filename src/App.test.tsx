@@ -226,18 +226,40 @@ describe("App", () => {
     await user.click(screen.getByText("Chat One"));
     await user.click(screen.getByRole("button", { name: "Tile Chat Two" }));
 
-    // Both sessions are visible simultaneously in split view
-    const inputs = screen.getAllByPlaceholderText("Type a message...");
-    expect(inputs).toHaveLength(2);
+    // Both sessions are visible simultaneously in split view; redundant tab strip is hidden
+    expect(
+      screen.queryByRole("button", { name: "Close tab Chat One" }),
+    ).not.toBeInTheDocument();
 
-    // Clicking the second tile keeps tiles in their original slots (no shuffling)
-    await user.click(inputs[1]);
+    // Tiling Chat Two focuses it: Chat Two has full composer, Chat One has compact reply bar
+    const chatTwoInput = screen.getByPlaceholderText("Type a message...");
+    const chatOneReply = screen.getByPlaceholderText("Reply to Chat One...");
+    expect(chatTwoInput).toBeInTheDocument();
+    expect(chatOneReply).toBeInTheDocument();
+
+    // Clicking the unfocused tile's reply bar focuses it and keeps tiles in their original slots
+    await user.click(chatOneReply);
+    expect(screen.getByPlaceholderText("Type a message...")).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText("Reply to Chat Two..."),
+    ).toBeInTheDocument();
     const headings = screen.getAllByRole("heading", { level: 2 });
     expect(headings.map((h) => h.textContent)).toEqual([
       "Helix",
       "Chat One",
       "Chat Two",
     ]);
+
+    // Expanding a tile switches to single-pane mode and restores the tab strip
+    const expandButtons = screen.getAllByRole("button", { name: "Expand tile" });
+    expect(expandButtons).toHaveLength(2);
+    await user.click(expandButtons[0]);
+    expect(
+      screen.getByRole("button", { name: "Close tab Chat One" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Expand tile" }),
+    ).not.toBeInTheDocument();
 
     // Deleting a chat from the sidebar removes it from both sidebar and open tiles
     await user.click(screen.getByRole("button", { name: "Delete Chat One" }));
@@ -524,10 +546,13 @@ describe("App", () => {
     });
 
     expect(
-      await screen.findByRole("button", { name: "Close tab BTW: What is 2+2?" }),
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "BTW: What is 2+2?",
+      }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Close tab Main Chat" }),
+      screen.getByRole("heading", { level: 2, name: "Main Chat" }),
     ).toBeInTheDocument();
   });
 
@@ -640,8 +665,9 @@ describe("App", () => {
       await user.click(screen.getByRole("button", { name: /Side Question/i }));
 
       expect(
-        await screen.findByRole("button", {
-          name: "Close tab BTW: PKCE login flow",
+        await screen.findByRole("heading", {
+          level: 2,
+          name: "BTW: PKCE login flow",
         }),
       ).toBeInTheDocument();
       expect(api.sendPrompt).not.toHaveBeenCalled();

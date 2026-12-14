@@ -23,8 +23,10 @@ import {
   GitFork,
   Globe,
   LayoutGrid,
+  Maximize2,
   MessageSquare,
   MessageSquarePlus,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Plug,
@@ -189,6 +191,8 @@ interface SessionViewProps {
     model?: string | null;
   }) => void;
   compact?: boolean;
+  isFocused?: boolean;
+  onExpandTile?: () => void;
   settings?: AppSettings;
   onDelegateToAgent?: (opts: {
     agentConnectionId: string;
@@ -321,6 +325,8 @@ export default function SessionView({
   onClose,
   onActivityChange,
   compact = false,
+  isFocused = true,
+  onExpandTile,
   settings,
   onDelegateToAgent,
   onBtwQuestion,
@@ -344,6 +350,11 @@ export default function SessionView({
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [configMenuSearch, setConfigMenuSearch] = useState("");
   const composerMenuRef = useRef<HTMLDivElement>(null);
+  const paneRootRef = useRef<HTMLDivElement>(null);
+  const [isNarrowPane, setIsNarrowPane] = useState(false);
+  const [showHeaderOverflowMenu, setShowHeaderOverflowMenu] = useState(false);
+  const headerOverflowRef = useRef<HTMLDivElement>(null);
+  const isInactiveTile = Boolean(compact && !isFocused);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     session.agent_connection_id,
@@ -2192,10 +2203,66 @@ export default function SessionView({
     );
   };
 
+  useEffect(() => {
+    const el = paneRootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateWidth = (width: number) => {
+      if (width > 0) {
+        setIsNarrowPane(width < 650);
+      }
+    };
+    updateWidth(el.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!showHeaderOverflowMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        headerOverflowRef.current &&
+        !headerOverflowRef.current.contains(e.target as Node)
+      ) {
+        setShowHeaderOverflowMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowHeaderOverflowMenu(false);
+    };
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showHeaderOverflowMenu]);
+
   return (
-    <div className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background">
-      <div className="shrink-0 flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 border-b border-border bg-background gap-2">
+    <div
+      ref={paneRootRef}
+      className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
+    >
+      <div
+        className={cn(
+          "shrink-0 flex items-center justify-between border-b border-border bg-background gap-2",
+          compact ? "h-8 px-2.5 py-0" : "px-2.5 py-1.5 sm:px-3 sm:py-2",
+        )}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
+          {compact && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-1.5 w-1.5 rounded-full shrink-0",
+                isFocused ? "bg-blue-500" : "bg-muted-foreground/30",
+              )}
+            />
+          )}
           {onBack && (
             <Button variant="ghost" size="xs" onClick={onBack}>
               ← Back
@@ -2249,15 +2316,18 @@ export default function SessionView({
                   setDraftTitle(title);
                   setIsEditingTitle(true);
                 }}
-                className="opacity-60 group-hover:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
+                className={cn(
+                  "group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
+                  compact ? "opacity-0" : "opacity-60",
+                )}
               >
                 <Pencil className="h-3 w-3" />
               </button>
             </div>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {session.worktree_branch ? (
+        <div className="flex items-center gap-1 shrink-0">
+          {session.worktree_branch && (
             <span
               title={`Worktree: ${session.worktree_path ?? session.worktree_branch}`}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[11px] font-mono max-w-[140px] truncate"
@@ -2265,91 +2335,217 @@ export default function SessionView({
               <GitBranch className="h-3 w-3 shrink-0" />
               <span className="truncate">{session.worktree_branch}</span>
             </span>
-          ) : (
-            session.project_id && (
+          )}
+          {isNarrowPane ? (
+            <div ref={headerOverflowRef} className="relative">
               <Button
                 type="button"
-                variant="outline"
+                variant={showHeaderOverflowMenu ? "secondary" : "ghost"}
+                size="icon"
+                aria-label="More tile actions"
+                aria-expanded={showHeaderOverflowMenu}
+                title="More actions"
+                onClick={() => setShowHeaderOverflowMenu((v) => !v)}
+                className="h-6 w-6 relative"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+                {browserState.isOpen && (
+                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                )}
+              </Button>
+              {showHeaderOverflowMenu && (
+                <div
+                  role="menu"
+                  aria-label="Tile actions"
+                  className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 z-50 text-xs"
+                >
+                  {!session.worktree_branch && session.project_id && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isCreatingWorktree}
+                      onClick={async () => {
+                        setShowHeaderOverflowMenu(false);
+                        setIsCreatingWorktree(true);
+                        setError(null);
+                        try {
+                          const updated = await createSessionWorktree(
+                            session.id,
+                          );
+                          onSessionUpdated?.(updated);
+                        } catch (err) {
+                          setError(String(err));
+                        } finally {
+                          setIsCreatingWorktree(false);
+                        }
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent disabled:opacity-50"
+                    >
+                      <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>
+                        {isCreatingWorktree ? "Creating…" : "Create git worktree"}
+                      </span>
+                    </button>
+                  )}
+                  {onDelegateToAgent && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        setShowDelegateModal(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <GitFork className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Delegate to agent</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderOverflowMenu(false);
+                      if (showSidePanel && sidePanelTab === "browser") {
+                        setShowSidePanel(false);
+                      } else {
+                        setSidePanelTab("browser");
+                        setShowSidePanel(true);
+                      }
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Browser</span>
+                    </span>
+                    {browserState.isOpen && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderOverflowMenu(false);
+                      setShowSidePanel((v) => !v);
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Console</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-muted-foreground">
+                      {consoleEntries.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              {!session.worktree_branch && session.project_id && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  aria-label="Create git worktree"
+                  title="Isolate session in a Git worktree"
+                  disabled={isCreatingWorktree}
+                  onClick={async () => {
+                    setIsCreatingWorktree(true);
+                    setError(null);
+                    try {
+                      const updated = await createSessionWorktree(session.id);
+                      onSessionUpdated?.(updated);
+                    } catch (err) {
+                      setError(String(err));
+                    } finally {
+                      setIsCreatingWorktree(false);
+                    }
+                  }}
+                >
+                  <GitBranch className="h-3.5 w-3.5" />
+                  <span className={compact ? "sr-only" : ""}>
+                    {isCreatingWorktree ? "Creating…" : "Worktree"}
+                  </span>
+                </Button>
+              )}
+              {onDelegateToAgent && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  aria-label="Delegate to agent"
+                  title="Delegate sub-task to another ACP agent"
+                  onClick={() => setShowDelegateModal(true)}
+                >
+                  <GitFork className="h-3.5 w-3.5" />
+                  <span className={compact ? "sr-only" : ""}>Delegate</span>
+                </Button>
+              )}
+              <Button
+                variant={
+                  showSidePanel && sidePanelTab === "browser"
+                    ? "secondary"
+                    : "outline"
+                }
                 size="xs"
-                aria-label="Create git worktree"
-                title="Isolate session in a Git worktree"
-                disabled={isCreatingWorktree}
-                onClick={async () => {
-                  setIsCreatingWorktree(true);
-                  setError(null);
-                  try {
-                    const updated = await createSessionWorktree(session.id);
-                    onSessionUpdated?.(updated);
-                  } catch (err) {
-                    setError(String(err));
-                  } finally {
-                    setIsCreatingWorktree(false);
+                aria-label="Browser"
+                title="Toggle Browser panel"
+                onClick={() => {
+                  if (showSidePanel && sidePanelTab === "browser") {
+                    setShowSidePanel(false);
+                  } else {
+                    setSidePanelTab("browser");
+                    setShowSidePanel(true);
                   }
                 }}
               >
-                <GitBranch className="h-3.5 w-3.5" />
+                <Globe className="h-3.5 w-3.5" />
+                <span className={compact ? "sr-only" : ""}>Browser</span>
+                {browserState.isOpen && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                )}
+              </Button>
+              <Button
+                variant={showSidePanel ? "secondary" : "outline"}
+                size="xs"
+                aria-label={`Console (${consoleEntries.length})`}
+                title={`Console (${consoleEntries.length})`}
+                onClick={() => setShowSidePanel((v) => !v)}
+              >
+                <Terminal className="h-3.5 w-3.5" />
                 <span className={compact ? "sr-only" : ""}>
-                  {isCreatingWorktree ? "Creating…" : "Worktree"}
+                  Console ({consoleEntries.length})
                 </span>
               </Button>
-            )
+            </>
           )}
-          {onDelegateToAgent && (
+          {onExpandTile && (
             <Button
               type="button"
-              variant="outline"
-              size="xs"
-              aria-label="Delegate to agent"
-              title="Delegate sub-task to another ACP agent"
-              onClick={() => setShowDelegateModal(true)}
+              variant="ghost"
+              size="icon"
+              aria-label="Expand tile"
+              title="Expand to single pane"
+              onClick={(e) => {
+                e.stopPropagation();
+                onExpandTile();
+              }}
+              className="h-6 w-6"
             >
-              <GitFork className="h-3.5 w-3.5" />
-              <span className={compact ? "sr-only" : ""}>Delegate</span>
+              <Maximize2 className="h-3.5 w-3.5" />
             </Button>
           )}
-          <Button
-            variant={
-              showSidePanel && sidePanelTab === "browser"
-                ? "secondary"
-                : "outline"
-            }
-            size="xs"
-            aria-label="Browser"
-            title="Toggle Browser panel"
-            onClick={() => {
-              if (showSidePanel && sidePanelTab === "browser") {
-                setShowSidePanel(false);
-              } else {
-                setSidePanelTab("browser");
-                setShowSidePanel(true);
-              }
-            }}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span className={compact ? "sr-only" : ""}>Browser</span>
-            {browserState.isOpen && (
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            )}
-          </Button>
-          <Button
-            variant={showSidePanel ? "secondary" : "outline"}
-            size="xs"
-            aria-label={`Console (${consoleEntries.length})`}
-            title={`Console (${consoleEntries.length})`}
-            onClick={() => setShowSidePanel((v) => !v)}
-          >
-            <Terminal className="h-3.5 w-3.5" />
-            <span className={compact ? "sr-only" : ""}>
-              Console ({consoleEntries.length})
-            </span>
-          </Button>
           {onClose && (
             <Button
               variant="ghost"
               size="icon"
               aria-label="Close session"
               onClick={onClose}
-              className="h-7 w-7"
+              className={compact ? "h-6 w-6" : "h-7 w-7"}
             >
               <X className="h-3.5 w-3.5" />
             </Button>
@@ -2498,7 +2694,7 @@ export default function SessionView({
             onScroll={() => setSelectionAction(null)}
             className={cn(
               "flex-1 min-h-0 overflow-y-auto overscroll-contain",
-              activeSettings.compactMessages
+              compact || activeSettings.compactMessages
                 ? "p-2.5 space-y-2.5"
                 : "p-2.5 space-y-2.5 sm:p-4 sm:space-y-4",
             )}
@@ -2763,8 +2959,8 @@ export default function SessionView({
                     <div
                       className={
                         isCommentOnly
-                          ? "px-2 py-1 rounded-full bg-neutral-900 border border-neutral-800"
-                          : "max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap bg-blue-600 text-white rounded-br-none space-y-2"
+                          ? "px-2 py-1 rounded-full bg-zinc-100 border border-zinc-200/80 dark:bg-[#1a1d24] dark:border-white/[0.08]"
+                          : "max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap rounded-br-none space-y-2 bg-zinc-100 text-zinc-900 border border-zinc-200/80 dark:bg-[#1a1d24] dark:text-zinc-100 dark:border-white/[0.08]"
                       }
                     >
                       {msgComments.length > 0 && (
@@ -2779,8 +2975,8 @@ export default function SessionView({
                             }
                             className={
                               isCommentOnly
-                                ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-transparent hover:bg-white/10 text-sky-400/90 hover:text-sky-300 text-xs font-medium transition-colors"
-                                : "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded-md bg-transparent hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium transition-colors"
+                                ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
+                                : "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded-md bg-transparent hover:bg-black/5 dark:hover:bg-white/10 text-sky-600 hover:text-sky-700 dark:text-sky-400/90 dark:hover:text-sky-300 text-xs font-medium transition-colors"
                             }
                           >
                             <MessageSquare className="h-3 w-3 shrink-0" />
@@ -2808,7 +3004,7 @@ export default function SessionView({
                                   onClick={() => setPreviewImage({ src, alt: label })}
                                   title={`Preview ${label}`}
                                   aria-label={`Preview ${label}`}
-                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs border border-white/20 transition-colors max-w-[200px]"
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-zinc-800 dark:text-zinc-100 text-xs border border-zinc-300/70 dark:border-white/10 transition-colors max-w-[200px]"
                                 >
                                   <img
                                     src={src}
@@ -2826,7 +3022,7 @@ export default function SessionView({
                                 onClick={() => downloadAttachment(att)}
                                 title={`Download ${label}`}
                                 aria-label={`Download ${label}`}
-                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-xs border border-white/20 transition-colors max-w-[240px]"
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-zinc-800 dark:text-zinc-100 text-xs border border-zinc-300/70 dark:border-white/10 transition-colors max-w-[240px]"
                               >
                                 <FileText className="h-4 w-4 shrink-0" />
                                 <span className="truncate">{label}</span>
@@ -2863,60 +3059,8 @@ export default function SessionView({
                   (s) => s.length > 1,
                 ).length;
 
-                return (
-                <div className="group relative max-w-3xl w-full px-4 py-3 rounded-2xl rounded-bl-none border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shadow-sm">
-                  {isPlannerTableMsg ? (
-                    <div className="space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-semibold">
-                            Plan Generated
-                          </span>
-                          <span className="font-medium text-foreground">
-                            {teamworkTasks.length} tasks ·{" "}
-                            {stagesForCard.length} stages
-                            {parallelCount > 0
-                              ? ` (${parallelCount} parallel wave${parallelCount > 1 ? "s" : ""})`
-                              : ""}
-                          </span>
-                        </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          className="h-7 px-2.5 text-[11px]"
-                          onClick={() => setTeamworkCanvasTab("dag")}
-                        >
-                          <LayoutGrid className="h-3 w-3 mr-1" />
-                          Inspect Plan
-                        </Button>
-                      </div>
-                      <details className="rounded-lg border border-border/70 bg-background/50 px-2.5 py-1.5">
-                        <summary className="cursor-pointer text-[11px] text-muted-foreground select-none">
-                          Show raw planner output
-                        </summary>
-                        <div className="mt-2 pt-2 border-t border-border/50">
-                          <MarkdownMessage content={msg.content} />
-                        </div>
-                      </details>
-                    </div>
-                  ) : (
-                    <MarkdownMessage content={msg.content} />
-                  )}
-                  <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
-                    {durationMs !== null ? (
-                      <span
-                        aria-label={`Response time: ${formatResponseDuration(durationMs)}`}
-                        title={`Response time: ${formatResponseDuration(durationMs)}`}
-                        className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-muted-foreground"
-                      >
-                        <Clock className="h-3 w-3 shrink-0" />
-                        <span>{formatResponseDuration(durationMs)}</span>
-                      </span>
-                    ) : (
-                      <span />
-                    )}
-                    <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                const actionButtons = (
+                  <>
                     <button
                       type="button"
                       aria-label="Remember message"
@@ -2979,6 +3123,69 @@ export default function SessionView({
                         <Copy className="h-3.5 w-3.5" />
                       )}
                     </button>
+                  </>
+                );
+
+                return (
+                <div
+                  className={cn(
+                    "group relative max-w-3xl w-full text-neutral-900 dark:text-neutral-100",
+                    compact ? "px-1.5 py-1" : "px-1 py-1.5",
+                  )}
+                >
+                  {isPlannerTableMsg ? (
+                    <div className="space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-semibold">
+                            Plan Generated
+                          </span>
+                          <span className="font-medium text-foreground">
+                            {teamworkTasks.length} tasks ·{" "}
+                            {stagesForCard.length} stages
+                            {parallelCount > 0
+                              ? ` (${parallelCount} parallel wave${parallelCount > 1 ? "s" : ""})`
+                              : ""}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 px-2.5 text-[11px]"
+                          onClick={() => setTeamworkCanvasTab("dag")}
+                        >
+                          <LayoutGrid className="h-3 w-3 mr-1" />
+                          Inspect Plan
+                        </Button>
+                      </div>
+                      <details className="rounded-lg border border-border/70 bg-background/50 px-2.5 py-1.5">
+                        <summary className="cursor-pointer text-[11px] text-muted-foreground select-none">
+                          Show raw planner output
+                        </summary>
+                        <div className="mt-2 pt-2 border-t border-border/50">
+                          <MarkdownMessage content={msg.content} />
+                        </div>
+                      </details>
+                    </div>
+                  ) : (
+                    <MarkdownMessage content={msg.content} />
+                  )}
+                  <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
+                    {durationMs !== null ? (
+                      <span
+                        aria-label={`Response time: ${formatResponseDuration(durationMs)}`}
+                        title={`Response time: ${formatResponseDuration(durationMs)}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-muted-foreground"
+                      >
+                        <Clock className="h-3 w-3 shrink-0" />
+                        <span>{formatResponseDuration(durationMs)}</span>
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      {actionButtons}
                     </div>
                   </div>
                 </div>
@@ -3291,7 +3498,12 @@ export default function SessionView({
         </div>
       )}
 
-      <div className="p-2 sm:p-3 border-t border-border bg-card/30 relative shrink-0">
+      <div
+        className={cn(
+          "border-t border-border bg-card/30 relative shrink-0",
+          isInactiveTile ? "px-2 py-1.5" : "p-2 sm:p-3",
+        )}
+      >
         {subagentRuns.length > 0 && (
           <div className="relative mb-2 flex items-center justify-between">
             <button
@@ -3604,10 +3816,13 @@ export default function SessionView({
 
         <form
           className={cn(
-            "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring transition-colors",
+            "transition-colors",
+            isInactiveTile
+              ? "rounded-lg border border-border/70 bg-card/60 hover:border-border"
+              : "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring",
             isDraggingFiles
               ? "border-primary ring-2 ring-primary/40"
-              : "border-input",
+              : !isInactiveTile && "border-input",
           )}
           onDragOver={(e) => {
             if (e.dataTransfer?.types?.includes("Files")) {
@@ -3728,7 +3943,14 @@ export default function SessionView({
               })}
             </div>
           )}
-          <div className="flex items-center gap-2 px-2.5 pt-2 pb-1 sm:px-3 sm:pt-2.5 sm:pb-1.5">
+          <div
+            className={cn(
+              "flex items-center gap-2",
+              isInactiveTile
+                ? "px-2.5 py-1.5"
+                : "px-2.5 pt-2 pb-1 sm:px-3 sm:pt-2.5 sm:pb-1.5",
+            )}
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -3741,38 +3963,47 @@ export default function SessionView({
                 }
               }}
             />
-            <button
-              type="button"
-              aria-label="Attach files"
-              title={
-                supportsImages
-                  ? "Attach files"
-                  : "Attach files (this agent does not support native image vision)"
-              }
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isLoading}
-              className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Paperclip className="h-4 w-4" />
-            </button>
+            {!isInactiveTile && (
+              <button
+                type="button"
+                aria-label="Attach files"
+                title={
+                  supportsImages
+                    ? "Attach files"
+                    : "Attach files (this agent does not support native image vision)"
+                }
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isLoading}
+                className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
+            )}
             <input
               ref={composerInputRef}
-              className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+              className={cn(
+                "flex-1 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50",
+                isInactiveTile ? "text-xs" : "text-sm",
+              )}
               placeholder={
-                activeTeamworkRun &&
-                (activeTeamworkRun.status === "planning" ||
-                  activeTeamworkRun.status === "running" ||
-                  activeTeamworkRun.status === "synthesizing")
-                  ? "Send steering instruction to active team..."
-                  : isLoading && onBtwQuestion
-                    ? agentHasBtw
-                      ? "Working… type /helix:btw <question> for a side chat"
-                      : "Working… type /btw <question> for a side chat"
-                    : teamworkEnabled
-                      ? activeTeamworkRun
-                        ? "Follow up with team (or toggle teamwork off for quick chat)..."
-                        : "Describe a complex task for the team to coordinate on..."
-                      : "Type a message..."
+                isInactiveTile
+                  ? isLoading
+                    ? "Working…"
+                    : `Reply to ${title}...`
+                  : activeTeamworkRun &&
+                      (activeTeamworkRun.status === "planning" ||
+                        activeTeamworkRun.status === "running" ||
+                        activeTeamworkRun.status === "synthesizing")
+                    ? "Send steering instruction to active team..."
+                    : isLoading && onBtwQuestion
+                      ? agentHasBtw
+                        ? "Working… type /helix:btw <question> for a side chat"
+                        : "Working… type /btw <question> for a side chat"
+                      : teamworkEnabled
+                        ? activeTeamworkRun
+                          ? "Follow up with team (or toggle teamwork off for quick chat)..."
+                          : "Describe a complex task for the team to coordinate on..."
+                        : "Type a message..."
               }
               value={input}
               onChange={(e) => {
@@ -3821,7 +4052,13 @@ export default function SessionView({
                   Stop
                 </Button>
               </div>
-            ) : (
+            ) : !isInactiveTile ||
+              Boolean(
+                input.trim() ||
+                  attachments.length > 0 ||
+                  quotedSnippets.length > 0 ||
+                  browserComments.length > 0,
+              ) ? (
               <Button
                 type="submit"
                 size="xs"
@@ -3835,9 +4072,10 @@ export default function SessionView({
                 <Send className="h-3 w-3" />
                 Send
               </Button>
-            )}
+            ) : null}
           </div>
 
+          {!isInactiveTile && (
           <div
             ref={composerMenuRef}
             className="flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
@@ -4349,6 +4587,7 @@ export default function SessionView({
               );
             })()}
           </div>
+          )}
         </form>
       </div>
         </div>
