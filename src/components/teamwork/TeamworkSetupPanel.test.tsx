@@ -448,4 +448,37 @@ describe("TeamworkSetupPanel", () => {
       "max-xl:absolute",
     );
   });
+
+  it("toggles unlimited retries (-1) in guardrails", () => {
+    const onChangeConfig = vi.fn();
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: [
+            {
+              role: "planner",
+              label: "Planner",
+              configOptions: {},
+              instructions: "Plan",
+              enabled: true,
+            },
+          ],
+          maxParallelWorkers: 3,
+          maxRetries: 10,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={onChangeConfig}
+        presets={[]}
+        agents={[]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /toggle unlimited retries/i }));
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ maxRetries: -1 }),
+    );
+  });
 });

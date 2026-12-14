@@ -62,6 +62,10 @@ pub struct AcpSessionManager {
         Arc<TokioMutex<HashMap<String, crate::teamwork::TeamworkSessionBinding>>>,
     pub teamwork_cancel_tokens:
         Arc<TokioMutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
+    pub teamwork_run_notifiers:
+        Arc<TokioMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
+    pub teamwork_task_abort_handles:
+        Arc<TokioMutex<HashMap<String, tokio::task::AbortHandle>>>,
     pub secret_store: Arc<crate::secrets::SecretStore>,
 }
 
@@ -3846,6 +3850,8 @@ pub struct WorkspaceFileContent {
     pub truncated: bool,
     pub is_binary: bool,
     pub language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
 }
 
 fn normalize_requested_workspace_path(raw: &str) -> String {
@@ -3890,11 +3896,79 @@ fn infer_language_from_path(path: &std::path::Path) -> String {
     .to_string()
 }
 
+fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+fn user_home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+}
+
+fn is_allowed_external_image_path(canonical: &std::path::Path) -> bool {
+    if image_mime_for_path(canonical).is_none() {
+        return false;
+    }
+    if let Ok(temp_root) = std::fs::canonicalize(std::env::temp_dir()) {
+        if canonical.starts_with(&temp_root) {
+            return true;
+        }
+    }
+    if let Some(home) = user_home_dir() {
+        for subdir in [".gemini", ".helix"] {
+            if let Ok(root) = std::fs::canonicalize(home.join(subdir)) {
+                if canonical.starts_with(&root) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 pub fn read_workspace_file_at(
     working_dir: &str,
     requested_path: &str,
 ) -> Result<WorkspaceFileContent, String> {
     const MAX_READ_BYTES: usize = 512 * 1024;
+    const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
     let norm_req = normalize_requested_workspace_path(requested_path);
     if norm_req.is_empty() {
         return Err("File path cannot be empty".to_string());
@@ -3911,7 +3985,7 @@ pub fn read_workspace_file_at(
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
-    if !canonical.starts_with(&root) {
+    if !canonical.starts_with(&root) && !is_allowed_external_image_path(&canonical) {
         return Err("Path is outside the workspace directory".to_string());
     }
 
@@ -3922,6 +3996,30 @@ pub fn read_workspace_file_at(
     }
 
     let size_bytes = meta.len();
+    let rel = canonical
+        .strip_prefix(&root)
+        .unwrap_or(&canonical)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    if let Some(mime) = image_mime_for_path(&canonical) {
+        if size_bytes <= MAX_IMAGE_BYTES {
+            let raw_bytes = std::fs::read(&canonical)
+                .map_err(|e| format!("Failed to read '{}': {}", norm_req, e))?;
+            let data_url = format!("data:{};base64,{}", mime, encode_base64(&raw_bytes));
+            return Ok(WorkspaceFileContent {
+                path: canonical.to_string_lossy().to_string(),
+                relative_path: rel,
+                content: String::new(),
+                size_bytes,
+                truncated: false,
+                is_binary: true,
+                language: infer_language_from_path(&canonical),
+                image_data_url: Some(data_url),
+            });
+        }
+    }
+
     let raw_bytes = std::fs::read(&canonical)
         .map_err(|e| format!("Failed to read '{}': {}", norm_req, e))?;
     let truncated = raw_bytes.len() > MAX_READ_BYTES;
@@ -3939,12 +4037,6 @@ pub fn read_workspace_file_at(
         String::from_utf8_lossy(slice).to_string()
     };
 
-    let rel = canonical
-        .strip_prefix(&root)
-        .unwrap_or(&canonical)
-        .to_string_lossy()
-        .replace('\\', "/");
-
     Ok(WorkspaceFileContent {
         path: canonical.to_string_lossy().to_string(),
         relative_path: rel,
@@ -3953,6 +4045,7 @@ pub fn read_workspace_file_at(
         truncated,
         is_binary,
         language: infer_language_from_path(&canonical),
+        image_data_url: None,
     })
 }
 

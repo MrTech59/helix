@@ -20,7 +20,8 @@ use super::{
     add_teamwork_note, build_team_generator_prompt, default_team_roles, emit_run_updated,
     emit_stats_updated, emit_task_updated, get_team_preset, get_teamwork_run,
     get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes, list_teamwork_tasks,
-    parse_generated_team_preset, parse_json_plan_fallback, upsert_teamwork_tasks,
+    normalize_max_retries, parse_generated_team_preset, parse_json_plan_fallback,
+    upsert_teamwork_tasks,
     validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput,
     TeamRoleConfig, TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
     UpsertTeamworkTaskInput,
@@ -97,6 +98,18 @@ fn collect_downstream_keys(start_key: &str, all_tasks: &[TeamworkTask]) -> HashS
 
 /// Applies automatic rework routing when a worker reports `needs_rework` or `failed`.
 /// Returns `true` if rework was scheduled, or `false` if retries were exhausted (task marked `blocked`).
+fn format_retry_cap(retry_count: i64, max_retries: i64) -> String {
+    if max_retries < 0 {
+        format!("{}/∞", retry_count)
+    } else {
+        format!("{}/{}", retry_count, max_retries)
+    }
+}
+
+pub fn teamwork_run_artifacts_dir(run_id: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join("helix-teamwork").join(run_id)
+}
+
 pub async fn handle_worker_rework_or_failure(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -136,21 +149,52 @@ pub async fn handle_worker_rework_or_failure(
             .or_else(|| find_default_rework_target(&reporting, &all_tasks));
 
         if let Some(target_task) = target {
-            if target_task.retry_count < target_task.max_retries {
-                let next_retry = target_task.retry_count + 1;
-                query(
-                    "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(next_retry)
-                .bind(&feedback)
-                .bind(&now)
-                .bind(&target_task.id)
-                .execute(db)
-                .await
-                .map_err(|e| e.to_string())?;
+            let can_retry = target_task.max_retries < 0
+                || target_task.retry_count < target_task.max_retries;
+            if can_retry {
+                // Ensure the reporting task depends on target_task so it cannot re-run in parallel
+                // before target_task finishes its rework pass.
+                if reporting.id != target_task.id {
+                    let mut rep_deps: Vec<String> =
+                        serde_json::from_str(&reporting.depends_on_json).unwrap_or_default();
+                    if !rep_deps.iter().any(|d| d == &target_task.task_key) {
+                        rep_deps.push(target_task.task_key.clone());
+                        if let Ok(new_deps_json) = serde_json::to_string(&rep_deps) {
+                            let _ = query(
+                                "UPDATE teamwork_tasks SET depends_on_json = ?, updated_at = ? WHERE id = ?",
+                            )
+                            .bind(&new_deps_json)
+                            .bind(&now)
+                            .bind(&reporting.id)
+                            .execute(db)
+                            .await;
+                        }
+                    }
+                }
 
-                if let Ok(updated) = get_teamwork_task(db, &target_task.id).await {
-                    emit_task_updated(sink, &updated);
+                let already_active =
+                    target_task.status == "in_progress" || target_task.status == "rework";
+                let next_retry = if already_active {
+                    target_task.retry_count
+                } else {
+                    target_task.retry_count + 1
+                };
+
+                if !already_active {
+                    query(
+                        "UPDATE teamwork_tasks SET status = 'rework', retry_count = ?, rework_feedback = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(next_retry)
+                    .bind(&feedback)
+                    .bind(&now)
+                    .bind(&target_task.id)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                    if let Ok(updated) = get_teamwork_task(db, &target_task.id).await {
+                        emit_task_updated(sink, &updated);
+                    }
                 }
 
                 // Reset downstream verification tasks (including reporting task) back to pending
@@ -180,11 +224,10 @@ pub async fn handle_worker_rework_or_failure(
                     format!("{} ({})", reporting.assigned_role, reporting.task_key),
                     "rework_request".to_string(),
                     format!(
-                        "Auto-routing {} back to {} (retry {}/{}): {}",
+                        "Auto-routing {} back to {} (retry {}): {}",
                         reporting.task_key,
                         target_task.task_key,
-                        next_retry,
-                        target_task.max_retries,
+                        format_retry_cap(next_retry, target_task.max_retries),
                         feedback
                     ),
                 )
@@ -209,8 +252,9 @@ pub async fn handle_worker_rework_or_failure(
                     "Orchestrator".to_string(),
                     "status".to_string(),
                     format!(
-                        "Retry cap reached for {} ({}/{}). Escalated to user (Retry / Reassign / Skip).",
-                        target_task.task_key, target_task.retry_count, target_task.max_retries
+                        "Retry cap reached for {} ({}). Escalated to user (Retry / Reassign / Skip).",
+                        target_task.task_key,
+                        format_retry_cap(target_task.retry_count, target_task.max_retries)
                     ),
                 )
                 .await;
@@ -221,7 +265,9 @@ pub async fn handle_worker_rework_or_failure(
 
     // Worker failed directly
     if reporting.status == "failed" {
-        if reporting.retry_count < reporting.max_retries {
+        let can_retry =
+            reporting.max_retries < 0 || reporting.retry_count < reporting.max_retries;
+        if can_retry {
             let next_retry = reporting.retry_count + 1;
             let feedback = reporting
                 .rework_feedback
@@ -250,8 +296,10 @@ pub async fn handle_worker_rework_or_failure(
                 "Orchestrator".to_string(),
                 "rework_request".to_string(),
                 format!(
-                    "Retrying {} (attempt {}/{}): {}",
-                    reporting.task_key, next_retry, reporting.max_retries, feedback
+                    "Retrying {} (attempt {}): {}",
+                    reporting.task_key,
+                    format_retry_cap(next_retry, reporting.max_retries),
+                    feedback
                 ),
             )
             .await;
@@ -338,11 +386,12 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             .or_else(|| preset.as_ref().map(|p| p.max_parallel_workers))
             .unwrap_or(3)
             .clamp(1, 8),
-        max_retries: input
-            .max_retries
-            .or_else(|| preset.as_ref().map(|p| p.max_retries))
-            .unwrap_or(2)
-            .clamp(0, 10),
+        max_retries: normalize_max_retries(
+            input
+                .max_retries
+                .or_else(|| preset.as_ref().map(|p| p.max_retries))
+                .unwrap_or(10),
+        ),
         auto_run_plan: input
             .auto_run_plan
             .or_else(|| preset.as_ref().map(|p| p.auto_run_plan))
@@ -350,7 +399,7 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
         auto_approve_workers: input
             .auto_approve_workers
             .or_else(|| preset.as_ref().map(|p| p.auto_approve_workers))
-            .unwrap_or(false),
+            .unwrap_or(true),
     })
 }
 
@@ -381,12 +430,13 @@ Available worker roles:
 {roles_desc}
 
 Instructions:
-1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and `dependsOn` keys.
-2. Assign each task to the best-suited `assignedRole` (e.g., `implementer`, `tester`, `reviewer`).
-3. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
-4. Call the `teamwork_upsert_tasks` MCP tool with your task list (and optionally `teamwork_post_note` to share context).
-5. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`.
-6. Stop after creating the plan — do NOT implement the tasks yourself."#
+1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays.
+2. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
+3. Assign each task to the best-suited `assignedRole` (e.g., `implementer`, `tester`, `reviewer`).
+4. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
+5. Call the `teamwork_upsert_tasks` MCP tool with your task list (and optionally `teamwork_post_note` to share context).
+6. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`.
+7. Stop after creating the plan — do NOT implement the tasks yourself."#
     )
 }
 
@@ -855,28 +905,39 @@ async fn run_single_worker_task(
         },
     );
 
-    if let Some(rc) = role_cfg {
-        if !rc.config_options.is_empty()
-            && service::connect_acp_session(
+    let mut effective_config_options: HashMap<String, String> = role_cfg
+        .map(|rc| rc.config_options.clone())
+        .unwrap_or_default();
+    if let Ok(task_opts) =
+        serde_json::from_str::<HashMap<String, String>>(&task.config_options_json)
+    {
+        for (k, v) in task_opts {
+            if !v.trim().is_empty() {
+                effective_config_options.insert(k, v);
+            }
+        }
+    }
+
+    if !effective_config_options.is_empty()
+        && service::connect_acp_session(
+            sink.clone(),
+            &db,
+            &acp_manager,
+            child_session.id.clone(),
+        )
+        .await
+        .is_ok()
+    {
+        for (k, v) in &effective_config_options {
+            let _ = service::set_session_config_option(
                 sink.clone(),
                 &db,
                 &acp_manager,
                 child_session.id.clone(),
+                k.clone(),
+                v.clone(),
             )
-            .await
-            .is_ok()
-        {
-            for (k, v) in &rc.config_options {
-                let _ = service::set_session_config_option(
-                    sink.clone(),
-                    &db,
-                    &acp_manager,
-                    child_session.id.clone(),
-                    k.clone(),
-                    v.clone(),
-                )
-                .await;
-            }
+            .await;
         }
     }
 
@@ -892,7 +953,11 @@ async fn run_single_worker_task(
     .await;
 
     if prompt_res.is_ok() {
-        let max_continuations = task.max_retries.clamp(0, 10) as usize;
+        let max_continuations = if task.max_retries < 0 {
+            10
+        } else {
+            task.max_retries.clamp(0, 10)
+        } as usize;
         for _ in 0..max_continuations {
             let Ok(current) = get_teamwork_task(&db, &task.id).await else {
                 break;
@@ -1027,6 +1092,10 @@ async fn build_worker_prompt(
         .map(|fb| format!("\n[REWORK FEEDBACK — MUST ADDRESS]\n{}\n", fb))
         .unwrap_or_default();
 
+    let artifacts_dir = teamwork_run_artifacts_dir(&run.id);
+    let _ = std::fs::create_dir_all(&artifacts_dir);
+    let artifacts_dir_str = artifacts_dir.to_string_lossy().to_string();
+
     format!(
         r#"[Helix Agent Teamwork — Worker Assignment]
 Role: {role}
@@ -1045,6 +1114,9 @@ Dependency Outputs:
 
 Shared Board Notes:
 {notes_block}
+
+Shared Run Artifacts Dir: {artifacts_dir}
+(Save screenshots, HTML captures, or intermediate reports here and cite their paths in your handoff note so downstream tasks can inspect them directly without re-running captures.)
 
 Coordination Instructions:
 - Worker sessions are non-interactive and do NOT receive automatic wakeups after you end your turn. Never background a long-running command/build/test and end your turn waiting for it — run commands synchronously or poll until they finish before responding.
@@ -1072,6 +1144,7 @@ Coordination Instructions:
         } else {
             &recent_notes
         },
+        artifacts_dir = artifacts_dir_str,
     )
 }
 
@@ -1088,7 +1161,15 @@ pub async fn execute_teamwork_dag(
         .await
         .insert(run_id.clone(), cancel_tx);
 
+    let run_notify = Arc::new(tokio::sync::Notify::new());
+    acp_manager
+        .teamwork_run_notifiers
+        .lock()
+        .await
+        .insert(run_id.clone(), run_notify.clone());
+
     let mut join_set: JoinSet<String> = JoinSet::new();
+    let mut active_task_ids: HashSet<String> = HashSet::new();
 
     loop {
         if *cancel_rx.borrow() {
@@ -1103,9 +1184,10 @@ pub async fn execute_teamwork_dag(
         let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
         let tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
 
-        if tasks
-            .iter()
-            .all(|t| t.status == "completed" || t.status == "skipped")
+        if active_task_ids.is_empty()
+            && tasks
+                .iter()
+                .all(|t| t.status == "completed" || t.status == "skipped")
         {
             run_final_synthesis(sink.as_ref(), &db, &acp_manager, &run).await;
             break;
@@ -1113,6 +1195,9 @@ pub async fn execute_teamwork_dag(
 
         let ready = select_ready_tasks(&tasks, cfg.max_parallel_workers.max(1) as usize);
         for task in ready {
+            if active_task_ids.contains(&task.id) {
+                continue;
+            }
             let now = Utc::now();
             let _ = query("UPDATE teamwork_tasks SET status = 'in_progress', updated_at = ? WHERE id = ?")
                 .bind(&now)
@@ -1123,12 +1208,19 @@ pub async fn execute_teamwork_dag(
                 emit_task_updated(sink.as_ref(), &updated);
             }
 
+            let tid = task.id.clone();
+            active_task_ids.insert(tid.clone());
             let s = sink.clone();
             let d = db.clone();
             let m = acp_manager.clone();
             let r = run.clone();
             let c = cfg.clone();
-            join_set.spawn(async move { run_single_worker_task(s, d, m, r, c, task).await });
+            let handle = join_set.spawn(async move { run_single_worker_task(s, d, m, r, c, task).await });
+            acp_manager
+                .teamwork_task_abort_handles
+                .lock()
+                .await
+                .insert(tid, handle);
         }
 
         if join_set.is_empty() {
@@ -1151,16 +1243,49 @@ pub async fn execute_teamwork_dag(
             break;
         }
 
-        if let Some(Ok(finished_task_id)) = join_set.join_next().await {
-            let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
-            if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
-                emit_stats_updated(sink.as_ref(), &stats);
+        tokio::select! {
+            res = join_set.join_next() => {
+                if let Some(join_res) = res {
+                    match join_res {
+                        Ok(finished_task_id) => {
+                            active_task_ids.remove(&finished_task_id);
+                            acp_manager
+                                .teamwork_task_abort_handles
+                                .lock()
+                                .await
+                                .remove(&finished_task_id);
+                            let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
+                            if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
+                                emit_stats_updated(sink.as_ref(), &stats);
+                            }
+                        }
+                        Err(_) => {
+                            // Task was aborted via retry_teamwork_task; reconcile active_task_ids from DB.
+                            let latest = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+                            active_task_ids.retain(|id| {
+                                latest.iter().any(|t| &t.id == id && t.status == "in_progress")
+                            });
+                        }
+                    }
+                }
+            }
+            _ = run_notify.notified() => {
+                // Reconcile active_task_ids in case a running task was aborted & reset to pending.
+                let latest = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+                active_task_ids.retain(|id| {
+                    latest.iter().any(|t| &t.id == id && t.status == "in_progress")
+                });
             }
         }
     }
 
     acp_manager
         .teamwork_cancel_tokens
+        .lock()
+        .await
+        .remove(&run_id);
+    acp_manager
+        .teamwork_run_notifiers
         .lock()
         .await
         .remove(&run_id);
@@ -1263,8 +1388,29 @@ pub async fn retry_teamwork_task(
     task_id: String,
     assigned_role: Option<String>,
     agent_connection_id: Option<String>,
+    config_options: Option<HashMap<String, String>>,
 ) -> Result<TeamworkTask, String> {
     let existing = get_teamwork_task(&db, &task_id).await?;
+
+    if existing.status == "in_progress" {
+        if let Some(handle) = acp_manager
+            .teamwork_task_abort_handles
+            .lock()
+            .await
+            .remove(&task_id)
+        {
+            handle.abort();
+        }
+        if let Some(ref wsid) = existing.worker_session_id {
+            let _ = service::cancel_prompt(sink.clone(), &acp_manager, wsid.clone()).await;
+            acp_manager
+                .teamwork_session_bindings
+                .lock()
+                .await
+                .remove(wsid);
+        }
+    }
+
     let role = assigned_role
         .map(|r| r.trim().to_lowercase())
         .filter(|s| !s.is_empty())
@@ -1274,12 +1420,17 @@ pub async fn retry_teamwork_task(
     } else {
         existing.agent_connection_id
     };
+    let config_options_json = match config_options {
+        Some(opts) => serde_json::to_string(&opts).unwrap_or_else(|_| "{}".to_string()),
+        None => existing.config_options_json,
+    };
 
     query(
-        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, assigned_role = ?, agent_connection_id = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&role)
     .bind(&agent)
+    .bind(&config_options_json)
     .bind(&Utc::now())
     .bind(&task_id)
     .execute(&db)
@@ -1290,12 +1441,85 @@ pub async fn retry_teamwork_task(
     emit_task_updated(sink.as_ref(), &updated);
 
     let run = get_teamwork_run(&db, &updated.run_id).await?;
-    if run.status == "paused" || run.status == "failed" {
+    if run.status == "paused" || run.status == "failed" || run.status == "completed" {
         let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
         let run_id = run.id.clone();
         tokio::spawn(async move {
             execute_teamwork_dag(sink, db, acp_manager, run_id).await;
         });
+    } else if run.status == "running" {
+        if let Some(notify) = acp_manager
+            .teamwork_run_notifiers
+            .lock()
+            .await
+            .get(&run.id)
+            .cloned()
+        {
+            notify.notify_one();
+        }
+    }
+
+    Ok(updated)
+}
+
+pub async fn update_teamwork_run_config(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+    max_retries: Option<i64>,
+    max_parallel_workers: Option<i64>,
+) -> Result<TeamworkRun, String> {
+    let run = get_teamwork_run(&db, &run_id).await?;
+    let mut cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+    let mut normalized_retries: Option<i64> = None;
+
+    if let Some(r) = max_retries {
+        let norm = normalize_max_retries(r);
+        cfg.max_retries = norm;
+        normalized_retries = Some(norm);
+    }
+    if let Some(p) = max_parallel_workers {
+        cfg.max_parallel_workers = p.clamp(1, 8);
+    }
+
+    let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+    let now = Utc::now();
+    query("UPDATE teamwork_runs SET config_json = ?, updated_at = ? WHERE id = ?")
+        .bind(&cfg_json)
+        .bind(&now)
+        .bind(&run_id)
+        .execute(&db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Some(norm) = normalized_retries {
+        query("UPDATE teamwork_tasks SET max_retries = ?, updated_at = ? WHERE run_id = ?")
+            .bind(norm)
+            .bind(&now)
+            .bind(&run_id)
+            .execute(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if let Ok(tasks) = list_teamwork_tasks(&db, &run_id).await {
+            for t in tasks {
+                emit_task_updated(sink.as_ref(), &t);
+            }
+        }
+    }
+
+    let updated = get_teamwork_run(&db, &run_id).await?;
+    emit_run_updated(sink.as_ref(), &updated);
+
+    if let Some(notify) = acp_manager
+        .teamwork_run_notifiers
+        .lock()
+        .await
+        .get(&run_id)
+        .cloned()
+    {
+        notify.notify_one();
     }
 
     Ok(updated)

@@ -168,6 +168,7 @@ import {
   sessionSupportsImages,
   setSessionConfigOption,
   skipTeamworkTask,
+  updateTeamworkRunConfig,
   startTeamworkRun,
   updateSessionAgent,
   updateSessionMcpServers,
@@ -440,9 +441,9 @@ export default function SessionView({
     presetId: null,
     roles: buildDefaultTeamRoles(session.agent_connection_id),
     maxParallelWorkers: 3,
-    maxRetries: 2,
+    maxRetries: 10,
     autoRunPlan: false,
-    autoApproveWorkers: false,
+    autoApproveWorkers: true,
   }));
   const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
   const [teamworkTasks, setTeamworkTasks] = useState<TeamworkTask[]>([]);
@@ -2913,8 +2914,16 @@ export default function SessionView({
                   setWorkspaceFileRequest({ path: filePath, nonce: Date.now() });
                   setTeamworkCanvasTab("files");
                 }}
-                onRetryTask={(taskId, role, agentId) => {
-                  void retryTeamworkTask(taskId, role, agentId).catch((e) =>
+                onRetryTask={(taskId, role, agentId, configOptions) => {
+                  void retryTeamworkTask(
+                    taskId,
+                    role,
+                    agentId,
+                    configOptions,
+                  ).catch((e) => setError(String(e)));
+                }}
+                onUpdateRunConfig={(runId, patch) => {
+                  void updateTeamworkRunConfig(runId, patch).catch((e) =>
                     setError(String(e)),
                   );
                 }}
@@ -5225,10 +5234,13 @@ export default function SessionView({
                 )
                 .catch((e) => setError(String(e)));
             }}
-            onRetryTask={(taskId, role, agentId) => {
-              void retryTeamworkTask(taskId, role, agentId).catch((e) =>
-                setError(String(e)),
-              );
+            onRetryTask={(taskId, role, agentId, configOptions) => {
+              void retryTeamworkTask(
+                taskId,
+                role,
+                agentId,
+                configOptions,
+              ).catch((e) => setError(String(e)));
             }}
             onSkipTask={(taskId) => {
               void skipTeamworkTask(taskId).catch((e) => setError(String(e)));

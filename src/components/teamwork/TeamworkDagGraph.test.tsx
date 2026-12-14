@@ -277,11 +277,11 @@ describe("TeamworkDagGraph", () => {
     );
 
     const viewBtn = screen.getByRole("button", { name: "View Output" });
-    const footer = viewBtn.parentElement!;
+    const footer = viewBtn.closest("div.justify-between")!;
     // Action sits in the telemetry footer, opposite the tok/duration readout...
     expect(footer.querySelector("span.tabular-nums")).toHaveTextContent(/tok/);
     // ...and not in the wrapping metadata badges row.
-    const badgeRow = screen.getByText("Implementer").parentElement!;
+    const badgeRow = screen.getByText("Implementer").closest("div.flex-wrap")!;
     expect(badgeRow.className).toContain("flex-wrap");
     expect(badgeRow).not.toContainElement(viewBtn);
 
@@ -350,5 +350,85 @@ describe("TeamworkDagGraph", () => {
     });
     fireEvent.click(mergeBtn);
     expect(onMerge).toHaveBeenCalledWith("2");
+  });
+
+  it("shows agent & model tooltip, Switch configurator, Retry X/∞, and mid-run Settings", () => {
+    const onRetryTask = vi.fn();
+    const onUpdateRunConfig = vi.fn();
+    const agents = [
+      {
+        id: "agent-ag",
+        name: "Antigravity",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: true,
+        default_config_options: JSON.stringify({ model: "gemini-4-neon" }),
+        created_at: "",
+      },
+      {
+        id: "agent-devin",
+        name: "Devin Desktop",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ];
+    const runWithRoles: TeamworkRun = {
+      ...run,
+      status: "running",
+      config_json: JSON.stringify({
+        roles: [
+          {
+            role: "implementer",
+            label: "Implementer",
+            agentConnectionId: "agent-ag",
+            configOptions: { model: "gemini-4-hydrogen" },
+          },
+        ],
+        maxRetries: 10,
+        maxParallelWorkers: 3,
+      }),
+    };
+    const activeTask: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "in_progress"),
+      retry_count: 2,
+      max_retries: -1,
+    };
+
+    render(
+      <TeamworkDagGraph
+        run={runWithRoles}
+        tasks={[activeTask]}
+        agents={agents}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={onRetryTask}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onUpdateRunConfig={onUpdateRunConfig}
+      />,
+    );
+
+    expect(screen.getByText("Retry 2/∞")).toBeInTheDocument();
+    expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    expect(screen.getByText(/Model: gemini-4-hydrogen/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure T1" }));
+    const modelInput = screen.getByLabelText("Model override for T1");
+    fireEvent.change(modelInput, { target: { value: "gemini-4-neon" } });
+    fireEvent.click(screen.getByRole("button", { name: /^restart & run$/i }));
+    expect(onRetryTask).toHaveBeenCalledWith("1", null, "agent-ag", {
+      model: "gemini-4-neon",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run settings" }));
+    fireEvent.click(screen.getByRole("button", { name: /∞ Unlimited/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
+    expect(onUpdateRunConfig).toHaveBeenCalledWith("run-1", {
+      maxRetries: -1,
+      maxParallelWorkers: 3,
+    });
   });
 });

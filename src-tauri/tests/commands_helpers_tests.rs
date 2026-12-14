@@ -669,3 +669,45 @@ fn read_workspace_file_at_reads_normalizes_detects_binary_and_blocks_traversal()
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let _ = std::fs::remove_file(&outside);
 }
+
+#[test]
+fn read_workspace_file_at_supports_workspace_and_temp_images() {
+    let tmp_dir = std::env::temp_dir().join(format!("helix-img-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let png_bytes: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let inside_png = tmp_dir.join("shot.png");
+    std::fs::write(&inside_png, &png_bytes).unwrap();
+
+    let inside_res = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        "shot.png",
+    )
+    .expect("should read workspace png");
+    assert!(inside_res.is_binary);
+    assert!(
+        inside_res
+            .image_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/png;base64,")
+    );
+
+    let temp_png = std::env::temp_dir().join(format!("helix-ext-{}.png", uuid::Uuid::new_v4()));
+    std::fs::write(&temp_png, &png_bytes).unwrap();
+    let temp_res = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        temp_png.to_str().unwrap(),
+    )
+    .expect("should allow external png in temp dir");
+    assert!(
+        temp_res
+            .image_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/png;base64,")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = std::fs::remove_file(&temp_png);
+}

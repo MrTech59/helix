@@ -1253,6 +1253,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(Value::Null)
         }
         "retry_teamwork_task" => {
+            let config_options: Option<std::collections::HashMap<String, String>> = args
+                .get("configOptions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
             let res = helix_core::teamwork::engine::retry_teamwork_task(
                 Some(state.event_sink.clone()),
                 db.clone(),
@@ -1260,6 +1263,21 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 str_arg(args, "taskId")?,
                 opt_str_arg(args, "assignedRole"),
                 opt_str_arg(args, "agentConnectionId"),
+                config_options,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_teamwork_run_config" => {
+            let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
+            let max_parallel_workers = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
+            let res = helix_core::teamwork::engine::update_teamwork_run_config(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "runId")?,
+                max_retries,
+                max_parallel_workers,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

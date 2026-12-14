@@ -59,7 +59,7 @@ pub struct TeamworkRunConfig {
     pub max_retries: i64,
     #[serde(default)]
     pub auto_run_plan: bool,
-    #[serde(default)]
+    #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
 }
 
@@ -70,7 +70,7 @@ impl Default for TeamworkRunConfig {
             max_parallel_workers: default_max_parallel(),
             max_retries: default_max_retries(),
             auto_run_plan: false,
-            auto_approve_workers: false,
+            auto_approve_workers: default_auto_approve_workers(),
         }
     }
 }
@@ -80,7 +80,19 @@ fn default_max_parallel() -> i64 {
 }
 
 fn default_max_retries() -> i64 {
-    2
+    10
+}
+
+fn default_auto_approve_workers() -> bool {
+    true
+}
+
+pub fn normalize_max_retries(value: i64) -> i64 {
+    if value < 0 {
+        -1
+    } else {
+        value.clamp(0, 50)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -106,6 +118,8 @@ pub struct TeamworkTask {
     pub acceptance_criteria: String,
     pub assigned_role: String,
     pub agent_connection_id: Option<String>,
+    #[serde(default = "default_empty_json_object")]
+    pub config_options_json: String,
     pub depends_on_json: String,
     pub status: String,
     pub use_worktree: bool,
@@ -119,6 +133,10 @@ pub struct TeamworkTask {
     pub position: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+fn default_empty_json_object() -> String {
+    "{}".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -188,7 +206,7 @@ pub struct TeamPresetInput {
     pub max_retries: i64,
     #[serde(default)]
     pub auto_run_plan: bool,
-    #[serde(default)]
+    #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
     #[serde(default)]
     pub is_default: bool,
@@ -217,7 +235,7 @@ pub struct GeneratedTeamPreset {
     pub max_retries: i64,
     #[serde(default)]
     pub auto_run_plan: bool,
-    #[serde(default)]
+    #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
 }
 
@@ -490,9 +508,9 @@ How Helix Agent Teamwork works:
    - The `planner` role's instructions should explain how to break down work for this domain and which worker `role` keys to assign tasks to.
 4. Also choose sensible execution guardrails:
    - `maxParallelWorkers`: integer 1..=8 (typically 2-4)
-   - `maxRetries`: integer 0..=10 (typically 1-3)
+   - `maxRetries`: integer -1..=50 (-1 for unlimited, typically 10)
    - `autoRunPlan`: boolean (usually `false` so the user can review the plan)
-   - `autoApproveWorkers`: boolean (usually `false`)
+   - `autoApproveWorkers`: boolean (usually `true`)
 
 IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with a single fenced ```json``` code block matching this exact schema:
 ```json
@@ -500,9 +518,9 @@ IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with
   "name": "Short Preset Name",
   "description": "One-sentence summary of this pipeline",
   "maxParallelWorkers": 3,
-  "maxRetries": 2,
+  "maxRetries": 10,
   "autoRunPlan": false,
-  "autoApproveWorkers": false,
+  "autoApproveWorkers": true,
   "roles": [
     {{
       "role": "planner",
@@ -733,12 +751,12 @@ pub fn parse_generated_team_preset(
         value_i64(&root, &["maxParallelWorkers", "max_parallel_workers"])
             .unwrap_or_else(default_max_parallel)
             .clamp(1, 8);
-    let max_retries = value_i64(&root, &["maxRetries", "max_retries"])
-        .unwrap_or_else(default_max_retries)
-        .clamp(0, 10);
+    let max_retries = normalize_max_retries(
+        value_i64(&root, &["maxRetries", "max_retries"]).unwrap_or_else(default_max_retries),
+    );
     let auto_run_plan = value_bool(&root, &["autoRunPlan", "auto_run_plan"]).unwrap_or(false);
     let auto_approve_workers =
-        value_bool(&root, &["autoApproveWorkers", "auto_approve_workers"]).unwrap_or(false);
+        value_bool(&root, &["autoApproveWorkers", "auto_approve_workers"]).unwrap_or(true);
 
     Ok(GeneratedTeamPreset {
         name,
@@ -822,7 +840,7 @@ pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamP
     let now = Utc::now();
     let roles_json = serde_json::to_string(&input.roles).map_err(|e| e.to_string())?;
     let max_parallel = input.max_parallel_workers.clamp(1, 8);
-    let max_retries = input.max_retries.clamp(0, 10);
+    let max_retries = normalize_max_retries(input.max_retries);
 
     if input.is_default {
         query("UPDATE team_presets SET is_default = 0")
@@ -865,7 +883,7 @@ pub async fn update_team_preset(
     let now = Utc::now();
     let roles_json = serde_json::to_string(&input.roles).map_err(|e| e.to_string())?;
     let max_parallel = input.max_parallel_workers.clamp(1, 8);
-    let max_retries = input.max_retries.clamp(0, 10);
+    let max_retries = normalize_max_retries(input.max_retries);
 
     if input.is_default {
         query("UPDATE team_presets SET is_default = 0")
@@ -1055,7 +1073,7 @@ pub async fn upsert_teamwork_tasks(
 ) -> Result<Vec<TeamworkTask>, String> {
     let run = get_teamwork_run(db, &run_id).await?;
     let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
-    let max_retries = cfg.max_retries.clamp(0, 10);
+    let max_retries = normalize_max_retries(cfg.max_retries);
 
     let existing = list_teamwork_tasks(db, &run_id).await?;
     let mut by_key: HashMap<String, TeamworkTask> = existing

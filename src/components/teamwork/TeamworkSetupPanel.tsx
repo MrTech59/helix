@@ -1255,25 +1255,48 @@ export default function TeamworkSetupPanel({
           </div>
 
           <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground whitespace-nowrap">
-              Max retries
-            </span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-muted-foreground whitespace-nowrap">
+                Max retries
+              </span>
+              <button
+                type="button"
+                aria-pressed={config.maxRetries < 0}
+                aria-label="Toggle unlimited retries"
+                onClick={() =>
+                  onChangeConfig({
+                    ...config,
+                    maxRetries: config.maxRetries < 0 ? 10 : -1,
+                  })
+                }
+                className={cn(
+                  "px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                  config.maxRetries < 0
+                    ? "bg-primary/15 text-primary border-primary/40"
+                    : "border-border text-muted-foreground hover:text-foreground",
+                )}
+                title="Allow unlimited rework retries"
+              >
+                ∞ Unlimited
+              </button>
+            </div>
             <div className="inline-flex items-center justify-between rounded-md border border-input bg-background">
               <button
                 type="button"
                 aria-label="Decrease max rework retries"
+                disabled={config.maxRetries < 0}
                 onClick={() =>
                   onChangeConfig({
                     ...config,
                     maxRetries: Math.max(0, config.maxRetries - 1),
                   })
                 }
-                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+                className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
               >
                 <Minus className="h-3 w-3" />
               </button>
               <span className="text-center font-mono text-xs tabular-nums">
-                {config.maxRetries}
+                {config.maxRetries < 0 ? "∞" : config.maxRetries}
               </span>
               <button
                 type="button"
@@ -1281,7 +1304,10 @@ export default function TeamworkSetupPanel({
                 onClick={() =>
                   onChangeConfig({
                     ...config,
-                    maxRetries: Math.min(10, config.maxRetries + 1),
+                    maxRetries:
+                      config.maxRetries < 0
+                        ? 10
+                        : Math.min(50, config.maxRetries + 1),
                   })
                 }
                 className="h-6 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"

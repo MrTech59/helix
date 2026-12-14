@@ -811,11 +811,26 @@ export const retryTeamworkTask = (
   taskId: string,
   assignedRole?: string | null,
   agentConnectionId?: string | null,
+  configOptions?: Record<string, string> | null,
 ): Promise<TeamworkTask> =>
   invoke("retry_teamwork_task", {
     taskId,
     assignedRole: assignedRole ?? null,
     agentConnectionId: agentConnectionId ?? null,
+    configOptions: configOptions ?? null,
+  });
+
+export const updateTeamworkRunConfig = (
+  runId: string,
+  patch: {
+    maxRetries?: number | null;
+    maxParallelWorkers?: number | null;
+  },
+): Promise<TeamworkRun> =>
+  invoke("update_teamwork_run_config", {
+    runId,
+    maxRetries: patch.maxRetries ?? null,
+    maxParallelWorkers: patch.maxParallelWorkers ?? null,
   });
 
 export const skipTeamworkTask = (taskId: string): Promise<TeamworkTask> =>

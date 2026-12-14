@@ -66,6 +66,7 @@ interface TeamworkDrawerProps {
     taskId: string,
     role?: string | null,
     agentId?: string | null,
+    configOptions?: Record<string, string> | null,
   ) => void;
   onSkipTask: (taskId: string) => void;
   onMergeWorktree: (taskId: string) => void;
@@ -491,7 +492,8 @@ export default function TeamworkDrawer({
                           </span>
                           {task.retry_count > 0 && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
-                              retry {task.retry_count}/{task.max_retries}
+                              retry {task.retry_count}/
+                              {task.max_retries < 0 ? "∞" : task.max_retries}
                             </span>
                           )}
                         </>

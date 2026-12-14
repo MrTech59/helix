@@ -300,6 +300,7 @@ pub fn run() {
             commands::update_teamwork_task,
             commands::delete_teamwork_task,
             commands::retry_teamwork_task,
+            commands::update_teamwork_run_config,
             commands::skip_teamwork_task,
             commands::add_teamwork_note,
             commands::merge_teamwork_task_worktree,

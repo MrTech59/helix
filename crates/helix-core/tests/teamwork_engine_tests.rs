@@ -295,8 +295,8 @@ async fn dag_scheduler_and_automatic_rework_loop_with_retry_cap() {
     );
     assert_eq!(snap2.tasks[1].status, "pending");
 
-    // Exhaust retries on T1 (set retry_count = max_retries = 2) -> T2 becomes blocked
-    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', retry_count = 2 WHERE id = ?")
+    // Exhaust retries on T1 (set retry_count = max_retries) -> T2 becomes blocked
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed', retry_count = max_retries WHERE id = ?")
         .bind(&tasks[0].id)
         .execute(&db)
         .await
@@ -485,7 +485,7 @@ fn parse_generated_team_preset_normalizes_snake_case_missing_planner_duplicates_
 
     assert_eq!(parsed.name, "AI Generated Team");
     assert_eq!(parsed.max_parallel_workers, 8);
-    assert_eq!(parsed.max_retries, 0);
+    assert_eq!(parsed.max_retries, -1);
     assert!(parsed.auto_run_plan);
     // Planner auto-prepended at index 0
     assert_eq!(parsed.roles.len(), 3);
@@ -570,4 +570,123 @@ async fn rework_reset_clears_downstream_result_summary_and_feedback() {
     assert_eq!(snap.tasks[1].status, "pending");
     assert_eq!(snap.tasks[1].result_summary, None);
     assert_eq!(snap.tasks[1].rework_feedback, None);
+}
+
+#[tokio::test]
+async fn rework_auto_links_reporting_task_dependency_on_target() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Rework Auto Link".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    // Intentionally omit dependsOn on T3 (the bug observed when planner omits dependsOn)
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Implement".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "QA".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "qa_reviewer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let fb = json!({ "targetTaskKey": "T2", "feedback": "Fix contrast" }).to_string();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'needs_rework', rework_feedback = ? WHERE id = ?")
+        .bind(&fb)
+        .bind(&tasks[1].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let rerouted = handle_worker_rework_or_failure(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(rerouted);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks[0].status, "rework");
+    assert_eq!(snap.tasks[1].status, "pending");
+    let t3_deps: Vec<String> = serde_json::from_str(&snap.tasks[1].depends_on_json).unwrap();
+    assert!(t3_deps.contains(&"T2".to_string()));
+
+    let ready = helix_core::teamwork::engine::select_ready_tasks(&snap.tasks, 3);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].task_key, "T2");
+}
+
+#[tokio::test]
+async fn teamwork_defaults_unlimited_retries_and_update_run_config() {
+    let cfg = helix_core::teamwork::TeamworkRunConfig::default();
+    assert_eq!(cfg.max_retries, 10);
+    assert!(cfg.auto_approve_workers);
+
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Run Config Update".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+    upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![UpsertTeamworkTaskInput {
+            task_key: "T1".into(),
+            title: "Build".into(),
+            description: "".into(),
+            acceptance_criteria: "".into(),
+            assigned_role: "implementer".into(),
+            agent_connection_id: None,
+            depends_on: vec![],
+            use_worktree: false,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let acp = std::sync::Arc::new(helix_core::service::AcpSessionManager::default());
+    let updated = helix_core::teamwork::engine::update_teamwork_run_config(
+        None,
+        db.clone(),
+        acp,
+        run_id.clone(),
+        Some(-1),
+        Some(5),
+    )
+    .await
+    .unwrap();
+
+    let parsed_cfg: helix_core::teamwork::TeamworkRunConfig =
+        serde_json::from_str(&updated.config_json).unwrap();
+    assert_eq!(parsed_cfg.max_retries, -1);
+    assert_eq!(parsed_cfg.max_parallel_workers, 5);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks[0].max_retries, -1);
 }

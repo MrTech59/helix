@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgentConnection,
   TeamworkNote,
   TeamworkTask,
   TeamworkTaskStats,
@@ -23,6 +24,10 @@ import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import {
+  formatRetryDisplay,
+  resolveTaskExecutionMeta,
+} from "../../utils/teamworkConfig";
 import MarkdownMessage from "../MarkdownMessage";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
@@ -33,6 +38,8 @@ interface TeamworkTaskModalProps {
   allTasks: TeamworkTask[];
   notes: TeamworkNote[];
   taskStats?: TeamworkTaskStats | null;
+  runConfigJson?: string | null;
+  agents?: AgentConnection[];
   onClose: () => void;
   onViewOutput: (taskId: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
@@ -108,7 +115,7 @@ export function extractTaskFiles(
 
   const files: string[] = [];
   const matches = sources.match(
-    /\b[\w./-]+\.(?:ts|tsx|js|jsx|py|rs|sql|toml|json|md|css|html|yml|yaml)\b/g,
+    /\b[\w./-]+\.(?:ts|tsx|js|jsx|py|rs|sql|toml|json|md|css|html|yml|yaml|png|jpg|jpeg|webp|gif)\b/g,
   );
   if (matches) {
     for (const m of matches) {
@@ -141,11 +148,17 @@ export default function TeamworkTaskModal({
   allTasks,
   notes,
   taskStats,
+  runConfigJson,
+  agents = [],
   onClose,
   onViewOutput,
   onOpenWorkerSession,
   onOpenWorkspaceFile,
 }: TeamworkTaskModalProps) {
+  const execMeta = useMemo(
+    () => resolveTaskExecutionMeta(task, runConfigJson, agents),
+    [task, runConfigJson, agents],
+  );
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -258,6 +271,13 @@ export default function TeamworkTaskModal({
               {formatRoleLabel(task.assigned_role)}
             </span>
 
+            {agents.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full border border-border/80 bg-muted/40 text-muted-foreground font-mono text-[10px]">
+                {execMeta.agentName}
+                {execMeta.model ? ` · ${execMeta.model}` : ""}
+              </span>
+            )}
+
             <span className="px-2 py-0.5 rounded-full border border-border text-muted-foreground">
               {dependencyParts.join(" · ")}
             </span>
@@ -267,7 +287,7 @@ export default function TeamworkTaskModal({
                 <RotateCcw className="h-3 w-3" />
                 {task.status === "completed" || task.status === "skipped"
                   ? `Reworked ×${task.retry_count}`
-                  : `Retry ${task.retry_count}/${task.max_retries}`}
+                  : `Retry ${formatRetryDisplay(task.retry_count, task.max_retries)}`}
               </span>
             )}
 

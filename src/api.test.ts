@@ -443,6 +443,7 @@ describe("api Tauri invoke wrappers", () => {
       taskId: "t1",
       assignedRole: "implementer",
       agentConnectionId: "a1",
+      configOptions: null,
     });
 
     await api.mergeTeamworkTaskWorktree("t1");

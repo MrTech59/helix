@@ -9,23 +9,34 @@ import {
   GitBranch,
   GitMerge,
   Loader2,
+  Minus,
   Play,
+  Plus,
   RotateCcw,
   SkipForward,
+  SlidersHorizontal,
 } from "lucide-react";
 import type {
   AgentConnection,
+  SessionConfigOption,
   TeamworkNote,
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
 } from "../../types";
+import { probeAgentConfigOptions } from "../../api";
 import { cn } from "../../lib/utils";
 import { resolveRoleLabel } from "../../utils/roleLabels";
+import { resolveConfigOptionForCommand } from "../../utils/slashCommands";
 import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import {
+  formatRetryDisplay,
+  parseTeamworkRunConfig,
+  resolveTaskExecutionMeta,
+} from "../../utils/teamworkConfig";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
@@ -45,9 +56,14 @@ interface TeamworkDagGraphProps {
     taskId: string,
     role?: string | null,
     agentId?: string | null,
+    configOptions?: Record<string, string> | null,
   ) => void;
   onSkipTask: (taskId: string) => void;
   onMergeWorktree: (taskId: string) => void;
+  onUpdateRunConfig?: (
+    runId: string,
+    patch: { maxRetries?: number; maxParallelWorkers?: number },
+  ) => void;
 }
 
 export function computeDagStages(tasks: TeamworkTask[]): TeamworkTask[][] {
@@ -110,10 +126,66 @@ export default function TeamworkDagGraph({
   onRetryTask,
   onSkipTask,
   onMergeWorktree,
+  onUpdateRunConfig,
 }: TeamworkDagGraphProps) {
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
+  const [configuringTaskId, setConfiguringTaskId] = useState<string | null>(
+    null,
+  );
+  const [draftAgentId, setDraftAgentId] = useState<string>("");
+  const [draftModel, setDraftModel] = useState<string>("");
+  const [probedByAgent, setProbedByAgent] = useState<
+    Record<string, SessionConfigOption[]>
+  >({});
+  const [runSettingsOpen, setRunSettingsOpen] = useState(false);
+  const parsedRunCfg = useMemo(
+    () => parseTeamworkRunConfig(run.config_json),
+    [run.config_json],
+  );
+  const [draftMaxRetries, setDraftMaxRetries] = useState<number>(
+    parsedRunCfg.maxRetries,
+  );
+  const [draftMaxParallel, setDraftMaxParallel] = useState<number>(
+    parsedRunCfg.maxParallelWorkers,
+  );
+
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
   const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
+
+  const ensureAgentProbed = (agentId: string) => {
+    if (!agentId || probedByAgent[agentId]) return;
+    Promise.resolve(probeAgentConfigOptions?.(agentId))
+      .then((opts) => {
+        if (Array.isArray(opts)) {
+          setProbedByAgent((prev) => ({ ...prev, [agentId]: opts }));
+        }
+      })
+      .catch(() => {
+        // ignore probe errors
+      });
+  };
+
+  const openTaskConfigurator = (task: TeamworkTask) => {
+    if (configuringTaskId === task.id) {
+      setConfiguringTaskId(null);
+      return;
+    }
+    const meta = resolveTaskExecutionMeta(task, run.config_json, agents);
+    const initialAgent = meta.agentId ?? agents[0]?.id ?? "";
+    setDraftAgentId(initialAgent);
+    setDraftModel(meta.model ?? "");
+    setConfiguringTaskId(task.id);
+    if (initialAgent) {
+      ensureAgentProbed(initialAgent);
+    }
+  };
+
+  const canEditRunSettings =
+    Boolean(onUpdateRunConfig) &&
+    (run.status === "running" ||
+      run.status === "paused" ||
+      run.status === "awaiting_approval" ||
+      run.status === "failed");
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-background">
@@ -163,6 +235,139 @@ export default function TeamworkDagGraph({
               <Play className="h-3 w-3 mr-1" />
               Approve &amp; Run
             </Button>
+          )}
+          {canEditRunSettings && (
+            <div className="relative">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label="Run settings"
+                className="h-7 px-2 text-xs gap-1"
+                onClick={() => {
+                  setDraftMaxRetries(parsedRunCfg.maxRetries);
+                  setDraftMaxParallel(parsedRunCfg.maxParallelWorkers);
+                  setRunSettingsOpen((v) => !v);
+                }}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>Settings</span>
+              </Button>
+              {runSettingsOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Mid-run settings"
+                  className="absolute right-0 top-full mt-1.5 z-30 w-64 rounded-xl border border-border bg-popover p-3 shadow-xl space-y-3 text-xs"
+                >
+                  <div className="font-semibold text-foreground">
+                    Run Settings
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Max retries</span>
+                      <button
+                        type="button"
+                        aria-pressed={draftMaxRetries < 0}
+                        onClick={() =>
+                          setDraftMaxRetries((prev) => (prev < 0 ? 10 : -1))
+                        }
+                        className={cn(
+                          "px-1.5 py-0.5 rounded text-[10px] font-medium border",
+                          draftMaxRetries < 0
+                            ? "bg-primary/15 text-primary border-primary/40"
+                            : "border-border text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        ∞ Unlimited
+                      </button>
+                    </div>
+                    <div className="inline-flex w-full items-center justify-between rounded-md border border-input bg-background">
+                      <button
+                        type="button"
+                        aria-label="Decrease run max retries"
+                        disabled={draftMaxRetries < 0}
+                        onClick={() =>
+                          setDraftMaxRetries((v) => Math.max(0, v - 1))
+                        }
+                        className="h-6 w-8 flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-40"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="font-mono tabular-nums">
+                        {draftMaxRetries < 0 ? "∞" : draftMaxRetries}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase run max retries"
+                        onClick={() =>
+                          setDraftMaxRetries((v) =>
+                            v < 0 ? 10 : Math.min(50, v + 1),
+                          )
+                        }
+                        className="h-6 w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-muted-foreground">
+                      Max parallel workers
+                    </span>
+                    <div className="inline-flex w-full items-center justify-between rounded-md border border-input bg-background">
+                      <button
+                        type="button"
+                        aria-label="Decrease max parallel workers"
+                        onClick={() =>
+                          setDraftMaxParallel((v) => Math.max(1, v - 1))
+                        }
+                        className="h-6 w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="font-mono tabular-nums">
+                        {draftMaxParallel}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase max parallel workers"
+                        onClick={() =>
+                          setDraftMaxParallel((v) => Math.min(6, v + 1))
+                        }
+                        className="h-6 w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-1.5 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setRunSettingsOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-6 px-2.5 text-[11px]"
+                      onClick={() => {
+                        onUpdateRunConfig?.(run.id, {
+                          maxRetries: draftMaxRetries,
+                          maxParallelWorkers: draftMaxParallel,
+                        });
+                        setRunSettingsOpen(false);
+                      }}
+                    >
+                      Apply
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -220,6 +425,18 @@ export default function TeamworkDagGraph({
                 })();
                 const tStats = stats?.byTask?.[task.id];
                 const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
+                const execMeta = resolveTaskExecutionMeta(
+                  task,
+                  run.config_json,
+                  agents,
+                );
+                const isConfiguring = configuringTaskId === task.id;
+                const canConfigureOrRestart =
+                  task.status === "in_progress" || isBlockedOrFailed;
+                const modelConfigOpt = resolveConfigOptionForCommand(
+                  "model",
+                  probedByAgent[draftAgentId] ?? [],
+                );
 
                 return (
                   <div
@@ -292,21 +509,44 @@ export default function TeamworkDagGraph({
 
                     {/* Badges row */}
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span
-                        className={cn(
-                          "px-2 py-0.5 rounded-full border font-medium",
-                          roleMeta.activePillClass,
-                        )}
-                      >
-                        {resolveRoleLabel(task.assigned_role, run.config_json)}
-                      </span>
+                      <div className="relative group/role inline-flex">
+                        <span
+                          tabIndex={0}
+                          onClick={(e) => e.stopPropagation()}
+                          className={cn(
+                            "px-2 py-0.5 rounded-full border font-medium cursor-default",
+                            roleMeta.activePillClass,
+                          )}
+                        >
+                          {resolveRoleLabel(
+                            task.assigned_role,
+                            run.config_json,
+                          )}
+                        </span>
+                        <div
+                          role="tooltip"
+                          className="pointer-events-none opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100 transition-opacity absolute left-0 bottom-full mb-1.5 z-30 w-max max-w-[220px] rounded-lg border border-border bg-popover px-2.5 py-1.5 shadow-lg text-[10px] text-popover-foreground space-y-0.5"
+                        >
+                          <div className="font-semibold text-foreground">
+                            {execMeta.agentName}
+                          </div>
+                          <div className="text-muted-foreground font-mono truncate">
+                            Model: {execMeta.model ?? "Default / Inherited"}
+                          </div>
+                          {execMeta.thinking && (
+                            <div className="text-muted-foreground font-mono">
+                              Thinking: {execMeta.thinking}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                       {task.retry_count > 0 && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
                           <RotateCcw className="h-2.5 w-2.5" />
                           {task.status === "completed" ||
                           task.status === "skipped"
                             ? `Reworked ×${task.retry_count}`
-                            : `Retry ${task.retry_count}/${task.max_retries}`}
+                            : `Retry ${formatRetryDisplay(task.retry_count, task.max_retries)}`}
                         </span>
                       )}
                       {deps.map((d) => (
@@ -321,7 +561,8 @@ export default function TeamworkDagGraph({
 
                     {/* Telemetry footer row (Watch/View action aligned opposite telemetry) */}
                     {((tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
-                      task.worker_session_id) && (
+                      task.worker_session_id ||
+                      canConfigureOrRestart) && (
                       <div className="flex items-center justify-between gap-1.5 text-[10px]">
                         {tStats && (tStats.totalTokens > 0 || tMs > 0) ? (
                           <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono tabular-nums">
@@ -334,28 +575,45 @@ export default function TeamworkDagGraph({
                         ) : (
                           <span aria-hidden="true" />
                         )}
-                        {task.worker_session_id && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onInspectWorker(task.id);
-                            }}
-                            className={cn(
-                              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
-                              task.status === "in_progress"
-                                ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
-                                : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
-                            )}
-                          >
-                            <Eye className="h-2.5 w-2.5" />
-                            <span>
-                              {task.status === "in_progress"
-                                ? "Watch Live"
-                                : "View Output"}
-                            </span>
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {canConfigureOrRestart && (
+                            <button
+                              type="button"
+                              aria-label={`Configure ${task.task_key}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openTaskConfigurator(task);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                              title="Change agent/model & restart task"
+                            >
+                              <SlidersHorizontal className="h-2.5 w-2.5" />
+                              <span>Switch</span>
+                            </button>
+                          )}
+                          {task.worker_session_id && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onInspectWorker(task.id);
+                              }}
+                              className={cn(
+                                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
+                                task.status === "in_progress"
+                                  ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
+                                  : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
+                              )}
+                            >
+                              <Eye className="h-2.5 w-2.5" />
+                              <span>
+                                {task.status === "in_progress"
+                                  ? "Watch Live"
+                                  : "View Output"}
+                              </span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -398,6 +656,98 @@ export default function TeamworkDagGraph({
                           {task.rework_feedback}
                         </div>
                       )}
+
+                    {isConfiguring && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded-lg border border-border bg-background/90 p-2.5 space-y-2 text-[11px]"
+                      >
+                        <div className="font-medium text-foreground">
+                          {task.status === "in_progress"
+                            ? "Switch Agent / Model & Restart"
+                            : "Configure Agent / Model & Retry"}
+                        </div>
+                        {agents.length > 0 && (
+                          <SearchableConfigSelect
+                            ariaLabel={`Select agent for ${task.task_key}`}
+                            optionName="ACP Agent"
+                            choices={agents.map((a) => ({
+                              value: a.id,
+                              name: a.name,
+                            }))}
+                            value={draftAgentId}
+                            placeholder="Select agent…"
+                            variant="compact"
+                            stopPropagation
+                            onChange={(val) => {
+                              setDraftAgentId(val);
+                              setDraftModel("");
+                              ensureAgentProbed(val);
+                            }}
+                          />
+                        )}
+                        {modelConfigOpt && modelConfigOpt.options.length > 0 ? (
+                          <SearchableConfigSelect
+                            ariaLabel={`Select model for ${task.task_key}`}
+                            optionName="Model"
+                            choices={modelConfigOpt.options.map((o) => ({
+                              value: o.value,
+                              name: o.name,
+                            }))}
+                            value={draftModel}
+                            placeholder="Select model…"
+                            variant="compact"
+                            stopPropagation
+                            onChange={(val) => setDraftModel(val)}
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            aria-label={`Model override for ${task.task_key}`}
+                            value={draftModel}
+                            onChange={(e) => setDraftModel(e.target.value)}
+                            placeholder="Model ID (optional override)"
+                            className="w-full h-7 rounded-md border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                          />
+                        )}
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => setConfiguringTaskId(null)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-6 px-2.5 text-[11px]"
+                            onClick={() => {
+                              const nextOpts = { ...execMeta.configOptions };
+                              if (draftModel.trim()) {
+                                nextOpts.model = draftModel.trim();
+                              } else {
+                                delete nextOpts.model;
+                              }
+                              onRetryTask(
+                                task.id,
+                                null,
+                                draftAgentId || null,
+                                nextOpts,
+                              );
+                              setConfiguringTaskId(null);
+                            }}
+                          >
+                            <RotateCcw className="h-3 w-3 mr-1" />
+                            {task.status === "in_progress"
+                              ? "Restart & Run"
+                              : "Apply & Retry"}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
 
                     {isBlockedOrFailed && (
                       <div
@@ -465,6 +815,8 @@ export default function TeamworkDagGraph({
           allTasks={tasks}
           notes={notes}
           taskStats={stats?.byTask?.[inspectedTask.id] ?? null}
+          runConfigJson={run.config_json}
+          agents={agents}
           onClose={() => setInspectedTaskId(null)}
           onOpenWorkerSession={onOpenWorkerSession}
           onOpenWorkspaceFile={onOpenWorkspaceFile}

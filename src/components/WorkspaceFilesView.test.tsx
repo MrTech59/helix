@@ -200,4 +200,36 @@ describe("WorkspaceFilesView", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("renders inline image preview when imageDataUrl is returned", async () => {
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValueOnce([
+      "shot.png",
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:\\dev\\proj\\shot.png",
+      relativePath: "shot.png",
+      content: "",
+      sizeBytes: 1024,
+      truncated: false,
+      isBinary: true,
+      language: "plaintext",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    render(
+      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("shot.png")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText("shot.png"));
+
+    await waitFor(() => {
+      const img = screen.getByRole("img", { name: "shot.png" });
+      expect(img).toHaveAttribute(
+        "src",
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+    });
+  });
 });

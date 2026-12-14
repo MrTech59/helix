@@ -425,6 +425,7 @@ export interface WorkspaceFileContent {
   truncated: boolean;
   isBinary: boolean;
   language: string;
+  imageDataUrl?: string | null;
 }
 
 export interface GenerateTeamPresetInput {
@@ -492,6 +493,7 @@ export interface TeamworkTask {
   acceptance_criteria: string;
   assigned_role: string;
   agent_connection_id?: string | null;
+  config_options_json?: string;
   depends_on_json: string;
   status: TeamworkTaskStatus | string;
   use_worktree: boolean;

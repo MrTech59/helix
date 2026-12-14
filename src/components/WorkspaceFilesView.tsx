@@ -824,6 +824,18 @@ export default function WorkspaceFilesView({
               <div className="p-3 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs">
                 {activeFileTab.error}
               </div>
+            ) : activeFileTab.data?.imageDataUrl ? (
+              <div className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl border border-border/70 bg-card/40">
+                <img
+                  src={activeFileTab.data.imageDataUrl}
+                  alt={activeFileTab.label}
+                  className="max-w-full max-h-[75vh] object-contain rounded-lg border border-border/60"
+                />
+                <span className="text-[11px] text-muted-foreground font-mono">
+                  {activeFileTab.data.relativePath} ·{" "}
+                  {(activeFileTab.data.sizeBytes / 1024).toFixed(1)} KB
+                </span>
+              </div>
             ) : activeFileTab.data?.isBinary ? (
               <div className="text-center py-12 text-xs text-muted-foreground">
                 Binary file ({activeFileTab.data.sizeBytes} bytes) — preview not

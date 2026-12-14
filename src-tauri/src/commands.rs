@@ -1447,6 +1447,7 @@ pub async fn retry_teamwork_task(
     task_id: String,
     assigned_role: Option<String>,
     agent_connection_id: Option<String>,
+    config_options: Option<std::collections::HashMap<String, String>>,
 ) -> Result<helix_core::teamwork::TeamworkTask, String> {
     helix_core::teamwork::engine::retry_teamwork_task(
         Some(sink_for(&app)),
@@ -1455,6 +1456,27 @@ pub async fn retry_teamwork_task(
         task_id,
         assigned_role,
         agent_connection_id,
+        config_options,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn update_teamwork_run_config(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    run_id: String,
+    max_retries: Option<i64>,
+    max_parallel_workers: Option<i64>,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::teamwork::engine::update_teamwork_run_config(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        run_id,
+        max_retries,
+        max_parallel_workers,
     )
     .await
 }
