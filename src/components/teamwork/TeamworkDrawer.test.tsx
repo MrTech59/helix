@@ -193,14 +193,17 @@ describe("TeamworkDrawer", () => {
       />,
     );
 
-    const roleSelect = screen.getByLabelText("Role for T1") as HTMLSelectElement;
-    const optionValues = Array.from(roleSelect.options).map((o) => o.value);
+    const roleTrigger = screen.getByLabelText("Role for T1");
+    expect(roleTrigger).toHaveTextContent("visual_audio_designer");
+    fireEvent.click(roleTrigger);
+    const optionValues = screen
+      .getAllByRole("option")
+      .map((o) => o.textContent?.trim());
     expect(optionValues).toEqual([
       "gameplay_implementer",
       "visual_audio_designer",
       "qa_playtester",
     ]);
-    expect(roleSelect.value).toBe("visual_audio_designer");
   });
 
   it("keeps sidebar task cards compact without inline More/Less and opens Task Inspector Modal on card click", () => {

@@ -32,6 +32,7 @@ import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkTaskModal from "./TeamworkTaskModal";
@@ -425,26 +426,28 @@ export default function TeamworkDrawer({
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                       {editable ? (
                         <>
-                          <select
-                            aria-label={`Role for ${task.task_key}`}
-                            value={task.assigned_role}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              onUpdateTask(task.id, {
-                                assignedRole: e.target.value,
-                              })
-                            }
-                            className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
-                          >
-                            {(availableWorkerRoles.includes(task.assigned_role)
+                          <SearchableConfigSelect
+                            ariaLabel={`Role for ${task.task_key}`}
+                            optionName="Role"
+                            choices={(availableWorkerRoles.includes(
+                              task.assigned_role,
+                            )
                               ? availableWorkerRoles
                               : [task.assigned_role, ...availableWorkerRoles]
-                            ).map((roleKey) => (
-                              <option key={roleKey} value={roleKey}>
-                                {roleKey}
-                              </option>
-                            ))}
-                          </select>
+                            ).map((roleKey) => ({
+                              value: roleKey,
+                              name: roleKey,
+                            }))}
+                            value={task.assigned_role}
+                            variant="compact"
+                            triggerClassName="w-auto h-6 px-1.5 text-[11px]"
+                            stopPropagation
+                            onChange={(val) =>
+                              onUpdateTask(task.id, {
+                                assignedRole: val,
+                              })
+                            }
+                          />
                           <label
                             onClick={(e) => e.stopPropagation()}
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border cursor-pointer"
@@ -596,23 +599,24 @@ export default function TeamworkDrawer({
                           Retry
                         </Button>
                         {agents.length > 0 && (
-                          <select
-                            aria-label={`Reassign ${task.task_key}`}
-                            defaultValue=""
-                            onChange={(e) => {
-                              if (e.target.value) {
-                                onRetryTask(task.id, null, e.target.value);
+                          <SearchableConfigSelect
+                            ariaLabel={`Reassign ${task.task_key}`}
+                            optionName="Reassign agent"
+                            choices={agents.map((a) => ({
+                              value: a.id,
+                              name: a.name,
+                            }))}
+                            value=""
+                            placeholder="Reassign agent…"
+                            variant="compact"
+                            triggerClassName="w-auto h-6 px-1.5 text-[11px]"
+                            stopPropagation
+                            onChange={(val) => {
+                              if (val) {
+                                onRetryTask(task.id, null, val);
                               }
                             }}
-                            className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
-                          >
-                            <option value="">Reassign agent…</option>
-                            {agents.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name}
-                              </option>
-                            ))}
-                          </select>
+                          />
                         )}
                         <Button
                           type="button"
@@ -642,17 +646,18 @@ export default function TeamworkDrawer({
                     onChange={(e) => setNewTaskTitle(e.target.value)}
                     className="flex-1 h-7 px-2 rounded border border-input bg-background text-xs"
                   />
-                  <select
+                  <SearchableConfigSelect
+                    ariaLabel="New task role"
+                    optionName="Role"
+                    choices={availableWorkerRoles.map((roleKey) => ({
+                      value: roleKey,
+                      name: roleKey,
+                    }))}
                     value={newTaskRole}
-                    onChange={(e) => setNewTaskRole(e.target.value)}
-                    className="h-7 px-1.5 rounded border border-input bg-background text-xs"
-                  >
-                    {availableWorkerRoles.map((roleKey) => (
-                      <option key={roleKey} value={roleKey}>
-                        {roleKey}
-                      </option>
-                    ))}
-                  </select>
+                    variant="compact"
+                    triggerClassName="w-auto h-7 px-1.5 text-xs"
+                    onChange={setNewTaskRole}
+                  />
                   <Button type="submit" size="sm" className="h-7 px-2">
                     <Plus className="h-3.5 w-3.5" />
                   </Button>

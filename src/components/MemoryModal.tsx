@@ -18,6 +18,7 @@ import {
   retainMemory,
   setMemoryPinned,
 } from "../api";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import type {
   MemoryConfig,
   MemoryItem,
@@ -211,19 +212,19 @@ export default function MemoryModal({
         </div>
 
         <div className="p-3 border-b border-border bg-muted/20 flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Memory scope"
+          <SearchableConfigSelect
+            ariaLabel="Memory scope"
+            optionName="Memory scope"
+            choices={projects.map((p) => ({
+              value: p.id,
+              name: `Project: ${p.name}`,
+            }))}
             value={selectedProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
-            className="h-8 px-2.5 rounded-md border border-input bg-background text-xs"
-          >
-            <option value="">Global memory</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                Project: {p.name}
-              </option>
-            ))}
-          </select>
+            emptyOptionLabel="Global memory"
+            variant="compact"
+            triggerClassName="w-auto min-w-[140px] h-8 px-2.5 rounded-md text-xs"
+            onChange={setSelectedProjectId}
+          />
 
           <form
             onSubmit={(e) => {

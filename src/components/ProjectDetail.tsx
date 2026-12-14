@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import type {
   AgentConnection,
-  ConfigOptionChoice,
   McpServer,
   PermissionPolicy,
   PermissionRule,
@@ -23,6 +22,7 @@ import type {
   SessionConfigOption,
   Skill,
 } from "../types";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Input } from "./ui/input";
@@ -76,23 +76,6 @@ function parseDefaultConfigOptions(raw: string): Record<string, string> {
     // ignore invalid JSON
   }
   return {};
-}
-
-function groupConfigChoices(
-  choices: ConfigOptionChoice[],
-): Array<{ label: string | null; items: ConfigOptionChoice[] }> {
-  const groups: Array<{ label: string | null; items: ConfigOptionChoice[] }> =
-    [];
-  for (const choice of choices) {
-    const label = choice.group ?? null;
-    const last = groups[groups.length - 1];
-    if (last && last.label === label) {
-      last.items.push(choice);
-    } else {
-      groups.push({ label, items: [choice] });
-    }
-  }
-  return groups;
 }
 
 function projectInitials(name: string): string {
@@ -609,12 +592,19 @@ export default function ProjectDetail({
               >
                 Agent:
               </label>
-              <select
+              <SearchableConfigSelect
                 id="project-quick-agent"
-                aria-label="Default ACP agent"
+                ariaLabel="Default ACP agent"
+                optionName="Default ACP agent"
+                choices={agentConnections.map((conn) => ({
+                  value: conn.id,
+                  name: conn.name,
+                }))}
                 value={defaultAgentId ?? ""}
-                onChange={(e) => {
-                  const next = e.target.value || null;
+                emptyOptionLabel="Global default"
+                variant="pill"
+                onChange={(val) => {
+                  const next = val || null;
                   setDefaultAgentId(next);
                   setDefaultConfigOptions({});
                   void persistProjectFields({
@@ -622,21 +612,7 @@ export default function ProjectDetail({
                     defaultConfigOptions: {},
                   });
                 }}
-                className="bg-transparent text-foreground font-medium focus:outline-none cursor-pointer"
-              >
-                <option value="" className="bg-card text-foreground">
-                  Global default
-                </option>
-                {agentConnections.map((conn) => (
-                  <option
-                    key={conn.id}
-                    value={conn.id}
-                    className="bg-card text-foreground"
-                  >
-                    {conn.name}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
 
             {isProbingAgent && (
@@ -656,12 +632,17 @@ export default function ProjectDetail({
                 >
                   {opt.name.replace(/\s+Level$/i, "")}:
                 </label>
-                <select
+                <SearchableConfigSelect
                   id={`project-quick-opt-${opt.id}`}
-                  aria-label={`Default ${opt.name}`}
+                  ariaLabel={`Default ${opt.name}`}
+                  optionName={opt.name}
+                  optionId={opt.id}
+                  optionCategory={opt.category}
+                  choices={opt.options}
                   value={defaultConfigOptions[opt.id] ?? ""}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  emptyOptionLabel="Default"
+                  variant="pill"
+                  onChange={(val) => {
                     const nextOpts = { ...defaultConfigOptions };
                     if (val) nextOpts[opt.id] = val;
                     else delete nextOpts[opt.id];
@@ -670,41 +651,7 @@ export default function ProjectDetail({
                       defaultConfigOptions: nextOpts,
                     });
                   }}
-                  className="bg-transparent text-foreground font-medium focus:outline-none cursor-pointer max-w-[160px]"
-                >
-                  <option value="" className="bg-card text-foreground">
-                    Default
-                  </option>
-                  {groupConfigChoices(opt.options).map((grp, idx) =>
-                    grp.label ? (
-                      <optgroup
-                        key={`${grp.label}-${idx}`}
-                        label={grp.label}
-                        className="bg-card text-foreground"
-                      >
-                        {grp.items.map((choice) => (
-                          <option
-                            key={choice.value}
-                            value={choice.value}
-                            className="bg-card text-foreground"
-                          >
-                            {choice.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : (
-                      grp.items.map((choice) => (
-                        <option
-                          key={choice.value}
-                          value={choice.value}
-                          className="bg-card text-foreground"
-                        >
-                          {choice.name}
-                        </option>
-                      ))
-                    ),
-                  )}
-                </select>
+                />
               </div>
             ))}
 
@@ -715,24 +662,22 @@ export default function ProjectDetail({
               >
                 Permissions:
               </label>
-              <select
+              <SearchableConfigSelect
                 id="project-quick-permissions"
-                aria-label="Tool permissions"
+                ariaLabel="Tool permissions"
+                optionName="Tool permissions"
+                choices={[
+                  { value: "ask", name: "Ask" },
+                  { value: "allow_all", name: "Allow all" },
+                ]}
                 value={permissionPolicy}
-                onChange={(e) => {
-                  const next = e.target.value as PermissionPolicy;
+                variant="pill"
+                onChange={(val) => {
+                  const next = val as PermissionPolicy;
                   setPermissionPolicy(next);
                   void persistProjectFields({ permissionPolicy: next });
                 }}
-                className="bg-transparent text-foreground font-medium focus:outline-none cursor-pointer"
-              >
-                <option value="ask" className="bg-card text-foreground">
-                  Ask
-                </option>
-                <option value="allow_all" className="bg-card text-foreground">
-                  Allow all
-                </option>
-              </select>
+              />
             </div>
 
             {probeError && (
@@ -1145,17 +1090,19 @@ export default function ProjectDetail({
                     >
                       Provider
                     </label>
-                    <select
+                    <SearchableConfigSelect
                       id="project-memory-provider"
-                      aria-label="Project memory provider"
-                      className="w-full h-9 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                      ariaLabel="Project memory provider"
+                      optionName="Memory provider"
+                      choices={[
+                        { value: "local", name: "Local SQLite" },
+                        { value: "hindsight", name: "Hindsight" },
+                      ]}
                       value={memoryProvider}
-                      onChange={(e) => setMemoryProvider(e.target.value)}
-                    >
-                      <option value="">Use global setting</option>
-                      <option value="local">Local SQLite</option>
-                      <option value="hindsight">Hindsight</option>
-                    </select>
+                      emptyOptionLabel="Use global setting"
+                      variant="form"
+                      onChange={setMemoryProvider}
+                    />
                   </div>
                   <div className="space-y-1">
                     <label

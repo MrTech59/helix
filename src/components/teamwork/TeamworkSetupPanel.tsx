@@ -34,6 +34,7 @@ import {
 } from "../../api";
 import { resolveConfigOptionForCommand } from "../../utils/slashCommands";
 import { cn } from "../../lib/utils";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import type { TeamworkDraftConfig } from "./TeamworkComposerControl";
 
@@ -598,19 +599,19 @@ export default function TeamworkSetupPanel({
       {/* Preset Bar */}
       <div className="shrink-0 px-3.5 py-2.5 border-b border-border/60 space-y-2">
         <div className="flex items-center gap-1.5">
-          <select
-            aria-label="Team preset"
+          <SearchableConfigSelect
+            ariaLabel="Team preset"
+            optionName="Team preset"
+            choices={presets.map((p) => ({
+              value: p.id,
+              name: `Preset: ${p.name}`,
+            }))}
             value={config.presetId ?? ""}
-            onChange={(e) => handleSelectPreset(e.target.value)}
-            className="flex-1 min-w-0 h-7 px-2 rounded-md border border-input bg-background text-xs"
-          >
-            <option value="">Preset: Custom Team Configuration</option>
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                Preset: {p.name}
-              </option>
-            ))}
-          </select>
+            emptyOptionLabel="Preset: Custom Team Configuration"
+            variant="compact"
+            triggerClassName="flex-1 min-w-0 h-7 px-2 rounded-md text-xs"
+            onChange={handleSelectPreset}
+          />
           {onSavePreset && (
             <Button
               type="button"
@@ -749,18 +750,18 @@ export default function TeamworkSetupPanel({
 
             <div className="flex items-center justify-between gap-2">
               {agents.length > 1 ? (
-                <select
-                  aria-label="Agent for AI team builder"
+                <SearchableConfigSelect
+                  ariaLabel="Agent for AI team builder"
+                  optionName="Agent"
+                  choices={agents.map((a) => ({
+                    value: a.id,
+                    name: a.name,
+                  }))}
                   value={aiAgentId}
-                  onChange={(e) => setAiAgentId(e.target.value)}
-                  className="min-w-0 flex-1 h-7 px-2 rounded border border-input bg-background text-[11px] truncate"
-                >
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
+                  variant="compact"
+                  triggerClassName="min-w-0 flex-1 h-7 px-2 text-[11px]"
+                  onChange={setAiAgentId}
+                />
               ) : (
                 <span className="text-[10px] text-muted-foreground">
                   Ctrl+Enter to generate
@@ -1070,26 +1071,27 @@ export default function TeamworkSetupPanel({
                           }
                           className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-xs font-medium"
                         />
-                        <select
-                          aria-label={`Agent for ${role.label}`}
+                        <SearchableConfigSelect
+                          ariaLabel={`Agent for ${role.label}`}
+                          optionName="Agent"
+                          choices={agents.map((a) => {
+                            const noMcp = mcpSupportByAgent[a.id] === false;
+                            return {
+                              value: a.id,
+                              name: noMcp ? `${a.name} (No HTTP MCP)` : a.name,
+                              disabled: noMcp,
+                            };
+                          })}
                           value={role.agentConnectionId ?? ""}
-                          onChange={(e) =>
+                          emptyOptionLabel="Session default agent"
+                          variant="compact"
+                          triggerClassName="min-w-0 w-full h-7 px-2 text-xs"
+                          onChange={(val) =>
                             updateRole(idx, {
-                              agentConnectionId: e.target.value || null,
+                              agentConnectionId: val || null,
                             })
                           }
-                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-xs truncate"
-                        >
-                          <option value="">Session default agent</option>
-                          {agents.map((a) => {
-                            const noMcp = mcpSupportByAgent[a.id] === false;
-                            return (
-                              <option key={a.id} value={a.id} disabled={noMcp}>
-                                {noMcp ? `${a.name} (No HTTP MCP)` : a.name}
-                              </option>
-                            );
-                          })}
-                        </select>
+                        />
                       </div>
 
                       {(() => {
@@ -1114,23 +1116,18 @@ export default function TeamworkSetupPanel({
 
                       <div className="grid grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] items-center gap-1.5">
                         {modelOpt && modelOpt.options.length > 0 ? (
-                          <select
-                            aria-label={`Model for ${role.label}`}
+                          <SearchableConfigSelect
+                            ariaLabel={`Model for ${role.label}`}
+                            optionName={modelOpt.name || "Model"}
+                            optionId={modelOpt.id}
+                            optionCategory={modelOpt.category ?? "model"}
+                            choices={modelOpt.options}
                             value={modelValue}
-                            onChange={(e) =>
-                              setConfigOpt(modelKey, e.target.value)
-                            }
-                            className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-[11px] truncate"
-                          >
-                            <option value="">{inheritModelLabel}</option>
-                            {modelOpt.options.map((choice) => (
-                              <option key={choice.value} value={choice.value}>
-                                {choice.group
-                                  ? `${choice.group} · ${choice.name}`
-                                  : choice.name}
-                              </option>
-                            ))}
-                          </select>
+                            emptyOptionLabel={inheritModelLabel}
+                            alwaysShowSearch
+                            variant="compact"
+                            onChange={(val) => setConfigOpt(modelKey, val)}
+                          />
                         ) : (
                           <input
                             type="text"
@@ -1146,21 +1143,18 @@ export default function TeamworkSetupPanel({
                           />
                         )}
 
-                        <select
-                          aria-label={`Thinking level for ${role.label}`}
+                        <SearchableConfigSelect
+                          ariaLabel={`Thinking level for ${role.label}`}
+                          optionName="Thinking level"
+                          choices={thinkingChoices.map((choice) => ({
+                            value: choice.value,
+                            name: `Thinking: ${choice.name}`,
+                          }))}
                           value={thoughtValue}
-                          onChange={(e) =>
-                            setConfigOpt(thoughtKey, e.target.value)
-                          }
-                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-[11px] truncate"
-                        >
-                          <option value="">{inheritThoughtLabel}</option>
-                          {thinkingChoices.map((choice) => (
-                            <option key={choice.value} value={choice.value}>
-                              Thinking: {choice.name}
-                            </option>
-                          ))}
-                        </select>
+                          emptyOptionLabel={inheritThoughtLabel}
+                          variant="compact"
+                          onChange={(val) => setConfigOpt(thoughtKey, val)}
+                        />
                       </div>
 
                       <textarea

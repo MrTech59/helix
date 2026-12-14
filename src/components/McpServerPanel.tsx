@@ -14,6 +14,7 @@ import KeyValueSecretsEditor, {
   type KvSecretRow,
 } from "./KeyValueSecretsEditor";
 import { sanitizeSecretName } from "./SecretFieldInput";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Input } from "./ui/input";
@@ -461,18 +462,18 @@ export default function McpServerPanel({
                 <label className="block text-xs font-medium text-muted-foreground mb-1">
                   Preset
                 </label>
-                <select
-                  aria-label="MCP Preset"
-                  className="w-full h-9 px-2.5 rounded-md border border-input bg-background text-sm"
+                <SearchableConfigSelect
+                  ariaLabel="MCP Preset"
+                  optionName="MCP Preset"
+                  choices={MCP_PRESETS.map((p) => ({
+                    value: p.id,
+                    name: p.label,
+                  }))}
                   value={presetId}
-                  onChange={(e) => applyPreset(e.target.value)}
-                >
-                  {MCP_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
+                  variant="form"
+                  triggerClassName="text-sm"
+                  onChange={applyPreset}
+                />
               </div>
             )}
 
@@ -492,19 +493,22 @@ export default function McpServerPanel({
                 <label className="block text-xs font-medium text-muted-foreground mb-1">
                   Transport
                 </label>
-                <select
-                  aria-label="MCP Transport"
-                  className="w-full h-9 px-2.5 rounded-md border border-input bg-background text-sm"
+                <SearchableConfigSelect
+                  ariaLabel="MCP Transport"
+                  optionName="MCP Transport"
+                  choices={[
+                    { value: "stdio", name: "stdio" },
+                    { value: "http", name: "http" },
+                  ]}
                   value={transport}
-                  onChange={(e) => {
-                    const nextTr = e.target.value as McpTransport;
+                  variant="form"
+                  triggerClassName="text-sm"
+                  onChange={(val) => {
+                    const nextTr = val as McpTransport;
                     setTransport(nextTr);
                     syncQuickToJson(nextTr, command, argsText, url);
                   }}
-                >
-                  <option value="stdio">stdio</option>
-                  <option value="http">http</option>
-                </select>
+                />
               </div>
             </div>
 

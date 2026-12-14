@@ -21,6 +21,7 @@ import {
   revokeEmbeddedPairedDevice,
   setEmbeddedServerConfig,
 } from "../api";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import type {
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
@@ -398,15 +399,18 @@ export default function BackendSwitcherPanel({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-              <select
-                aria-label="Remote server bind address"
+              <SearchableConfigSelect
+                ariaLabel="Remote server bind address"
+                optionName="Bind address"
+                choices={[
+                  { value: "0.0.0.0", name: "All interfaces / LAN (0.0.0.0)" },
+                  { value: "127.0.0.1", name: "Localhost only (127.0.0.1)" },
+                ]}
                 value={embeddedHost}
-                onChange={(e) => setEmbeddedHost(e.target.value)}
-                className="px-2.5 py-1.5 text-xs rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
-              >
-                <option value="0.0.0.0">All interfaces / LAN (0.0.0.0)</option>
-                <option value="127.0.0.1">Localhost only (127.0.0.1)</option>
-              </select>
+                variant="compact"
+                triggerClassName="h-8 px-2.5 text-xs"
+                onChange={setEmbeddedHost}
+              />
               <input
                 type="number"
                 min={1}

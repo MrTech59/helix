@@ -25,6 +25,7 @@ import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkTaskModal from "./TeamworkTaskModal";
@@ -365,23 +366,24 @@ export default function TeamworkDagGraph({
                           Retry
                         </Button>
                         {agents.length > 0 && (
-                          <select
-                            aria-label={`Reassign ${task.task_key}`}
-                            defaultValue=""
-                            onChange={(e) => {
-                              if (e.target.value) {
-                                onRetryTask(task.id, null, e.target.value);
+                          <SearchableConfigSelect
+                            ariaLabel={`Reassign ${task.task_key}`}
+                            optionName="Reassign agent"
+                            choices={agents.map((a) => ({
+                              value: a.id,
+                              name: a.name,
+                            }))}
+                            value=""
+                            placeholder="Reassign…"
+                            variant="compact"
+                            triggerClassName="w-auto h-6 px-1.5 text-[11px]"
+                            stopPropagation
+                            onChange={(val) => {
+                              if (val) {
+                                onRetryTask(task.id, null, val);
                               }
                             }}
-                            className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
-                          >
-                            <option value="">Reassign…</option>
-                            {agents.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name}
-                              </option>
-                            ))}
-                          </select>
+                          />
                         )}
                         <Button
                           type="button"

@@ -91,14 +91,14 @@ describe("TeamworkSetupPanel", () => {
     );
     expect(plannerInstrMatches).toHaveLength(1);
 
-    await waitFor(() => {
-      const modelSelect = screen.getByLabelText("Model for Planner");
-      expect(modelSelect.tagName).toBe("SELECT");
+    const modelTrigger = await screen.findByRole("button", {
+      name: "Model for Planner",
     });
+    fireEvent.click(modelTrigger);
+    const modelSearch = screen.getByLabelText("Filter model options");
+    fireEvent.change(modelSearch, { target: { value: "sonnet" } });
+    fireEvent.click(screen.getByRole("option", { name: /Claude Sonnet 4.6/i }));
 
-    fireEvent.change(screen.getByLabelText("Model for Planner"), {
-      target: { value: "claude-sonnet-4-6" },
-    });
     expect(onChangeConfig).toHaveBeenCalledWith(
       expect.objectContaining({
         roles: expect.arrayContaining([
@@ -112,9 +112,8 @@ describe("TeamworkSetupPanel", () => {
       }),
     );
 
-    fireEvent.change(screen.getByLabelText("Thinking level for Planner"), {
-      target: { value: "high" },
-    });
+    fireEvent.click(screen.getByLabelText("Thinking level for Planner"));
+    fireEvent.click(screen.getByRole("option", { name: "Thinking: High" }));
     expect(onChangeConfig).toHaveBeenCalledWith(
       expect.objectContaining({
         roles: expect.arrayContaining([
@@ -388,16 +387,18 @@ describe("TeamworkSetupPanel", () => {
       />,
     );
 
+    fireEvent.click(screen.getByLabelText("Agent for Planner"));
+
     await waitFor(() => {
       const legacyOption = screen.getByRole("option", {
         name: /Legacy Agent \(No HTTP MCP\)/i,
-      }) as HTMLOptionElement;
-      expect(legacyOption.disabled).toBe(true);
+      }) as HTMLButtonElement;
+      expect(legacyOption).toBeDisabled();
     });
 
     const supportedOption = screen.getByRole("option", {
       name: "Claude Code",
-    }) as HTMLOptionElement;
-    expect(supportedOption.disabled).toBe(false);
+    }) as HTMLButtonElement;
+    expect(supportedOption).not.toBeDisabled();
   });
 });

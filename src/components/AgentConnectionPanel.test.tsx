@@ -81,14 +81,14 @@ describe("AgentConnectionPanel", () => {
 
     // Quick-add preset chip populates preset and agent name in one click
     await user.click(screen.getByRole("button", { name: "+ Antigravity" }));
-    expect(screen.getByLabelText("Agent preset")).toHaveValue("antigravity");
+    expect(screen.getByLabelText("Agent preset")).toHaveTextContent(
+      "Antigravity",
+    );
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue("Antigravity");
 
     // Selecting a preset populates name and config while keeping JSON collapsed
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "claude-code",
-    );
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(screen.getByRole("option", { name: "Claude Code" }));
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue("Claude Code");
     expect(screen.queryByPlaceholderText(/"command": "agy"/)).not.toBeInTheDocument();
 
@@ -176,10 +176,8 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "deepseek-harness",
-    );
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(screen.getByRole("option", { name: "DeepSeek Harness" }));
 
     await waitFor(() => {
       expect(
@@ -225,10 +223,8 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "deepseek-harness",
-    );
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(screen.getByRole("option", { name: "DeepSeek Harness" }));
 
     await waitFor(() => {
       expect(screen.getByLabelText("Executable path")).toHaveValue(
@@ -252,6 +248,7 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
+    await user.click(screen.getByLabelText("Agent preset"));
     expect(
       screen.getByRole("option", { name: "Devin CLI" }),
     ).toBeInTheDocument();
@@ -259,10 +256,7 @@ describe("AgentConnectionPanel", () => {
       screen.getByRole("option", { name: "Devin Desktop" }),
     ).toBeInTheDocument();
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "devin-desktop",
-    );
+    await user.click(screen.getByRole("option", { name: "Devin Desktop" }));
 
     await waitFor(() => {
       expect(api.detectAgentExecutable).toHaveBeenCalledWith("devin-desktop");
@@ -312,10 +306,11 @@ describe("AgentConnectionPanel", () => {
     const editButtons = screen.getAllByRole("button", { name: "Edit" });
     await user.click(editButtons[0]);
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent default Model"),
-      "opus",
+    await user.click(
+      screen.getByRole("button", { name: "Agent default Model" }),
     );
+    await user.type(screen.getByLabelText("Filter model options"), "opus");
+    await user.click(screen.getByRole("option", { name: "Opus" }));
     await user.click(screen.getByRole("button", { name: "Update agent" }));
 
     expect(api.updateAgentConnection).toHaveBeenCalledWith(
@@ -338,7 +333,8 @@ describe("AgentConnectionPanel", () => {
     });
 
     // 1. Hermes (Local)
-    await user.selectOptions(screen.getByLabelText("Agent preset"), "hermes");
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(screen.getByRole("option", { name: "Hermes (Local)" }));
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
       "Hermes (Local)",
     );
@@ -350,9 +346,9 @@ describe("AgentConnectionPanel", () => {
     );
 
     // 2. Hermes (Remote SSH) validates SSH host and builds ssh -T config
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "hermes-ssh",
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(
+      screen.getByRole("option", { name: "Hermes (Remote SSH)" }),
     );
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
       "Hermes (Remote SSH)",
@@ -392,9 +388,9 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "hermes-gateway",
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(
+      screen.getByRole("option", { name: "Hermes (Remote HTTP Gateway)" }),
     );
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue(
       "Hermes (Remote HTTP Gateway)",
@@ -500,10 +496,8 @@ describe("AgentConnectionPanel", () => {
       screen.queryByRole("button", { name: "Close ACP Agents" }),
     ).not.toBeInTheDocument();
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "claude-code",
-    );
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(screen.getByRole("option", { name: "Claude Code" }));
     await user.click(screen.getByRole("button", { name: "Add agent" }));
 
     await waitFor(() => {
@@ -526,10 +520,8 @@ describe("AgentConnectionPanel", () => {
       expect(screen.getByText("Antigravity")).toBeInTheDocument();
     });
 
-    await user.selectOptions(
-      screen.getByLabelText("Agent preset"),
-      "opencode",
-    );
+    await user.click(screen.getByLabelText("Agent preset"));
+    await user.click(screen.getByRole("option", { name: "OpenCode" }));
     expect(screen.getByPlaceholderText("Agent name")).toHaveValue("OpenCode");
 
     await user.click(screen.getByRole("button", { name: "Add agent" }));

@@ -67,7 +67,10 @@ describe("McpServerPanel", () => {
     });
 
     // Select Context7 preset and submit
-    await user.selectOptions(screen.getByLabelText("MCP Preset"), "context7");
+    await user.click(screen.getByLabelText("MCP Preset"));
+    await user.click(
+      screen.getByRole("option", { name: /Context7/i }),
+    );
     expect(screen.getByLabelText("MCP Server Name")).toHaveValue("context7");
     await user.click(screen.getByRole("button", { name: "Add MCP Server" }));
 
@@ -114,7 +117,10 @@ describe("McpServerPanel", () => {
       expect(api.listMcpServers).toHaveBeenCalled();
     });
 
-    await user.selectOptions(screen.getByLabelText("MCP Preset"), "github");
+    await user.click(screen.getByLabelText("MCP Preset"));
+    await user.click(
+      screen.getByRole("option", { name: /GitHub/i }),
+    );
     const secretInput = screen.getByLabelText(
       "Environment Variables secret value 1",
     );

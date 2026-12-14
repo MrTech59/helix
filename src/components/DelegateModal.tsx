@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { GitFork, X } from "lucide-react";
 import type { AgentConnection } from "../types";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Button } from "./ui/button";
 
 interface DelegateModalProps {
@@ -87,19 +88,19 @@ export default function DelegateModal({
             >
               Target ACP Agent
             </label>
-            <select
+            <SearchableConfigSelect
               id="delegate-agent-select"
-              aria-label="Target ACP Agent"
+              ariaLabel="Target ACP Agent"
+              optionName="Target ACP Agent"
+              choices={agents.map((a) => ({
+                value: a.id,
+                name: `${a.name} (${a.transport})`,
+              }))}
               value={agentConnectionId}
-              onChange={(e) => setAgentConnectionId(e.target.value)}
-              className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs"
-            >
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({a.transport})
-                </option>
-              ))}
-            </select>
+              variant="compact"
+              triggerClassName="h-8 px-2.5 rounded-md text-xs"
+              onChange={setAgentConnectionId}
+            />
           </div>
 
           <div className="space-y-1">

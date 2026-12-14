@@ -130,22 +130,20 @@ describe("SettingsModal", () => {
       rememberOpenSessions: false,
     });
 
-    await user.selectOptions(
-      screen.getByLabelText("Quick chat tool permissions"),
-      "allow_all",
+    await user.click(screen.getByLabelText("Quick chat tool permissions"));
+    await user.click(
+      screen.getByRole("option", { name: "Allow all tool calls" }),
     );
     expect(api.updateQuickChatPermissionPolicy).toHaveBeenCalledWith(
       "allow_all",
     );
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("option", { name: "Command Prompt (cmd)" }),
-      ).toBeInTheDocument();
+      expect(api.listAvailableShells).toHaveBeenCalled();
     });
-    await user.selectOptions(
-      screen.getByLabelText("Preferred shell"),
-      "cmd",
+    await user.click(screen.getByLabelText("Preferred shell"));
+    await user.click(
+      screen.getByRole("option", { name: "Command Prompt (cmd)" }),
     );
     expect(api.updateTerminalConfig).toHaveBeenCalledWith({
       preferredShell: "cmd",
@@ -160,9 +158,9 @@ describe("SettingsModal", () => {
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Memory" }));
-    await user.selectOptions(
-      screen.getByLabelText("Active Provider"),
-      "hindsight",
+    await user.click(screen.getByLabelText("Active Provider"));
+    await user.click(
+      screen.getByRole("option", { name: "Hindsight (Vectorize)" }),
     );
     expect(api.updateMemoryConfig).toHaveBeenCalled();
     expect(screen.getByLabelText("Hindsight Base URL")).toBeInTheDocument();
@@ -233,9 +231,9 @@ describe("SettingsModal", () => {
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Memory" }));
-    await user.selectOptions(
-      screen.getByLabelText("Active Provider"),
-      "hindsight",
+    await user.click(screen.getByLabelText("Active Provider"));
+    await user.click(
+      screen.getByRole("option", { name: "Hindsight (Vectorize)" }),
     );
 
     const existingChip = await screen.findByRole("button", {

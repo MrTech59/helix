@@ -122,26 +122,23 @@ describe("ProjectDetail", () => {
     );
 
     // Quick-config pills update live without entering a separate Edit mode
-    await user.selectOptions(
-      screen.getByLabelText("Default ACP agent"),
-      "a1",
-    );
+    await user.click(screen.getByLabelText("Default ACP agent"));
+    await user.click(screen.getByRole("option", { name: "Antigravity" }));
     await waitFor(() => {
       expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("a1", "C:\\temp");
     });
 
-    await user.selectOptions(
-      screen.getByLabelText("Default Model"),
-      "claude-sonnet-5-5",
+    await user.click(screen.getByRole("button", { name: "Default Model" }));
+    await user.type(screen.getByLabelText("Filter model options"), "sonnet");
+    await user.click(screen.getByRole("option", { name: /Sonnet 5.5/i }));
+
+    await user.click(
+      screen.getByRole("button", { name: "Default Thinking Level" }),
     );
-    await user.selectOptions(
-      screen.getByLabelText("Default Thinking Level"),
-      "medium",
-    );
-    await user.selectOptions(
-      screen.getByLabelText("Tool permissions"),
-      "allow_all",
-    );
+    await user.click(screen.getByRole("option", { name: "Medium" }));
+
+    await user.click(screen.getByLabelText("Tool permissions"));
+    await user.click(screen.getByRole("option", { name: "Allow all" }));
 
     expect(api.updateProject).toHaveBeenLastCalledWith(
       "p1",
@@ -241,10 +238,8 @@ describe("ProjectDetail", () => {
     expect(onOpenMemory).toHaveBeenCalledWith("p1");
 
     await user.click(screen.getByRole("tab", { name: "Configuration" }));
-    await user.selectOptions(
-      screen.getByLabelText("Project memory provider"),
-      "hindsight",
-    );
+    await user.click(screen.getByLabelText("Project memory provider"));
+    await user.click(screen.getByRole("option", { name: "Hindsight" }));
     await user.type(
       screen.getByLabelText("Project memory bank ID"),
       "proj-bank",

@@ -43,9 +43,9 @@ describe("ProjectCreateModal", () => {
       "helix-app",
     );
 
-    await user.selectOptions(
-      screen.getByLabelText("Tool permissions"),
-      "allow_all",
+    await user.click(screen.getByLabelText("Tool permissions"));
+    await user.click(
+      screen.getByRole("option", { name: "Allow all tool calls" }),
     );
 
     await user.click(screen.getByRole("button", { name: /Advanced Defaults/i }));
@@ -66,6 +66,47 @@ describe("ProjectCreateModal", () => {
           defaultAgentConnectionId: "a1",
           permissionPolicy: "allow_all",
           instructions: "Write TypeScript tests",
+        }),
+      );
+    });
+  });
+
+  it("renders searchable model dropdown when agent exposes model options and submits selected model", async () => {
+    const user = userEvent.setup();
+    const onCreate = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "claude-opus-4-6",
+        options: [
+          { value: "claude-opus-4-6", name: "Claude Opus 4.6", group: "Anthropic" },
+          { value: "gemini-3-flash", name: "Gemini 3 Flash", group: "Google" },
+        ],
+      },
+    ]);
+
+    render(<ProjectCreateModal onCreate={onCreate} onClose={vi.fn()} />);
+
+    const modelTrigger = await screen.findByRole("button", {
+      name: "Default Model",
+    });
+    await user.click(modelTrigger);
+
+    const searchInput = screen.getByLabelText("Filter model options");
+    await user.type(searchInput, "gemini");
+    await user.click(screen.getByRole("option", { name: /Gemini 3 Flash/i }));
+
+    await user.type(screen.getByPlaceholderText("Project name"), "Search App");
+    await user.click(screen.getByRole("button", { name: "Create Project" }));
+
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Search App",
+          defaultConfigOptions: { model: "gemini-3-flash" },
         }),
       );
     });

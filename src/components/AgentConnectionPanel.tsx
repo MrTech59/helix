@@ -15,11 +15,11 @@ import {
 import type {
   AgentConnection,
   AgentTestResult,
-  ConfigOptionChoice,
   SecretSummary,
   SessionConfigOption,
   Transport,
 } from "../types";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   createAgentConnection,
   deleteAgentConnection,
@@ -184,23 +184,6 @@ function parseDefaultConfigOptions(raw: string): Record<string, string> {
     // ignore invalid JSON
   }
   return {};
-}
-
-function groupConfigChoices(
-  choices: ConfigOptionChoice[],
-): Array<{ label: string | null; items: ConfigOptionChoice[] }> {
-  const groups: Array<{ label: string | null; items: ConfigOptionChoice[] }> =
-    [];
-  for (const choice of choices) {
-    const label = choice.group ?? null;
-    const last = groups[groups.length - 1];
-    if (last && last.label === label) {
-      last.items.push(choice);
-    } else {
-      groups.push({ label, items: [choice] });
-    }
-  }
-  return groups;
 }
 
 export default function AgentConnectionPanel({
@@ -677,20 +660,22 @@ export default function AgentConnectionPanel({
                 <label className="text-[11px] font-medium text-muted-foreground">
                   Preset
                 </label>
-                <select
-                  aria-label="Agent preset"
-                  className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                <SearchableConfigSelect
+                  ariaLabel="Agent preset"
+                  optionName="Preset"
+                  choices={[
+                    ...ACP_PRESETS.map((preset) => ({
+                      value: preset.id,
+                      name: preset.label,
+                    })),
+                    { value: "custom", name: "Custom (manual config)" },
+                  ]}
                   value={presetId}
-                  onChange={(e) => handlePresetChange(e.target.value)}
-                >
-                  <option value="">Select a preset...</option>
-                  {ACP_PRESETS.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </option>
-                  ))}
-                  <option value="custom">Custom (manual config)</option>
-                </select>
+                  emptyOptionLabel="Select a preset..."
+                  variant="compact"
+                  triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                  onChange={handlePresetChange}
+                />
               </div>
 
               <div className="space-y-1">
@@ -1049,21 +1034,27 @@ export default function AgentConnectionPanel({
                   <label className="text-xs font-medium text-muted-foreground">
                     Transport
                   </label>
-                  <select
-                    aria-label="Transport"
-                    className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  <SearchableConfigSelect
+                    ariaLabel="Transport"
+                    optionName="Transport"
+                    choices={[
+                      { value: "stdio", name: "stdio (subprocess)" },
+                      { value: "http", name: "HTTP / SSE" },
+                      { value: "websocket", name: "WebSocket" },
+                      {
+                        value: "hermes-gateway",
+                        name: "hermes-gateway (Hermes HTTP/WS)",
+                      },
+                    ]}
                     value={transport}
-                    onChange={(e) => {
-                      const t = e.target.value as Transport;
+                    variant="form"
+                    triggerClassName="px-3 text-sm"
+                    onChange={(val) => {
+                      const t = val as Transport;
                       setTransport(t);
                       if (!editing && !config.trim()) setConfig(exampleFor(t));
                     }}
-                  >
-                    <option value="stdio">stdio (subprocess)</option>
-                    <option value="http">HTTP / SSE</option>
-                    <option value="websocket">WebSocket</option>
-                    <option value="hermes-gateway">hermes-gateway (Hermes HTTP/WS)</option>
-                  </select>
+                  />
                 </div>
                 <textarea
                   className="w-full h-28 px-3 py-2 rounded-md border border-input bg-background font-mono text-xs focus:outline-none focus:ring-2 focus:ring-ring"
@@ -1090,12 +1081,17 @@ export default function AgentConnectionPanel({
                         <label className="text-xs text-muted-foreground">
                           {opt.name}
                         </label>
-                        <select
-                          aria-label={`Agent default ${opt.name}`}
-                          className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                        <SearchableConfigSelect
+                          ariaLabel={`Agent default ${opt.name}`}
+                          optionName={opt.name}
+                          optionId={opt.id}
+                          optionCategory={opt.category}
+                          choices={opt.options}
                           value={defaultConfigOptions[opt.id] ?? ""}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          emptyOptionLabel="Agent default"
+                          variant="compact"
+                          triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                          onChange={(val) => {
                             setDefaultConfigOptions((prev) => {
                               const next = { ...prev };
                               if (val) {
@@ -1106,32 +1102,7 @@ export default function AgentConnectionPanel({
                               return next;
                             });
                           }}
-                        >
-                          <option value="">Agent default</option>
-                          {groupConfigChoices(opt.options).map((grp, idx) =>
-                            grp.label ? (
-                              <optgroup
-                                key={`${grp.label}-${idx}`}
-                                label={grp.label}
-                              >
-                                {grp.items.map((choice) => (
-                                  <option
-                                    key={choice.value}
-                                    value={choice.value}
-                                  >
-                                    {choice.name}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            ) : (
-                              grp.items.map((choice) => (
-                                <option key={choice.value} value={choice.value}>
-                                  {choice.name}
-                                </option>
-                              ))
-                            ),
-                          )}
-                        </select>
+                        />
                       </div>
                     ))}
                   </div>

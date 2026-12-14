@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { isTauriEnv } from "../backend";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   checkForAppUpdate,
   FALLBACK_APP_VERSION,
@@ -504,20 +505,21 @@ export default function SettingsModal({
                         Applies to standalone Quick Chats without a project.
                       </p>
                     </div>
-                    <select
+                    <SearchableConfigSelect
                       id="setting-quick-chat-permissions"
-                      aria-label="Quick chat tool permissions"
+                      ariaLabel="Quick chat tool permissions"
+                      optionName="Quick chat tool permissions"
+                      choices={[
+                        { value: "ask", name: "Ask every time" },
+                        { value: "allow_all", name: "Allow all tool calls" },
+                      ]}
                       value={quickChatPermissionPolicy}
-                      onChange={(e) =>
-                        patchQuickChatPermissionPolicy(
-                          e.target.value as PermissionPolicy,
-                        )
+                      variant="compact"
+                      triggerClassName="w-auto min-w-[160px] h-8 px-2.5 rounded-md border-border text-xs shrink-0"
+                      onChange={(val) =>
+                        patchQuickChatPermissionPolicy(val as PermissionPolicy)
                       }
-                      className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground shrink-0"
-                    >
-                      <option value="ask">Ask every time</option>
-                      <option value="allow_all">Allow all tool calls</option>
-                    </select>
+                    />
                   </div>
                 </div>
 
@@ -541,20 +543,22 @@ export default function SettingsModal({
                           Advertised to ACP agents as your preferred host shell.
                         </p>
                       </div>
-                      <select
+                      <SearchableConfigSelect
                         id="setting-preferred-shell"
-                        aria-label="Preferred shell"
+                        ariaLabel="Preferred shell"
+                        optionName="Preferred shell"
+                        choices={[
+                          { value: "auto", name: "Auto (first detected)" },
+                          ...availableShells.map((shell) => ({
+                            value: shell.id,
+                            name: `${shell.name} (${shell.id})`,
+                          })),
+                        ]}
                         value={terminalConfig.preferredShell}
-                        onChange={(e) => patchTerminalConfig(e.target.value)}
-                        className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground shrink-0"
-                      >
-                        <option value="auto">Auto (first detected)</option>
-                        {availableShells.map((shell) => (
-                          <option key={shell.id} value={shell.id}>
-                            {shell.name} ({shell.id})
-                          </option>
-                        ))}
-                      </select>
+                        variant="compact"
+                        triggerClassName="w-auto min-w-[170px] h-8 px-2.5 rounded-md border-border text-xs shrink-0"
+                        onChange={(val) => patchTerminalConfig(val)}
+                      />
                     </div>
                     {availableShells.length > 0 && (
                       <p className="text-[11px] text-muted-foreground">
@@ -623,17 +627,20 @@ export default function SettingsModal({
                   >
                     Active Provider
                   </label>
-                  <select
+                  <SearchableConfigSelect
                     id="memory-provider-select"
-                    aria-label="Active Provider"
+                    ariaLabel="Active Provider"
+                    optionName="Active Provider"
+                    choices={[
+                      { value: "local", name: "Local SQLite (built-in)" },
+                      { value: "hindsight", name: "Hindsight (Vectorize)" },
+                      { value: "none", name: "Disabled" },
+                    ]}
                     value={memConfig.provider}
-                    onChange={(e) => void patchMemory({ provider: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs"
-                  >
-                    <option value="local">Local SQLite (built-in)</option>
-                    <option value="hindsight">Hindsight (Vectorize)</option>
-                    <option value="none">Disabled</option>
-                  </select>
+                    variant="compact"
+                    triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                    onChange={(val) => void patchMemory({ provider: val })}
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -643,22 +650,24 @@ export default function SettingsModal({
                   >
                     Retrieval Mode
                   </label>
-                  <select
+                  <SearchableConfigSelect
                     id="memory-retrieval-select"
-                    aria-label="Retrieval Mode"
+                    ariaLabel="Retrieval Mode"
+                    optionName="Retrieval Mode"
+                    choices={[
+                      {
+                        value: "mcp",
+                        name: "On-demand via MCP tools (Recommended)",
+                      },
+                      { value: "auto_recall", name: "Top-K Auto-Recall" },
+                      { value: "both", name: "Both (MCP + Auto-Recall)" },
+                      { value: "manual", name: "Manual only" },
+                    ]}
                     value={memConfig.retrievalMode}
-                    onChange={(e) =>
-                      void patchMemory({ retrievalMode: e.target.value })
-                    }
-                    className="w-full h-8 px-2.5 rounded-md border border-input bg-background text-xs"
-                  >
-                    <option value="mcp">
-                      On-demand via MCP tools (Recommended)
-                    </option>
-                    <option value="auto_recall">Top-K Auto-Recall</option>
-                    <option value="both">Both (MCP + Auto-Recall)</option>
-                    <option value="manual">Manual only</option>
-                  </select>
+                    variant="compact"
+                    triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                    onChange={(val) => void patchMemory({ retrievalMode: val })}
+                  />
                 </div>
 
                 {memConfig.provider === "hindsight" && (
