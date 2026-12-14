@@ -1,0 +1,179 @@
+import { useEffect, useRef, useState } from "react";
+
+interface TooltipState {
+  text: string;
+  left: number;
+  top: number;
+  placement: "top" | "bottom";
+}
+
+function findTooltipHost(target: EventTarget | null): HTMLElement | null {
+  let node = target instanceof Element ? target : null;
+  while (node) {
+    if (node instanceof HTMLElement) {
+      const title = node.getAttribute("title");
+      const stashed = node.getAttribute("data-helix-title");
+      if ((title && title.trim()) || (stashed && stashed.trim())) {
+        return node;
+      }
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function restoreTitle(el: HTMLElement | null) {
+  if (!el) return;
+  const stashed = el.getAttribute("data-helix-title");
+  if (stashed !== null) {
+    if (!el.hasAttribute("title")) {
+      el.setAttribute("title", stashed);
+    }
+    el.removeAttribute("data-helix-title");
+  }
+}
+
+export default function AppTooltipLayer() {
+  const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+  const activeElRef = useRef<HTMLElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const clearTimer = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
+    const hideTooltip = () => {
+      clearTimer();
+      restoreTitle(activeElRef.current);
+      activeElRef.current = null;
+      setTooltip(null);
+    };
+
+    const showForHost = (host: HTMLElement, immediate: boolean) => {
+      if (activeElRef.current && activeElRef.current !== host) {
+        restoreTitle(activeElRef.current);
+      }
+      clearTimer();
+
+      const rawTitle =
+        host.getAttribute("title") ?? host.getAttribute("data-helix-title");
+      if (!rawTitle || !rawTitle.trim()) {
+        activeElRef.current = null;
+        setTooltip(null);
+        return;
+      }
+
+      if (host.hasAttribute("title")) {
+        host.setAttribute("data-helix-title", rawTitle);
+        host.removeAttribute("title");
+      }
+      activeElRef.current = host;
+
+      const present = () => {
+        if (activeElRef.current !== host || !host.isConnected) return;
+        const rect = host.getBoundingClientRect();
+        const viewportWidth =
+          typeof window !== "undefined" ? window.innerWidth : 1024;
+        const placement: "top" | "bottom" = rect.top < 44 ? "bottom" : "top";
+        const centerX = rect.left + rect.width / 2;
+        const clampedLeft = Math.max(
+          12,
+          Math.min(centerX, Math.max(12, viewportWidth - 12)),
+        );
+        const top = placement === "top" ? rect.top - 8 : rect.bottom + 8;
+        setTooltip({
+          text: rawTitle,
+          left: clampedLeft,
+          top,
+          placement,
+        });
+      };
+
+      if (immediate) {
+        present();
+      } else {
+        timerRef.current = window.setTimeout(present, 150);
+      }
+    };
+
+    const handleMouseOver = (e: MouseEvent) => {
+      const host = findTooltipHost(e.target);
+      if (!host) {
+        if (activeElRef.current) hideTooltip();
+        return;
+      }
+      if (activeElRef.current === host) return;
+      showForHost(host, false);
+    };
+
+    const handleMouseOut = (e: MouseEvent) => {
+      const host = activeElRef.current;
+      if (!host) return;
+      const related = e.relatedTarget as Node | null;
+      if (related && host.contains(related)) return;
+      const nextHost = findTooltipHost(e.relatedTarget);
+      if (nextHost && nextHost === host) return;
+      hideTooltip();
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      const host = findTooltipHost(e.target);
+      if (!host) return;
+      showForHost(host, true);
+    };
+
+    const handleFocusOut = (e: FocusEvent) => {
+      const host = activeElRef.current;
+      if (!host) return;
+      const related = e.relatedTarget as Node | null;
+      if (related && host.contains(related)) return;
+      hideTooltip();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") hideTooltip();
+    };
+
+    document.addEventListener("mouseover", handleMouseOver, true);
+    document.addEventListener("mouseout", handleMouseOut, true);
+    document.addEventListener("focusin", handleFocusIn, true);
+    document.addEventListener("focusout", handleFocusOut, true);
+    document.addEventListener("pointerdown", hideTooltip, true);
+    document.addEventListener("scroll", hideTooltip, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+
+    return () => {
+      hideTooltip();
+      document.removeEventListener("mouseover", handleMouseOver, true);
+      document.removeEventListener("mouseout", handleMouseOut, true);
+      document.removeEventListener("focusin", handleFocusIn, true);
+      document.removeEventListener("focusout", handleFocusOut, true);
+      document.removeEventListener("pointerdown", hideTooltip, true);
+      document.removeEventListener("scroll", hideTooltip, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, []);
+
+  if (!tooltip) return null;
+
+  return (
+    <div
+      role="tooltip"
+      style={{
+        left: tooltip.left,
+        top: tooltip.top,
+        transform:
+          tooltip.placement === "top"
+            ? "translate(-50%, -100%)"
+            : "translate(-50%, 0)",
+      }}
+      className="fixed z-[9999] pointer-events-none rounded-lg bg-zinc-900 text-zinc-100 px-2.5 py-1 text-[11px] font-medium leading-snug shadow-xl border border-zinc-700 max-w-[260px] break-words"
+    >
+      {tooltip.text}
+    </div>
+  );
+}

@@ -108,7 +108,6 @@ export default function TeamworkComposerControl({
             role="switch"
             aria-checked={true}
             aria-label="Enable agent teamwork"
-            title="Disable agent teamwork"
             disabled={disabled}
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}

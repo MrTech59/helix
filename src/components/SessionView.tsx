@@ -3079,12 +3079,14 @@ export default function SessionView({
                   (s) => s.length > 1,
                 ).length;
 
+                const tooltipClass =
+                  "pointer-events-none absolute bottom-full right-0 mb-1.5 whitespace-nowrap rounded-lg bg-zinc-900 text-zinc-100 px-2.5 py-1 text-[11px] font-medium shadow-xl border border-zinc-700 opacity-0 group-hover/tip:opacity-100 group-focus-visible/tip:opacity-100 transition-opacity z-50";
+
                 const actionButtons = (
                   <>
                     <button
                       type="button"
                       aria-label="Remember message"
-                      title="Save to memory"
                       onClick={() => {
                         const scope = session.project_id
                           ? { scope: "project", projectId: session.project_id }
@@ -3096,38 +3098,46 @@ export default function SessionView({
                           })
                           .catch(() => {});
                       }}
-                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                     >
                       {rememberedMessageId === msg.id ? (
                         <Check className="h-3.5 w-3.5 text-emerald-500" />
                       ) : (
                         <BookmarkPlus className="h-3.5 w-3.5" />
                       )}
+                      <span role="tooltip" className={tooltipClass}>
+                        {rememberedMessageId === msg.id
+                          ? "Saved to memory"
+                          : "Save to memory"}
+                      </span>
                     </button>
                     <button
                       type="button"
                       aria-label="Quote message"
-                      title="Quote message"
                       onClick={() => handleQuoteSelection(msg.content)}
-                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                     >
                       <Quote className="h-3.5 w-3.5" />
+                      <span role="tooltip" className={tooltipClass}>
+                        Quote message
+                      </span>
                     </button>
                     {onBtwQuestion && (
                       <button
                         type="button"
                         aria-label="Start side chat"
-                        title="Start side chat with this message"
                         onClick={() => handleSideQuestionSelection(msg.content)}
-                        className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                        className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5" />
+                        <span role="tooltip" className={tooltipClass}>
+                          Start side chat
+                        </span>
                       </button>
                     )}
                     <button
                       type="button"
                       aria-label="Copy message"
-                      title="Copy message"
                       onClick={() => {
                         if (navigator.clipboard) {
                           navigator.clipboard.writeText(msg.content).catch(() => {});
@@ -3135,13 +3145,16 @@ export default function SessionView({
                         setCopiedMessageId(msg.id);
                         setTimeout(() => setCopiedMessageId(null), 1500);
                       }}
-                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                     >
                       {copiedMessageId === msg.id ? (
                         <Check className="h-3.5 w-3.5 text-emerald-500" />
                       ) : (
                         <Copy className="h-3.5 w-3.5" />
                       )}
+                      <span role="tooltip" className={tooltipClass}>
+                        {copiedMessageId === msg.id ? "Copied!" : "Copy message"}
+                      </span>
                     </button>
                   </>
                 );

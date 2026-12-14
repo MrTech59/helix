@@ -1979,6 +1979,12 @@ describe("SessionView", () => {
     );
     expect(screen.getByLabelText("Response time: 2.5s")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+    const rememberBtn = screen.getByRole("button", { name: "Remember message" });
+    expect(rememberBtn).not.toHaveAttribute("title");
+    const rememberTooltip = rememberBtn.querySelector('[role="tooltip"]')!;
+    expect(rememberTooltip).toHaveTextContent("Save to memory");
+    expect(rememberTooltip.className).toContain("bg-zinc-900");
+    expect(rememberTooltip.className).toContain("border-zinc-700");
 
     const input = screen.getByPlaceholderText("Type a message...");
     await user.type(input, "Next question");

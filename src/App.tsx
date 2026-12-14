@@ -24,6 +24,7 @@ import {
 import type { AgentConnection, Project, Session } from "./types";
 import { cn } from "./lib/utils";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
+import AppTooltipLayer from "./components/AppTooltipLayer";
 import CommandPalette from "./components/CommandPalette";
 import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
@@ -841,6 +842,7 @@ function App() {
   if (needsWebPairing) {
     return (
       <div className="h-dvh w-screen flex flex-col overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
+        <AppTooltipLayer />
         <TitleBar showWorkspaceControls={false} />
         <div className="flex-1 flex items-center justify-center p-4">
           <Card className="w-full max-w-md">
@@ -955,6 +957,7 @@ function App() {
 
   return (
     <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
+      <AppTooltipLayer />
       <TitleBar
         layoutMode={layoutMode}
         onChangeLayoutMode={setLayoutMode}
