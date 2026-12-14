@@ -202,4 +202,220 @@ describe("TeamworkDrawer", () => {
     ]);
     expect(roleSelect.value).toBe("visual_audio_designer");
   });
+
+  it("keeps sidebar task cards compact without inline More/Less and opens Task Inspector Modal on card click", () => {
+    const onOpenWorkerSession = vi.fn();
+    const onOpenWorkspaceFile = vi.fn();
+
+    const t1: TeamworkTask = {
+      ...tasks[0],
+      id: "t1",
+      task_key: "T1",
+      title: "Scaffold Vite + TypeScript + Vitest project",
+      description:
+        "Initialize the Vite project. Key details: - Configure `package.json` with `npm test` and `vite.config.ts`. - Keep timer logic in `src/timer.ts` cleanly decoupled.",
+      acceptance_criteria:
+        "- All unit tests pass with `npm test`\n- TypeScript compiles cleanly",
+      assigned_role: "ui_logic_implementer",
+      depends_on_json: "[]",
+      status: "completed",
+      worker_session_id: "ws-t1",
+      result_summary:
+        "Scaffolded project and verified 38/38 tests in src/timer.test.ts and src/audio.ts.",
+      rework_feedback: null,
+    };
+    const t2: TeamworkTask = {
+      ...tasks[0],
+      id: "t2",
+      task_key: "T2",
+      title: "Implement neon-styled Pomodoro UI",
+      description: "Build the neon UI.",
+      assigned_role: "ui_logic_implementer",
+      depends_on_json: JSON.stringify(["T1"]),
+      status: "completed",
+      worker_session_id: "ws-t2",
+      result_summary: "UI built.",
+      rework_feedback: null,
+      position: 1,
+    };
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "completed" }}
+        tasks={[t1, t2]}
+        notes={[
+          {
+            id: "n-t1",
+            run_id: "run-1",
+            task_id: "t1",
+            author_role: "ui_logic_implementer",
+            author_label: "ui_logic_implementer (T1)",
+            kind: "handoff",
+            content: "Created vite.config.ts and src/app.ts",
+            created_at: "",
+          },
+        ]}
+        stats={{
+          runId: "run-1",
+          totalTurns: 2,
+          totalSteps: 4,
+          inputTokens: 400000,
+          outputTokens: 48000,
+          cachedReadTokens: 0,
+          totalTokens: 448000,
+          totalLlmMs: 160000,
+          totalToolMs: 6000,
+          plannerTokens: 0,
+          byTask: {
+            t1: {
+              taskId: "t1",
+              turns: 1,
+              steps: 2,
+              inputTokens: 400000,
+              outputTokens: 48000,
+              cachedReadTokens: 0,
+              totalTokens: 448000,
+              llmMs: 160000,
+              toolMs: 6000,
+            },
+          },
+        }}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+        onOpenWorkerSession={onOpenWorkerSession}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+      />,
+    );
+
+    // No inline More/Less expand controls or redundant Details button on sidebar cards
+    expect(screen.queryByRole("button", { name: /^more$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^less$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Details for T1" })).not.toBeInTheDocument();
+
+    // Clicking View Output directly on card switches to Workers tab without opening modal
+    const viewOutputBtns = screen.getAllByRole("button", { name: /view output/i });
+    fireEvent.click(viewOutputBtns[0]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Switch back to Tasks tab and click the T1 card body to open Task Inspector Modal
+    fireEvent.click(screen.getByRole("button", { name: /tasks \(2\)/i }));
+    fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
+
+    const dialog = screen.getByRole("dialog", { name: "T1 task details" });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Stage 1 · Blocks T2");
+    expect(dialog).toHaveTextContent("448K tok");
+    expect(dialog).toHaveTextContent("2m 46s");
+    expect(dialog).toHaveTextContent("Acceptance Criteria");
+    expect(dialog).toHaveTextContent("Files (4)");
+
+    // Markdown formatting rendered inline code chips & list items
+    expect(screen.getByText("vite.config.ts", { selector: "code" })).toBeInTheDocument();
+
+    // Clicking a file chip opens workspace file and closes modal
+    fireEvent.click(screen.getByRole("button", { name: "src/timer.test.ts" }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("src/timer.test.ts");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Re-open by clicking card and test Open Worker Session
+    fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
+    expect(screen.getByRole("dialog", { name: "T1 task details" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /open worker session/i }));
+    expect(onOpenWorkerSession).toHaveBeenCalledWith("ws-t1");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Re-open and test Escape key closes modal, and View Output inside modal switches to Workers tab
+    fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
+    const modalDialog = screen.getByRole("dialog", { name: "T1 task details" });
+    const modalViewOutput = Array.from(
+      modalDialog.querySelectorAll("button"),
+    ).find((b) => /view output/i.test(b.textContent ?? ""))!;
+    fireEvent.click(modalViewOutput);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("notifies onTabChange so parent can re-open Workers tab after manual switch to Tasks", () => {
+    const onTabChange = vi.fn();
+    const { rerender } = render(
+      <TeamworkDrawer
+        run={{ ...run, status: "completed" }}
+        tasks={tasks}
+        notes={[]}
+        agents={[]}
+        initialTab="workers"
+        onTabChange={onTabChange}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    // User manually switches to Tasks tab
+    fireEvent.click(screen.getByRole("button", { name: /tasks \(1\)/i }));
+    expect(onTabChange).toHaveBeenCalledWith("board");
+    expect(screen.getByText("Ensure all green")).toBeInTheDocument();
+
+    // Parent updates initialTab back to "board" (from onTabChange) and then to "workers" on DAG View Output
+    rerender(
+      <TeamworkDrawer
+        run={{ ...run, status: "completed" }}
+        tasks={tasks}
+        notes={[]}
+        agents={[]}
+        initialTab="board"
+        onTabChange={onTabChange}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+    rerender(
+      <TeamworkDrawer
+        run={{ ...run, status: "completed" }}
+        tasks={tasks}
+        notes={[]}
+        agents={[]}
+        initialTab="workers"
+        onTabChange={onTabChange}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Ensure all green")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /workers \(1\)/i }).className).toContain(
+      "text-primary",
+    );
+  });
 });

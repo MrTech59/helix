@@ -2935,4 +2935,83 @@ describe("SessionView", () => {
       globalThis.ResizeObserver = OriginalResizeObserver;
     }
   });
+
+  it("shows Team Board toggle in header toolbar only for teamwork sessions and toggles Teamwork drawer", async () => {
+    const user = userEvent.setup();
+
+    // Normal session without teamwork run: no Team Board button
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    const { unmount } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(api.listTeamworkRunsForSession).toHaveBeenCalledWith("s1");
+    });
+    expect(
+      screen.queryByRole("button", { name: "Team Board" }),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // Teamwork session: Team Board button appears in header toolbar and toggles drawer
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+      tasks: [],
+      notes: [],
+      stats: {
+        runId: "tw-run-1",
+        totalTurns: 1,
+        totalSteps: 1,
+        inputTokens: 100,
+        outputTokens: 50,
+        cachedReadTokens: 0,
+        totalTokens: 150,
+        totalLlmMs: 500,
+        totalToolMs: 0,
+        plannerTokens: 150,
+        byTask: {},
+      },
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const teamBoardBtn = await screen.findByRole("button", {
+      name: "Team Board",
+    });
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(teamBoardBtn);
+    expect(
+      screen.getByRole("complementary", { name: "Teamwork drawer" }),
+    ).toBeInTheDocument();
+
+    await user.click(teamBoardBtn);
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+  });
 });

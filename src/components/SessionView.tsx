@@ -2497,6 +2497,25 @@ export default function SessionView({
                       </span>
                     </button>
                   )}
+                  {activeTeamworkRun && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        setShowTeamworkDrawer((v) => !v);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>Team Board</span>
+                      </span>
+                      {activeTeamworkRun.status === "running" && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
+                      )}
+                    </button>
+                  )}
                   {onDelegateToAgent && (
                     <button
                       type="button"
@@ -2555,6 +2574,26 @@ export default function SessionView({
             </div>
           ) : (
             <>
+              {activeTeamworkRun && (
+                <Button
+                  type="button"
+                  variant={showTeamworkDrawer ? "secondary" : "outline"}
+                  size="xs"
+                  aria-label="Team Board"
+                  title={
+                    showTeamworkDrawer
+                      ? "Close Teamwork Board"
+                      : "Open Teamwork Board"
+                  }
+                  onClick={() => setShowTeamworkDrawer((v) => !v)}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span className={compact ? "sr-only" : ""}>Team Board</span>
+                  {activeTeamworkRun.status === "running" && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
+                  )}
+                </Button>
+              )}
               {!session.worktree_branch && session.project_id && (
                 <Button
                   type="button"
@@ -2796,6 +2835,7 @@ export default function SessionView({
               <TeamworkDagGraph
                 run={activeTeamworkRun}
                 tasks={teamworkTasks}
+                notes={teamworkNotes}
                 stats={teamworkStats}
                 agents={agentConnections}
                 onApprove={(runId) => {
@@ -2807,6 +2847,12 @@ export default function SessionView({
                   setSelectedWorkerTaskId(taskId);
                   setTeamworkDrawerTab("workers");
                   setShowTeamworkDrawer(true);
+                }}
+                onOpenWorkerSession={onOpenSession}
+                onOpenWorkspaceFile={(filePath) => {
+                  setHasOpenedFilesView(true);
+                  setWorkspaceFileRequest({ path: filePath, nonce: Date.now() });
+                  setTeamworkCanvasTab("files");
                 }}
                 onRetryTask={(taskId, role, agentId) => {
                   void retryTeamworkTask(taskId, role, agentId).catch((e) =>
@@ -5047,6 +5093,7 @@ export default function SessionView({
         {showTeamworkDrawer && activeTeamworkRun && (
           <TeamworkDrawer
             initialTab={teamworkDrawerTab}
+            onTabChange={setTeamworkDrawerTab}
             hideNoteInput={
               activeTeamworkRun.status === "planning" ||
               activeTeamworkRun.status === "running" ||

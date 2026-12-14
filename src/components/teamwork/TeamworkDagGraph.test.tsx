@@ -99,4 +99,79 @@ describe("TeamworkDagGraph", () => {
       screen.getByText(/planner is synthesizing the final report/i),
     ).toBeInTheDocument();
   });
+
+  it("opens Task Inspector Modal on DAG card click without inline Details/Less toggle", () => {
+    const onInspectWorker = vi.fn();
+    const onOpenWorkerSession = vi.fn();
+    const onOpenWorkspaceFile = vi.fn();
+
+    const t1: TeamworkTask = {
+      ...makeTask("1", "T1", "ui_logic_implementer", [], "completed"),
+      title: "Scaffold Vite + TypeScript + Vitest project",
+      description:
+        "Initialize the Vite project. Key details: - Configure `package.json` and `vite.config.ts`. - Keep timer logic in `src/timer.ts`.",
+      acceptance_criteria: "- All tests pass with `npm test`",
+      result_summary: "Verified 38/38 tests in src/timer.test.ts.",
+    };
+    const t2 = makeTask("2", "T2", "qa_reviewer", ["T1"], "completed");
+
+    render(
+      <TeamworkDagGraph
+        run={{ ...run, status: "completed" }}
+        tasks={[t1, t2]}
+        notes={[
+          {
+            id: "n1",
+            run_id: "run-1",
+            task_id: "1",
+            author_role: "ui_logic_implementer",
+            author_label: "ui_logic_implementer (T1)",
+            kind: "handoff",
+            content: "Created vite.config.ts",
+            created_at: "",
+          },
+        ]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={onInspectWorker}
+        onOpenWorkerSession={onOpenWorkerSession}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /^details$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^less$/i })).not.toBeInTheDocument();
+
+    // View Output button on card calls onInspectWorker without opening modal
+    const viewOutputBtns = screen.getAllByRole("button", { name: /view output/i });
+    fireEvent.click(viewOutputBtns[0]);
+    expect(onInspectWorker).toHaveBeenCalledWith("1");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Clicking DAG card opens Task Inspector Modal
+    fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
+    const dialog = screen.getByRole("dialog", { name: "T1 task details" });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Stage 1 · Blocks T2");
+    expect(dialog).toHaveTextContent("Acceptance Criteria");
+    expect(dialog).toHaveTextContent("Files (2)");
+
+    // Open Worker Session inside modal
+    fireEvent.click(screen.getByRole("button", { name: /open worker session/i }));
+    expect(onOpenWorkerSession).toHaveBeenCalledWith("ws-T1");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Re-open and click View Output inside modal
+    fireEvent.click(screen.getByText("Scaffold Vite + TypeScript + Vitest project"));
+    const modalDialog = screen.getByRole("dialog", { name: "T1 task details" });
+    const modalViewOutput = Array.from(
+      modalDialog.querySelectorAll("button"),
+    ).find((b) => /view output/i.test(b.textContent ?? ""))!;
+    fireEvent.click(modalViewOutput);
+    expect(onInspectWorker).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
 });

@@ -3,8 +3,6 @@ import {
   AlertTriangle,
   ArrowDown,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
   Database,
   Eye,
@@ -17,6 +15,7 @@ import {
 } from "lucide-react";
 import type {
   AgentConnection,
+  TeamworkNote,
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
@@ -28,14 +27,18 @@ import {
 } from "../../utils/sessionStats";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import TeamworkTaskModal from "./TeamworkTaskModal";
 
 interface TeamworkDagGraphProps {
   run: TeamworkRun;
   tasks: TeamworkTask[];
+  notes?: TeamworkNote[];
   stats?: TeamworkRunStats | null;
   agents: AgentConnection[];
   onApprove: (runId: string) => void;
   onInspectWorker: (taskId: string) => void;
+  onOpenWorkerSession?: (sessionId: string) => void;
+  onOpenWorkspaceFile?: (path: string) => void;
   onRetryTask: (
     taskId: string,
     role?: string | null,
@@ -95,19 +98,20 @@ export function computeDagStages(tasks: TeamworkTask[]): TeamworkTask[][] {
 export default function TeamworkDagGraph({
   run,
   tasks,
+  notes = [],
   stats,
   agents,
   onApprove,
   onInspectWorker,
+  onOpenWorkerSession,
+  onOpenWorkspaceFile,
   onRetryTask,
   onSkipTask,
   onMergeWorktree,
 }: TeamworkDagGraphProps) {
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
-
-  const toggleExpand = (id: string) =>
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-background">
@@ -203,7 +207,6 @@ export default function TeamworkDagGraph({
               {stageTasks.map((task) => {
                 const roleMeta = getRoleVisualMeta(task.assigned_role);
                 const RoleIcon = roleMeta.Icon;
-                const isExpanded = Boolean(expandedIds[task.id]);
                 const isBlockedOrFailed =
                   task.status === "blocked" || task.status === "failed";
                 const deps: string[] = (() => {
@@ -220,8 +223,9 @@ export default function TeamworkDagGraph({
                   <div
                     key={task.id}
                     data-stage={stageIdx + 1}
+                    onClick={() => setInspectedTaskId(task.id)}
                     className={cn(
-                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 transition-colors",
+                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors",
                       task.status === "in_progress"
                         ? roleMeta.activeCardClass
                         : "border-border/80",
@@ -264,44 +268,11 @@ export default function TeamworkDagGraph({
                       </span>
                     </div>
 
-                    {/* Description (2-line clamp + click to expand) */}
+                    {/* Description (2-line clamp; click card to open Task Inspector Modal) */}
                     {task.description && (
-                      <div>
-                        <p
-                          className={cn(
-                            "text-[11px] text-muted-foreground leading-relaxed",
-                            !isExpanded && "line-clamp-2",
-                          )}
-                        >
-                          {task.description}
-                        </p>
-                        {(task.description.length > 90 ||
-                          task.acceptance_criteria) && (
-                          <button
-                            type="button"
-                            onClick={() => toggleExpand(task.id)}
-                            className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline mt-0.5"
-                          >
-                            {isExpanded ? (
-                              <>
-                                <ChevronDown className="h-3 w-3" /> Less
-                              </>
-                            ) : (
-                              <>
-                                <ChevronRight className="h-3 w-3" /> Details
-                              </>
-                            )}
-                          </button>
-                        )}
-                        {isExpanded && task.acceptance_criteria && (
-                          <div className="mt-1.5 rounded bg-muted/40 border border-border/60 p-2 text-[11px] text-muted-foreground">
-                            <span className="font-semibold text-foreground">
-                              Acceptance:{" "}
-                            </span>
-                            {task.acceptance_criteria}
-                          </div>
-                        )}
-                      </div>
+                      <p className="text-[11px] text-muted-foreground dark:text-zinc-400 line-clamp-2 leading-relaxed">
+                        {task.description}
+                      </p>
                     )}
 
                     {/* Badges row */}
@@ -334,7 +305,10 @@ export default function TeamworkDagGraph({
                       {task.worker_session_id && (
                         <button
                           type="button"
-                          onClick={() => onInspectWorker(task.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectWorker(task.id);
+                          }}
                           className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
                         >
                           <Eye className="h-2.5 w-2.5" />
@@ -363,7 +337,10 @@ export default function TeamworkDagGraph({
                             size="sm"
                             variant="secondary"
                             className="h-5 px-1.5 text-[10px]"
-                            onClick={() => onMergeWorktree(task.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onMergeWorktree(task.id);
+                            }}
                           >
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                             Merge
@@ -373,7 +350,10 @@ export default function TeamworkDagGraph({
                     )}
 
                     {isBlockedOrFailed && (
-                      <div className="flex items-center gap-1.5 pt-1">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5 pt-1"
+                      >
                         <Button
                           type="button"
                           size="sm"
@@ -428,6 +408,21 @@ export default function TeamworkDagGraph({
           </div>
         ))}
       </div>
+      {inspectedTask && (
+        <TeamworkTaskModal
+          task={inspectedTask}
+          allTasks={tasks}
+          notes={notes}
+          taskStats={stats?.byTask?.[inspectedTask.id] ?? null}
+          onClose={() => setInspectedTaskId(null)}
+          onOpenWorkerSession={onOpenWorkerSession}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onViewOutput={(taskId) => {
+            onInspectWorker(taskId);
+            setInspectedTaskId(null);
+          }}
+        />
+      )}
     </div>
   );
 }

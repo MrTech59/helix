@@ -2,8 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
   Database,
   Eye,
@@ -36,6 +34,7 @@ import {
 } from "../../utils/sessionStats";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import TeamworkTaskModal from "./TeamworkTaskModal";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
 import { subscribeWorkerStreamStore } from "./workerStreamStore";
 
@@ -48,6 +47,7 @@ interface TeamworkDrawerProps {
   embedded?: boolean;
   hideNoteInput?: boolean;
   initialTab?: DrawerTab;
+  onTabChange?: (tab: DrawerTab) => void;
   selectedWorkerTaskId?: string | null;
   onSelectWorkerTaskId?: (taskId: string | null) => void;
   onClose: () => void;
@@ -110,6 +110,7 @@ export default function TeamworkDrawer({
   embedded = false,
   hideNoteInput = false,
   initialTab = "board",
+  onTabChange,
   selectedWorkerTaskId: controlledWorkerId,
   onSelectWorkerTaskId,
   onClose,
@@ -129,6 +130,10 @@ export default function TeamworkDrawer({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+  const changeTab = (next: DrawerTab) => {
+    setTab(next);
+    onTabChange?.(next);
+  };
   const [internalWorkerTaskId, setInternalWorkerTaskId] = useState<
     string | null
   >(null);
@@ -138,9 +143,7 @@ export default function TeamworkDrawer({
     if (onSelectWorkerTaskId) onSelectWorkerTaskId(id);
     else setInternalWorkerTaskId(id);
   };
-  const [expandedTaskIds, setExpandedTaskIds] = useState<
-    Record<string, boolean>
-  >({});
+  const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const [expandedNoteIds, setExpandedNoteIds] = useState<
     Record<string, boolean>
   >({});
@@ -179,6 +182,7 @@ export default function TeamworkDrawer({
   }, []);
 
   const editable = run.status === "awaiting_approval";
+  const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
   const workerTasks = tasks.filter((t) => Boolean(t.worker_session_id));
   const activeWorkerTask =
     workerTasks.find((t) => t.id === selectedWorkerTaskId) ??
@@ -245,7 +249,7 @@ export default function TeamworkDrawer({
           <button
             key={id}
             type="button"
-            onClick={() => setTab(id)}
+            onClick={() => changeTab(id)}
             className={cn(
               "flex-1 py-2 text-center font-medium border-b-2 transition-colors",
               tab === id
@@ -375,13 +379,13 @@ export default function TeamworkDrawer({
                 const isBlockedOrFailed =
                   task.status === "blocked" || task.status === "failed";
                 const roleMeta = getRoleVisualMeta(task.assigned_role);
-                const isDescExpanded = Boolean(expandedTaskIds[task.id]);
 
                 return (
                   <div
                     key={task.id}
+                    onClick={() => setInspectedTaskId(task.id)}
                     className={cn(
-                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5",
+                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors",
                       task.status === "in_progress"
                         ? roleMeta.activeCardClass
                         : "border-border",
@@ -390,7 +394,7 @@ export default function TeamworkDrawer({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[11px] font-semibold text-primary">
+                          <span className="font-mono text-[11px] font-semibold text-primary shrink-0">
                             {task.task_key}
                           </span>
                           <span className="font-medium text-foreground truncate">
@@ -398,38 +402,9 @@ export default function TeamworkDrawer({
                           </span>
                         </div>
                         {task.description && (
-                          <div className="mt-0.5">
-                            <p
-                              className={cn(
-                                "text-[11px] text-muted-foreground",
-                                !isDescExpanded && "line-clamp-2",
-                              )}
-                            >
-                              {task.description}
-                            </p>
-                            {task.description.length > 90 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedTaskIds((prev) => ({
-                                    ...prev,
-                                    [task.id]: !prev[task.id],
-                                  }))
-                                }
-                                className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline"
-                              >
-                                {isDescExpanded ? (
-                                  <>
-                                    <ChevronDown className="h-3 w-3" /> Less
-                                  </>
-                                ) : (
-                                  <>
-                                    <ChevronRight className="h-3 w-3" /> More
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground dark:text-zinc-400 line-clamp-2 leading-relaxed">
+                            {task.description}
+                          </p>
                         )}
                       </div>
 
@@ -453,6 +428,7 @@ export default function TeamworkDrawer({
                           <select
                             aria-label={`Role for ${task.task_key}`}
                             value={task.assigned_role}
+                            onClick={(e) => e.stopPropagation()}
                             onChange={(e) =>
                               onUpdateTask(task.id, {
                                 assignedRole: e.target.value,
@@ -469,7 +445,10 @@ export default function TeamworkDrawer({
                               </option>
                             ))}
                           </select>
-                          <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border cursor-pointer">
+                          <label
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border cursor-pointer"
+                          >
                             <input
                               type="checkbox"
                               checked={task.use_worktree}
@@ -484,7 +463,10 @@ export default function TeamworkDrawer({
                           <button
                             type="button"
                             aria-label={`Delete ${task.task_key}`}
-                            onClick={() => onDeleteTask(task.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteTask(task.id);
+                            }}
                             className="ml-auto text-muted-foreground hover:text-destructive"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -545,9 +527,10 @@ export default function TeamworkDrawer({
                       {task.worker_session_id && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setSelectedWorkerTaskId(task.id);
-                            setTab("workers");
+                            changeTab("workers");
                           }}
                           className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
                         >
@@ -577,7 +560,10 @@ export default function TeamworkDrawer({
                             size="sm"
                             variant="secondary"
                             className="h-5 px-1.5 text-[10px]"
-                            onClick={() => onMergeWorktree(task.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onMergeWorktree(task.id);
+                            }}
                           >
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                             Merge
@@ -595,7 +581,10 @@ export default function TeamworkDrawer({
                       )}
 
                     {isBlockedOrFailed && (
-                      <div className="flex items-center gap-1.5 pt-1">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5 pt-1"
+                      >
                         <Button
                           type="button"
                           size="sm"
@@ -780,6 +769,22 @@ export default function TeamworkDrawer({
             Send
           </Button>
         </form>
+      )}
+      {inspectedTask && (
+        <TeamworkTaskModal
+          task={inspectedTask}
+          allTasks={tasks}
+          notes={notes}
+          taskStats={stats?.byTask?.[inspectedTask.id] ?? null}
+          onClose={() => setInspectedTaskId(null)}
+          onOpenWorkerSession={onOpenWorkerSession}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onViewOutput={(taskId) => {
+            setSelectedWorkerTaskId(taskId);
+            changeTab("workers");
+            setInspectedTaskId(null);
+          }}
+        />
       )}
     </aside>
   );
