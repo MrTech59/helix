@@ -891,8 +891,9 @@ function App() {
                   className={cn(
                     "min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
                     visibleSessions.length > 1 &&
-                      isFocused &&
-                      "ring-1 ring-inset ring-blue-500/40",
+                      (isFocused
+                        ? "relative z-10 border border-blue-500/45 shadow-[0_0_0_1px_rgba(59,130,246,0.12),0_0_18px_-4px_rgba(59,130,246,0.22),inset_0_1px_0_0_rgba(147,197,253,0.12)] transition-[border-color,box-shadow] duration-150"
+                        : "border border-transparent transition-[border-color,box-shadow] duration-150"),
                     extraClass,
                   )}
                 >
@@ -1010,7 +1011,12 @@ function App() {
             return (
               <div
                 ref={tilesContainerRef}
-                className="h-full w-full flex flex-col min-h-0 min-w-0 bg-background"
+                className={cn(
+                  "h-full w-full flex flex-col min-h-0 min-w-0 bg-background",
+                  layoutMode !== "single" &&
+                    visibleSessions.length > 1 &&
+                    "p-0.5",
+                )}
               >
                 {layoutMode === "single" || visibleSessions.length === 1 ? (
                   renderSessionPane(visibleSessions[0], undefined, "flex-1")

@@ -237,6 +237,14 @@ describe("App", () => {
     expect(chatTwoInput).toBeInTheDocument();
     expect(chatOneReply).toBeInTheDocument();
 
+    const headingsBefore = screen.getAllByRole("heading", { level: 2 });
+    const chatOneTile = headingsBefore[1].closest("[class*='min-h-0']")!
+      .parentElement!;
+    const chatTwoTile = headingsBefore[2].closest("[class*='min-h-0']")!
+      .parentElement!;
+    expect(chatTwoTile.className).toContain("border-blue-500/45");
+    expect(chatOneTile.className).toContain("border-transparent");
+
     // Clicking the unfocused tile's reply bar focuses it and keeps tiles in their original slots
     await user.click(chatOneReply);
     expect(screen.getByPlaceholderText("Type a message...")).toBeInTheDocument();
