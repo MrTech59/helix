@@ -1966,6 +1966,13 @@ describe("SessionView", () => {
     expect(userBubble.className).toContain("dark:bg-[#1a1d24]");
     expect(userBubble.className).not.toContain("bg-blue-600");
 
+    expect(screen.getByTestId("reading-column").className).toContain(
+      "max-w-[840px]",
+    );
+    expect(screen.getByTestId("composer-column").className).toContain(
+      "max-w-[840px]",
+    );
+
     const replyEl = await screen.findByText("Historical reply");
     expect(replyEl.closest(".group")!.className).not.toContain(
       "border-neutral-800",

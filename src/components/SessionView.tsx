@@ -2695,10 +2695,19 @@ export default function SessionView({
             className={cn(
               "flex-1 min-h-0 overflow-y-auto overscroll-contain",
               compact || activeSettings.compactMessages
-                ? "p-2.5 space-y-2.5"
-                : "p-2.5 space-y-2.5 sm:p-4 sm:space-y-4",
+                ? "px-3"
+                : "px-4 sm:px-6",
             )}
           >
+            <div
+              data-testid="reading-column"
+              className={cn(
+                "mx-auto flex w-full max-w-[840px] flex-col",
+                compact || activeSettings.compactMessages
+                  ? "gap-3 py-3"
+                  : "gap-5 py-5",
+              )}
+            >
         {messages.length === 0 && (
           teamworkEnabled ? (
             <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-10 space-y-5">
@@ -2960,7 +2969,7 @@ export default function SessionView({
                       className={
                         isCommentOnly
                           ? "px-2 py-1 rounded-full bg-zinc-100 border border-zinc-200/80 dark:bg-[#1a1d24] dark:border-white/[0.08]"
-                          : "max-w-2xl px-4 py-2 rounded-2xl whitespace-pre-wrap rounded-br-none space-y-2 bg-zinc-100 text-zinc-900 border border-zinc-200/80 dark:bg-[#1a1d24] dark:text-zinc-100 dark:border-white/[0.08]"
+                          : "max-w-[75%] px-4 py-2 rounded-2xl whitespace-pre-wrap rounded-br-none space-y-2 bg-zinc-100 text-zinc-900 border border-zinc-200/80 dark:bg-[#1a1d24] dark:text-zinc-100 dark:border-white/[0.08]"
                       }
                     >
                       {msgComments.length > 0 && (
@@ -3129,7 +3138,7 @@ export default function SessionView({
                 return (
                 <div
                   className={cn(
-                    "group relative max-w-3xl w-full text-neutral-900 dark:text-neutral-100",
+                    "group relative w-full text-neutral-900 dark:text-neutral-100",
                     compact ? "px-1.5 py-1" : "px-1 py-1.5",
                   )}
                 >
@@ -3456,6 +3465,7 @@ export default function SessionView({
           </div>
         )}
         <div ref={bottomRef} />
+            </div>
       </div>
           )}
 
@@ -3500,10 +3510,18 @@ export default function SessionView({
 
       <div
         className={cn(
-          "border-t border-border bg-card/30 relative shrink-0",
-          isInactiveTile ? "px-2 py-1.5" : "p-2 sm:p-3",
+          "border-t border-border bg-card/30 shrink-0",
+          isInactiveTile
+            ? "px-2 py-1.5"
+            : compact
+              ? "px-3 py-2"
+              : "px-4 sm:px-6 py-2.5 sm:py-3",
         )}
       >
+        <div
+          data-testid="composer-column"
+          className="mx-auto w-full max-w-[840px] relative"
+        >
         {subagentRuns.length > 0 && (
           <div className="relative mb-2 flex items-center justify-between">
             <button
@@ -4589,6 +4607,7 @@ export default function SessionView({
           </div>
           )}
         </form>
+        </div>
       </div>
         </div>
 
