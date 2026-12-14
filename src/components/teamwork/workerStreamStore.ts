@@ -1,5 +1,6 @@
 import type { AcpConsoleEntry, ToolCallState } from "../../types";
 import { backendListen } from "../../backend";
+import { appendConsoleEntry } from "../../utils/consoleEntries";
 
 export interface WorkerPromptUpdate {
   session_id: string;
@@ -176,7 +177,7 @@ function ensureListeners() {
       const prev = getOrCreate(c.sessionId);
       sessionStates.set(c.sessionId, {
         ...prev,
-        consoleEntries: [...prev.consoleEntries.slice(-199), c],
+        consoleEntries: appendConsoleEntry(prev.consoleEntries, c, 200),
       });
       notifySubscribers();
     }),

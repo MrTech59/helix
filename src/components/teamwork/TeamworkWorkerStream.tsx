@@ -677,10 +677,26 @@ export default function TeamworkWorkerStream({
                 <span className="text-neutral-500 mr-2">
                   {entry.timestamp.slice(11, 19)}
                 </span>
+                <span
+                  className={cn(
+                    "mr-2",
+                    entry.source === "stderr"
+                      ? "text-amber-400"
+                      : entry.source === "command"
+                        ? "text-cyan-400"
+                        : entry.source === "thought"
+                          ? "text-purple-400"
+                          : entry.source === "info"
+                            ? "text-sky-400"
+                            : "text-emerald-400",
+                  )}
+                >
+                  [{entry.source}]
+                </span>
                 {entry.title && (
                   <span className="text-sky-400 mr-2">[{entry.title}]</span>
                 )}
-                <span className="whitespace-pre-wrap break-all">
+                <span className="whitespace-pre-wrap break-words">
                   {entry.text}
                 </span>
               </div>

@@ -118,6 +118,7 @@ import {
   parseBrowserCommentsFromMessage,
   type BrowserElementComment,
 } from "../utils/browserComments";
+import { appendConsoleEntry } from "../utils/consoleEntries";
 import {
   buildSlashCommands,
   filterResumeTargets,
@@ -819,7 +820,9 @@ export default function SessionView({
 
     listen<AcpConsoleEntry>("acp-console", (event) => {
       if (event.payload.sessionId !== session.id) return;
-      setConsoleEntries((prev) => [...prev.slice(-499), event.payload]);
+      setConsoleEntries((prev) =>
+        appendConsoleEntry(prev, event.payload, 500),
+      );
     }).then((fn) => {
       if (!active) {
         fn();

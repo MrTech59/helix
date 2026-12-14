@@ -289,4 +289,45 @@ describe("TeamworkWorkerStream", () => {
       screen.queryByText(/SUPER_SECRET_RAW_PAYLOAD_NOT_IN_DOM/),
     ).not.toBeInTheDocument();
   });
+
+  it("coalesces streamed thought console chunks into a single console entry", async () => {
+    render(<TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Initial analysis complete.")).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners.get("acp-console")?.({
+        payload: {
+          sessionId: "ws1",
+          timestamp: "2026-12-14T18:00:00Z",
+          source: "thought",
+          title: null,
+          text: "Checking",
+        },
+      });
+      listeners.get("acp-console")?.({
+        payload: {
+          sessionId: "ws1",
+          timestamp: "2026-12-14T18:00:01Z",
+          source: "thought",
+          title: null,
+          text: " edge",
+        },
+      });
+      listeners.get("acp-console")?.({
+        payload: {
+          sessionId: "ws1",
+          timestamp: "2026-12-14T18:00:02Z",
+          source: "thought",
+          title: null,
+          text: " cases",
+        },
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /console \(1\)/i }));
+    expect(screen.getByText("Checking edge cases")).toBeInTheDocument();
+  });
 });

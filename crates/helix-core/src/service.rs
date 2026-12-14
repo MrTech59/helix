@@ -2894,8 +2894,6 @@ pub async fn send_prompt(
                                 },
                             },
                         );
-                    }
-                    if !delta.trim().is_empty() {
                         emit_console(sink_cb.as_ref(), &session_id_cb, "thought", None, delta);
                     }
                 }
