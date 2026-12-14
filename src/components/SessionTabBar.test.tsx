@@ -275,4 +275,59 @@ describe("SessionTabBar", () => {
     await user.click(screen.getByRole("button", { name: "New chat tab" }));
     expect(onNewTab).toHaveBeenCalledTimes(1);
   });
+
+  it("supports pointer drag-to-reorder tabs without firing onSelectSession", () => {
+    const onSelectSession = vi.fn();
+    const onReorderSessions = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={onSelectSession}
+        onCloseSession={vi.fn()}
+        onReorderSessions={onReorderSessions}
+      />,
+    );
+
+    const firstTab = screen.getByRole("button", {
+      name: projectSession.title,
+    }).parentElement!;
+    const secondTab = screen.getByRole("button", {
+      name: quickChatSession.title,
+    }).parentElement!;
+
+    vi.spyOn(firstTab, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 140,
+      top: 0,
+      bottom: 36,
+      width: 140,
+      height: 36,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+    vi.spyOn(secondTab, "getBoundingClientRect").mockReturnValue({
+      left: 140,
+      right: 280,
+      top: 0,
+      bottom: 36,
+      width: 140,
+      height: 36,
+      x: 140,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    fireEvent.pointerDown(firstTab, { button: 0, clientX: 50, clientY: 18 });
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 18 });
+    fireEvent.pointerUp(window, { clientX: 200, clientY: 18 });
+
+    expect(onReorderSessions).toHaveBeenCalledWith(0, 1);
+    expect(onSelectSession).not.toHaveBeenCalled();
+  });
 });

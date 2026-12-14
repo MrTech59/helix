@@ -482,7 +482,7 @@ export default function ProjectSidebar({
                   setRenamingSessionId(session.id);
                   setDraftSessionTitle(session.title);
                 }}
-                className="flex-1 text-left min-w-0 cursor-pointer"
+                className="flex-1 text-left min-w-0 cursor-pointer group-hover:pr-16 group-focus-within:pr-16"
               >
                 <span
                   className={cn(
@@ -513,7 +513,7 @@ export default function ProjectSidebar({
                       ? "Working"
                       : relativeTime}
                 </span>
-                <div className="absolute right-1.5 top-1.5 hidden group-hover:flex group-focus-within:flex items-center gap-0.5 pl-6 bg-gradient-to-l from-card via-card to-transparent rounded-r-md">
+                <div className="absolute right-1.5 top-1.5 hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
                   <button
                     type="button"
                     aria-label={
@@ -526,7 +526,7 @@ export default function ProjectSidebar({
                       e.stopPropagation();
                       togglePin(session.id);
                     }}
-                    className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-black/25 text-muted-foreground hover:text-foreground transition-colors"
                   >
                     <Pin
                       className={cn(
@@ -544,7 +544,7 @@ export default function ProjectSidebar({
                       setRenamingSessionId(session.id);
                       setDraftSessionTitle(session.title);
                     }}
-                    className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-black/25 text-muted-foreground hover:text-foreground transition-colors"
                   >
                     <Pencil className="h-3 w-3" />
                   </button>
@@ -556,7 +556,7 @@ export default function ProjectSidebar({
                       e.stopPropagation();
                       onOpenSession(session, "tile");
                     }}
-                    className="p-0.5 rounded hover:bg-background text-muted-foreground hover:text-foreground"
+                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-black/25 text-muted-foreground hover:text-foreground transition-colors"
                   >
                     <Columns2 className="h-3 w-3" />
                   </button>

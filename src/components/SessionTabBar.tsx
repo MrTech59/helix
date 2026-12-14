@@ -21,6 +21,7 @@ interface SessionTabBarProps {
   onSelectSession: (session: Session) => void;
   onCloseSession: (sessionId: string) => void;
   onCloseManySessions?: (sessionIds: string[]) => void;
+  onReorderSessions?: (fromIndex: number, toIndex: number) => void;
   onNewTab?: () => void;
 }
 
@@ -58,6 +59,7 @@ export default function SessionTabBar({
   onSelectSession,
   onCloseSession,
   onCloseManySessions,
+  onReorderSessions,
   onNewTab,
 }: SessionTabBarProps) {
   const [hoveredTab, setHoveredTab] = useState<HoveredTabState | null>(null);
@@ -65,6 +67,26 @@ export default function SessionTabBar({
     null,
   );
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [dragGhost, setDragGhost] = useState<{
+    x: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const dragOverIdxRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
+  const pendingDragRef = useRef<{
+    index: number;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   useEffect(() => {
     if (
@@ -104,6 +126,112 @@ export default function SessionTabBar({
       window.removeEventListener("scroll", handleScroll, true);
     };
   }, [contextMenu]);
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      const pending = pendingDragRef.current;
+      let activeFromIdx = draggedIdx;
+
+      if (pending && activeFromIdx === null) {
+        const dx = e.clientX - pending.startX;
+        const dy = e.clientY - pending.startY;
+        if (Math.hypot(dx, dy) <= 4) return;
+        activeFromIdx = pending.index;
+        dragOverIdxRef.current = pending.index;
+        suppressClickRef.current = true;
+        setHoveredTab(null);
+        setContextMenu(null);
+        setDraggedIdx(pending.index);
+        setDragOverIdx(pending.index);
+        setDragGhost({
+          x: e.clientX - pending.offsetX,
+          top: pending.top,
+          width: pending.width,
+          height: pending.height,
+        });
+      } else if (activeFromIdx !== null && pending) {
+        setDragGhost((prev) =>
+          prev ? { ...prev, x: e.clientX - pending.offsetX } : prev,
+        );
+      }
+
+      if (activeFromIdx === null) return;
+
+      const container = headerRef.current;
+      if (!container) return;
+      const tabEls = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-tab-index]"),
+      );
+      let matchedIdx: number | null = null;
+      for (const el of tabEls) {
+        const idxAttr = el.getAttribute("data-tab-index");
+        if (idxAttr === null) continue;
+        const rect = el.getBoundingClientRect();
+        if (e.clientX >= rect.left && e.clientX <= rect.right) {
+          matchedIdx = Number(idxAttr);
+          break;
+        }
+      }
+      if (matchedIdx === null && tabEls.length > 0) {
+        const firstRect = tabEls[0].getBoundingClientRect();
+        const lastRect = tabEls[tabEls.length - 1].getBoundingClientRect();
+        if (e.clientX < firstRect.left) {
+          matchedIdx = 0;
+        } else if (e.clientX > lastRect.right) {
+          matchedIdx = tabEls.length - 1;
+        }
+      }
+      if (matchedIdx !== null) {
+        dragOverIdxRef.current = matchedIdx;
+        setDragOverIdx(matchedIdx);
+      }
+    };
+
+    const handlePointerEnd = () => {
+      const pending = pendingDragRef.current;
+      const fromIdx = draggedIdx ?? (suppressClickRef.current ? pending?.index ?? null : null);
+      const targetIdx = dragOverIdxRef.current;
+      if (
+        fromIdx !== null &&
+        targetIdx !== null &&
+        targetIdx !== fromIdx &&
+        onReorderSessions
+      ) {
+        onReorderSessions(fromIdx, targetIdx);
+      }
+      pendingDragRef.current = null;
+      dragOverIdxRef.current = null;
+      setDraggedIdx(null);
+      setDragOverIdx(null);
+      setDragGhost(null);
+      if (suppressClickRef.current) {
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+    };
+  }, [draggedIdx, onReorderSessions]);
+
+  useEffect(() => {
+    if (draggedIdx === null) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "grabbing";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+    };
+  }, [draggedIdx]);
 
   const closeBatch = (ids: string[]) => {
     if (ids.length === 0) return;
@@ -187,17 +315,43 @@ export default function SessionTabBar({
   return (
     <>
       <header
+        ref={headerRef}
         onScroll={() => setHoveredTab(null)}
         className="h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto shrink-0 select-none"
       >
-        {openSessions.map((s) => {
+        {openSessions.map((s, idx) => {
           const isFocused = focusedSessionId === s.id;
           const act = sessionActivity[s.id];
           const isHovered = hoveredTab?.sessionId === s.id;
+          const isDraggingThis = draggedIdx === idx;
+          const showDropBefore =
+            draggedIdx !== null && dragOverIdx === idx && draggedIdx > idx;
+          const showDropAfter =
+            draggedIdx !== null && dragOverIdx === idx && draggedIdx < idx;
 
           return (
             <div
               key={s.id}
+              data-tab-index={idx}
+              onPointerDown={(e) => {
+                if (e.button !== 0 || !onReorderSessions || openSessions.length <= 1) {
+                  return;
+                }
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('button[aria-label^="Close tab"]')) {
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                pendingDragRef.current = {
+                  index: idx,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  offsetX: e.clientX - rect.left,
+                  top: rect.top,
+                  width: rect.width,
+                  height: rect.height,
+                };
+              }}
               onMouseDown={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
@@ -242,8 +396,21 @@ export default function SessionTabBar({
                 isFocused
                   ? "bg-background text-foreground font-medium border-t-blue-500 border-b-transparent z-10"
                   : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+                isDraggingThis && "opacity-40",
               )}
             >
+              {showDropBefore && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-0 bottom-0 w-0.5 bg-blue-500 z-20"
+                />
+              )}
+              {showDropAfter && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-blue-500 z-20"
+                />
+              )}
               {(act?.hasPendingPermission || act?.isLoading) && (
                 <span
                   data-testid={`tab-status-dot-${s.id}`}
@@ -260,7 +427,13 @@ export default function SessionTabBar({
                 aria-describedby={
                   isHovered ? `tab-tooltip-${s.id}` : undefined
                 }
-                onClick={() => onSelectSession(s)}
+                onClick={() => {
+                  if (suppressClickRef.current) {
+                    suppressClickRef.current = false;
+                    return;
+                  }
+                  onSelectSession(s);
+                }}
                 className="truncate flex-1 text-left"
               >
                 {s.title}
@@ -450,6 +623,23 @@ export default function SessionTabBar({
             </div>
           );
         })()}
+
+      {draggedIdx !== null && dragGhost && openSessions[draggedIdx] && (
+        <div
+          aria-hidden="true"
+          style={{
+            left: dragGhost.x,
+            top: dragGhost.top,
+            width: dragGhost.width,
+            height: dragGhost.height,
+          }}
+          className="fixed pointer-events-none z-50 bg-background/95 border border-blue-500/50 shadow-lg rounded-sm text-xs font-medium text-foreground flex items-center gap-2 pl-3 pr-2"
+        >
+          <span className="truncate flex-1 text-left">
+            {openSessions[draggedIdx].title}
+          </span>
+        </div>
+      )}
     </>
   );
 }

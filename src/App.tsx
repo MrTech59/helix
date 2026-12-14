@@ -516,6 +516,24 @@ function App() {
     }
   };
 
+  const reorderSessions = (fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    setOpenSessions((prev) => {
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex >= prev.length
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  };
+
   const openSession = (session: Session, mode: "focus" | "tile") => {
     setSelectedProjectId(session.project_id);
     setOpenSessions((prev) => {
@@ -846,6 +864,7 @@ function App() {
             }}
             onCloseSession={closeSession}
             onCloseManySessions={closeManySessions}
+            onReorderSessions={reorderSessions}
             onNewTab={handleCreateStandaloneSession}
           />
         )}
