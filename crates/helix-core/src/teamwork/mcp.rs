@@ -11,7 +11,7 @@ use crate::db::Db;
 use crate::events::EventSink;
 
 use super::{
-    add_teamwork_note, emit_task_updated, get_teamwork_run, get_teamwork_task,
+    add_teamwork_note, get_teamwork_run, get_teamwork_task,
     list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks, UpsertTeamworkTaskInput,
 };
 
@@ -502,8 +502,6 @@ async fn handle_tool_call(
             .await
             .map_err(|e| e.to_string())?;
 
-            let updated = get_teamwork_task(db, task_id).await?;
-            emit_task_updated(sink, &updated);
             Ok(json!({ "ok": true, "status": status }).to_string())
         }
         other => Err(format!("Unknown tool '{}'", other)),

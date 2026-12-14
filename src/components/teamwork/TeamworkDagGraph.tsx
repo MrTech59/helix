@@ -286,6 +286,15 @@ export default function TeamworkDagGraph({
                       >
                         {task.assigned_role}
                       </span>
+                      {task.retry_count > 0 && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          {task.status === "completed" ||
+                          task.status === "skipped"
+                            ? `Reworked ×${task.retry_count}`
+                            : `Retry ${task.retry_count}/${task.max_retries}`}
+                        </span>
+                      )}
                       {deps.map((d) => (
                         <span
                           key={d}
@@ -349,6 +358,14 @@ export default function TeamworkDagGraph({
                         )}
                       </div>
                     )}
+
+                    {task.rework_feedback &&
+                      task.status !== "completed" &&
+                      task.status !== "skipped" && (
+                        <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200 line-clamp-2">
+                          {task.rework_feedback}
+                        </div>
+                      )}
 
                     {isBlockedOrFailed && (
                       <div

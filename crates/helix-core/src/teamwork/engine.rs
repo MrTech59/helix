@@ -944,6 +944,8 @@ async fn run_single_worker_task(
                     let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err).await;
                 }
             }
+        } else {
+            emit_task_updated(sink.as_ref(), &current);
         }
     }
 

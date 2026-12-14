@@ -206,6 +206,17 @@ async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
         Some("Implemented cleanly")
     );
     assert_eq!(snap2.notes.len(), 1);
+
+    // Mid-turn MCP result reporting must not emit `teamwork-task-updated` prematurely;
+    // the orchestrator emits it once the worker's ACP turn actually finishes.
+    let emitted_task_updates = rec
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(ev, _)| ev == "teamwork-task-updated")
+        .count();
+    assert_eq!(emitted_task_updates, 0);
 }
 
 #[tokio::test]

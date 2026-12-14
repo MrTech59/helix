@@ -9,6 +9,7 @@ import {
   Loader2,
   MessageSquare,
   Play,
+  RotateCcw,
   Send,
   Square,
   Users,
@@ -105,6 +106,7 @@ export default function TeamworkMissionCard({
   const worktreeTasks = tasks.filter(
     (t) => Boolean(t.worktree_branch) && (t.status === "completed" || t.worktree_merged),
   );
+  const totalReworks = tasks.reduce((sum, t) => sum + (t.retry_count ?? 0), 0);
   const percent = total > 0 ? Math.round((doneCount / total) * 100) : 0;
 
   return (
@@ -129,6 +131,12 @@ export default function TeamworkMissionCard({
           {total > 0 && (
             <span className="text-[11px] text-muted-foreground tabular-nums">
               {doneCount}/{total} tasks
+            </span>
+          )}
+          {totalReworks > 0 && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-medium tabular-nums">
+              <RotateCcw className="h-2.5 w-2.5" />
+              {totalReworks} {totalReworks === 1 ? "rework" : "reworks"}
             </span>
           )}
           {isActive && elapsedMs > 0 && (

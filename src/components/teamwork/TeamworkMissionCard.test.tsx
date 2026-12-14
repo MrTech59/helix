@@ -157,4 +157,22 @@ describe("TeamworkMissionCard", () => {
       "Split T1 into scaffold and types",
     );
   });
+
+  it("shows rework count pill when tasks have retry_count > 0", () => {
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "running" }}
+        tasks={[
+          { ...baseTasks[0], retry_count: 1 },
+          { ...baseTasks[1], retry_count: 0 },
+        ]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("1 rework")).toBeInTheDocument();
+  });
 });

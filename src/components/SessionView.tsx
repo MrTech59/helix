@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import {
+  AlertTriangle,
   ArrowRight,
   Bot,
   BookmarkPlus,
@@ -451,6 +452,9 @@ export default function SessionView({
   );
   const [showTeamworkDrawer, setShowTeamworkDrawer] = useState(false);
   const [showTeamworkSetup, setShowTeamworkSetup] = useState(false);
+  const [pendingTeamworkGoal, setPendingTeamworkGoal] = useState<string | null>(
+    null,
+  );
   const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
     number | null
   >(0);
@@ -902,8 +906,12 @@ export default function SessionView({
           return;
         }
         const latest = runs[0];
+        const isTerminal =
+          latest.status === "completed" ||
+          latest.status === "failed" ||
+          latest.status === "cancelled";
         setActiveTeamworkRun(latest);
-        setTeamworkEnabled(true);
+        setTeamworkEnabled(!isTerminal);
         getTeamworkRunSnapshot?.(latest.id)
           ?.then((snap) => {
             if (!active) return;
@@ -925,6 +933,8 @@ export default function SessionView({
         run.status === "failed" ||
         run.status === "cancelled"
       ) {
+        setTeamworkEnabled(false);
+        setShowTeamworkSetup(false);
         loadMessages();
       }
     }).then((fn) => {
@@ -1402,31 +1412,40 @@ export default function SessionView({
     setStreamingThought("");
     setShowThought(false);
 
+    const launchTeamworkRun = async (goalPrompt: string) => {
+      const run = await startTeamworkRun({
+        sessionId: session.id,
+        goalPrompt,
+        presetId: teamworkConfig.presetId,
+        roles: teamworkConfig.roles,
+        maxParallelWorkers: teamworkConfig.maxParallelWorkers,
+        maxRetries: teamworkConfig.maxRetries,
+        autoRunPlan: teamworkConfig.autoRunPlan,
+        autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+      });
+      setActiveTeamworkRun(run);
+      setTeamworkTasks([]);
+      setTeamworkNotes([]);
+      setTeamworkStats(null);
+      setShowTeamworkSetup(false);
+      setTeamworkDrawerTab("board");
+      setShowTeamworkDrawer(true);
+    };
+
     const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
     if (teamMatch) {
       const goalArg = (teamMatch[2] ?? "").trim();
       setTeamworkEnabled(true);
-      setShowTeamworkSetup(true);
       if (!goalArg) {
+        setShowTeamworkSetup(true);
+        return;
+      }
+      if (activeTeamworkRun) {
+        setPendingTeamworkGoal(goalArg);
         return;
       }
       try {
-        const run = await startTeamworkRun({
-          sessionId: session.id,
-          goalPrompt: goalArg,
-          presetId: teamworkConfig.presetId,
-          roles: teamworkConfig.roles,
-          maxParallelWorkers: teamworkConfig.maxParallelWorkers,
-          maxRetries: teamworkConfig.maxRetries,
-          autoRunPlan: teamworkConfig.autoRunPlan,
-          autoApproveWorkers: teamworkConfig.autoApproveWorkers,
-        });
-        setActiveTeamworkRun(run);
-        setTeamworkTasks([]);
-        setTeamworkNotes([]);
-        setTeamworkStats(null);
-        setTeamworkDrawerTab("board");
-        setShowTeamworkDrawer(true);
+        await launchTeamworkRun(goalArg);
       } catch (e) {
         setError(String(e));
       }
@@ -1545,23 +1564,12 @@ export default function SessionView({
     }
 
     if (teamworkEnabled) {
+      if (activeTeamworkRun) {
+        setPendingTeamworkGoal(promptTextForAgent);
+        return;
+      }
       try {
-        const run = await startTeamworkRun({
-          sessionId: session.id,
-          goalPrompt: promptTextForAgent,
-          presetId: teamworkConfig.presetId,
-          roles: teamworkConfig.roles,
-          maxParallelWorkers: teamworkConfig.maxParallelWorkers,
-          maxRetries: teamworkConfig.maxRetries,
-          autoRunPlan: teamworkConfig.autoRunPlan,
-          autoApproveWorkers: teamworkConfig.autoApproveWorkers,
-        });
-        setActiveTeamworkRun(run);
-        setTeamworkTasks([]);
-        setTeamworkNotes([]);
-        setTeamworkStats(null);
-        setTeamworkDrawerTab("board");
-        setShowTeamworkDrawer(true);
+        await launchTeamworkRun(promptTextForAgent);
       } catch (e) {
         setError(String(e));
       }
@@ -4260,7 +4268,9 @@ export default function SessionView({
                         ? activeTeamworkRun
                           ? "Follow up with team (or toggle teamwork off for quick chat)..."
                           : "Describe a complex task for the team to coordinate on..."
-                        : "Type a message..."
+                        : activeTeamworkRun
+                          ? "Ask a follow-up question (or enable Team mode for a new run)..."
+                          : "Type a message..."
               }
               value={input}
               onChange={(e) => {
@@ -5300,6 +5310,215 @@ export default function SessionView({
           onDelegate={onDelegateToAgent}
           onClose={() => setShowDelegateModal(false)}
         />
+      )}
+      {pendingTeamworkGoal !== null && activeTeamworkRun && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setInput(pendingTeamworkGoal);
+              setPendingTeamworkGoal(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm new teamwork run"
+            className="w-full max-w-md rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                <h3 className="text-sm font-semibold truncate">
+                  Replace existing team plan?
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close confirm new teamwork run"
+                onClick={() => {
+                  setInput(pendingTeamworkGoal);
+                  setPendingTeamworkGoal(null);
+                }}
+                className="text-muted-foreground hover:text-foreground p-0.5 rounded"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-muted-foreground leading-relaxed">
+              <p>
+                {activeTeamworkRun.status === "planning" ||
+                activeTeamworkRun.status === "awaiting_approval" ||
+                activeTeamworkRun.status === "running" ||
+                activeTeamworkRun.status === "synthesizing" ? (
+                  <>
+                    This chat currently has an active Teamwork plan (
+                    <span className="font-medium text-foreground">
+                      {activeTeamworkRun.status.replace("_", " ")}
+                    </span>
+                    ). Starting a new Teamwork run will cancel and replace the
+                    current Team Board.
+                  </>
+                ) : (
+                  <>
+                    This chat already has a Teamwork run (
+                    <span className="font-medium text-foreground">
+                      {activeTeamworkRun.status}
+                    </span>
+                    ). Starting a new Teamwork run will replace the existing Team
+                    Board in this chat.
+                  </>
+                )}
+              </p>
+              <div className="rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-[11px] text-foreground line-clamp-3">
+                {pendingTeamworkGoal}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-border bg-card/40 flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setInput(pendingTeamworkGoal);
+                  setPendingTeamworkGoal(null);
+                }}
+              >
+                Cancel
+              </Button>
+
+              {activeTeamworkRun.status === "awaiting_approval" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={async () => {
+                    const goal = pendingTeamworkGoal;
+                    setPendingTeamworkGoal(null);
+                    try {
+                      const updated = await refineTeamworkPlan(
+                        activeTeamworkRun.id,
+                        goal,
+                      );
+                      setActiveTeamworkRun(updated);
+                      setShowTeamworkSetup(false);
+                      setTeamworkDrawerTab("board");
+                      setShowTeamworkDrawer(true);
+                    } catch (e) {
+                      setError(String(e));
+                    }
+                  }}
+                >
+                  Refine Current Plan
+                </Button>
+              )}
+
+              {(activeTeamworkRun.status === "planning" ||
+                activeTeamworkRun.status === "running" ||
+                activeTeamworkRun.status === "synthesizing") && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={async () => {
+                    const goal = pendingTeamworkGoal;
+                    setPendingTeamworkGoal(null);
+                    try {
+                      await addTeamworkNote(
+                        activeTeamworkRun.id,
+                        "handoff",
+                        goal,
+                      );
+                      setTeamworkDrawerTab("feed");
+                      setShowTeamworkDrawer(true);
+                    } catch (e) {
+                      setError(String(e));
+                    }
+                  }}
+                >
+                  Send as Steering Note
+                </Button>
+              )}
+
+              {(activeTeamworkRun.status === "completed" ||
+                activeTeamworkRun.status === "failed" ||
+                activeTeamworkRun.status === "cancelled") && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={async () => {
+                    const goal = pendingTeamworkGoal;
+                    setPendingTeamworkGoal(null);
+                    setTeamworkEnabled(false);
+                    setShowTeamworkSetup(false);
+                    try {
+                      await createMessage(session.id, "user", goal);
+                      await loadMessages();
+                      if (selectedAgentId) {
+                        setIsLoading(true);
+                        await sendPrompt(session.id, goal, undefined);
+                        await loadMessages();
+                      }
+                    } catch (e) {
+                      setError(String(e));
+                    } finally {
+                      setIsLoading(false);
+                    }
+                  }}
+                >
+                  Send as Normal Chat
+                </Button>
+              )}
+
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={async () => {
+                  const goal = pendingTeamworkGoal;
+                  setPendingTeamworkGoal(null);
+                  try {
+                    if (
+                      activeTeamworkRun.status === "planning" ||
+                      activeTeamworkRun.status === "awaiting_approval" ||
+                      activeTeamworkRun.status === "running" ||
+                      activeTeamworkRun.status === "synthesizing"
+                    ) {
+                      await Promise.resolve(
+                        cancelTeamworkRun(activeTeamworkRun.id),
+                      ).catch(() => {});
+                    }
+                    const run = await startTeamworkRun({
+                      sessionId: session.id,
+                      goalPrompt: goal,
+                      presetId: teamworkConfig.presetId,
+                      roles: teamworkConfig.roles,
+                      maxParallelWorkers: teamworkConfig.maxParallelWorkers,
+                      maxRetries: teamworkConfig.maxRetries,
+                      autoRunPlan: teamworkConfig.autoRunPlan,
+                      autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+                    });
+                    setActiveTeamworkRun(run);
+                    setTeamworkTasks([]);
+                    setTeamworkNotes([]);
+                    setTeamworkStats(null);
+                    setShowTeamworkSetup(false);
+                    setTeamworkDrawerTab("board");
+                    setShowTeamworkDrawer(true);
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                Start New Run
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

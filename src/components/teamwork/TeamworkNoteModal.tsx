@@ -6,6 +6,7 @@ import {
   Eye,
   FileCode2,
   ListChecks,
+  RotateCcw,
   X,
 } from "lucide-react";
 import type { TeamworkNote, TeamworkTask } from "../../types";
@@ -53,6 +54,34 @@ export function extractHandoffHighlights(content: string): {
     }
   }
   return { badges, files };
+}
+
+export function parseReworkSummary(content: string): {
+  fromKey: string;
+  toKey: string;
+  retryLabel?: string;
+} | null {
+  const routeMatch = content.match(
+    /^Auto-routing\s+([A-Za-z0-9_-]+)\s+back to\s+([A-Za-z0-9_-]+)\s*\((retry\s+\d+\/\d+)\)/i,
+  );
+  if (routeMatch) {
+    return {
+      fromKey: routeMatch[1],
+      toKey: routeMatch[2],
+      retryLabel: routeMatch[3],
+    };
+  }
+  const retryMatch = content.match(
+    /^Retrying\s+([A-Za-z0-9_-]+)\s*\((attempt\s+\d+\/\d+)\)/i,
+  );
+  if (retryMatch) {
+    return {
+      fromKey: retryMatch[1],
+      toKey: retryMatch[1],
+      retryLabel: retryMatch[2],
+    };
+  }
+  return null;
 }
 
 export function formatFeedNotePreview(content: string): string {
@@ -111,6 +140,11 @@ export default function TeamworkNoteModal({
     () => formatNoteTimestamp(note.created_at),
     [note.created_at],
   );
+  const isRework = note.kind === "rework_request";
+  const reworkInfo = useMemo(
+    () => (isRework ? parseReworkSummary(note.content) : null),
+    [isRework, note.content],
+  );
 
   const modalContent = (
     <div
@@ -160,9 +194,26 @@ export default function TeamworkNoteModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground uppercase font-medium">
-              {note.kind}
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full uppercase font-medium",
+                isRework
+                  ? "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                  : "bg-muted text-muted-foreground",
+              )}
+            >
+              {isRework && <RotateCcw className="h-3 w-3" />}
+              {isRework ? "REWORK" : note.kind}
             </span>
+
+            {reworkInfo && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono">
+                {reworkInfo.fromKey === reworkInfo.toKey
+                  ? reworkInfo.toKey
+                  : `${reworkInfo.fromKey} → ${reworkInfo.toKey}`}
+                {reworkInfo.retryLabel ? ` · ${reworkInfo.retryLabel}` : ""}
+              </span>
+            )}
 
             <span
               className={cn(

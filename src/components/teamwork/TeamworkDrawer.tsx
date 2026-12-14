@@ -38,6 +38,7 @@ import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkNoteModal, {
   extractHandoffHighlights,
   formatFeedNotePreview,
+  parseReworkSummary,
 } from "./TeamworkNoteModal";
 import TeamworkTaskModal from "./TeamworkTaskModal";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
@@ -652,6 +653,10 @@ export default function TeamworkDrawer({
                   const roleMeta = getRoleVisualMeta(n.author_role);
                   const { badges, files } = extractHandoffHighlights(n.content);
                   const preview = formatFeedNotePreview(n.content);
+                  const isRework = n.kind === "rework_request";
+                  const reworkInfo = isRework
+                    ? parseReworkSummary(n.content)
+                    : null;
 
                   return (
                     <div
@@ -665,7 +670,12 @@ export default function TeamworkDrawer({
                           setInspectedNoteId(n.id);
                         }
                       }}
-                      className="rounded-lg border border-border/70 bg-card/40 hover:border-primary/40 hover:bg-card/70 transition-colors cursor-pointer p-2.5 space-y-1.5"
+                      className={cn(
+                        "rounded-lg border transition-colors cursor-pointer p-2.5 space-y-1.5",
+                        isRework
+                          ? "border-amber-500/40 bg-amber-500/10 hover:border-amber-400/70 hover:bg-amber-500/15"
+                          : "border-border/70 bg-card/40 hover:border-primary/40 hover:bg-card/70",
+                      )}
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -680,9 +690,29 @@ export default function TeamworkDrawer({
                             {n.author_label}
                           </span>
                         </div>
-                        <span className="uppercase px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
-                          {n.kind}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {reworkInfo && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono">
+                              {reworkInfo.fromKey === reworkInfo.toKey
+                                ? reworkInfo.toKey
+                                : `${reworkInfo.fromKey} → ${reworkInfo.toKey}`}
+                              {reworkInfo.retryLabel
+                                ? ` · ${reworkInfo.retryLabel}`
+                                : ""}
+                            </span>
+                          )}
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 uppercase px-1.5 py-0.5 rounded shrink-0",
+                              isRework
+                                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold"
+                                : "bg-muted text-muted-foreground",
+                            )}
+                          >
+                            {isRework && <RotateCcw className="h-2.5 w-2.5" />}
+                            {isRework ? "REWORK" : n.kind}
+                          </span>
+                        </div>
                       </div>
 
                       {(badges.length > 0 || files.length > 0) && (

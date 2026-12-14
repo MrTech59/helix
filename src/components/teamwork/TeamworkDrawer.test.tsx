@@ -483,4 +483,58 @@ describe("TeamworkDrawer", () => {
       screen.queryByRole("dialog", { name: /T1 task details/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("highlights rework_request Feed cards and preserves Rework History in completed task modal", () => {
+    const completedReworkedTask: TeamworkTask = {
+      ...tasks[0],
+      status: "completed",
+      retry_count: 1,
+      max_retries: 2,
+      rework_feedback: "Fix edge case in timer reset",
+    };
+    const reworkNote: TeamworkNote = {
+      id: "n-rework",
+      run_id: "run-1",
+      task_id: "t1",
+      author_role: "qa_reviewer",
+      author_label: "qa_reviewer (T3)",
+      kind: "rework_request",
+      content: "Auto-routing T3 back to T1 (retry 1/2): Fix edge case in timer reset",
+      created_at: "2026-12-14T18:22:00Z",
+    };
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={[completedReworkedTask]}
+        notes={[reworkNote]}
+        agents={[]}
+        initialTab="feed"
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("REWORK")).toBeInTheDocument();
+    expect(screen.getByText("T3 → T1 · retry 1/2")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/Auto-routing T3 back to T1/i));
+    const noteDialog = screen.getByRole("dialog", {
+      name: /qa_reviewer \(T3\) rework_request note/i,
+    });
+    expect(within(noteDialog).getByText("REWORK")).toBeInTheDocument();
+    expect(within(noteDialog).getByText("T3 → T1 · retry 1/2")).toBeInTheDocument();
+
+    fireEvent.click(within(noteDialog).getByRole("button", { name: /Open Task \(T1\)/i }));
+    const taskDialog = screen.getByRole("dialog", { name: /T1 task details/i });
+    expect(within(taskDialog).getByText("Reworked ×1")).toBeInTheDocument();
+    expect(within(taskDialog).getByText("Rework History (1)")).toBeInTheDocument();
+  });
 });

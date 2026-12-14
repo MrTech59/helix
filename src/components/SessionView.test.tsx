@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
@@ -2940,6 +2940,12 @@ describe("SessionView", () => {
     const user = userEvent.setup();
 
     // Normal session without teamwork run: no Team Board button
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
     vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
     const { unmount } = render(
       <SessionView session={baseSession} onBack={vi.fn()} />,
@@ -3013,5 +3019,175 @@ describe("SessionView", () => {
     expect(
       screen.queryByRole("complementary", { name: "Teamwork drawer" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("closes Team Setup sidebar when planning starts and sends follow-up questions as normal chat after completion", async () => {
+    const user = userEvent.setup();
+    const planningRun = {
+      id: "run-new",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build timer app",
+      status: "planning" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T18:00:00Z",
+      updated_at: "2026-12-14T18:00:00Z",
+    };
+
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce(planningRun);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    // Enable Team mode -> left Team Setup sidebar opens
+    const teamToggle = await screen.findByRole("button", { name: /team/i });
+    await user.click(teamToggle);
+    expect(
+      screen.getByRole("complementary", { name: /team setup & guardrails/i }),
+    ).toBeInTheDocument();
+
+    // Submitting a goal starts teamwork run and auto-closes left Team Setup sidebar
+    const composer = screen.getByPlaceholderText(
+      /describe a complex task for the team/i,
+    );
+    await user.type(composer, "Build timer app{Enter}");
+
+    await waitFor(() => {
+      expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
+    ).not.toBeInTheDocument();
+
+    // Simulate teamwork:run_updated -> completed
+    act(() => {
+      listeners["teamwork:run_updated"]?.({
+        payload: { ...planningRun, status: "completed" },
+      });
+    });
+
+    // Composer disarms Team mode so follow-up question goes to normal orchestrator chat
+    const followUpInput = await screen.findByPlaceholderText(
+      /Ask a follow-up question/i,
+    );
+    expect(
+      screen.getByRole("button", { name: "Team Board" }),
+    ).toBeInTheDocument();
+
+    await user.type(followUpInput, "How do I run the tests?{Enter}");
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "How do I run the tests?",
+        undefined,
+      );
+    });
+    expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("prompts for confirmation before overwriting an existing teamwork run when Team mode is on", async () => {
+    const user = userEvent.setup();
+    const awaitingRun = {
+      id: "run-await",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Initial goal",
+      status: "awaiting_approval" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T18:00:00Z",
+      updated_at: "2026-12-14T18:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      awaitingRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: awaitingRun,
+      tasks: [],
+      notes: [],
+    });
+    vi.mocked(api.refineTeamworkPlan).mockResolvedValueOnce(awaitingRun);
+    vi.mocked(api.cancelTeamworkRun).mockResolvedValueOnce({
+      ...awaitingRun,
+      status: "cancelled",
+    });
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      ...awaitingRun,
+      id: "run-2",
+      status: "planning",
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const composer = await screen.findByPlaceholderText(/follow up with team/i);
+    await user.type(composer, "Split T1 into two tasks{Enter}");
+
+    // Confirmation dialog appears instead of immediately calling startTeamworkRun
+    expect(api.startTeamworkRun).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    expect(dialog).toBeInTheDocument();
+
+    // Cancel restores the typed text in the composer
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
+    ).not.toBeInTheDocument();
+    expect(composer).toHaveValue("Split T1 into two tasks");
+
+    // Submit again and click Refine Current Plan
+    await user.type(composer, "{Enter}");
+    const dialog2 = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    await user.click(
+      within(dialog2).getByRole("button", { name: "Refine Current Plan" }),
+    );
+    await waitFor(() => {
+      expect(api.refineTeamworkPlan).toHaveBeenCalledWith(
+        "run-await",
+        "Split T1 into two tasks",
+      );
+    });
+    expect(api.startTeamworkRun).not.toHaveBeenCalled();
+
+    // Submit a new goal and confirm Start New Run
+    await user.type(composer, "Start fresh goal{Enter}");
+    const dialog3 = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    await user.click(
+      within(dialog3).getByRole("button", { name: "Start New Run" }),
+    );
+    await waitFor(() => {
+      expect(api.cancelTeamworkRun).toHaveBeenCalledWith("run-await");
+      expect(api.startTeamworkRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "s1",
+          goalPrompt: "Start fresh goal",
+        }),
+      );
+    });
   });
 });

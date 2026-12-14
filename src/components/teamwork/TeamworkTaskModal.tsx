@@ -10,6 +10,7 @@ import {
   FileCode2,
   GitBranch,
   Loader2,
+  RotateCcw,
   X,
 } from "lucide-react";
 import type {
@@ -152,6 +153,13 @@ export default function TeamworkTaskModal({
     [task, allTasks],
   );
   const files = useMemo(() => extractTaskFiles(task, notes), [task, notes]);
+  const reworkHistory = useMemo(
+    () =>
+      notes.filter(
+        (n) => n.task_id === task.id && n.kind === "rework_request",
+      ),
+    [notes, task.id],
+  );
 
   const formattedBrief = useMemo(
     () => formatTaskSpecificationMarkdown(task.description),
@@ -231,6 +239,15 @@ export default function TeamworkTaskModal({
               {dependencyParts.join(" · ")}
             </span>
 
+            {task.retry_count > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
+                <RotateCcw className="h-3 w-3" />
+                {task.status === "completed" || task.status === "skipped"
+                  ? `Reworked ×${task.retry_count}`
+                  : `Retry ${task.retry_count}/${task.max_retries}`}
+              </span>
+            )}
+
             {taskStats && (taskStats.totalTokens > 0 || totalMs > 0) && (
               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-muted/60 text-muted-foreground font-mono tabular-nums">
                 {taskStats.totalTokens > 0 && (
@@ -291,6 +308,34 @@ export default function TeamworkTaskModal({
                 </div>
               </section>
             )}
+
+          {reworkHistory.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+                Rework History ({reworkHistory.length})
+              </h3>
+              <div className="space-y-2">
+                {reworkHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-1 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-300 font-medium">
+                      <span className="inline-flex items-center gap-1">
+                        <RotateCcw className="h-3 w-3" />
+                        {item.author_label}
+                      </span>
+                    </div>
+                    <div className="text-foreground/90">
+                      <MarkdownMessage
+                        content={formatTaskSpecificationMarkdown(item.content)}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">

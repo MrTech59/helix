@@ -174,4 +174,36 @@ describe("TeamworkDagGraph", () => {
     expect(onInspectWorker).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it("displays Reworked and Retry badges on DAG cards when tasks have retry_count > 0", () => {
+    const reworkedDone: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "completed"),
+      retry_count: 1,
+      max_retries: 2,
+    };
+    const retryingNow: TeamworkTask = {
+      ...makeTask("2", "T2", "tester", ["T1"], "rework"),
+      retry_count: 1,
+      max_retries: 2,
+      rework_feedback: "Missing test coverage for reset",
+    };
+
+    render(
+      <TeamworkDagGraph
+        run={{ ...run, status: "running" }}
+        tasks={[reworkedDone, retryingNow]}
+        notes={[]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Reworked ×1")).toBeInTheDocument();
+    expect(screen.getByText("Retry 1/2")).toBeInTheDocument();
+    expect(screen.getByText("Missing test coverage for reset")).toBeInTheDocument();
+  });
 });
