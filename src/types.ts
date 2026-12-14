@@ -582,3 +582,24 @@ export interface UpdateTeamworkTaskPatch {
   dependsOn?: string[];
   useWorktree?: boolean;
 }
+
+export interface SecretMetadata {
+  id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SecretSummary {
+  id: string;
+  name: string;
+  description: string;
+  used_by: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SecretStoreInfo {
+  backend: string;
+}

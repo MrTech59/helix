@@ -1,7 +1,10 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use helix_core::db::init_db_at;
+use helix_core::secrets::SecretStore;
+use helix_core::service::AcpSessionManager;
 use helix_server::{build_router, render_qr_unicode, ServerState};
 
 fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
@@ -30,7 +33,11 @@ async fn main() {
     let db = init_db_at(&db_path)
         .await
         .expect("failed to initialize helix-server SQLite database");
-    let state = ServerState::new(db);
+    let secret_store = SecretStore::init(db_path.parent())
+        .expect("failed to initialize helix-server secret store");
+    let secret_backend = secret_store.info().backend;
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(secret_store)));
+    let state = ServerState::with_shared(db, acp_manager);
 
     let pairing = state.auth.generate_pairing_code().await;
 
@@ -43,6 +50,7 @@ async fn main() {
     println!("Helix ACP Server ({} / {})", std::env::consts::OS, std::env::consts::ARCH);
     println!("Listening on:  http://{}", addr);
     println!("Database:      {}", db_path.display());
+    println!("Secrets key:   {}", secret_backend);
     if let Some(dir) = &static_dir {
         println!("Web UI dir:    {}", dir.display());
     }

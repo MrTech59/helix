@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -30,18 +31,42 @@ impl AcpClient {
         working_dir: Option<String>,
         on_stderr: Option<StderrCallback>,
     ) -> Result<Self, TransportError> {
+        Self::stdio_with_env(command, args, working_dir, HashMap::new(), on_stderr).await
+    }
+
+    pub async fn stdio_with_env(
+        command: String,
+        args: Vec<String>,
+        working_dir: Option<String>,
+        env: HashMap<String, String>,
+        on_stderr: Option<StderrCallback>,
+    ) -> Result<Self, TransportError> {
         let transport =
-            StdioTransport::spawn_with_stderr(command, args, working_dir, on_stderr).await?;
+            StdioTransport::spawn_with_env(command, args, working_dir, env, on_stderr).await?;
         Ok(Self::new(Arc::new(transport)))
     }
 
     pub async fn websocket(url: String) -> Result<Self, TransportError> {
-        let transport = WebSocketTransport::connect(url).await?;
+        Self::websocket_with_headers(url, HashMap::new()).await
+    }
+
+    pub async fn websocket_with_headers(
+        url: String,
+        headers: HashMap<String, String>,
+    ) -> Result<Self, TransportError> {
+        let transport = WebSocketTransport::connect_with_headers(url, headers).await?;
         Ok(Self::new(Arc::new(transport)))
     }
 
     pub async fn http_sse(base_url: String) -> Result<Self, TransportError> {
-        let transport = HttpSseTransport::connect(base_url).await?;
+        Self::http_sse_with_headers(base_url, HashMap::new()).await
+    }
+
+    pub async fn http_sse_with_headers(
+        base_url: String,
+        headers: HashMap<String, String>,
+    ) -> Result<Self, TransportError> {
+        let transport = HttpSseTransport::connect_with_headers(base_url, headers).await?;
         Ok(Self::new(Arc::new(transport)))
     }
 

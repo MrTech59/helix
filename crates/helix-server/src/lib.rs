@@ -896,6 +896,54 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::delete_mcp_server(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        // Secrets
+        "list_secrets" => {
+            let res = service::list_secrets(db, &state.acp_manager.secret_store).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_secret" => {
+            let res = service::create_secret(
+                db,
+                &state.acp_manager.secret_store,
+                str_arg(args, "name")?,
+                str_arg(args, "value")?,
+                opt_str_arg(args, "description"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "upsert_secret" => {
+            let res = service::upsert_secret(
+                db,
+                &state.acp_manager.secret_store,
+                str_arg(args, "name")?,
+                str_arg(args, "value")?,
+                opt_str_arg(args, "description"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_secret" => {
+            let res = service::update_secret(
+                db,
+                &state.acp_manager.secret_store,
+                str_arg(args, "id")?,
+                opt_str_arg(args, "name"),
+                opt_str_arg(args, "value"),
+                opt_str_arg(args, "description"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_secret" => {
+            service::delete_secret(db, &state.acp_manager.secret_store, str_arg(args, "id")?)
+                .await?;
+            Ok(Value::Null)
+        }
+        "get_secret_store_info" => {
+            let res = service::get_secret_store_info(&state.acp_manager.secret_store);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "update_project_mcp_servers" => {
             let res = service::update_project_mcp_servers(
                 db,

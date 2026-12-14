@@ -24,6 +24,9 @@ import type {
   PermissionScope,
   Project,
   PromptAttachment,
+  SecretMetadata,
+  SecretStoreInfo,
+  SecretSummary,
   Session,
   SessionConfigOption,
   Skill,
@@ -467,6 +470,49 @@ export const updateMcpServer = (
 
 export const deleteMcpServer = (id: string): Promise<void> =>
   invoke("delete_mcp_server", { id });
+
+// Secrets Vault
+export const listSecrets = (): Promise<SecretSummary[]> =>
+  invoke("list_secrets");
+
+export const createSecret = (
+  name: string,
+  value: string,
+  description?: string,
+): Promise<SecretMetadata> =>
+  invoke("create_secret", {
+    name,
+    value,
+    description: description ?? null,
+  });
+
+export const upsertSecret = (
+  name: string,
+  value: string,
+  description?: string,
+): Promise<SecretMetadata> =>
+  invoke("upsert_secret", {
+    name,
+    value,
+    description: description ?? null,
+  });
+
+export const updateSecret = (
+  id: string,
+  patch: { name?: string; value?: string; description?: string },
+): Promise<SecretMetadata> =>
+  invoke("update_secret", {
+    id,
+    name: patch.name ?? null,
+    value: patch.value ?? null,
+    description: patch.description ?? null,
+  });
+
+export const deleteSecret = (id: string): Promise<void> =>
+  invoke("delete_secret", { id });
+
+export const getSecretStoreInfo = (): Promise<SecretStoreInfo> =>
+  invoke("get_secret_store_info");
 
 export const updateProjectMcpServers = (
   projectId: string,

@@ -8,12 +8,22 @@ vi.mock("../api", () => ({
   createMcpServer: vi.fn(),
   deleteMcpServer: vi.fn(),
   listMcpServers: vi.fn(),
+  listSecrets: vi.fn(),
   updateMcpServer: vi.fn(),
+  upsertSecret: vi.fn(),
 }));
 
 describe("McpServerPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.listSecrets).mockResolvedValue([]);
+    vi.mocked(api.upsertSecret).mockResolvedValue({
+      id: "sec-1",
+      name: "github-github_personal_access_token",
+      description: "",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
   });
 
   it("lists configured MCP servers, creates from preset, toggles default, and deletes", async () => {
@@ -84,5 +94,44 @@ describe("McpServerPanel", () => {
     // Delete server
     await user.click(screen.getByRole("button", { name: "Delete existing-fs" }));
     expect(api.deleteMcpServer).toHaveBeenCalledWith("m1");
+  });
+
+  it("stores MCP env secrets in vault and writes secret reference to config", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    vi.mocked(api.createMcpServer).mockResolvedValue({
+      id: "m3",
+      name: "github",
+      transport: "stdio",
+      config: "{}",
+      enabled_by_default: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<McpServerPanel onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(api.listMcpServers).toHaveBeenCalled();
+    });
+
+    await user.selectOptions(screen.getByLabelText("MCP Preset"), "github");
+    const secretInput = screen.getByLabelText(
+      "Environment Variables secret value 1",
+    );
+    await user.type(secretInput, "ghp_super_secret");
+    await user.click(screen.getByRole("button", { name: "Add MCP Server" }));
+
+    await waitFor(() => {
+      expect(api.upsertSecret).toHaveBeenCalledWith(
+        "github-github_personal_access_token",
+        "ghp_super_secret",
+      );
+      expect(api.createMcpServer).toHaveBeenCalledWith(
+        "github",
+        "stdio",
+        expect.stringContaining("{{secret:github-github_personal_access_token}}"),
+        false,
+      );
+    });
   });
 });

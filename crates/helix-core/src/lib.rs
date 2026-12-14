@@ -5,6 +5,7 @@ pub mod db;
 pub mod events;
 pub mod memory;
 pub mod models;
+pub mod secrets;
 pub mod service;
 pub mod teamwork;
 pub mod terminal;

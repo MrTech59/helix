@@ -480,5 +480,36 @@ describe("api Tauri invoke wrappers", () => {
       sessionId: "s1",
       path: "src/main.ts",
     });
+
+    await api.listSecrets();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_secrets");
+
+    await api.createSecret("gh-pat", "val-1", "GitHub");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_secret", {
+      name: "gh-pat",
+      value: "val-1",
+      description: "GitHub",
+    });
+
+    await api.upsertSecret("gh-pat", "val-2");
+    expect(mockedInvoke).toHaveBeenCalledWith("upsert_secret", {
+      name: "gh-pat",
+      value: "val-2",
+      description: null,
+    });
+
+    await api.updateSecret("sec-1", { value: "val-3" });
+    expect(mockedInvoke).toHaveBeenCalledWith("update_secret", {
+      id: "sec-1",
+      name: null,
+      value: "val-3",
+      description: null,
+    });
+
+    await api.deleteSecret("sec-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_secret", { id: "sec-1" });
+
+    await api.getSecretStoreInfo();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_secret_store_info");
   });
 });

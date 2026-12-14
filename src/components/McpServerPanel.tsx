@@ -4,9 +4,16 @@ import {
   createMcpServer,
   deleteMcpServer,
   listMcpServers,
+  listSecrets,
   updateMcpServer,
 } from "../api";
-import type { McpServer, McpTransport } from "../types";
+import type { McpServer, McpTransport, SecretSummary } from "../types";
+import KeyValueSecretsEditor, {
+  kvObjectToRows,
+  resolveKvRowsToRecord,
+  type KvSecretRow,
+} from "./KeyValueSecretsEditor";
+import { sanitizeSecretName } from "./SecretFieldInput";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Input } from "./ui/input";
@@ -128,12 +135,23 @@ export default function McpServerPanel({
   );
   const [showJson, setShowJson] = useState(false);
   const [enabledByDefault, setEnabledByDefault] = useState(false);
+  const [secrets, setSecrets] = useState<SecretSummary[]>([]);
+  const [kvRows, setKvRows] = useState<KvSecretRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const loadSecrets = async () => {
+    try {
+      const list = await listSecrets();
+      setSecrets(list);
+    } catch {
+      // ignore if secrets endpoint is unavailable in older mocks
+    }
+  };
+
   const loadServers = async () => {
     try {
-      const list = await listMcpServers();
+      const [list] = await Promise.all([listMcpServers(), loadSecrets()]);
       setServers(list);
     } catch (err) {
       setError(String(err));
@@ -153,6 +171,7 @@ export default function McpServerPanel({
     setArgsText("");
     setUrl("");
     setConfigJson(JSON.stringify({ command: "", args: [], env: {} }, null, 2));
+    setKvRows([]);
     setEnabledByDefault(false);
     setError(null);
   };
@@ -167,6 +186,7 @@ export default function McpServerPanel({
       setUrl(String(preset.config.url ?? ""));
       setCommand("");
       setArgsText("");
+      setKvRows(kvObjectToRows(preset.config.headers));
     } else {
       setCommand(String(preset.config.command ?? ""));
       const args = Array.isArray(preset.config.args)
@@ -174,6 +194,7 @@ export default function McpServerPanel({
         : "";
       setArgsText(args);
       setUrl("");
+      setKvRows(kvObjectToRows(preset.config.env));
     }
     setConfigJson(JSON.stringify(preset.config, null, 2));
   };
@@ -223,6 +244,7 @@ export default function McpServerPanel({
       Array.isArray(cfg.args) ? cfg.args.map(String).join(" ") : "",
     );
     setUrl(typeof cfg.url === "string" ? cfg.url : "");
+    setKvRows(kvObjectToRows(tr === "http" ? cfg.headers : cfg.env));
     setConfigJson(srv.config);
     setEnabledByDefault(srv.enabled_by_default);
     setError(null);
@@ -259,6 +281,16 @@ export default function McpServerPanel({
 
     setIsSaving(true);
     try {
+      const kvKey = transport === "http" ? "headers" : "env";
+      let createdAnySecret = false;
+      if (kvRows.length > 0) {
+        const { record, createdSecret } = await resolveKvRowsToRecord(
+          kvRows,
+          sanitizeSecretName(name.trim() || "mcp"),
+        );
+        if (createdSecret) createdAnySecret = true;
+        parsedCfg[kvKey] = record;
+      }
       const normalizedJson = JSON.stringify(parsedCfg, null, 2);
       if (editingId) {
         await updateMcpServer(
@@ -275,6 +307,9 @@ export default function McpServerPanel({
           normalizedJson,
           enabledByDefault,
         );
+      }
+      if (createdAnySecret) {
+        await loadSecrets();
       }
       resetForm();
       await loadServers();
@@ -520,6 +555,33 @@ export default function McpServerPanel({
                 />
               </div>
             )}
+
+            <KeyValueSecretsEditor
+              title={
+                transport === "http" ? "HTTP Headers" : "Environment Variables"
+              }
+              keyPlaceholder={
+                transport === "http" ? "Authorization" : "API_KEY"
+              }
+              valuePlaceholder={
+                transport === "http" ? "Bearer …" : "Value"
+              }
+              rows={kvRows}
+              secrets={secrets}
+              secretNamePrefix={name || presetId || "mcp"}
+              onChange={(nextRows) => {
+                setKvRows(nextRows);
+                const parsed = parseConfigObject(configJson);
+                const kvKey = transport === "http" ? "headers" : "env";
+                const rec: Record<string, string> = {};
+                for (const r of nextRows) {
+                  if (r.key.trim()) rec[r.key.trim()] = r.value;
+                }
+                parsed[kvKey] = rec;
+                setConfigJson(JSON.stringify(parsed, null, 2));
+              }}
+              onSecretCreated={loadSecrets}
+            />
 
             <div>
               <button

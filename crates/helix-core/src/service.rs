@@ -15,7 +15,10 @@ use crate::acp::protocol::{
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::models::{AgentConnection, Message, PermissionRule, Project, Session, Skill};
+use crate::models::{
+    AgentConnection, Message, PermissionRule, Project, SecretMetadata, SecretStoreInfo,
+    SecretSummary, Session, Skill,
+};
 
 pub struct PendingPermission {
     pub session_id: String,
@@ -59,6 +62,16 @@ pub struct AcpSessionManager {
         Arc<TokioMutex<HashMap<String, crate::teamwork::TeamworkSessionBinding>>>,
     pub teamwork_cancel_tokens:
         Arc<TokioMutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
+    pub secret_store: Arc<crate::secrets::SecretStore>,
+}
+
+impl AcpSessionManager {
+    pub fn with_secret_store(secret_store: Arc<crate::secrets::SecretStore>) -> Self {
+        Self {
+            secret_store,
+            ..Self::default()
+        }
+    }
 }
 
 pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> Vec<Value> {
@@ -1302,7 +1315,15 @@ pub async fn probe_agent_config_options_with_timeout(
         }
     };
 
-    let client = build_acp_client(&agent, Some(cwd.clone()), Some(on_stderr)).await?;
+    let ephemeral_secrets = crate::secrets::SecretStore::default();
+    let client = build_acp_client(
+        db,
+        &ephemeral_secrets,
+        &agent,
+        Some(cwd.clone()),
+        Some(on_stderr),
+    )
+    .await?;
 
     let init_res = match tokio::time::timeout(timeout, client.initialize()).await {
         Ok(Ok(res)) => res,
@@ -1444,7 +1465,15 @@ pub async fn run_ephemeral_acp_prompt(
         }
     };
 
-    let client = build_acp_client(&agent, Some(cwd.clone()), Some(on_stderr)).await?;
+    let ephemeral_secrets = crate::secrets::SecretStore::default();
+    let client = build_acp_client(
+        db,
+        &ephemeral_secrets,
+        &agent,
+        Some(cwd.clone()),
+        Some(on_stderr),
+    )
+    .await?;
     let init_timeout = std::time::Duration::from_secs(30);
 
     match tokio::time::timeout(init_timeout, client.initialize()).await {
@@ -1580,7 +1609,16 @@ async fn ensure_acp_session(
         cb
     });
 
-    let client = Arc::new(build_acp_client(&agent, Some(cwd.clone()), on_stderr).await?);
+    let client = Arc::new(
+        build_acp_client(
+            db,
+            &acp_manager.secret_store,
+            &agent,
+            Some(cwd.clone()),
+            on_stderr,
+        )
+        .await?,
+    );
     let init_res = client.initialize().await.map_err(|e| e.to_string())?;
     acp_manager
         .probed_mcp_http
@@ -1685,8 +1723,19 @@ async fn ensure_acp_session(
         );
         for srv in all_mcp {
             if effective_ids.iter().any(|id| id == &srv.id) {
-                if let Ok(desc) = build_acp_mcp_server_descriptor(&srv) {
-                    mcp_servers.push(desc);
+                match build_acp_mcp_server_descriptor_resolved(db, &acp_manager.secret_store, &srv)
+                    .await
+                {
+                    Ok(desc) => mcp_servers.push(desc),
+                    Err(e) => {
+                        emit_console(
+                            sink,
+                            session_id,
+                            "mcp",
+                            Some(srv.name.clone()),
+                            format!("Skipped MCP server '{}': {}", srv.name, e),
+                        );
+                    }
                 }
             }
         }
@@ -3439,13 +3488,34 @@ pub fn augment_stdio_args(
     args
 }
 
+fn extract_string_map(val: Option<&Value>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(Value::Object(map)) = val {
+        for (k, v) in map {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(s) = v.as_str() {
+                out.insert(key.to_string(), s.to_string());
+            } else if !v.is_null() {
+                out.insert(key.to_string(), v.to_string());
+            }
+        }
+    }
+    out
+}
+
 async fn build_acp_client(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     agent: &AgentConnection,
     working_dir: Option<String>,
     on_stderr: Option<StderrCallback>,
 ) -> Result<AcpClient, String> {
-    let config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
-    match agent.transport.as_str() {
+    let raw_config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
+    let (config, resolved_secrets) = secret_store.resolve_json_strings(db, &raw_config).await?;
+    let res = match agent.transport.as_str() {
         "stdio" => {
             let command = config
                 .get("command")
@@ -3469,7 +3539,8 @@ async fn build_acp_client(
                     .and_then(|v| v.as_str())
                     .map(String::from)
             });
-            AcpClient::stdio_with_stderr(command, args, resolved_dir, on_stderr)
+            let env = extract_string_map(config.get("env"));
+            AcpClient::stdio_with_env(command, args, resolved_dir, env, on_stderr)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -3479,7 +3550,10 @@ async fn build_acp_client(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing url in http config")?
                 .to_string();
-            AcpClient::http_sse(url).await.map_err(|e| e.to_string())
+            let headers = extract_string_map(config.get("headers"));
+            AcpClient::http_sse_with_headers(url, headers)
+                .await
+                .map_err(|e| e.to_string())
         }
         "websocket" => {
             let url = config
@@ -3487,7 +3561,10 @@ async fn build_acp_client(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing url in websocket config")?
                 .to_string();
-            AcpClient::websocket(url).await.map_err(|e| e.to_string())
+            let headers = extract_string_map(config.get("headers"));
+            AcpClient::websocket_with_headers(url, headers)
+                .await
+                .map_err(|e| e.to_string())
         }
         "hermes-gateway" => {
             let gw_config: crate::acp::hermes_gateway::HermesGatewayConfig =
@@ -3497,7 +3574,8 @@ async fn build_acp_client(
                 .map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown transport: {}", agent.transport)),
-    }
+    };
+    res.map_err(|e| crate::secrets::redact_secrets(&e, &resolved_secrets))
 }
 
 async fn fetch_session(db: &Db, id: &str) -> Result<Session, String> {
@@ -5025,6 +5103,24 @@ fn json_kv_to_acp_pairs(val: Option<&Value>) -> Vec<Value> {
 pub fn build_acp_mcp_server_descriptor(srv: &crate::models::McpServer) -> Result<Value, String> {
     let cfg: Value = serde_json::from_str(&srv.config)
         .map_err(|e| format!("Invalid MCP config JSON for '{}': {}", srv.name, e))?;
+    build_acp_mcp_server_descriptor_from_value(srv, &cfg)
+}
+
+pub async fn build_acp_mcp_server_descriptor_resolved(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    srv: &crate::models::McpServer,
+) -> Result<Value, String> {
+    let raw_cfg: Value = serde_json::from_str(&srv.config)
+        .map_err(|e| format!("Invalid MCP config JSON for '{}': {}", srv.name, e))?;
+    let (resolved_cfg, _secrets) = secret_store.resolve_json_strings(db, &raw_cfg).await?;
+    build_acp_mcp_server_descriptor_from_value(srv, &resolved_cfg)
+}
+
+fn build_acp_mcp_server_descriptor_from_value(
+    srv: &crate::models::McpServer,
+    cfg: &Value,
+) -> Result<Value, String> {
     let transport = srv.transport.trim().to_ascii_lowercase();
     if transport == "http" {
         let url = cfg
@@ -6050,4 +6146,107 @@ pub async fn get_session_stats(
     }
 
     Ok(snapshot)
+}
+
+// ---------------------------------------------------------------------------
+// Secrets
+// ---------------------------------------------------------------------------
+
+pub async fn list_secrets(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+) -> Result<Vec<SecretSummary>, String> {
+    let metas = secret_store.list_secrets(db).await?;
+    let agents = list_agent_connections(db).await.unwrap_or_default();
+    let mcps = list_mcp_servers(db).await.unwrap_or_default();
+
+    let mut usage: HashMap<String, Vec<String>> = HashMap::new();
+    for agent in agents {
+        for r in crate::secrets::extract_secret_refs(&agent.config) {
+            usage
+                .entry(r.to_ascii_lowercase())
+                .or_default()
+                .push(format!("ACP: {}", agent.name));
+        }
+    }
+    for mcp in mcps {
+        for r in crate::secrets::extract_secret_refs(&mcp.config) {
+            usage
+                .entry(r.to_ascii_lowercase())
+                .or_default()
+                .push(format!("MCP: {}", mcp.name));
+        }
+    }
+
+    Ok(metas
+        .into_iter()
+        .map(|m| {
+            let used_by = usage
+                .remove(&m.name.to_ascii_lowercase())
+                .unwrap_or_default();
+            SecretSummary {
+                id: m.id,
+                name: m.name,
+                description: m.description,
+                used_by,
+                created_at: m.created_at,
+                updated_at: m.updated_at,
+            }
+        })
+        .collect())
+}
+
+pub async fn create_secret(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    name: String,
+    value: String,
+    description: Option<String>,
+) -> Result<SecretMetadata, String> {
+    secret_store
+        .create_secret(db, &name, &value, description.as_deref().unwrap_or(""))
+        .await
+}
+
+pub async fn upsert_secret(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    name: String,
+    value: String,
+    description: Option<String>,
+) -> Result<SecretMetadata, String> {
+    secret_store
+        .upsert_secret(db, &name, &value, description.as_deref())
+        .await
+}
+
+pub async fn update_secret(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    id: String,
+    name: Option<String>,
+    value: Option<String>,
+    description: Option<String>,
+) -> Result<SecretMetadata, String> {
+    secret_store
+        .update_secret(
+            db,
+            &id,
+            name.as_deref(),
+            value.as_deref(),
+            description.as_deref(),
+        )
+        .await
+}
+
+pub async fn delete_secret(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    id: String,
+) -> Result<(), String> {
+    secret_store.delete_secret(db, &id).await
+}
+
+pub fn get_secret_store_info(secret_store: &crate::secrets::SecretStore) -> SecretStoreInfo {
+    secret_store.info()
 }

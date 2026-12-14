@@ -16,6 +16,7 @@ import type {
   AgentConnection,
   AgentTestResult,
   ConfigOptionChoice,
+  SecretSummary,
   SessionConfigOption,
   Transport,
 } from "../types";
@@ -24,13 +25,24 @@ import {
   deleteAgentConnection,
   detectAgentExecutable,
   listAgentConnections,
+  listSecrets,
   pickExecutableFile,
   probeAgentConfigOptions,
   setDefaultAgentConnection,
   testAgentConnection,
   updateAgentConnection,
+  upsertSecret,
 } from "../api";
 import { getActiveRemoteBackend, isTauriEnv } from "../backend";
+import KeyValueSecretsEditor, {
+  kvObjectToRows,
+  resolveKvRowsToRecord,
+  type KvSecretRow,
+} from "./KeyValueSecretsEditor";
+import SecretFieldInput, {
+  extractSecretRef,
+  sanitizeSecretName,
+} from "./SecretFieldInput";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -211,6 +223,10 @@ export default function AgentConnectionPanel({
   const [gatewayToken, setGatewayToken] = useState("");
   const [gatewayProfile, setGatewayProfile] = useState("");
   const [gatewayResumeBotChat, setGatewayResumeBotChat] = useState(false);
+  const [pendingGatewayPassword, setPendingGatewayPassword] = useState("");
+  const [pendingGatewayToken, setPendingGatewayToken] = useState("");
+  const [secrets, setSecrets] = useState<SecretSummary[]>([]);
+  const [kvRows, setKvRows] = useState<KvSecretRow[]>([]);
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
@@ -232,8 +248,17 @@ export default function AgentConnectionPanel({
     load();
   }, []);
 
+  const loadSecrets = async () => {
+    try {
+      const list = await listSecrets();
+      setSecrets(list);
+    } catch {
+      // ignore if secrets endpoint is unavailable in older mocks
+    }
+  };
+
   const load = async () => {
-    const data = await listAgentConnections();
+    const [data] = await Promise.all([listAgentConnections(), loadSecrets()]);
     setConnections(data);
   };
 
@@ -403,16 +428,56 @@ export default function AgentConnectionPanel({
     }
 
     try {
+      let createdAnySecret = false;
+      const prefix = sanitizeSecretName(name.trim() || "agent");
+
+      if (transport === "hermes-gateway") {
+        let nextPw = gatewayPassword;
+        if (pendingGatewayPassword && !extractSecretRef(nextPw)) {
+          const pwSecretName = sanitizeSecretName(`${prefix}-password`);
+          await upsertSecret(pwSecretName, pendingGatewayPassword);
+          nextPw = `{{secret:${pwSecretName}}}`;
+          createdAnySecret = true;
+        }
+        let nextTok = gatewayToken;
+        if (pendingGatewayToken && !extractSecretRef(nextTok)) {
+          const tokSecretName = sanitizeSecretName(`${prefix}-token`);
+          await upsertSecret(tokSecretName, pendingGatewayToken);
+          nextTok = `{{secret:${tokSecretName}}}`;
+          createdAnySecret = true;
+        }
+        if (nextPw) parsed.password = nextPw;
+        else delete parsed.password;
+        if (nextTok.trim()) parsed.token = nextTok.trim();
+        else delete parsed.token;
+      } else if (kvRows.length > 0) {
+        const kvKey = transport === "stdio" ? "env" : "headers";
+        const { record, createdSecret } = await resolveKvRowsToRecord(
+          kvRows,
+          prefix,
+        );
+        if (createdSecret) createdAnySecret = true;
+        if (Object.keys(record).length > 0) {
+          parsed[kvKey] = record;
+        } else {
+          delete parsed[kvKey];
+        }
+      }
+
+      const finalConfig = JSON.stringify(parsed, null, 2);
       if (editing) {
         await updateAgentConnection(
           editing.id,
           name.trim(),
           transport,
-          config,
+          finalConfig,
           JSON.stringify(defaultConfigOptions),
         );
       } else {
-        await createAgentConnection(name.trim(), transport, config);
+        await createAgentConnection(name.trim(), transport, finalConfig);
+      }
+      if (createdAnySecret) {
+        await loadSecrets();
       }
       reset();
       await load();
@@ -437,6 +502,9 @@ export default function AgentConnectionPanel({
     setGatewayToken("");
     setGatewayProfile("");
     setGatewayResumeBotChat(false);
+    setPendingGatewayPassword("");
+    setPendingGatewayToken("");
+    setKvRows([]);
     setDetectWarning(null);
     setShowAdvanced(false);
     setEditing(null);
@@ -501,8 +569,18 @@ export default function AgentConnectionPanel({
         setGatewayProfile("");
         setGatewayResumeBotChat(false);
       }
+      setPendingGatewayPassword("");
+      setPendingGatewayToken("");
+      setKvRows([]);
     } else {
       setPresetId("custom");
+      try {
+        const parsed = JSON.parse(conn.config) as Record<string, unknown>;
+        const kvKey = conn.transport === "stdio" ? "env" : "headers";
+        setKvRows(kvObjectToRows(parsed[kvKey]));
+      } catch {
+        setKvRows([]);
+      }
     }
     if (!probedOptionsByAgent[conn.id]) {
       setIsProbingDefaults(true);
@@ -784,7 +862,7 @@ export default function AgentConnectionPanel({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-muted-foreground">
+                    <label className="block text-xs font-medium text-muted-foreground">
                       Username
                     </label>
                     <Input
@@ -804,51 +882,49 @@ export default function AgentConnectionPanel({
                       }}
                     />
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-muted-foreground">
-                      Password
-                    </label>
-                    <Input
-                      aria-label="Hermes Gateway password"
-                      type="password"
-                      className="text-xs"
-                      placeholder="Optional"
-                      value={gatewayPassword}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        setGatewayPassword(next);
-                        syncGatewayConfig(
-                          gatewayUrl,
-                          gatewayUsername,
-                          next,
-                          gatewayToken,
-                        );
-                      }}
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Session token (optional)
-                  </label>
-                  <Input
-                    aria-label="Hermes Gateway token"
-                    type="password"
-                    className="font-mono text-xs"
-                    placeholder="Optional (used instead of username/password)"
-                    value={gatewayToken}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setGatewayToken(next);
+                  <SecretFieldInput
+                    label="Password"
+                    ariaLabel="Hermes Gateway password"
+                    value={gatewayPassword}
+                    secrets={secrets}
+                    suggestedName={`${name || "hermes"}-password`}
+                    placeholder="Optional"
+                    pendingValue={pendingGatewayPassword}
+                    onPendingValueChange={setPendingGatewayPassword}
+                    onChange={(next) => {
+                      setGatewayPassword(next);
+                      setPendingGatewayPassword("");
                       syncGatewayConfig(
                         gatewayUrl,
                         gatewayUsername,
-                        gatewayPassword,
                         next,
+                        gatewayToken,
                       );
                     }}
+                    onSecretCreated={loadSecrets}
                   />
                 </div>
+                <SecretFieldInput
+                  label="Session token (optional)"
+                  ariaLabel="Hermes Gateway token"
+                  value={gatewayToken}
+                  secrets={secrets}
+                  suggestedName={`${name || "hermes"}-token`}
+                  placeholder="Optional (used instead of username/password)"
+                  pendingValue={pendingGatewayToken}
+                  onPendingValueChange={setPendingGatewayToken}
+                  onChange={(next) => {
+                    setGatewayToken(next);
+                    setPendingGatewayToken("");
+                    syncGatewayConfig(
+                      gatewayUrl,
+                      gatewayUsername,
+                      gatewayPassword,
+                      next,
+                    );
+                  }}
+                  onSecretCreated={loadSecrets}
+                />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-muted-foreground">
@@ -857,7 +933,7 @@ export default function AgentConnectionPanel({
                     <Input
                       aria-label="Hermes Gateway profile"
                       className="font-mono text-xs"
-                      placeholder="Optional (e.g. default or bot profile)"
+                      placeholder="e.g. default or bot-1"
                       value={gatewayProfile}
                       onChange={(e) => {
                         const next = e.target.value;
@@ -900,6 +976,49 @@ export default function AgentConnectionPanel({
                   <code className="font-mono">/auth/password-login</code> +{" "}
                   <code className="font-mono">/api/ws</code> without requiring SSH.
                 </p>
+              </div>
+            )}
+
+            {transport !== "hermes-gateway" && (
+              <div className="pt-1 border-t border-border/60">
+                <KeyValueSecretsEditor
+                  title={
+                    transport === "stdio"
+                      ? "Environment Variables"
+                      : "Auth Headers"
+                  }
+                  keyPlaceholder={
+                    transport === "stdio" ? "API_KEY" : "Authorization"
+                  }
+                  valuePlaceholder={
+                    transport === "stdio" ? "Value" : "Bearer …"
+                  }
+                  rows={kvRows}
+                  secrets={secrets}
+                  secretNamePrefix={name || presetId || "acp"}
+                  onChange={(nextRows) => {
+                    setKvRows(nextRows);
+                    try {
+                      const parsedCfg = config.trim()
+                        ? (JSON.parse(config) as Record<string, unknown>)
+                        : {};
+                      const kvKey = transport === "stdio" ? "env" : "headers";
+                      const rec: Record<string, string> = {};
+                      for (const r of nextRows) {
+                        if (r.key.trim()) rec[r.key.trim()] = r.value;
+                      }
+                      if (Object.keys(rec).length > 0) {
+                        parsedCfg[kvKey] = rec;
+                      } else {
+                        delete parsedCfg[kvKey];
+                      }
+                      setConfig(JSON.stringify(parsedCfg, null, 2));
+                    } catch {
+                      // ignore if manual JSON is temporarily invalid
+                    }
+                  }}
+                  onSecretCreated={loadSecrets}
+                />
               </div>
             )}
 

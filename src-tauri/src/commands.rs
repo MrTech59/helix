@@ -543,6 +543,64 @@ pub async fn delete_mcp_server(db: State<'_, Db>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub async fn list_secrets(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::models::SecretSummary>, String> {
+    service::list_secrets(&db, &acp_manager.secret_store).await
+}
+
+#[tauri::command]
+pub async fn create_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    name: String,
+    value: String,
+    description: Option<String>,
+) -> Result<helix_core::models::SecretMetadata, String> {
+    service::create_secret(&db, &acp_manager.secret_store, name, value, description).await
+}
+
+#[tauri::command]
+pub async fn upsert_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    name: String,
+    value: String,
+    description: Option<String>,
+) -> Result<helix_core::models::SecretMetadata, String> {
+    service::upsert_secret(&db, &acp_manager.secret_store, name, value, description).await
+}
+
+#[tauri::command]
+pub async fn update_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    name: Option<String>,
+    value: Option<String>,
+    description: Option<String>,
+) -> Result<helix_core::models::SecretMetadata, String> {
+    service::update_secret(&db, &acp_manager.secret_store, id, name, value, description).await
+}
+
+#[tauri::command]
+pub async fn delete_secret(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<(), String> {
+    service::delete_secret(&db, &acp_manager.secret_store, id).await
+}
+
+#[tauri::command]
+pub async fn get_secret_store_info(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::models::SecretStoreInfo, String> {
+    Ok(service::get_secret_store_info(&acp_manager.secret_store))
+}
+
+#[tauri::command]
 pub async fn update_project_mcp_servers(
     db: State<'_, Db>,
     project_id: String,

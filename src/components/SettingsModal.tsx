@@ -5,6 +5,7 @@ import {
   Download,
   Globe,
   Info,
+  KeyRound,
   Keyboard,
   MessageSquare,
   Palette,
@@ -51,10 +52,12 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import SecretsPanel from "./SecretsPanel";
 
 export type SettingsTab =
   | "chat"
   | "agents"
+  | "secrets"
   | "memory"
   | "browser"
   | "appearance"
@@ -347,6 +350,7 @@ export default function SettingsModal({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "agents", label: "ACP Agents", icon: Bot },
+    { id: "secrets", label: "Secrets", icon: KeyRound },
     { id: "memory", label: "Memory", icon: Brain },
     { id: "browser", label: "Browser", icon: Globe },
     { id: "appearance", label: "Appearance", icon: Palette },
@@ -416,6 +420,7 @@ export default function SettingsModal({
                 onAgentsChanged={onAgentsChanged}
               />
             )}
+            {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div className="mb-1">
@@ -1135,15 +1140,21 @@ export default function SettingsModal({
 
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
           <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onResetSettings}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset to defaults
-            </Button>
+            {activeTab !== "secrets" ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onResetSettings}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset to defaults
+              </Button>
+            ) : (
+              <span className="text-[11px] text-muted-foreground">
+                Vault secrets are managed independently
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <span className="text-[11px] text-muted-foreground">

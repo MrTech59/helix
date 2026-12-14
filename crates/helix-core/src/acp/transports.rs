@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use eventsource_client::Client as EventSourceClient;
 use futures::{SinkExt, StreamExt};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -240,9 +241,20 @@ impl StdioTransport {
         working_dir: Option<String>,
         on_stderr: Option<StderrCallback>,
     ) -> Result<Self> {
+        Self::spawn_with_env(command, args, working_dir, HashMap::new(), on_stderr).await
+    }
+
+    pub async fn spawn_with_env(
+        command: String,
+        args: Vec<String>,
+        working_dir: Option<String>,
+        env: HashMap<String, String>,
+        on_stderr: Option<StderrCallback>,
+    ) -> Result<Self> {
         let resolved_command = resolve_stdio_command(&command);
         let mut cmd = Command::new(resolved_command);
         cmd.args(args)
+            .envs(env)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -426,7 +438,26 @@ pub struct WebSocketTransport {
 
 impl WebSocketTransport {
     pub async fn connect(url: String) -> Result<Self> {
-        let (ws_stream, _) = connect_async(&url).await?;
+        Self::connect_with_headers(url, HashMap::new()).await
+    }
+
+    pub async fn connect_with_headers(
+        url: String,
+        headers: HashMap<String, String>,
+    ) -> Result<Self> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+
+        let mut request = url.as_str().into_client_request()?;
+        for (k, v) in headers {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_str(&v),
+            ) {
+                request.headers_mut().insert(name, val);
+            }
+        }
+        let (ws_stream, _) = connect_async(request).await?;
         Ok(Self {
             stream: Arc::new(Mutex::new(ws_stream)),
         })
@@ -535,6 +566,13 @@ pub struct HttpSseTransport {
 
 impl HttpSseTransport {
     pub async fn connect(base_url: String) -> Result<Self> {
+        Self::connect_with_headers(base_url, HashMap::new()).await
+    }
+
+    pub async fn connect_with_headers(
+        base_url: String,
+        headers: HashMap<String, String>,
+    ) -> Result<Self> {
         let post_url = if base_url.ends_with('/') {
             format!("{}message", base_url)
         } else {
@@ -546,18 +584,38 @@ impl HttpSseTransport {
             format!("{}/events", base_url)
         };
 
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        for (k, v) in &headers {
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(k.trim().as_bytes()),
+                reqwest::header::HeaderValue::from_str(v),
+            ) {
+                default_headers.insert(name, val);
+            }
+        }
+        let reqwest_client = reqwest::Client::builder()
+            .default_headers(default_headers)
+            .build()?;
+
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sse_headers = headers;
 
         tokio::spawn(async move {
-            let client = match eventsource_client::ClientBuilder::for_url(&sse_url) {
+            let mut builder = match eventsource_client::ClientBuilder::for_url(&sse_url) {
                 Ok(b) => b,
                 Err(_) => return,
             };
-            let client = match client.header("Accept", "text/event-stream") {
+            builder = match builder.header("Accept", "text/event-stream") {
                 Ok(b) => b,
                 Err(_) => return,
             };
-            let client = client.build();
+            for (k, v) in sse_headers {
+                builder = match builder.header(k.trim(), &v) {
+                    Ok(b) => b,
+                    Err(_) => return,
+                };
+            }
+            let client = builder.build();
             let mut stream = client.stream();
             loop {
                 match stream.next().await {
@@ -572,7 +630,7 @@ impl HttpSseTransport {
         });
 
         Ok(Self {
-            client: reqwest::Client::new(),
+            client: reqwest_client,
             post_url,
             sse_rx: Arc::new(Mutex::new(rx)),
         })

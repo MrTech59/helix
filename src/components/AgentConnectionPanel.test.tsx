@@ -10,11 +10,13 @@ vi.mock("../api", () => ({
   deleteAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
   listAgentConnections: vi.fn(),
+  listSecrets: vi.fn(),
   pickExecutableFile: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   setDefaultAgentConnection: vi.fn(),
   testAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
+  upsertSecret: vi.fn(),
 }));
 
 vi.mock("../backend", () => ({
@@ -53,6 +55,14 @@ describe("AgentConnectionPanel", () => {
       savedAgent,
       secondaryAgent,
     ]);
+    vi.mocked(api.listSecrets).mockResolvedValue([]);
+    vi.mocked(api.upsertSecret).mockResolvedValue({
+      id: "sec-1",
+      name: "secret",
+      description: "",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
     vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([]);
   });
 
@@ -410,6 +420,10 @@ describe("AgentConnectionPanel", () => {
     await user.click(screen.getByLabelText("Resume Hermes Bot Chat"));
     await user.click(screen.getByRole("button", { name: "Add agent" }));
 
+    expect(api.upsertSecret).toHaveBeenCalledWith(
+      "hermes-remote-http-gateway-password",
+      "secret",
+    );
     expect(api.createAgentConnection).toHaveBeenLastCalledWith(
       "Hermes (Remote HTTP Gateway)",
       "hermes-gateway",
@@ -417,9 +431,9 @@ describe("AgentConnectionPanel", () => {
         {
           url: "http://192.168.1.189:9119",
           username: "justin",
-          password: "secret",
           profile: "proxmox-bot",
           resumeBotChat: true,
+          password: "{{secret:hermes-remote-http-gateway-password}}",
         },
         null,
         2,
@@ -436,7 +450,7 @@ describe("AgentConnectionPanel", () => {
       config: JSON.stringify({
         url: "http://192.168.1.189:9119",
         username: "justim",
-        password: "secret",
+        password: "{{secret:hermes-pw}}",
       }),
       is_default: false,
       default_config_options: "{}",
@@ -461,9 +475,7 @@ describe("AgentConnectionPanel", () => {
     expect(screen.getByLabelText("Hermes Gateway username")).toHaveValue(
       "justim",
     );
-    expect(screen.getByLabelText("Hermes Gateway password")).toHaveValue(
-      "secret",
-    );
+    expect(screen.getByText("hermes-pw")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => {

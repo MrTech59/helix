@@ -77,7 +77,15 @@ pub fn run() {
             let handle = app.handle().clone();
             let (pool, acp_manager) = tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(&handle).await.expect("failed to init db");
-                let acp_manager = Arc::new(commands::AcpSessionManager::default());
+                let app_dir = handle
+                    .path()
+                    .app_data_dir()
+                    .expect("failed to resolve app data directory");
+                let secret_store = helix_core::secrets::SecretStore::init(Some(&app_dir))
+                    .expect("failed to initialize secret store");
+                let acp_manager = Arc::new(commands::AcpSessionManager::with_secret_store(
+                    Arc::new(secret_store),
+                ));
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
                 if cfg.enabled {
@@ -221,6 +229,12 @@ pub fn run() {
             commands::list_mcp_servers,
             commands::update_mcp_server,
             commands::delete_mcp_server,
+            commands::list_secrets,
+            commands::create_secret,
+            commands::upsert_secret,
+            commands::update_secret,
+            commands::delete_secret,
+            commands::get_secret_store_info,
             commands::update_project_mcp_servers,
             commands::update_project_memory,
             commands::update_session_mcp_servers,

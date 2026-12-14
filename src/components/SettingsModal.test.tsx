@@ -55,6 +55,12 @@ vi.mock("../api", () => ({
   getAutostartEnabled: vi.fn().mockResolvedValue(true),
   setAutostartEnabled: vi.fn().mockImplementation(async (enabled: boolean) => enabled),
   listAgentConnections: vi.fn().mockResolvedValue([]),
+  listSecrets: vi.fn().mockResolvedValue([]),
+  getSecretStoreInfo: vi.fn().mockResolvedValue({ backend: "os_keychain" }),
+  createSecret: vi.fn(),
+  updateSecret: vi.fn(),
+  deleteSecret: vi.fn(),
+  upsertSecret: vi.fn(),
   createAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
@@ -145,6 +151,14 @@ describe("SettingsModal", () => {
       preferredShell: "cmd",
     });
 
+    await user.click(screen.getByRole("tab", { name: "Secrets" }));
+    expect(
+      await screen.findByText("Encrypted Secrets Vault"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
+
     await user.click(screen.getByRole("tab", { name: "Memory" }));
     await user.selectOptions(
       screen.getByLabelText("Active Provider"),
@@ -209,6 +223,14 @@ describe("SettingsModal", () => {
         onClose={vi.fn()}
       />,
     );
+
+    await user.click(screen.getByRole("tab", { name: "Secrets" }));
+    expect(
+      await screen.findByText("Encrypted Secrets Vault"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Memory" }));
     await user.selectOptions(
