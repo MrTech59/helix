@@ -510,4 +510,33 @@ describe("AgentConnectionPanel", () => {
       expect(onAgentsChanged).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("creates OpenCode preset using opencode acp directly", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createAgentConnection).mockResolvedValue({
+      ...secondaryAgent,
+      id: "opencode-1",
+      name: "OpenCode",
+      config: JSON.stringify({ command: "opencode", args: ["acp"] }, null, 2),
+    });
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.selectOptions(
+      screen.getByLabelText("Agent preset"),
+      "opencode",
+    );
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue("OpenCode");
+
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(api.createAgentConnection).toHaveBeenCalledWith(
+      "OpenCode",
+      "stdio",
+      JSON.stringify({ command: "opencode", args: ["acp"] }, null, 2),
+    );
+  });
 });

@@ -107,7 +107,7 @@ const ACP_PRESETS: AcpPreset[] = [
     id: "opencode",
     label: "OpenCode",
     transport: "stdio",
-    config: { command: "npx", args: ["-y", "opencode-ai", "acp"] },
+    config: { command: "opencode", args: ["acp"] },
   },
   {
     id: "omp",
