@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -37,6 +37,7 @@ import {
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
+import { subscribeWorkerStreamStore } from "./workerStreamStore";
 
 interface TeamworkDrawerProps {
   run: TeamworkRun;
@@ -141,7 +142,37 @@ export default function TeamworkDrawer({
   >({});
   const [noteInput, setNoteInput] = useState("");
   const [newTaskTitle, setNewTaskTitle] = useState("");
-  const [newTaskRole, setNewTaskRole] = useState("implementer");
+
+  const availableWorkerRoles = useMemo(() => {
+    try {
+      const cfg = JSON.parse(run.config_json) as {
+        roles?: Array<{ role?: string; enabled?: boolean }>;
+      };
+      if (Array.isArray(cfg.roles)) {
+        const filtered = cfg.roles
+          .filter((r) => r.enabled !== false && r.role && r.role !== "planner")
+          .map((r) => r.role as string);
+        if (filtered.length > 0) return Array.from(new Set(filtered));
+      }
+    } catch {
+      // fall through
+    }
+    return ["implementer", "tester", "reviewer"];
+  }, [run.config_json]);
+
+  const [newTaskRole, setNewTaskRole] = useState(
+    () => availableWorkerRoles[0] ?? "implementer",
+  );
+
+  useEffect(() => {
+    if (!availableWorkerRoles.includes(newTaskRole)) {
+      setNewTaskRole(availableWorkerRoles[0] ?? "implementer");
+    }
+  }, [availableWorkerRoles, newTaskRole]);
+
+  useEffect(() => {
+    return subscribeWorkerStreamStore(() => {});
+  }, []);
 
   const editable = run.status === "awaiting_approval";
   const workerTasks = tasks.filter((t) => Boolean(t.worker_session_id));
@@ -268,6 +299,7 @@ export default function TeamworkDrawer({
               {activeWorkerTask && (
                 <div className="flex-1 min-h-0">
                   <TeamworkWorkerStream
+                    key={activeWorkerTask.id}
                     task={activeWorkerTask}
                     taskStats={stats?.byTask?.[activeWorkerTask.id] ?? null}
                     onRetryTask={(taskId) => onRetryTask(taskId)}
@@ -422,9 +454,14 @@ export default function TeamworkDrawer({
                             }
                             className="h-6 px-1.5 rounded border border-input bg-background text-[11px]"
                           >
-                            <option value="implementer">implementer</option>
-                            <option value="tester">tester</option>
-                            <option value="reviewer">reviewer</option>
+                            {(availableWorkerRoles.includes(task.assigned_role)
+                              ? availableWorkerRoles
+                              : [task.assigned_role, ...availableWorkerRoles]
+                            ).map((roleKey) => (
+                              <option key={roleKey} value={roleKey}>
+                                {roleKey}
+                              </option>
+                            ))}
                           </select>
                           <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border cursor-pointer">
                             <input
@@ -543,11 +580,13 @@ export default function TeamworkDrawer({
                       </div>
                     )}
 
-                    {task.rework_feedback && (
-                      <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200">
-                        {task.rework_feedback}
-                      </div>
-                    )}
+                    {task.rework_feedback &&
+                      task.status !== "completed" &&
+                      task.status !== "skipped" && (
+                        <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200">
+                          {task.rework_feedback}
+                        </div>
+                      )}
 
                     {isBlockedOrFailed && (
                       <div className="flex items-center gap-1.5 pt-1">
@@ -613,9 +652,11 @@ export default function TeamworkDrawer({
                     onChange={(e) => setNewTaskRole(e.target.value)}
                     className="h-7 px-1.5 rounded border border-input bg-background text-xs"
                   >
-                    <option value="implementer">implementer</option>
-                    <option value="tester">tester</option>
-                    <option value="reviewer">reviewer</option>
+                    {availableWorkerRoles.map((roleKey) => (
+                      <option key={roleKey} value={roleKey}>
+                        {roleKey}
+                      </option>
+                    ))}
                   </select>
                   <Button type="submit" size="sm" className="h-7 px-2">
                     <Plus className="h-3.5 w-3.5" />

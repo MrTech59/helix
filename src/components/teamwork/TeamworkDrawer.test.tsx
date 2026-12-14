@@ -126,4 +126,80 @@ describe("TeamworkDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: /send/i }));
     expect(onAddNote).toHaveBeenCalledWith("run-1", "Try mocking the clock");
   });
+
+  it("hides stale rework_feedback banner once task is completed", () => {
+    const completedTask: TeamworkTask = {
+      ...tasks[0],
+      status: "completed",
+      rework_feedback: "Old rework feedback",
+    };
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={[completedTask]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Old rework feedback")).not.toBeInTheDocument();
+  });
+
+  it("populates task role dropdowns with custom roles from run.config_json when awaiting approval", () => {
+    const customRun: TeamworkRun = {
+      ...run,
+      status: "awaiting_approval",
+      config_json: JSON.stringify({
+        roles: [
+          { role: "planner", label: "Planner", enabled: true },
+          { role: "gameplay_implementer", label: "Gameplay", enabled: true },
+          { role: "visual_audio_designer", label: "Visuals", enabled: true },
+          { role: "qa_playtester", label: "QA", enabled: true },
+        ],
+      }),
+    };
+    const customTask: TeamworkTask = {
+      ...tasks[0],
+      status: "pending",
+      assigned_role: "visual_audio_designer",
+      rework_feedback: null,
+    };
+
+    render(
+      <TeamworkDrawer
+        run={customRun}
+        tasks={[customTask]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    const roleSelect = screen.getByLabelText("Role for T1") as HTMLSelectElement;
+    const optionValues = Array.from(roleSelect.options).map((o) => o.value);
+    expect(optionValues).toEqual([
+      "gameplay_implementer",
+      "visual_audio_designer",
+      "qa_playtester",
+    ]);
+    expect(roleSelect.value).toBe("visual_audio_designer");
+  });
 });

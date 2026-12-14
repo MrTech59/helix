@@ -105,4 +105,23 @@ async fn teamwork_presets_and_board_rpc_roundtrip() {
     .await
     .unwrap();
     assert!(!no_agent_gen.status().is_success());
+
+    // refine_teamwork_plan rejects blank feedback or missing run
+    let blank_refine = rpc(
+        "refine_teamwork_plan",
+        json!({ "runId": "missing-run", "feedback": "   " }),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert!(!blank_refine.status().is_success());
+
+    let missing_refine = rpc(
+        "refine_teamwork_plan",
+        json!({ "runId": "missing-run", "feedback": "Split T2" }),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert!(!missing_refine.status().is_success());
 }

@@ -158,7 +158,7 @@ pub async fn handle_worker_rework_or_failure(
                 for dt in &all_tasks {
                     if downstream.contains(&dt.task_key) || dt.id == reporting.id {
                         query(
-                            "UPDATE teamwork_tasks SET status = 'pending', updated_at = ? WHERE id = ?",
+                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
                         )
                         .bind(&now)
                         .bind(&dt.id)
@@ -597,6 +597,142 @@ pub async fn approve_teamwork_run(
     Ok(updated)
 }
 
+pub async fn refine_teamwork_plan(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+    feedback: String,
+) -> Result<TeamworkRun, String> {
+    let feedback_trimmed = feedback.trim().to_string();
+    if feedback_trimmed.is_empty() {
+        return Err("Feedback cannot be empty".to_string());
+    }
+
+    let run = get_teamwork_run(&db, &run_id).await?;
+    if run.status != "awaiting_approval" && run.status != "paused" {
+        return Err(format!(
+            "Plan cannot be refined from status '{}'",
+            run.status
+        ));
+    }
+
+    let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+    let tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+    let task_lines = tasks
+        .iter()
+        .map(|t| {
+            let deps: Vec<String> = serde_json::from_str(&t.depends_on_json).unwrap_or_default();
+            let dep_str = if deps.is_empty() {
+                "none".to_string()
+            } else {
+                deps.join(", ")
+            };
+            format!(
+                "- {} [{}] {} (dependsOn: {})",
+                t.task_key, t.assigned_role, t.title, dep_str
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let roles_desc = cfg
+        .roles
+        .iter()
+        .filter(|r| r.enabled && r.role != "planner")
+        .map(|r| {
+            let instr = if r.instructions.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", r.instructions.trim())
+            };
+            format!("- `{}` ({}){}", r.role, r.label, instr)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let updated = set_run_status(&db, sink.as_ref(), &run_id, "planning", None).await?;
+
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .insert(
+            run.session_id.clone(),
+            TeamworkSessionBinding::Planner {
+                run_id: run_id.clone(),
+            },
+        );
+
+    let session_id_bg = run.session_id.clone();
+    let run_id_bg = run_id.clone();
+    tokio::spawn(async move {
+        let refine_prompt = format!(
+            r#"[Helix Agent Teamwork — Plan Refinement]
+The user reviewed the current task plan for goal: "{goal}" and requested the following changes:
+
+User Feedback:
+{feedback}
+
+Current Tasks:
+{tasks}
+
+Available worker roles:
+{roles}
+
+Instructions:
+1. Update the plan to address the user's feedback using `teamwork_upsert_tasks` (reuse existing `taskKey`s to update them, add new `taskKey`s if needed, and keep `dependsOn` acyclic).
+2. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply.
+3. Stop after updating the plan — do NOT implement the tasks yourself."#,
+            goal = run.goal_prompt,
+            feedback = feedback_trimmed,
+            tasks = if task_lines.is_empty() {
+                "(none)".to_string()
+            } else {
+                task_lines
+            },
+            roles = roles_desc,
+        );
+
+        if let Err(err) = service::send_prompt(
+            sink.clone(),
+            &db,
+            &acp_manager,
+            session_id_bg.clone(),
+            refine_prompt,
+            None,
+        )
+        .await
+        {
+            let _ =
+                set_run_status(&db, sink.as_ref(), &run_id_bg, "awaiting_approval", Some(err))
+                    .await;
+            return;
+        }
+
+        if let Ok(msgs) = service::list_messages_for_session(&db, session_id_bg).await {
+            if let Some(last_assistant) =
+                msgs.into_iter().rev().find(|m| m.role == "assistant")
+            {
+                if let Some(fallback_tasks) = parse_json_plan_fallback(&last_assistant.content) {
+                    let _ = upsert_teamwork_tasks(
+                        &db,
+                        sink.as_ref(),
+                        run_id_bg.clone(),
+                        fallback_tasks,
+                    )
+                    .await;
+                }
+            }
+        }
+
+        let _ =
+            set_run_status(&db, sink.as_ref(), &run_id_bg, "awaiting_approval", None).await;
+    });
+
+    Ok(updated)
+}
+
 async fn run_single_worker_task(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -740,7 +876,7 @@ async fn run_single_worker_task(
     }
 
     let prompt = build_worker_prompt(&db, &run, &task, role_cfg).await;
-    let prompt_res = service::send_prompt(
+    let mut prompt_res = service::send_prompt(
         sink.clone(),
         &db,
         &acp_manager,
@@ -749,6 +885,31 @@ async fn run_single_worker_task(
         None,
     )
     .await;
+
+    if prompt_res.is_ok() {
+        let max_continuations = task.max_retries.clamp(0, 10) as usize;
+        for _ in 0..max_continuations {
+            let Ok(current) = get_teamwork_task(&db, &task.id).await else {
+                break;
+            };
+            if current.status != "in_progress" {
+                break;
+            }
+            let nudge = "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or wait for any running command/build/test to finish), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string();
+            prompt_res = service::send_prompt(
+                sink.clone(),
+                &db,
+                &acp_manager,
+                child_session.id.clone(),
+                nudge,
+                None,
+            )
+            .await;
+            if prompt_res.is_err() {
+                break;
+            }
+        }
+    }
 
     acp_manager
         .teamwork_session_bindings
@@ -761,27 +922,13 @@ async fn run_single_worker_task(
         if current.status == "in_progress" {
             match prompt_res {
                 Ok(()) => {
-                    let summary = service::list_messages_for_session(&db, child_session.id.clone())
-                        .await
-                        .ok()
-                        .and_then(|msgs| {
-                            msgs.into_iter()
-                                .rev()
-                                .find(|m| m.role == "assistant")
-                                .map(|m| m.content)
-                        })
-                        .unwrap_or_else(|| "Completed".to_string());
-                    let _ = query(
-                        "UPDATE teamwork_tasks SET status = 'completed', result_summary = ?, updated_at = ? WHERE id = ?",
+                    let _ = mark_task_failed(
+                        &db,
+                        sink.as_ref(),
+                        &task.id,
+                        "Worker finished without calling teamwork_report_task_result.".to_string(),
                     )
-                    .bind(&summary)
-                    .bind(&Utc::now())
-                    .bind(&task.id)
-                    .execute(&db)
                     .await;
-                    if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
-                        emit_task_updated(sink.as_ref(), &updated);
-                    }
                 }
                 Err(err) => {
                     let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err).await;
@@ -888,8 +1035,9 @@ Shared Board Notes:
 {notes_block}
 
 Coordination Instructions:
+- Worker sessions are non-interactive and do NOT receive automatic wakeups after you end your turn. Never background a long-running command/build/test and end your turn waiting for it — run commands synchronously or poll until they finish before responding.
 - Use `teamwork_post_note` to share important handoffs or findings.
-- When finished, call `teamwork_report_task_result` with outcome `completed`, `needs_rework` (include `targetTaskKey` and `feedback`), or `failed`."#,
+- You MUST call `teamwork_report_task_result` once all deliverables and checks are finished (outcome `completed`, `needs_rework` with `targetTaskKey` and `feedback`, or `failed`)."#,
         role = task.assigned_role,
         role_instr = role_instr,
         goal = run.goal_prompt,

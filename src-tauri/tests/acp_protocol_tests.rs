@@ -355,7 +355,8 @@ fn parses_available_commands_and_capability_helpers() {
         "agentCapabilities": {
             "loadSession": true,
             "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true },
-            "sessionCapabilities": { "resume": {} }
+            "sessionCapabilities": { "resume": {} },
+            "mcpCapabilities": { "http": true }
         }
     }))
     .unwrap();
@@ -364,6 +365,16 @@ fn parses_available_commands_and_capability_helpers() {
     assert!(init.supports_image_prompts());
     assert!(init.supports_audio_prompts());
     assert!(init.supports_embedded_context());
+    assert!(init.supports_mcp_http());
+
+    let init_no_mcp: InitializeResult = serde_json::from_value(serde_json::json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "mcpCapabilities": { "http": false }
+        }
+    }))
+    .unwrap();
+    assert!(!init_no_mcp.supports_mcp_http());
 
     let cancel = helix_core::acp::protocol::SessionCancelParams {
         session_id: "s1".to_string(),

@@ -80,4 +80,23 @@ describe("TeamworkDagGraph", () => {
     fireEvent.click(watchBtns[0]);
     expect(onInspect).toHaveBeenCalledWith("2");
   });
+
+  it("shows synthesizing banner when run status is synthesizing", () => {
+    render(
+      <TeamworkDagGraph
+        run={{ ...run, status: "synthesizing" }}
+        tasks={[makeTask("1", "T1", "implementer", [], "completed")]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText(/planner is synthesizing the final report/i),
+    ).toBeInTheDocument();
+  });
 });

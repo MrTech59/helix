@@ -108,4 +108,53 @@ describe("TeamworkMissionCard", () => {
     fireEvent.click(screen.getByTitle(/click to watch live worker activity/i));
     expect(onInspectWorker).toHaveBeenCalledWith("t1");
   });
+
+  it("renders live planning preview and supports Refine Plan feedback submission", async () => {
+    const onRefinePlan = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "planning" }}
+        tasks={[]}
+        plannerLivePreview={{
+          streamingText: "Reading project files to design the game DAG...",
+          streamingThought: "",
+          activeToolTitle: "Reading package.json",
+        }}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onRefinePlan={onRefinePlan}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Reading package.json")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Reading project files to design the game DAG/i),
+    ).toBeInTheDocument();
+
+    rerender(
+      <TeamworkMissionCard
+        run={baseRun}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onRefinePlan={onRefinePlan}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /refine plan/i }));
+    const textarea = screen.getByLabelText(/refine plan feedback/i);
+    fireEvent.change(textarea, {
+      target: { value: "Split T1 into scaffold and types" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /send feedback/i }));
+
+    expect(onRefinePlan).toHaveBeenCalledWith(
+      "run-1",
+      "Split T1 into scaffold and types",
+    );
+  });
 });

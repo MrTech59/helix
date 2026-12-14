@@ -161,6 +161,19 @@ export default function TeamworkDagGraph({
         </div>
       </div>
 
+      {run.status === "synthesizing" && (
+        <div
+          role="status"
+          className="max-w-5xl mx-auto flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-xs text-primary"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+          <span className="font-medium">
+            All stages complete — Planner is synthesizing the final report in
+            the Chat tab…
+          </span>
+        </div>
+      )}
+
       {/* Stages */}
       <div className="max-w-5xl mx-auto space-y-3">
         {stages.map((stageTasks, stageIdx) => (

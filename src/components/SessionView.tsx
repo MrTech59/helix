@@ -77,6 +77,7 @@ import TeamworkMissionCard from "./teamwork/TeamworkMissionCard";
 import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
+import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
@@ -149,6 +150,7 @@ import {
   listTeamPresets,
   listTeamworkRunsForSession,
   mergeTeamworkTaskWorktree,
+  refineTeamworkPlan,
   respondPermission,
   retainMemory,
   retryTeamworkTask,
@@ -804,10 +806,7 @@ export default function SessionView({
 
     listen<BrowserState>("browser-update", (event) => {
       if (event.payload) {
-        if (
-          event.payload.sessionId &&
-          event.payload.sessionId !== session.id
-        ) {
+        if (event.payload.sessionId !== session.id) {
           return;
         }
         setBrowserState(event.payload);
@@ -957,6 +956,15 @@ export default function SessionView({
       if (unlistenTeamworkStats) unlistenTeamworkStats();
     };
   }, [session.id]);
+
+  useEffect(() => {
+    if (
+      activeTeamworkRun?.status === "running" ||
+      activeTeamworkRun?.status === "planning"
+    ) {
+      return subscribeWorkerStreamStore(() => {});
+    }
+  }, [activeTeamworkRun?.status]);
 
   useEffect(() => {
     if (!isLoading) {
@@ -2032,6 +2040,15 @@ export default function SessionView({
     setQuotedSnippets([]);
     setPendingParentContext(null);
   }, [session.id]);
+
+  useEffect(() => {
+    if (
+      activeTeamworkRun?.status === "running" ||
+      activeTeamworkRun?.status === "planning"
+    ) {
+      return subscribeWorkerStreamStore(() => {});
+    }
+  }, [activeTeamworkRun?.status]);
 
   useEffect(() => {
     if (!initialQuote && !initialParentContext && !initialTeamwork) return;
@@ -3270,6 +3287,25 @@ export default function SessionView({
             tasks={teamworkTasks}
             stats={teamworkStats}
             isBoardOpen={showTeamworkDrawer}
+            plannerLivePreview={
+              activeTeamworkRun.status === "planning"
+                ? {
+                    streamingText:
+                      messages[messages.length - 1]?.role === "assistant"
+                        ? messages[messages.length - 1].content
+                        : "",
+                    streamingThought,
+                    activeToolTitle:
+                      [...toolCalls]
+                        .reverse()
+                        .find(
+                          (tc) =>
+                            tc.status === "in_progress" ||
+                            tc.status === "pending",
+                        )?.title ?? null,
+                  }
+                : null
+            }
             onOpenBoard={() => {
               setTeamworkDrawerTab("board");
               setShowTeamworkDrawer((v) => !v);
@@ -3281,6 +3317,13 @@ export default function SessionView({
             }}
             onApprove={(runId) => {
               void approveTeamworkRun(runId).catch((e) => setError(String(e)));
+            }}
+            onRefinePlan={async (runId, feedback) => {
+              try {
+                await refineTeamworkPlan(runId, feedback);
+              } catch (e) {
+                setError(String(e));
+              }
             }}
             onCancel={(runId) => {
               void cancelTeamworkRun(runId).catch((e) => setError(String(e)));

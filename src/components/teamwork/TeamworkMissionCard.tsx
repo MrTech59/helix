@@ -7,7 +7,9 @@ import {
   GitMerge,
   LayoutGrid,
   Loader2,
+  MessageSquare,
   Play,
+  Send,
   Square,
   Users,
   XCircle,
@@ -26,14 +28,22 @@ import {
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 
+export interface PlannerLivePreview {
+  streamingText: string;
+  streamingThought: string;
+  activeToolTitle: string | null;
+}
+
 interface TeamworkMissionCardProps {
   run: TeamworkRun;
   tasks: TeamworkTask[];
   stats?: TeamworkRunStats | null;
   isBoardOpen?: boolean;
+  plannerLivePreview?: PlannerLivePreview | null;
   onOpenBoard: () => void;
   onInspectWorker?: (taskId: string) => void;
   onApprove: (runId: string) => void;
+  onRefinePlan?: (runId: string, feedback: string) => Promise<void> | void;
   onCancel: (runId: string) => void;
   onMergeWorktree: (taskId: string) => void;
 }
@@ -54,12 +64,17 @@ export default function TeamworkMissionCard({
   tasks,
   stats,
   isBoardOpen = false,
+  plannerLivePreview,
   onOpenBoard,
   onInspectWorker,
   onApprove,
+  onRefinePlan,
   onCancel,
   onMergeWorktree,
 }: TeamworkMissionCardProps) {
+  const [showRefineInput, setShowRefineInput] = useState(false);
+  const [refineFeedback, setRefineFeedback] = useState("");
+  const [submittingRefine, setSubmittingRefine] = useState(false);
   const totalMs = (stats?.totalLlmMs ?? 0) + (stats?.totalToolMs ?? 0);
   const hasStats = Boolean(
     stats && (stats.totalTokens > 0 || totalMs > 0),
@@ -185,6 +200,25 @@ export default function TeamworkMissionCard({
         </div>
       )}
 
+      {run.status === "planning" && (
+        <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-2.5 py-2 space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+            <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+            <span className="truncate">
+              {plannerLivePreview?.activeToolTitle ||
+                "Analyzing goal & designing task plan…"}
+            </span>
+          </div>
+          {(plannerLivePreview?.streamingText ||
+            plannerLivePreview?.streamingThought) && (
+            <p className="text-[11px] text-muted-foreground line-clamp-3 whitespace-pre-wrap leading-relaxed">
+              {plannerLivePreview.streamingText ||
+                plannerLivePreview.streamingThought}
+            </p>
+          )}
+        </div>
+      )}
+
       {activeWorkers.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {activeWorkers.map((w) => {
@@ -225,6 +259,18 @@ export default function TeamworkMissionCard({
               >
                 Cancel
               </Button>
+              {onRefinePlan && (
+                <Button
+                  type="button"
+                  variant={showRefineInput ? "secondary" : "outline"}
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => setShowRefineInput((v) => !v)}
+                >
+                  <MessageSquare className="h-3 w-3 mr-1" />
+                  Refine Plan
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -236,6 +282,50 @@ export default function TeamworkMissionCard({
               </Button>
             </div>
           </div>
+          {showRefineInput && onRefinePlan && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const text = refineFeedback.trim();
+                if (!text || submittingRefine) return;
+                setSubmittingRefine(true);
+                try {
+                  await onRefinePlan(run.id, text);
+                  setRefineFeedback("");
+                  setShowRefineInput(false);
+                } finally {
+                  setSubmittingRefine(false);
+                }
+              }}
+              className="space-y-1.5 pt-1"
+            >
+              <textarea
+                rows={2}
+                aria-label="Refine plan feedback"
+                placeholder="Ask the Planner to adjust tasks, dependencies, or roles (Ctrl+Enter to send)..."
+                value={refineFeedback}
+                onChange={(e) => setRefineFeedback(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                className="w-full p-2 rounded border border-border/80 bg-background text-[11px] text-foreground resize-none focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+              <div className="flex justify-end">
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="h-6 px-2.5 text-[11px]"
+                  disabled={submittingRefine || !refineFeedback.trim()}
+                >
+                  <Send className="h-3 w-3 mr-1" />
+                  {submittingRefine ? "Sending…" : "Send Feedback"}
+                </Button>
+              </div>
+            </form>
+          )}
           <ul className="space-y-1">
             {tasks.map((t) => (
               <li

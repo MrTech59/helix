@@ -462,5 +462,17 @@ describe("api Tauri invoke wrappers", () => {
         agentConnectionId: "a1",
       },
     });
+
+    await api.checkAgentSupportsMcpHttp("a1", "C:\\dev");
+    expect(mockedInvoke).toHaveBeenCalledWith("check_agent_supports_mcp_http", {
+      agentConnectionId: "a1",
+      workingDir: "C:\\dev",
+    });
+
+    await api.refineTeamworkPlan("run-1", "Split T2 into smaller tasks");
+    expect(mockedInvoke).toHaveBeenCalledWith("refine_teamwork_plan", {
+      runId: "run-1",
+      feedback: "Split T2 into smaller tasks",
+    });
   });
 });

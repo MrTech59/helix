@@ -46,6 +46,7 @@ pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
     pub pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
+    pub probed_mcp_http: TokioMutex<HashMap<String, bool>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
@@ -1280,8 +1281,8 @@ pub async fn probe_agent_config_options_with_timeout(
 
     let client = build_acp_client(&agent, Some(cwd.clone()), Some(on_stderr)).await?;
 
-    match tokio::time::timeout(timeout, client.initialize()).await {
-        Ok(Ok(_)) => {}
+    let init_res = match tokio::time::timeout(timeout, client.initialize()).await {
+        Ok(Ok(res)) => res,
         Ok(Err(e)) => {
             let _ = client.close().await;
             return Err(format!("{}{}", e, format_stderr_suffix()));
@@ -1294,7 +1295,8 @@ pub async fn probe_agent_config_options_with_timeout(
                 format_stderr_suffix()
             ));
         }
-    }
+    };
+    let supports_mcp_http = init_res.supports_mcp_http();
 
     let new_res = match tokio::time::timeout(timeout, client.session_new(cwd)).await {
         Ok(Ok(res)) => res,
@@ -1316,12 +1318,44 @@ pub async fn probe_agent_config_options_with_timeout(
     let _ = client.close().await;
 
     acp_manager
+        .probed_mcp_http
+        .lock()
+        .await
+        .insert(agent_connection_id.clone(), supports_mcp_http);
+
+    acp_manager
         .probed_options
         .lock()
         .await
         .insert(agent_connection_id, options.clone());
 
     Ok(options)
+}
+
+pub async fn check_agent_supports_mcp_http(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_connection_id: String,
+    working_dir: Option<String>,
+) -> Result<bool, String> {
+    if let Some(cached) = acp_manager
+        .probed_mcp_http
+        .lock()
+        .await
+        .get(&agent_connection_id)
+        .copied()
+    {
+        return Ok(cached);
+    }
+
+    probe_agent_config_options(db, acp_manager, agent_connection_id.clone(), working_dir).await?;
+    Ok(acp_manager
+        .probed_mcp_http
+        .lock()
+        .await
+        .get(&agent_connection_id)
+        .copied()
+        .unwrap_or(false))
 }
 
 pub async fn run_ephemeral_acp_prompt(
@@ -1525,6 +1559,11 @@ async fn ensure_acp_session(
 
     let client = Arc::new(build_acp_client(&agent, Some(cwd.clone()), on_stderr).await?);
     let init_res = client.initialize().await.map_err(|e| e.to_string())?;
+    acp_manager
+        .probed_mcp_http
+        .lock()
+        .await
+        .insert(agent_id.clone(), init_res.supports_mcp_http());
     let supports_images = init_res.supports_image_prompts();
     let supports_audio = init_res.supports_audio_prompts();
     let supports_embedded_context = init_res.supports_embedded_context();

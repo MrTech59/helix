@@ -16,7 +16,6 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
-  AcpConsoleEntry,
   FileChangeEntry,
   Message,
   PlanEntry,
@@ -25,7 +24,6 @@ import type {
   ToolCallState,
 } from "../../types";
 import { listMessagesForSession } from "../../api";
-import { backendListen } from "../../backend";
 import { cn } from "../../lib/utils";
 import { formatElapsedDuration } from "../../lib/duration";
 import {
@@ -36,19 +34,11 @@ import MarkdownMessage from "../MarkdownMessage";
 import PlanChecklistCard from "../PlanChecklistCard";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
-
-interface WorkerPromptUpdate {
-  session_id: string;
-  type: "delta" | "thoughtDelta" | "toolCall" | "done" | string;
-  delta?: string;
-  toolCallId?: string;
-  title?: string;
-  name?: string;
-  status?: string;
-  kind?: string;
-  command?: string;
-  output?: string;
-}
+import {
+  clearWorkerLiveStreaming,
+  getWorkerLiveSnapshot,
+  subscribeWorkerStreamStore,
+} from "./workerStreamStore";
 
 interface TeamworkWorkerStreamProps {
   task: TeamworkTask;
@@ -150,7 +140,13 @@ function WorkerChangesCard({ entries }: { entries: FileChangeEntry[] }) {
   );
 }
 
-function ToolCallItem({ tc }: { tc: ToolCallState }) {
+function ToolCallItem({
+  tc,
+  taskStatus,
+}: {
+  tc: ToolCallState;
+  taskStatus?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const status = (tc.status || "pending").toLowerCase();
   const isDone = status === "completed" || status === "done";
@@ -169,8 +165,12 @@ function ToolCallItem({ tc }: { tc: ToolCallState }) {
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
           ) : isFailed ? (
             <XCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
-          ) : (
+          ) : taskStatus === "in_progress" ? (
             <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
+          ) : taskStatus === "completed" ? (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500/70 shrink-0" />
+          ) : (
+            <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
           <Wrench className="h-3 w-3 text-muted-foreground shrink-0" />
           <span className="font-medium text-foreground truncate">
@@ -215,11 +215,12 @@ export default function TeamworkWorkerStream({
 }: TeamworkWorkerStreamProps) {
   const workerSessionId = task.worker_session_id;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [streamingText, setStreamingText] = useState("");
-  const [streamingThought, setStreamingThought] = useState("");
+  const [liveSnap, setLiveSnap] = useState(() =>
+    getWorkerLiveSnapshot(workerSessionId),
+  );
+  const { streamingText, streamingThought, liveToolCalls, consoleEntries } =
+    liveSnap;
   const [showThought, setShowThought] = useState(false);
-  const [liveToolCalls, setLiveToolCalls] = useState<ToolCallState[]>([]);
-  const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showConsole, setShowConsole] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -237,93 +238,48 @@ export default function TeamworkWorkerStream({
   }, [task.status, task.updated_at]);
 
   useEffect(() => {
-    setMessages([]);
-    setStreamingText("");
-    setStreamingThought("");
-    setLiveToolCalls([]);
-    setConsoleEntries([]);
+    setLiveSnap(getWorkerLiveSnapshot(workerSessionId));
     if (!workerSessionId) return;
+    return subscribeWorkerStreamStore(() => {
+      setLiveSnap(getWorkerLiveSnapshot(workerSessionId));
+    });
+  }, [workerSessionId]);
 
+  useEffect(() => {
+    setMessages([]);
+    if (!workerSessionId) return;
     let active = true;
-    const load = () => {
+    listMessagesForSession(workerSessionId)
+      .then((msgs) => {
+        if (active && Array.isArray(msgs)) setMessages(msgs);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [workerSessionId, liveSnap.doneVersion]);
+
+  useEffect(() => {
+    if (!workerSessionId) return;
+    if (
+      task.status === "completed" ||
+      task.status === "failed" ||
+      task.status === "blocked" ||
+      task.status === "needs_rework" ||
+      task.status === "skipped"
+    ) {
+      let active = true;
+      clearWorkerLiveStreaming(workerSessionId);
       listMessagesForSession(workerSessionId)
         .then((msgs) => {
           if (active && Array.isArray(msgs)) setMessages(msgs);
         })
         .catch(() => {});
-    };
-    load();
-
-    let unlistenPrompt: (() => void) | undefined;
-    let unlistenConsole: (() => void) | undefined;
-
-    Promise.resolve(
-      backendListen?.<WorkerPromptUpdate>("acp-prompt-update", (event) => {
-        const p = event.payload;
-        if (!p || p.session_id !== workerSessionId) return;
-        if (p.type === "delta" && p.delta) {
-          setStreamingText((prev) => prev + p.delta);
-        } else if (p.type === "thoughtDelta" && p.delta) {
-          setStreamingThought((prev) => prev + p.delta);
-        } else if (p.type === "toolCall" && p.toolCallId) {
-          const callId = p.toolCallId;
-          setLiveToolCalls((prev) => {
-            const idx = prev.findIndex((t) => t.toolCallId === callId);
-            const existing = idx >= 0 ? prev[idx] : undefined;
-            const merged: ToolCallState = {
-              toolCallId: callId,
-              title:
-                p.title && (p.title !== "Tool call" || !existing?.title)
-                  ? p.title
-                  : existing?.title ?? p.name ?? "Tool call",
-              name: p.name ?? existing?.name,
-              status: p.status ?? existing?.status ?? "pending",
-              kind: p.kind ?? existing?.kind,
-              command:
-                p.command && p.command.trim() ? p.command : existing?.command,
-              output:
-                p.output && p.output.trim() ? p.output : existing?.output,
-            };
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = merged;
-              return next;
-            }
-            return [...prev, merged];
-          });
-        } else if (p.type === "done") {
-          setStreamingText("");
-          setStreamingThought("");
-          setLiveToolCalls([]);
-          load();
-        }
-      }),
-    )
-      .then((fn) => {
-        if (!active) fn?.();
-        else unlistenPrompt = fn;
-      })
-      .catch(() => {});
-
-    Promise.resolve(
-      backendListen?.<AcpConsoleEntry>("acp-console", (event) => {
-        const c = event.payload;
-        if (!c || c.sessionId !== workerSessionId) return;
-        setConsoleEntries((prev) => [...prev.slice(-199), c]);
-      }),
-    )
-      .then((fn) => {
-        if (!active) fn?.();
-        else unlistenConsole = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-      unlistenPrompt?.();
-      unlistenConsole?.();
-    };
-  }, [workerSessionId]);
+      return () => {
+        active = false;
+      };
+    }
+  }, [workerSessionId, task.status]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
@@ -460,7 +416,7 @@ export default function TeamworkWorkerStream({
               if (m.role === "tool") {
                 const tc = parseToolMessage(m.content);
                 if (!tc) return null;
-                return <ToolCallItem key={m.id} tc={tc} />;
+                return <ToolCallItem key={m.id} tc={tc} taskStatus={task.status} />;
               }
               if (m.role === "changes") {
                 try {
@@ -540,7 +496,7 @@ export default function TeamworkWorkerStream({
             {liveToolCalls.length > 0 && (
               <div className="space-y-1.5">
                 {liveToolCalls.map((tc) => (
-                  <ToolCallItem key={tc.toolCallId} tc={tc} />
+                  <ToolCallItem key={tc.toolCallId} tc={tc} taskStatus={task.status} />
                 ))}
               </div>
             )}

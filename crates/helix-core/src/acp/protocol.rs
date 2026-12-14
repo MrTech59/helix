@@ -117,6 +117,15 @@ impl InitializeResult {
                 .and_then(|pc| pc.get("embeddedContext")),
         )
     }
+
+    pub fn supports_mcp_http(&self) -> bool {
+        Self::cap_enabled(
+            self.agent_capabilities
+                .as_ref()
+                .and_then(|c| c.get("mcpCapabilities"))
+                .and_then(|mc| mc.get("http")),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

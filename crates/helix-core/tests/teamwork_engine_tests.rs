@@ -495,3 +495,68 @@ fn parse_generated_team_preset_rejects_invalid_or_workerless_json() {
     ```"#;
     assert!(helix_core::teamwork::parse_generated_team_preset(only_planner, None).is_err());
 }
+
+#[tokio::test]
+async fn rework_reset_clears_downstream_result_summary_and_feedback() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Clear Stale Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Design".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "designer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Implement".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let fb = json!({ "targetTaskKey": "T1", "feedback": "Missing GLB assets" }).to_string();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'needs_rework', result_summary = 'Missing assets', rework_feedback = ? WHERE id = ?",
+    )
+    .bind(&fb)
+    .bind(&tasks[1].id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rerouted = handle_worker_rework_or_failure(&db, None, &tasks[1].id)
+        .await
+        .unwrap();
+    assert!(rerouted);
+
+    let snap = get_teamwork_run_snapshot(&db, run_id).await.unwrap();
+    assert_eq!(snap.tasks[1].status, "pending");
+    assert_eq!(snap.tasks[1].result_summary, None);
+    assert_eq!(snap.tasks[1].rework_feedback, None);
+}

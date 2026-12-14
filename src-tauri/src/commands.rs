@@ -1015,6 +1015,17 @@ pub async fn probe_agent_config_options(
 }
 
 #[tauri::command]
+pub async fn check_agent_supports_mcp_http(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    agent_connection_id: String,
+    working_dir: Option<String>,
+) -> Result<bool, String> {
+    service::check_agent_supports_mcp_http(&db, &acp_manager, agent_connection_id, working_dir)
+        .await
+}
+
+#[tauri::command]
 pub async fn connect_acp_session(
     app: AppHandle,
     db: State<'_, Db>,
@@ -1259,6 +1270,24 @@ pub async fn start_teamwork_run(
         db.inner().clone(),
         acp_manager.inner().clone(),
         input,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn refine_teamwork_plan(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    run_id: String,
+    feedback: String,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::teamwork::engine::refine_teamwork_plan(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        run_id,
+        feedback,
     )
     .await
 }

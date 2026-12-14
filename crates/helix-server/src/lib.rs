@@ -631,6 +631,16 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "check_agent_supports_mcp_http" => {
+            let res = service::check_agent_supports_mcp_http(
+                db,
+                acp,
+                str_arg(args, "agentConnectionId")?,
+                opt_str_arg(args, "workingDir"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "connect_acp_session" => {
             let res =
                 service::connect_acp_session(sink, db, acp, str_arg(args, "sessionId")?).await?;
@@ -1101,6 +1111,17 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 db.clone(),
                 acp.clone(),
                 input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "refine_teamwork_plan" => {
+            let res = helix_core::teamwork::engine::refine_teamwork_plan(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "runId")?,
+                str_arg(args, "feedback")?,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
+import {
+  resetWorkerStreamStoreForTest,
+  subscribeWorkerStreamStore,
+} from "./workerStreamStore";
 import type { TeamworkTask } from "../../types";
 
 const { listeners } = vi.hoisted(() => ({
@@ -75,6 +79,10 @@ const task: TeamworkTask = {
 };
 
 describe("TeamworkWorkerStream", () => {
+  beforeEach(() => {
+    resetWorkerStreamStoreForTest();
+  });
+
   it("streams live deltas, thoughts, tool calls, and console logs for the worker session", async () => {
     render(<TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />);
 
@@ -88,14 +96,14 @@ describe("TeamworkWorkerStream", () => {
     expect(screen.getByText(/\+\[project\]/)).toBeInTheDocument();
 
     act(() => {
-      listeners.get("acp-prompt-update")?.({
+      listeners.get("prompt-update")?.({
         payload: {
           session_id: "ws1",
           type: "thoughtDelta",
           delta: "Checking edge cases",
         },
       });
-      listeners.get("acp-prompt-update")?.({
+      listeners.get("prompt-update")?.({
         payload: {
           session_id: "ws1",
           type: "toolCall",
@@ -105,7 +113,7 @@ describe("TeamworkWorkerStream", () => {
           command: "pytest -q",
         },
       });
-      listeners.get("acp-prompt-update")?.({
+      listeners.get("prompt-update")?.({
         payload: {
           session_id: "ws1",
           type: "delta",
@@ -129,5 +137,105 @@ describe("TeamworkWorkerStream", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /console \(1\)/i }));
     expect(screen.getByText("69 passed in 0.2s")).toBeInTheDocument();
+  });
+
+  it("reloads messages on task completion, stops tool spinners, and preserves console logs across worker switches", async () => {
+    const { rerender } = render(
+      <TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Initial analysis complete.")).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "toolCall",
+          toolCallId: "tc-spin",
+          title: "Long running script",
+          status: "in_progress",
+        },
+      });
+      listeners.get("acp-console")?.({
+        payload: {
+          sessionId: "ws1",
+          timestamp: "2026-12-13T21:11:00Z",
+          source: "info",
+          title: "tripo",
+          text: "Model exported",
+        },
+      });
+    });
+
+    expect(screen.getByText("Long running script")).toBeInTheDocument();
+
+    // Switch to another worker session, then back to ws1: console cache should persist
+    const otherTask: TeamworkTask = {
+      ...task,
+      id: "t2",
+      task_key: "T2",
+      worker_session_id: "ws2",
+    };
+    rerender(
+      <TeamworkWorkerStream task={otherTask} onOpenWorkerSession={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: /console \(0\)/i })).toBeInTheDocument();
+
+    rerender(
+      <TeamworkWorkerStream
+        task={{ ...task, status: "completed" }}
+        onOpenWorkerSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /console \(1\)/i }),
+      ).toBeInTheDocument();
+    });
+    // Live tool call spinner cleared when task transitioned to completed
+    expect(screen.queryByText("Long running script")).not.toBeInTheDocument();
+  });
+
+  it("retains live streaming output when navigating away and back while a worker is still running", async () => {
+    const keepaliveUnsub = subscribeWorkerStreamStore(() => {});
+    const { rerender } = render(
+      <TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Initial analysis complete.")).toBeInTheDocument();
+    });
+
+    act(() => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "ws1",
+          type: "delta",
+          delta: "Still streaming live chunks...",
+        },
+      });
+    });
+    expect(
+      screen.getByText("Still streaming live chunks..."),
+    ).toBeInTheDocument();
+
+    // Switch to another worker while ws1 is still in_progress, then switch back
+    rerender(
+      <TeamworkWorkerStream
+        task={{ ...task, id: "t2", task_key: "T2", worker_session_id: "ws2" }}
+        onOpenWorkerSession={vi.fn()}
+      />,
+    );
+    rerender(
+      <TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />,
+    );
+
+    expect(
+      screen.getByText("Still streaming live chunks..."),
+    ).toBeInTheDocument();
+    keepaliveUnsub();
   });
 });

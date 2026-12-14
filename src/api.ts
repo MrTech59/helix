@@ -182,6 +182,15 @@ export const probeAgentConfigOptions = (
     workingDir: workingDir ?? null,
   });
 
+export const checkAgentSupportsMcpHttp = (
+  agentConnectionId: string,
+  workingDir?: string | null,
+): Promise<boolean> =>
+  invoke("check_agent_supports_mcp_http", {
+    agentConnectionId,
+    workingDir: workingDir ?? null,
+  });
+
 export const setSessionConfigOption = (
   sessionId: string,
   configId: string,
@@ -706,6 +715,11 @@ export const generateTeamPreset = (
 export const startTeamworkRun = (
   input: StartTeamworkRunInput,
 ): Promise<TeamworkRun> => invoke("start_teamwork_run", { input });
+
+export const refineTeamworkPlan = (
+  runId: string,
+  feedback: string,
+): Promise<TeamworkRun> => invoke("refine_teamwork_plan", { runId, feedback });
 
 export const listTeamworkRunsForSession = (
   sessionId: string,

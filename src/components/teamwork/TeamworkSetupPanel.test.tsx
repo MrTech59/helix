@@ -35,6 +35,7 @@ const { probedOpts } = vi.hoisted(() => ({
 
 vi.mock("../../api", () => ({
   probeAgentConfigOptions: vi.fn().mockResolvedValue(probedOpts),
+  checkAgentSupportsMcpHttp: vi.fn().mockResolvedValue(true),
   generateTeamPreset: vi.fn(),
 }));
 
@@ -343,5 +344,60 @@ describe("TeamworkSetupPanel", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("No agent configured");
     });
+  });
+
+  it("disables agents without HTTP MCP support in the role agent selector", async () => {
+    vi.mocked(api.checkAgentSupportsMcpHttp).mockImplementation(
+      async (agentId) => agentId === "a1",
+    );
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: false,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Claude Code",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+          {
+            id: "a2",
+            name: "Legacy Agent",
+            transport: "stdio",
+            config: "{}",
+            is_default: false,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        defaultAgentId="a1"
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const legacyOption = screen.getByRole("option", {
+        name: /Legacy Agent \(No HTTP MCP\)/i,
+      }) as HTMLOptionElement;
+      expect(legacyOption.disabled).toBe(true);
+    });
+
+    const supportedOption = screen.getByRole("option", {
+      name: "Claude Code",
+    }) as HTMLOptionElement;
+    expect(supportedOption.disabled).toBe(false);
   });
 });
