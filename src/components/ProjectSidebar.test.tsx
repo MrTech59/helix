@@ -212,9 +212,9 @@ describe("ProjectSidebar", () => {
       />,
     );
 
-    // Rich card metadata: branch, mode, agent name, and Working status
+    // Rich card metadata: branch, agent name, and Working status (mode omitted)
     expect(screen.getByText("t3/site-favorites")).toBeInTheDocument();
-    expect(screen.getByText("plan")).toBeInTheDocument();
+    expect(screen.queryByText("plan")).not.toBeInTheDocument();
     expect(screen.getAllByText("Claude Code").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("Waiting")).toBeInTheDocument();
 
@@ -510,6 +510,7 @@ describe("ProjectSidebar", () => {
       title: "Clickable Card Chat",
       agent_connection_id: null,
       acp_session_id: null,
+      worktree_branch: "feat/clickable-card",
       created_at: "2026-12-13T10:00:00Z",
       updated_at: "2026-12-13T10:00:00Z",
     };
@@ -522,13 +523,7 @@ describe("ProjectSidebar", () => {
         selectedProjectId="p1"
         openSessionIds={[]}
         focusedSessionId={null}
-        sessionActivity={{
-          "chat-click-1": {
-            isLoading: false,
-            hasPendingPermission: false,
-            mode: "Antigravity",
-          },
-        }}
+        sessionActivity={{}}
         onSelectProject={vi.fn()}
         onCreateProject={vi.fn()}
         onCreateSession={vi.fn()}
@@ -544,8 +539,8 @@ describe("ProjectSidebar", () => {
       />,
     );
 
-    // Click the agent metadata label in row 2 (outside the title button)
-    await user.click(screen.getByText("Antigravity"));
+    // Click the worktree branch metadata label in row 2 (outside the title button)
+    await user.click(screen.getByText("feat/clickable-card"));
     expect(onOpenSession).toHaveBeenCalledTimes(1);
     expect(onOpenSession).toHaveBeenCalledWith(chat, "focus");
 

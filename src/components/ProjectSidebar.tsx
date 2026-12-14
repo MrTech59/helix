@@ -407,7 +407,6 @@ export default function ProjectSidebar({
     const isRunning = activity?.isLoading ?? false;
     const needsPerm = activity?.hasPendingPermission ?? false;
     const agentName = resolveAgentName(session, project);
-    const modeLabel = activity?.mode ?? null;
     const relativeTime = formatRelativeTime(session.updated_at);
     const scopeBadge = project ? projectMonogram(project.name) : null;
 
@@ -420,13 +419,13 @@ export default function ProjectSidebar({
           }
         }}
         className={cn(
-          "group relative rounded-lg px-2.5 py-2 transition-colors border",
+          "group relative rounded-lg px-2.5 py-1.5 transition-colors border-l-2",
           renamingSessionId !== session.id && "cursor-pointer",
           isFocused
-            ? "bg-primary/12 border-primary/35 text-foreground"
+            ? "bg-primary/10 dark:bg-white/[0.08] border-l-blue-500 text-foreground"
             : isOpen
-              ? "bg-accent/65 border-border/60 text-foreground"
-              : "border-transparent text-muted-foreground hover:bg-accent/45 hover:text-foreground",
+              ? "bg-accent/40 dark:bg-white/[0.03] border-l-transparent text-foreground/90 hover:bg-accent/60 dark:hover:bg-white/[0.06]"
+              : "bg-transparent border-l-transparent text-muted-foreground hover:bg-accent/40 dark:hover:bg-white/[0.04] hover:text-foreground",
         )}
       >
         {renamingSessionId === session.id ? (
@@ -468,8 +467,8 @@ export default function ProjectSidebar({
                     : isRunning
                       ? "bg-blue-500 animate-pulse"
                       : isOpen
-                        ? "bg-emerald-500"
-                        : "bg-muted-foreground/30",
+                        ? "bg-muted-foreground/45"
+                        : "bg-muted-foreground/20",
                 )}
               />
               <button
@@ -497,10 +496,10 @@ export default function ProjectSidebar({
                 </span>
               </button>
 
-              <div className="shrink-0 flex items-center gap-0.5">
+              <div className="shrink-0 flex items-center">
                 <span
                   className={cn(
-                    "text-[11px] tabular-nums group-hover:hidden",
+                    "text-[11px] tabular-nums group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity",
                     needsPerm
                       ? "text-amber-500 font-medium"
                       : isRunning
@@ -514,7 +513,7 @@ export default function ProjectSidebar({
                       ? "Working"
                       : relativeTime}
                 </span>
-                <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
+                <div className="absolute right-1.5 top-1.5 hidden group-hover:flex group-focus-within:flex items-center gap-0.5 pl-6 bg-gradient-to-l from-card via-card to-transparent rounded-r-md">
                   <button
                     type="button"
                     aria-label={
@@ -577,10 +576,9 @@ export default function ProjectSidebar({
               </div>
             </div>
 
-            {/* Row 2: Scope / Branch / Mode + Agent */}
+            {/* Row 2: Scope / Branch + Agent */}
             {(options?.showScopeBadge ||
               session.worktree_branch ||
-              modeLabel ||
               agentName) && (
               <div className="mt-1 pl-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
@@ -615,18 +613,13 @@ export default function ProjectSidebar({
                       <span className="truncate">{session.worktree_branch}</span>
                     </span>
                   )}
-                  {modeLabel && (
-                    <span className="inline-flex items-center px-1.5 py-0 rounded bg-muted/80 border border-border/60 text-[10px] font-medium text-foreground/80 shrink-0">
-                      {modeLabel}
-                    </span>
-                  )}
                 </div>
                 {agentName && (
                   <span
-                    className="inline-flex items-center gap-1 shrink-0 text-[10px] text-muted-foreground/90 max-w-[110px]"
+                    className="inline-flex items-center gap-1 shrink-0 text-[11px] text-muted-foreground/70 max-w-[115px]"
                     title={`Agent: ${agentName}`}
                   >
-                    <Sparkles className="h-2.5 w-2.5 shrink-0 text-amber-500/80" />
+                    <Sparkles className="h-2.5 w-2.5 shrink-0 text-muted-foreground/60" />
                     <span className="truncate">{agentName}</span>
                   </span>
                 )}
@@ -929,7 +922,7 @@ export default function ProjectSidebar({
                                   </span>
                                 </button>
                                 {childOpen && (
-                                  <div className="pl-2 border-l border-border/60 space-y-0.5">
+                                  <div className="ml-3 pl-2.5 border-l border-border/60 space-y-0.5">
                                     {children.map((child) =>
                                       renderSessionRow(child),
                                     )}
@@ -1068,7 +1061,7 @@ export default function ProjectSidebar({
                                         </span>
                                       </button>
                                       {childOpen && (
-                                        <div className="pl-2 border-l border-border/60 space-y-0.5">
+                                        <div className="ml-3 pl-2.5 border-l border-border/60 space-y-0.5">
                                           {children.map((child) =>
                                             renderSessionRow(child, project),
                                           )}

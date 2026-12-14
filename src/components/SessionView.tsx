@@ -2194,7 +2194,7 @@ export default function SessionView({
 
   return (
     <div className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background">
-      <div className="shrink-0 flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 border-b border-border bg-card/50 gap-2">
+      <div className="shrink-0 flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 border-b border-border bg-background gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           {onBack && (
             <Button variant="ghost" size="xs" onClick={onBack}>

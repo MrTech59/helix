@@ -180,4 +180,99 @@ describe("SessionTabBar", () => {
     );
     expect(onCloseSession).toHaveBeenCalledWith("s1");
   });
+
+  it("closes a tab on middle-click and supports right-click context menu actions", async () => {
+    const user = userEvent.setup();
+    const onCloseSession = vi.fn();
+    const onCloseManySessions = vi.fn();
+    const thirdSession: Session = {
+      ...quickChatSession,
+      id: "s3",
+      title: "Third tab",
+    };
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={onCloseSession}
+        onCloseManySessions={onCloseManySessions}
+      />,
+    );
+
+    const midTab = screen.getByRole("button", { name: quickChatSession.title });
+    fireEvent(
+      midTab.parentElement!,
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+    expect(onCloseSession).toHaveBeenCalledWith("s2");
+
+    // Right-click first tab -> Close tabs to the right
+    const firstTab = screen.getByRole("button", { name: projectSession.title });
+    fireEvent.contextMenu(firstTab.parentElement!, { clientX: 50, clientY: 20 });
+    expect(screen.getByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Close tabs to the right" }),
+    );
+    expect(onCloseManySessions).toHaveBeenCalledWith(["s2", "s3"]);
+
+    // Right-click last tab -> Close tabs to the right is disabled; Close other tabs works
+    const lastTab = screen.getByRole("button", { name: thirdSession.title });
+    fireEvent.contextMenu(lastTab.parentElement!, { clientX: 200, clientY: 20 });
+    expect(
+      screen.getByRole("menuitem", { name: "Close tabs to the right" }),
+    ).toBeDisabled();
+    await user.click(
+      screen.getByRole("menuitem", { name: "Close other tabs" }),
+    );
+    expect(onCloseManySessions).toHaveBeenCalledWith(["s1", "s2"]);
+
+    // Right-click middle tab -> Close all tabs
+    fireEvent.contextMenu(midTab.parentElement!, { clientX: 120, clientY: 20 });
+    await user.click(screen.getByRole("menuitem", { name: "Close all tabs" }));
+    expect(onCloseManySessions).toHaveBeenCalledWith(["s1", "s2", "s3"]);
+  });
+
+  it("omits status dots on idle tabs, shows them on active tabs, and triggers onNewTab", async () => {
+    const user = userEvent.setup();
+    const onNewTab = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s1: { isLoading: false, hasPendingPermission: false },
+          s2: { isLoading: true, hasPendingPermission: false },
+        }}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onNewTab={onNewTab}
+      />,
+    );
+
+    expect(screen.queryByTestId("tab-status-dot-s1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tab-status-dot-s2")).toBeInTheDocument();
+
+    const focusedTabEl = screen.getByRole("button", {
+      name: projectSession.title,
+    }).parentElement!;
+    const unfocusedTabEl = screen.getByRole("button", {
+      name: quickChatSession.title,
+    }).parentElement!;
+    expect(focusedTabEl.className).toContain("border-t-blue-500");
+    expect(focusedTabEl.className).toContain("border-b-transparent");
+    expect(focusedTabEl.className).toContain("bg-background");
+    expect(unfocusedTabEl.className).toContain("border-b-border");
+
+    await user.click(screen.getByRole("button", { name: "New chat tab" }));
+    expect(onNewTab).toHaveBeenCalledTimes(1);
+  });
 });

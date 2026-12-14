@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bot,
   Cpu,
   FolderOpen,
   GitBranch,
+  Plus,
   Sparkles,
   X,
 } from "lucide-react";
@@ -19,12 +20,20 @@ interface SessionTabBarProps {
   sessionActivity: Record<string, SessionActivity>;
   onSelectSession: (session: Session) => void;
   onCloseSession: (sessionId: string) => void;
+  onCloseManySessions?: (sessionIds: string[]) => void;
+  onNewTab?: () => void;
 }
 
 interface HoveredTabState {
   sessionId: string;
   left: number;
   top: number;
+}
+
+interface TabContextMenuState {
+  sessionId: string;
+  x: number;
+  y: number;
 }
 
 function parseDefaultModel(raw?: string | null): string | null {
@@ -48,8 +57,14 @@ export default function SessionTabBar({
   sessionActivity,
   onSelectSession,
   onCloseSession,
+  onCloseManySessions,
+  onNewTab,
 }: SessionTabBarProps) {
   const [hoveredTab, setHoveredTab] = useState<HoveredTabState | null>(null);
+  const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(
+    null,
+  );
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (
@@ -58,7 +73,46 @@ export default function SessionTabBar({
     ) {
       setHoveredTab(null);
     }
-  }, [openSessions, hoveredTab]);
+    if (
+      contextMenu &&
+      !openSessions.some((s) => s.id === contextMenu.sessionId)
+    ) {
+      setContextMenu(null);
+    }
+  }, [openSessions, hoveredTab, contextMenu]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        contextMenuRef.current &&
+        !contextMenuRef.current.contains(e.target as Node)
+      ) {
+        setContextMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    const handleScroll = () => setContextMenu(null);
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [contextMenu]);
+
+  const closeBatch = (ids: string[]) => {
+    if (ids.length === 0) return;
+    if (onCloseManySessions) {
+      onCloseManySessions(ids);
+    } else {
+      ids.forEach((id) => onCloseSession(id));
+    }
+  };
 
   if (openSessions.length === 0) {
     return null;
@@ -134,7 +188,7 @@ export default function SessionTabBar({
     <>
       <header
         onScroll={() => setHoveredTab(null)}
-        className="h-9 px-3 border-b border-border bg-card/40 flex items-center gap-1.5 min-w-0 overflow-x-auto shrink-0"
+        className="h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto shrink-0 select-none"
       >
         {openSessions.map((s) => {
           const isFocused = focusedSessionId === s.id;
@@ -144,7 +198,32 @@ export default function SessionTabBar({
           return (
             <div
               key={s.id}
-              onMouseEnter={(e) => showTooltipFor(s.id, e.currentTarget)}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setHoveredTab(null);
+                  setContextMenu(null);
+                  onCloseSession(s.id);
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setHoveredTab(null);
+                const vw = typeof window !== "undefined" ? window.innerWidth : 800;
+                const vh = typeof window !== "undefined" ? window.innerHeight : 600;
+                const x = Math.max(8, Math.min(e.clientX, vw - 200));
+                const y = Math.max(8, Math.min(e.clientY, vh - 160));
+                setContextMenu({ sessionId: s.id, x, y });
+              }}
+              onMouseEnter={(e) => {
+                if (!contextMenu) showTooltipFor(s.id, e.currentTarget);
+              }}
               onMouseLeave={() =>
                 setHoveredTab((prev) =>
                   prev?.sessionId === s.id ? null : prev,
@@ -159,29 +238,30 @@ export default function SessionTabBar({
                 }
               }}
               className={cn(
-                "flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-md text-xs border transition-colors shrink-0 max-w-[180px]",
+                "group relative flex items-center gap-2 pl-3 pr-2 h-full text-xs transition-colors shrink-0 min-w-[110px] max-w-[220px] border-r border-border/50 border-t-2 border-b",
                 isFocused
-                  ? "bg-primary/10 border-primary/40 text-primary font-medium"
-                  : "bg-background border-border text-muted-foreground hover:text-foreground",
+                  ? "bg-background text-foreground font-medium border-t-blue-500 border-b-transparent z-10"
+                  : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
               )}
             >
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 rounded-full shrink-0",
-                  act?.hasPendingPermission
-                    ? "bg-amber-500 animate-pulse"
-                    : act?.isLoading
-                      ? "bg-blue-500 animate-pulse"
-                      : "bg-emerald-500",
-                )}
-              />
+              {(act?.hasPendingPermission || act?.isLoading) && (
+                <span
+                  data-testid={`tab-status-dot-${s.id}`}
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
+                    act?.hasPendingPermission
+                      ? "bg-amber-500"
+                      : "bg-blue-500",
+                  )}
+                />
+              )}
               <button
                 type="button"
                 aria-describedby={
                   isHovered ? `tab-tooltip-${s.id}` : undefined
                 }
                 onClick={() => onSelectSession(s)}
-                className="truncate"
+                className="truncate flex-1 text-left"
               >
                 {s.title}
               </button>
@@ -194,16 +274,33 @@ export default function SessionTabBar({
                   );
                   onCloseSession(s.id);
                 }}
-                className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+                className={cn(
+                  "p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                  isFocused
+                    ? "opacity-70 hover:opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus:opacity-100",
+                )}
               >
                 <X className="h-3 w-3" />
               </button>
             </div>
           );
         })}
+        {onNewTab && (
+          <button
+            type="button"
+            aria-label="New chat tab"
+            title="New chat"
+            onClick={onNewTab}
+            className="h-full px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
+        <div aria-hidden="true" className="flex-1 min-w-2 border-b border-border" />
       </header>
 
-      {hoveredTab && hoveredSession && hoveredMeta && (
+      {!contextMenu && hoveredTab && hoveredSession && hoveredMeta && (
         <div
           id={`tab-tooltip-${hoveredSession.id}`}
           role="tooltip"
@@ -281,6 +378,78 @@ export default function SessionTabBar({
           </div>
         </div>
       )}
+
+      {contextMenu &&
+        (() => {
+          const targetIdx = openSessions.findIndex(
+            (s) => s.id === contextMenu.sessionId,
+          );
+          if (targetIdx === -1) return null;
+          const otherIds = openSessions
+            .filter((s) => s.id !== contextMenu.sessionId)
+            .map((s) => s.id);
+          const rightIds = openSessions.slice(targetIdx + 1).map((s) => s.id);
+          const allIds = openSessions.map((s) => s.id);
+
+          return (
+            <div
+              ref={contextMenuRef}
+              role="menu"
+              aria-label="Tab actions"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              className="fixed z-50 min-w-[180px] rounded-lg border border-border bg-card text-card-foreground shadow-xl py-1 text-xs"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const id = contextMenu.sessionId;
+                  setContextMenu(null);
+                  onCloseSession(id);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={otherIds.length === 0}
+                onClick={() => {
+                  setContextMenu(null);
+                  closeBatch(otherIds);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
+              >
+                Close other tabs
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={rightIds.length === 0}
+                onClick={() => {
+                  setContextMenu(null);
+                  closeBatch(rightIds);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
+              >
+                Close tabs to the right
+              </button>
+              <div className="my-1 border-t border-border" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  closeBatch(allIds);
+                }}
+                className="w-full text-left px-3 py-1.5 text-destructive hover:bg-destructive/10 transition-colors"
+              >
+                Close all tabs
+              </button>
+            </div>
+          );
+        })()}
     </>
   );
 }

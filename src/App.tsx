@@ -593,6 +593,21 @@ function App() {
     });
   };
 
+  const closeManySessions = (sessionIds: string[]) => {
+    if (sessionIds.length === 0) return;
+    const toClose = new Set(sessionIds);
+    setOpenSessions((prev) => {
+      const next = prev.filter((s) => !toClose.has(s.id));
+      if (focusedSessionId && toClose.has(focusedSessionId)) {
+        setFocusedSessionId(next[next.length - 1]?.id ?? null);
+      }
+      if (next.length <= 1 && layoutMode !== "single") {
+        setLayoutMode("single");
+      }
+      return next;
+    });
+  };
+
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const allSessions = [
     ...Object.values(sessionsByProject).flat(),
@@ -828,6 +843,8 @@ function App() {
             setFocusedSessionId(s.id);
           }}
           onCloseSession={closeSession}
+          onCloseManySessions={closeManySessions}
+          onNewTab={handleCreateStandaloneSession}
         />
 
         <main className="flex-1 min-h-0 overflow-hidden">
