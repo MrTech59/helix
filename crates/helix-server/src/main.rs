@@ -21,6 +21,10 @@ fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
+    if let Some(url) = helix_core::mcp_proxy::parse_stdio_proxy_arg() {
+        let _ = helix_core::mcp_proxy::run_stdio_proxy_stdio(&url).await;
+        return;
+    }
     let host = arg_or_env("--host", "HELIX_HOST").unwrap_or_else(|| "127.0.0.1".to_string());
     let port: u16 = arg_or_env("--port", "HELIX_PORT")
         .and_then(|p| p.parse().ok())

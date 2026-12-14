@@ -28,7 +28,6 @@ import type {
   TeamRoleConfig,
 } from "../../types";
 import {
-  checkAgentSupportsMcpHttp,
   generateTeamPreset,
   probeAgentConfigOptions,
 } from "../../api";
@@ -192,11 +191,7 @@ export default function TeamworkSetupPanel({
   const [probingAgents, setProbingAgents] = useState<Record<string, boolean>>(
     {},
   );
-  const [mcpSupportByAgent, setMcpSupportByAgent] = useState<
-    Record<string, boolean>
-  >({});
   const inFlightProbesRef = useRef<Set<string>>(new Set());
-  const checkedMcpAgentsRef = useRef<Set<string>>(new Set());
 
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
 
@@ -294,29 +289,6 @@ export default function TeamworkSetupPanel({
       cancelled = true;
     };
   }, [config.roles, defaultAgentId, defaultAgentConfigOptions]);
-
-  useEffect(() => {
-    let cancelled = false;
-    for (const agent of agents) {
-      if (checkedMcpAgentsRef.current.has(agent.id)) continue;
-      checkedMcpAgentsRef.current.add(agent.id);
-      Promise.resolve(checkAgentSupportsMcpHttp?.(agent.id))
-        .then((supported) => {
-          if (!cancelled && typeof supported === "boolean") {
-            setMcpSupportByAgent((prev) => ({
-              ...prev,
-              [agent.id]: supported,
-            }));
-          }
-        })
-        .catch(() => {
-          // ignore capability check errors so agent remains selectable
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [agents]);
 
   const getOptionsForRole = (role: TeamRoleConfig) => {
     const effectiveAgentId = role.agentConnectionId || defaultAgentId;
@@ -1074,14 +1046,10 @@ export default function TeamworkSetupPanel({
                         <SearchableConfigSelect
                           ariaLabel={`Agent for ${role.label}`}
                           optionName="Agent"
-                          choices={agents.map((a) => {
-                            const noMcp = mcpSupportByAgent[a.id] === false;
-                            return {
-                              value: a.id,
-                              name: noMcp ? `${a.name} (No HTTP MCP)` : a.name,
-                              disabled: noMcp,
-                            };
-                          })}
+                          choices={agents.map((a) => ({
+                            value: a.id,
+                            name: a.name,
+                          }))}
                           value={role.agentConnectionId ?? ""}
                           emptyOptionLabel="Session default agent"
                           variant="compact"
@@ -1093,26 +1061,6 @@ export default function TeamworkSetupPanel({
                           }
                         />
                       </div>
-
-                      {(() => {
-                        const effectiveAgentId =
-                          role.agentConnectionId || defaultAgentId;
-                        if (
-                          effectiveAgentId &&
-                          mcpSupportByAgent[effectiveAgentId] === false
-                        ) {
-                          return (
-                            <p
-                              role="alert"
-                              className="text-[11px] text-amber-400"
-                            >
-                              This agent does not advertise HTTP MCP support
-                              required for Teamwork.
-                            </p>
-                          );
-                        }
-                        return null;
-                      })()}
 
                       <div className="grid grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] items-center gap-1.5">
                         {modelOpt && modelOpt.options.length > 0 ? (

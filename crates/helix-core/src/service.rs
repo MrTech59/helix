@@ -1620,11 +1620,12 @@ async fn ensure_acp_session(
         .await?,
     );
     let init_res = client.initialize().await.map_err(|e| e.to_string())?;
+    let supports_mcp_http = init_res.supports_mcp_http();
     acp_manager
         .probed_mcp_http
         .lock()
         .await
-        .insert(agent_id.clone(), init_res.supports_mcp_http());
+        .insert(agent_id.clone(), supports_mcp_http);
     let supports_images = init_res.supports_image_prompts();
     let supports_audio = init_res.supports_audio_prompts();
     let supports_embedded_context = init_res.supports_embedded_context();
@@ -1645,12 +1646,11 @@ async fn ensure_acp_session(
         }
         if let Some(ref srv) = *mcp_guard {
             let url = srv.url_for_scope(session.project_id.as_deref());
-            mcp_servers.push(serde_json::json!({
-                "type": "http",
-                "name": "helix-memory",
-                "url": url,
-                "headers": []
-            }));
+            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+                "helix-memory",
+                &url,
+                supports_mcp_http,
+            ));
         }
     }
 
@@ -1673,12 +1673,11 @@ async fn ensure_acp_session(
             }
         }
         if let Some(ref srv) = *bmcp_guard {
-            mcp_servers.push(serde_json::json!({
-                "type": "http",
-                "name": "helix-browser",
-                "url": srv.url_for_session(session_id),
-                "headers": []
-            }));
+            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+                "helix-browser",
+                &srv.url_for_session(session_id),
+                supports_mcp_http,
+            ));
         }
     }
 
@@ -1705,12 +1704,11 @@ async fn ensure_acp_session(
                     run_id, task_id, ..
                 } => srv.url_for_worker(run_id, task_id),
             };
-            mcp_servers.push(serde_json::json!({
-                "type": "http",
-                "name": "helix-teamwork",
-                "url": url,
-                "headers": []
-            }));
+            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+                "helix-teamwork",
+                &url,
+                supports_mcp_http,
+            ));
         }
     }
 

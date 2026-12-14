@@ -345,7 +345,7 @@ describe("TeamworkSetupPanel", () => {
     });
   });
 
-  it("disables agents without HTTP MCP support in the role agent selector", async () => {
+  it("keeps all agents selectable in the role agent selector (including those bridged over stdio)", async () => {
     vi.mocked(api.checkAgentSupportsMcpHttp).mockImplementation(
       async (agentId) => agentId === "a1",
     );
@@ -374,7 +374,7 @@ describe("TeamworkSetupPanel", () => {
           },
           {
             id: "a2",
-            name: "Legacy Agent",
+            name: "Antigravity",
             transport: "stdio",
             config: "{}",
             is_default: false,
@@ -389,12 +389,10 @@ describe("TeamworkSetupPanel", () => {
 
     fireEvent.click(screen.getByLabelText("Agent for Planner"));
 
-    await waitFor(() => {
-      const legacyOption = screen.getByRole("option", {
-        name: /Legacy Agent \(No HTTP MCP\)/i,
-      }) as HTMLButtonElement;
-      expect(legacyOption).toBeDisabled();
-    });
+    const agyOption = screen.getByRole("option", {
+      name: "Antigravity",
+    }) as HTMLButtonElement;
+    expect(agyOption).not.toBeDisabled();
 
     const supportedOption = screen.getByRole("option", {
       name: "Claude Code",
