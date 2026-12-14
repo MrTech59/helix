@@ -35,6 +35,10 @@ import {
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import TeamworkNoteModal, {
+  extractHandoffHighlights,
+  formatFeedNotePreview,
+} from "./TeamworkNoteModal";
 import TeamworkTaskModal from "./TeamworkTaskModal";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
 import { subscribeWorkerStreamStore } from "./workerStreamStore";
@@ -70,37 +74,6 @@ interface TeamworkDrawerProps {
 }
 
 type DrawerTab = "board" | "workers" | "feed";
-
-function extractHandoffHighlights(content: string): {
-  badges: string[];
-  files: string[];
-} {
-  const badges: string[] = [];
-  const passMatches = content.match(
-    /\b(\d+\/\d+\s+tests?|all\s+\d+\s+tests?\s+passed|passed\s+\d+\/\d+|approved)\b/gi,
-  );
-  if (passMatches) {
-    for (const m of passMatches) {
-      const clean = m.trim();
-      if (!badges.some((b) => b.toLowerCase() === clean.toLowerCase())) {
-        badges.push(clean);
-      }
-      if (badges.length >= 3) break;
-    }
-  }
-
-  const files: string[] = [];
-  const fileMatches = content.match(
-    /\b[\w./-]+\.(?:py|ts|tsx|js|jsx|rs|sql|toml|json|md)\b/g,
-  );
-  if (fileMatches) {
-    for (const f of fileMatches) {
-      if (!files.includes(f)) files.push(f);
-      if (files.length >= 6) break;
-    }
-  }
-  return { badges, files };
-}
 
 export default function TeamworkDrawer({
   run,
@@ -145,9 +118,7 @@ export default function TeamworkDrawer({
     else setInternalWorkerTaskId(id);
   };
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
-  const [expandedNoteIds, setExpandedNoteIds] = useState<
-    Record<string, boolean>
-  >({});
+  const [inspectedNoteId, setInspectedNoteId] = useState<string | null>(null);
   const [noteInput, setNoteInput] = useState("");
   const [newTaskTitle, setNewTaskTitle] = useState("");
 
@@ -184,6 +155,10 @@ export default function TeamworkDrawer({
 
   const editable = run.status === "awaiting_approval";
   const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
+  const inspectedNote = notes.find((n) => n.id === inspectedNoteId) ?? null;
+  const inspectedNoteTask = inspectedNote?.task_id
+    ? (tasks.find((t) => t.id === inspectedNote.task_id) ?? null)
+    : null;
   const workerTasks = tasks.filter((t) => Boolean(t.worker_session_id));
   const activeWorkerTask =
     workerTasks.find((t) => t.id === selectedWorkerTaskId) ??
@@ -676,13 +651,21 @@ export default function TeamworkDrawer({
                 notes.map((n) => {
                   const roleMeta = getRoleVisualMeta(n.author_role);
                   const { badges, files } = extractHandoffHighlights(n.content);
-                  const isNoteExpanded = Boolean(expandedNoteIds[n.id]);
-                  const isLong = n.content.length > 180;
+                  const preview = formatFeedNotePreview(n.content);
 
                   return (
                     <div
                       key={n.id}
-                      className="rounded-lg border border-border/70 bg-card/40 p-2.5 space-y-1.5"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setInspectedNoteId(n.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setInspectedNoteId(n.id);
+                        }
+                      }}
+                      className="rounded-lg border border-border/70 bg-card/40 hover:border-primary/40 hover:bg-card/70 transition-colors cursor-pointer p-2.5 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -725,29 +708,9 @@ export default function TeamworkDrawer({
                         </div>
                       )}
 
-                      <div
-                        className={cn(
-                          "text-[11px] text-muted-foreground whitespace-pre-wrap leading-relaxed",
-                          !isNoteExpanded && isLong && "line-clamp-3",
-                        )}
-                      >
-                        {n.content}
-                      </div>
-
-                      {isLong && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedNoteIds((prev) => ({
-                              ...prev,
-                              [n.id]: !prev[n.id],
-                            }))
-                          }
-                          className="text-[10px] text-primary hover:underline"
-                        >
-                          {isNoteExpanded ? "Show less" : "Show more"}
-                        </button>
-                      )}
+                      <p className="text-[11px] text-muted-foreground leading-relaxed line-clamp-3">
+                        {preview}
+                      </p>
                     </div>
                   );
                 })
@@ -788,6 +751,23 @@ export default function TeamworkDrawer({
             setSelectedWorkerTaskId(taskId);
             changeTab("workers");
             setInspectedTaskId(null);
+          }}
+        />
+      )}
+      {inspectedNote && (
+        <TeamworkNoteModal
+          note={inspectedNote}
+          linkedTask={inspectedNoteTask}
+          onClose={() => setInspectedNoteId(null)}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onInspectTask={(taskId) => {
+            setInspectedNoteId(null);
+            setInspectedTaskId(taskId);
+          }}
+          onViewWorkerOutput={(taskId) => {
+            setSelectedWorkerTaskId(taskId);
+            changeTab("workers");
+            setInspectedNoteId(null);
           }}
         />
       )}

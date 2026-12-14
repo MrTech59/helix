@@ -1,0 +1,269 @@
+import { useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
+import {
+  CheckCircle2,
+  Clock,
+  Eye,
+  FileCode2,
+  ListChecks,
+  X,
+} from "lucide-react";
+import type { TeamworkNote, TeamworkTask } from "../../types";
+import { cn } from "../../lib/utils";
+import MarkdownMessage from "../MarkdownMessage";
+import { Button } from "../ui/button";
+import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { formatTaskSpecificationMarkdown } from "./TeamworkTaskModal";
+
+interface TeamworkNoteModalProps {
+  note: TeamworkNote;
+  linkedTask?: TeamworkTask | null;
+  onClose: () => void;
+  onOpenWorkspaceFile?: (path: string) => void;
+  onInspectTask?: (taskId: string) => void;
+  onViewWorkerOutput?: (taskId: string) => void;
+}
+
+export function extractHandoffHighlights(content: string): {
+  badges: string[];
+  files: string[];
+} {
+  const badges: string[] = [];
+  const passMatches = content.match(
+    /\b(\d+\/\d+\s+tests?|all\s+\d+\s+tests?\s+passed|passed\s+\d+\/\d+|approved)\b/gi,
+  );
+  if (passMatches) {
+    for (const m of passMatches) {
+      const clean = m.trim();
+      if (!badges.some((b) => b.toLowerCase() === clean.toLowerCase())) {
+        badges.push(clean);
+      }
+      if (badges.length >= 3) break;
+    }
+  }
+
+  const files: string[] = [];
+  const fileMatches = content.match(
+    /\b[\w./-]+\.(?:py|ts|tsx|js|jsx|rs|sql|toml|json|md|css|html|yml|yaml)\b/g,
+  );
+  if (fileMatches) {
+    for (const f of fileMatches) {
+      if (!files.includes(f)) files.push(f);
+      if (files.length >= 8) break;
+    }
+  }
+  return { badges, files };
+}
+
+export function formatFeedNotePreview(content: string): string {
+  return content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/^\s*[-*•]\s+/, "").trim())
+    .filter(Boolean)
+    .join(" · ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1");
+}
+
+function formatNoteTimestamp(raw: string): string | null {
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export default function TeamworkNoteModal({
+  note,
+  linkedTask,
+  onClose,
+  onOpenWorkspaceFile,
+  onInspectTask,
+  onViewWorkerOutput,
+}: TeamworkNoteModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const roleMeta = getRoleVisualMeta(note.author_role);
+  const { badges, files } = useMemo(
+    () => extractHandoffHighlights(note.content),
+    [note.content],
+  );
+  const formattedContent = useMemo(
+    () => formatTaskSpecificationMarkdown(note.content),
+    [note.content],
+  );
+  const timestamp = useMemo(
+    () => formatNoteTimestamp(note.created_at),
+    [note.created_at],
+  );
+
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${note.author_label} ${note.kind} note`}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[720px] max-h-[85vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden"
+      >
+        {/* Header */}
+        <div className="shrink-0 px-5 py-4 border-b border-border bg-card/60 space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "h-2.5 w-2.5 rounded-full shrink-0",
+                    roleMeta.dotColorClass,
+                  )}
+                />
+                <h2 className="text-sm font-semibold text-foreground leading-snug truncate">
+                  {note.author_label}
+                </h2>
+              </div>
+              {linkedTask && (
+                <p className="text-xs text-muted-foreground truncate pl-4.5">
+                  <span className="font-mono text-primary mr-1.5">
+                    {linkedTask.task_key}
+                  </span>
+                  <span>{linkedTask.title}</span>
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label="Close note details"
+              onClick={onClose}
+              className="shrink-0 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground uppercase font-medium">
+              {note.kind}
+            </span>
+
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded-full border capitalize font-medium",
+                roleMeta.activePillClass,
+              )}
+            >
+              {note.author_role}
+            </span>
+
+            {timestamp && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border text-muted-foreground">
+                <Clock className="h-3 w-3 opacity-70" />
+                {timestamp}
+              </span>
+            )}
+
+            {badges.map((b) => (
+              <span
+                key={b}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-medium"
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                {b}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
+          <section className="space-y-1.5">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Note Content
+            </h3>
+            <div className="rounded-lg border border-border/70 bg-card/40 p-4 text-xs text-foreground leading-relaxed">
+              <MarkdownMessage content={formattedContent} />
+            </div>
+          </section>
+
+          {files.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Referenced Files ({files.length})
+              </h3>
+              <div className="flex flex-wrap gap-1.5">
+                {files.map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    disabled={!onOpenWorkspaceFile}
+                    onClick={() => onOpenWorkspaceFile?.(f)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border/80 bg-muted/40 font-mono text-[11px] text-foreground transition-colors",
+                      onOpenWorkspaceFile
+                        ? "hover:bg-accent hover:border-primary/40 cursor-pointer"
+                        : "opacity-80 cursor-default",
+                    )}
+                  >
+                    <FileCode2 className="h-3 w-3 text-muted-foreground shrink-0" />
+                    <span>{f}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="shrink-0 px-5 py-3 border-t border-border bg-card/40 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {linkedTask && onInspectTask && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onInspectTask(linkedTask.id)}
+              >
+                <ListChecks className="h-3.5 w-3.5 mr-1.5" />
+                Open Task ({linkedTask.task_key})
+              </Button>
+            )}
+            {linkedTask?.worker_session_id && onViewWorkerOutput && (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={() => onViewWorkerOutput(linkedTask.id)}
+              >
+                <Eye className="h-3.5 w-3.5 mr-1.5" />
+                View Worker Output
+              </Button>
+            )}
+          </div>
+          <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return createPortal(modalContent, document.body);
+}

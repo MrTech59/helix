@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import TeamworkDrawer from "./TeamworkDrawer";
 import type { TeamworkNote, TeamworkRun, TeamworkTask } from "../../types";
 
@@ -420,5 +420,67 @@ describe("TeamworkDrawer", () => {
     expect(screen.getByRole("button", { name: /workers \(1\)/i }).className).toContain(
       "text-primary",
     );
+  });
+
+  it("keeps Feed cards compact without Show more and opens TeamworkNoteModal on card click", () => {
+    const onOpenWorkspaceFile = vi.fn();
+    const longNote: TeamworkNote = {
+      id: "n-long",
+      run_id: "run-1",
+      task_id: "t1",
+      author_role: "tester",
+      author_label: "Tester (T1)",
+      kind: "handoff",
+      content:
+        "Handoff summary for the team:\n- Added `src/timer.ts` and `tests/timer.test.ts`\n- Verified **69/69 tests** pass cleanly with zero regressions across all modules and edge cases.",
+      created_at: "2026-12-14T18:20:00Z",
+    };
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={tasks}
+        notes={[longNote]}
+        agents={[]}
+        initialTab="feed"
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: /show more/i }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/Handoff summary for the team/i));
+
+    const dialog = screen.getByRole("dialog", { name: /Tester \(T1\) handoff note/i });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("Note Content")).toBeInTheDocument();
+    expect(within(dialog).getByText("Referenced Files (2)")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "src/timer.ts" }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith("src/timer.ts");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Open Task \(T1\)/i }));
+    expect(
+      screen.queryByRole("dialog", { name: /Tester \(T1\) handoff note/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: /T1 task details/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: /T1 task details/i }),
+    ).not.toBeInTheDocument();
   });
 });
