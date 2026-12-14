@@ -6,6 +6,7 @@ export interface AppSettings {
   autoScrollChat: boolean;
   compactMessages: boolean;
   autoOpenBrowserPanel: boolean;
+  rememberOpenSessions: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -18,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoScrollChat: true,
   compactMessages: false,
   autoOpenBrowserPanel: true,
+  rememberOpenSessions: true,
 };
 
 export function loadSettings(): AppSettings {
@@ -60,6 +62,10 @@ export function loadSettings(): AppSettings {
         typeof parsed.autoOpenBrowserPanel === "boolean"
           ? parsed.autoOpenBrowserPanel
           : DEFAULT_SETTINGS.autoOpenBrowserPanel,
+      rememberOpenSessions:
+        typeof parsed.rememberOpenSessions === "boolean"
+          ? parsed.rememberOpenSessions
+          : DEFAULT_SETTINGS.rememberOpenSessions,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -72,5 +78,69 @@ export function saveSettings(settings: AppSettings): void {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch {
     // Ignore storage quota / privacy errors
+  }
+}
+
+export interface PersistedWorkspaceState {
+  openSessionIds: string[];
+  focusedSessionId: string | null;
+  layoutMode: "single" | "split" | "grid";
+}
+
+function workspaceStorageKey(backendId: string): string {
+  return `helix_open_workspace_${backendId || "local"}`;
+}
+
+export function loadPersistedWorkspace(
+  backendId: string,
+): PersistedWorkspaceState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(workspaceStorageKey(backendId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const openSessionIds = Array.isArray(parsed.openSessionIds)
+      ? parsed.openSessionIds.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
+      : [];
+    const focusedSessionId =
+      typeof parsed.focusedSessionId === "string"
+        ? parsed.focusedSessionId
+        : null;
+    const layoutMode =
+      parsed.layoutMode === "split" || parsed.layoutMode === "grid"
+        ? parsed.layoutMode
+        : "single";
+    return { openSessionIds, focusedSessionId, layoutMode };
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedWorkspace(
+  backendId: string,
+  state: PersistedWorkspaceState,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      workspaceStorageKey(backendId),
+      JSON.stringify(state),
+    );
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
+
+export function clearPersistedWorkspace(backendId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(workspaceStorageKey(backendId));
+  } catch {
+    // Ignore storage errors
   }
 }

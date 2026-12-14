@@ -470,6 +470,15 @@ export default function SettingsModal({
                   checked={settings.compactMessages}
                   onChange={(v) => onUpdateSettings({ compactMessages: v })}
                 />
+                <ToggleRow
+                  id="setting-remember-open-sessions"
+                  label="Remember open sessions"
+                  description="Reopen your previously open chat tabs, tiled layout, and active session when launching Helix."
+                  checked={settings.rememberOpenSessions}
+                  onChange={(v) =>
+                    onUpdateSettings({ rememberOpenSessions: v })
+                  }
+                />
 
                 <div className="pt-2 space-y-2">
                   <div>

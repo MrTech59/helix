@@ -121,6 +121,8 @@ vi.mock("./api", () => ({
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem("helix_open_workspace_local");
+    localStorage.removeItem("helix_settings");
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     vi.mocked(backend.getActiveBackendId).mockReturnValue("local");
     vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
@@ -837,5 +839,92 @@ describe("App", () => {
     expect(chromeBtn).toBeInTheDocument();
     await user.click(chromeBtn);
     expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("remembers and restores open sessions and tiled layout across restarts when enabled", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        working_dir: "C:/work",
+        instructions: "",
+        default_agent_connection_id: null,
+        default_config_options: "",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Chat One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "s2",
+        project_id: "p1",
+        title: "Chat Two",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    const first = render(<App />);
+    await user.click(await screen.findByText("Chat One"));
+    await user.click(screen.getByRole("button", { name: "Tile Chat Two" }));
+
+    await waitFor(() => {
+      const saved = JSON.parse(
+        localStorage.getItem("helix_open_workspace_local") ?? "null",
+      );
+      expect(saved).toEqual({
+        openSessionIds: ["s1", "s2"],
+        focusedSessionId: "s2",
+        layoutMode: "split",
+      });
+    });
+
+    first.unmount();
+
+    // Re-open the app: both tiled sessions and focus are restored automatically
+    const second = render(<App />);
+    await waitFor(() => {
+      const headings = screen.getAllByRole("heading", { level: 2 });
+      expect(headings.map((h) => h.textContent)).toEqual([
+        "Helix",
+        "Chat One",
+        "Chat Two",
+      ]);
+    });
+    expect(
+      screen.getByPlaceholderText("Reply to Chat One..."),
+    ).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Type a message...")).toBeInTheDocument();
+    second.unmount();
+
+    // When disabled in settings, persisted sessions are not restored on launch
+    localStorage.setItem(
+      "helix_settings",
+      JSON.stringify({ rememberOpenSessions: false }),
+    );
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Chat One" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Chat Two" }),
+    ).not.toBeInTheDocument();
   });
 });

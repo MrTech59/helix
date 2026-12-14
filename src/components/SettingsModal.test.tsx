@@ -115,6 +115,14 @@ describe("SettingsModal", () => {
     expect(
       screen.getByRole("switch", { name: "Expand file diffs by default" }),
     ).toBeDisabled();
+    const rememberSwitch = screen.getByRole("switch", {
+      name: "Remember open sessions",
+    });
+    expect(rememberSwitch).toBeChecked();
+    await user.click(rememberSwitch);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      rememberOpenSessions: false,
+    });
 
     await user.selectOptions(
       screen.getByLabelText("Quick chat tool permissions"),

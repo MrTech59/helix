@@ -39,8 +39,11 @@ import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
+  clearPersistedWorkspace,
   DEFAULT_SETTINGS,
+  loadPersistedWorkspace,
   loadSettings,
+  savePersistedWorkspace,
   saveSettings,
   type AppSettings,
 } from "./settings";
@@ -264,6 +267,30 @@ function App() {
     saveSettings(settings);
   }, [settings]);
 
+  const hasRestoredWorkspaceRef = useRef(false);
+  const rememberOpenSessionsRef = useRef(settings.rememberOpenSessions);
+  rememberOpenSessionsRef.current = settings.rememberOpenSessions;
+
+  useEffect(() => {
+    if (needsWebPairing || !hasRestoredWorkspaceRef.current) return;
+    if (!settings.rememberOpenSessions) {
+      clearPersistedWorkspace(activeBackendId);
+      return;
+    }
+    savePersistedWorkspace(activeBackendId, {
+      openSessionIds: openSessions.map((s) => s.id),
+      focusedSessionId,
+      layoutMode,
+    });
+  }, [
+    openSessions,
+    focusedSessionId,
+    layoutMode,
+    settings.rememberOpenSessions,
+    activeBackendId,
+    needsWebPairing,
+  ]);
+
   useEffect(() => {
     if (!isTauriEnv()) return;
     let active = true;
@@ -305,6 +332,7 @@ function App() {
   }, []);
 
   useEffect(() => {
+    hasRestoredWorkspaceRef.current = false;
     if (!needsWebPairing) {
       loadProjects();
     } else {
@@ -366,12 +394,44 @@ function App() {
           }
         }),
       );
-      setSessionsByProject(Object.fromEntries(entries));
+      const projectSessionMap: Record<string, Session[]> =
+        Object.fromEntries(entries);
+      setSessionsByProject(projectSessionMap);
+      let standaloneList: Session[] = [];
       try {
-        const standalone = await listStandaloneSessions();
-        setStandaloneSessions(standalone);
+        standaloneList = await listStandaloneSessions();
+        setStandaloneSessions(standaloneList);
       } catch {
         setStandaloneSessions([]);
+      }
+      if (!hasRestoredWorkspaceRef.current) {
+        hasRestoredWorkspaceRef.current = true;
+        if (rememberOpenSessionsRef.current) {
+          const saved = loadPersistedWorkspace(activeBackendId);
+          if (saved && saved.openSessionIds.length > 0) {
+            const sessionMap = new Map<string, Session>();
+            for (const list of Object.values(projectSessionMap)) {
+              for (const s of list) sessionMap.set(s.id, s);
+            }
+            for (const s of standaloneList) {
+              sessionMap.set(s.id, s);
+            }
+            const restored = saved.openSessionIds
+              .map((id) => sessionMap.get(id))
+              .filter((s): s is Session => Boolean(s));
+            if (restored.length > 0) {
+              setOpenSessions(restored);
+              const focused =
+                restored.find((s) => s.id === saved.focusedSessionId) ??
+                restored[0];
+              setFocusedSessionId(focused.id);
+              setSelectedProjectId(focused.project_id);
+              setLayoutMode(
+                restored.length <= 1 ? "single" : saved.layoutMode,
+              );
+            }
+          }
+        }
       }
       try {
         const agents = await listAgentConnections();
