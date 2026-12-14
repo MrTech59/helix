@@ -83,7 +83,7 @@ describe("ProjectSidebar", () => {
 
     expect(screen.getByTitle("Agent running")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "New quick chat" }));
+    await user.click(screen.getByRole("button", { name: "New chat" }));
     expect(onCreateStandaloneSession).toHaveBeenCalled();
 
     await user.click(screen.getByText("Alpha"));
@@ -110,7 +110,7 @@ describe("ProjectSidebar", () => {
       "Renamed Alpha",
     );
 
-    await user.click(screen.getByRole("button", { name: "Project" }));
+    await user.click(screen.getByRole("button", { name: "New project" }));
     await user.type(screen.getByPlaceholderText("Project name"), "Beta");
     await user.type(
       screen.getByPlaceholderText("Description (optional)"),
@@ -644,5 +644,144 @@ describe("ProjectSidebar", () => {
     expect(screen.getByText("1 agent run")).toBeInTheDocument();
     expect(screen.queryByText("[T1] Scaffold Vite")).not.toBeInTheDocument();
     expect(screen.queryByText("Working")).not.toBeInTheDocument();
+  });
+
+  it("renders 3-row sidebar header with Ctrl+N CTA, inline filter toggle, and Projects header action", async () => {
+    const user = userEvent.setup();
+    const onCreateStandaloneSession = vi.fn();
+    const onOpenCreateProject = vi.fn();
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sampleSessions}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onOpenCreateProject={onOpenCreateProject}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={onCreateStandaloneSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const newChatBtn = screen.getByRole("button", { name: "New chat" });
+    expect(newChatBtn).toHaveTextContent("Ctrl+N");
+    await user.click(newChatBtn);
+    expect(onCreateStandaloneSession).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "New project" }));
+    await user.click(screen.getByRole("button", { name: "Add project" }));
+    expect(onOpenCreateProject).toHaveBeenCalledTimes(2);
+
+    expect(
+      screen.getByPlaceholderText("Filter chats & projects..."),
+    ).toBeInTheDocument();
+
+    const filterBtn = screen.getByRole("button", { name: "Filter chats" });
+    expect(filterBtn.className).not.toContain("text-blue-500");
+    await user.click(filterBtn);
+    await user.click(screen.getByRole("button", { name: "Working" }));
+    expect(filterBtn.className).toContain("text-blue-500");
+
+    const newProjBtn = screen.getByRole("button", { name: "New project" });
+    expect(newProjBtn.className).toContain("dark:text-zinc-300");
+    expect(newProjBtn.className).toContain("dark:hover:text-white");
+  });
+
+  it("hides orphaned child sessions and deduplicates legacy unlinked worker runs in project lists", async () => {
+    const user = userEvent.setup();
+    const parentSession: Session = {
+      id: "parent-1",
+      project_id: "p1",
+      title: "Neon Pomodoro App Planning",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:00:00Z",
+      updated_at: "2026-12-13T10:00:00Z",
+    };
+    const linkedWorker: Session = {
+      id: "worker-1",
+      project_id: "p1",
+      parent_session_id: "parent-1",
+      title: "[T1] Scaffold Vite",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:01:00Z",
+      updated_at: "2026-12-13T10:01:00Z",
+    };
+    const legacyUnlinkedDuplicate: Session = {
+      id: "legacy-worker-1",
+      project_id: "p1",
+      parent_session_id: null,
+      title: "[T1] Scaffold Vite",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:01:30Z",
+      updated_at: "2026-12-13T10:01:30Z",
+    };
+    const orphanedWorker: Session = {
+      id: "orphan-1",
+      project_id: "p1",
+      parent_session_id: "deleted-parent",
+      title: "[T2] Orphaned Run",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-13T10:02:00Z",
+      updated_at: "2026-12-13T10:02:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{
+          p1: [
+            parentSession,
+            linkedWorker,
+            legacyUnlinkedDuplicate,
+            orphanedWorker,
+          ],
+        }}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Neon Pomodoro App Planning")).toBeInTheDocument();
+    expect(screen.getByText("1 agent run")).toBeInTheDocument();
+    expect(screen.queryByText("[T1] Scaffold Vite")).not.toBeInTheDocument();
+    expect(screen.queryByText("[T2] Orphaned Run")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /1 agent run/i }));
+    expect(screen.getAllByText("[T1] Scaffold Vite")).toHaveLength(1);
+
+    await user.type(screen.getByLabelText("Search chats"), "Orphaned");
+    expect(screen.getByText("[T2] Orphaned Run")).toBeInTheDocument();
   });
 });

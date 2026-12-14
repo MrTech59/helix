@@ -342,7 +342,7 @@ describe("App", () => {
       expect(api.listProjects).toHaveBeenCalled();
     });
 
-    await user.click(screen.getByRole("button", { name: "New quick chat" }));
+    await user.click(screen.getByRole("button", { name: "New chat" }));
 
     await waitFor(() => {
       expect(api.createSession).toHaveBeenCalledWith(null, "Quick chat");

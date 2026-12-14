@@ -395,3 +395,48 @@ async fn teamwork_run_snapshot_aggregates_per_task_and_planner_metrics() {
     assert_eq!(snap.stats.by_task[&tasks[0].id].total_tokens, 3500);
     assert_eq!(snap.stats.by_task[&tasks[1].id].total_tokens, 2400);
 }
+
+#[tokio::test]
+async fn delete_session_cascades_to_child_worker_sessions() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = helix_core::service::AcpSessionManager::default();
+    let proj = create_project(
+        &db,
+        "Cascade Proj".into(),
+        "".into(),
+        "".into(),
+        ".".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let parent = create_session(&db, Some(proj.id.clone()), "Parent Plan".into(), None)
+        .await
+        .unwrap();
+    let child = create_session(&db, Some(proj.id.clone()), "[T1] Worker".into(), None)
+        .await
+        .unwrap();
+    let unrelated = create_session(&db, Some(proj.id.clone()), "Other Chat".into(), None)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&parent.id)
+        .bind(&child.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    helix_core::service::delete_session(&db, &acp_manager, parent.id.clone())
+        .await
+        .unwrap();
+
+    let remaining = helix_core::service::list_sessions_for_project(&db, proj.id)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, unrelated.id);
+}

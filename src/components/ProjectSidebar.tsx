@@ -12,7 +12,6 @@ import {
   Layers,
   ListFilter,
   Loader2,
-  MessageSquarePlus,
   Moon,
   Pencil,
   Pin,
@@ -269,6 +268,14 @@ export default function ProjectSidebar({
     }
   };
 
+  const handleOpenCreateProject = () => {
+    if (onOpenCreateProject) {
+      onOpenCreateProject();
+    } else {
+      setIsCreating((v) => !v);
+    }
+  };
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isFiltering = Boolean(normalizedQuery) || statusFilter !== "all";
 
@@ -301,17 +308,18 @@ export default function ProjectSidebar({
       ...projects.flatMap((p) => sessionsByProject[p.id] ?? []),
     ];
     const idSet = new Set(all.map((s) => s.id));
+    const seenChildIds = new Set<string>();
     const map: Record<string, Session[]> = {};
     for (const s of all) {
-      if (s.parent_session_id && idSet.has(s.parent_session_id)) {
+      if (s.parent_session_id && idSet.has(s.parent_session_id) && !seenChildIds.has(s.id)) {
+        seenChildIds.add(s.id);
         (map[s.parent_session_id] ??= []).push(s);
       }
     }
     return map;
   }, [standaloneSessions, projects, sessionsByProject]);
 
-  const isNestedChild = (s: Session) =>
-    Boolean(s.parent_session_id && childrenByParentId[s.parent_session_id]?.some((c) => c.id === s.id));
+  const isNestedChild = (s: Session) => Boolean(s.parent_session_id);
 
   const filteredStandalone = useMemo(
     () =>
@@ -324,9 +332,25 @@ export default function ProjectSidebar({
   const filteredProjects = useMemo(() => {
     return projects
       .map((project) => {
-        const allSessions = (sessionsByProject[project.id] ?? []).filter(
-          (s) => !isNestedChild(s) || Boolean(normalizedQuery),
-        );
+        const projectSessions = sessionsByProject[project.id] ?? [];
+        const nestedChildTitles = new Set<string>();
+        for (const s of projectSessions) {
+          for (const child of childrenByParentId[s.id] ?? []) {
+            nestedChildTitles.add(child.title);
+          }
+        }
+        const allSessions = projectSessions.filter((s) => {
+          if (normalizedQuery) return true;
+          if (isNestedChild(s)) return false;
+          if (
+            !s.parent_session_id &&
+            /^\[T\d+\]\s/i.test(s.title) &&
+            nestedChildTitles.has(s.title)
+          ) {
+            return false;
+          }
+          return true;
+        });
         const matchedSessions = allSessions.filter((s) =>
           matchesSession(s, project),
         );
@@ -348,6 +372,7 @@ export default function ProjectSidebar({
   }, [
     projects,
     sessionsByProject,
+    childrenByParentId,
     normalizedQuery,
     statusFilter,
     isFiltering,
@@ -642,73 +667,112 @@ export default function ProjectSidebar({
     >
       {/* Top Search & Action Bar */}
       <div className="px-2.5 pt-2.5 pb-2 border-b border-border/80 space-y-2">
-        <div className="flex items-center gap-1">
-          <div className="relative flex-1 min-w-0">
-            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              aria-label="Search chats"
-              placeholder="Search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full h-7 pl-7 pr-6 rounded-md bg-muted/50 border border-transparent focus:border-border focus:bg-background text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors"
-            />
+        {/* Row 1: Primary + New chat CTA + Compact New project icon */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="New chat"
+            title="New chat (Ctrl+N)"
+            onClick={onCreateStandaloneSession}
+            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-blue-500/25 bg-blue-500/10 hover:bg-blue-500/15 dark:bg-blue-500/12 dark:hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Plus className="h-4 w-4 text-blue-500 dark:text-blue-400 shrink-0" />
+              <span className="truncate">New chat</span>
+            </span>
+            <kbd className="text-[10px] font-mono text-blue-600/75 dark:text-blue-300/70 px-1.5 py-0.5 rounded bg-blue-500/10 dark:bg-blue-400/10 shrink-0">
+              Ctrl+N
+            </kbd>
+          </button>
+          <button
+            type="button"
+            aria-label="New project"
+            title="New project"
+            onClick={handleOpenCreateProject}
+            className={cn(
+              "h-9 w-9 inline-flex items-center justify-center rounded-lg border border-border/80 bg-muted/50 hover:bg-accent text-foreground/75 dark:text-zinc-300 hover:text-foreground dark:hover:text-white transition-colors shrink-0 cursor-pointer",
+              isCreating && "bg-accent text-foreground border-border",
+            )}
+          >
+            <FolderPlus className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Row 2: Full-width Search Input with Inline Filter Toggle */}
+        <div className="relative w-full">
+          <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            aria-label="Search chats"
+            placeholder="Filter chats & projects..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className={cn(
+              "w-full h-8 pl-8 rounded-md bg-muted/50 border border-transparent focus:border-border focus:bg-background text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors",
+              searchQuery ? "pr-14" : "pr-8",
+            )}
+          />
+          <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
             {searchQuery && (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                className="h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors"
               >
                 <X className="h-3 w-3" />
               </button>
             )}
+            <button
+              type="button"
+              aria-label="Filter chats"
+              title="Filter by status"
+              aria-pressed={showFilters || statusFilter !== "all"}
+              onClick={() => setShowFilters((v) => !v)}
+              className={cn(
+                "relative h-6 w-6 inline-flex items-center justify-center rounded transition-colors",
+                statusFilter !== "all"
+                  ? "bg-blue-500/15 text-blue-500 dark:text-blue-400"
+                  : showFilters
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
+              )}
+            >
+              <ListFilter className="h-3.5 w-3.5" />
+              {statusFilter !== "all" && (
+                <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-blue-500" />
+              )}
+            </button>
           </div>
-          <button
-            type="button"
-            aria-label="Filter chats"
-            title="Filter by status"
-            onClick={() => setShowFilters((v) => !v)}
-            className={cn(
-              "relative h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0",
-              (showFilters || statusFilter !== "all") &&
-                "bg-accent text-foreground border-border/60",
-            )}
-          >
-            <ListFilter className="h-3.5 w-3.5" />
-            {statusFilter !== "all" && (
-              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary" />
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Project"
-            title="New project"
-            onClick={() => {
-              if (onOpenCreateProject) {
-                onOpenCreateProject();
-              } else {
-                setIsCreating((v) => !v);
-              }
-            }}
-            className={cn(
-              "h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0",
-              isCreating && "bg-accent text-foreground border-border/60",
-            )}
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="New quick chat"
-            title="New quick chat"
-            onClick={onCreateStandaloneSession}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-          </button>
         </div>
 
+        {showFilters && (
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "working", label: "Working" },
+                { id: "approval", label: "Needs approval" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStatusFilter(opt.id)}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors",
+                  statusFilter === opt.id
+                    ? "bg-primary/15 text-primary border border-primary/30"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground border border-transparent",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Row 3: Grouped | Recent Segmented Switch */}
         <div className="flex items-center gap-1 rounded-md bg-muted/40 p-0.5">
           <button
             type="button"
@@ -739,32 +803,6 @@ export default function ProjectSidebar({
             Recent
           </button>
         </div>
-
-        {showFilters && (
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "working", label: "Working" },
-                { id: "approval", label: "Needs approval" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStatusFilter(opt.id)}
-                className={cn(
-                  "px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors",
-                  statusFilter === opt.id
-                    ? "bg-primary/15 text-primary border border-primary/30"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground border border-transparent",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {isCreating && (
@@ -968,29 +1006,43 @@ export default function ProjectSidebar({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              {!isFiltering && projects.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenCreateProject) {
-                      onOpenCreateProject();
-                    } else {
-                      setIsCreating(true);
-                    }
-                  }}
-                  className="w-full text-left p-3 rounded-lg border border-dashed border-border/70 bg-card/30 hover:bg-white/[0.04] hover:border-border transition-colors space-y-1 cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                    <FolderPlus className="h-3.5 w-3.5 text-primary shrink-0" />
-                    <span>Create a Project</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    Bind a local folder, shared instructions, MCP servers, and
-                    reusable skills across multiple chats.
-                  </p>
-                </button>
-              )}
+            {(!isFiltering || filteredProjects.length > 0) && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 px-1.5 py-0.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Projects
+                  </span>
+                  {filteredProjects.length > 0 && (
+                    <span className="text-[10px] text-muted-foreground/75 tabular-nums">
+                      {filteredProjects.length}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Add project"
+                    title="New project"
+                    onClick={handleOpenCreateProject}
+                    className="ml-auto p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {!isFiltering && projects.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenCreateProject}
+                    className="w-full text-left p-3 rounded-lg border border-dashed border-border/70 bg-card/30 hover:bg-white/[0.04] hover:border-border transition-colors space-y-1 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <FolderPlus className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span>Create a Project</span>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      Bind a local folder, shared instructions, MCP servers, and
+                      reusable skills across multiple chats.
+                    </p>
+                  </button>
+                )}
               {filteredProjects.map(({ project, sessions }) => {
                 const isExpanded = isFiltering
                   ? true
@@ -1129,7 +1181,8 @@ export default function ProjectSidebar({
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
           </>
         )}
       </div>

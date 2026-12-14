@@ -398,6 +398,29 @@ pub async fn delete_session(
     acp_manager: &AcpSessionManager,
     id: String,
 ) -> Result<(), String> {
+    let child_ids: Vec<(String,)> =
+        query_as("SELECT id FROM sessions WHERE parent_session_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    for (child_id,) in &child_ids {
+        if let Some(cached) = acp_manager.sessions.lock().await.remove(child_id) {
+            let _ = cached.client.close().await;
+        }
+        acp_manager.session_allow_all.lock().await.remove(child_id);
+        acp_manager.session_allowed_tools.lock().await.remove(child_id);
+    }
+
+    if !child_ids.is_empty() {
+        query("DELETE FROM sessions WHERE parent_session_id = ?")
+            .bind(&id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
         let _ = cached.client.close().await;
     }
