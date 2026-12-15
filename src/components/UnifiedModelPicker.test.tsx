@@ -1,0 +1,145 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import UnifiedModelPicker from "./UnifiedModelPicker";
+import type { AgentConnection, SessionConfigOption } from "../types";
+
+const agents: AgentConnection[] = [
+  {
+    id: "ag-1",
+    name: "Antigravity",
+    transport: "stdio",
+    config: "{}",
+    is_default: true,
+    default_config_options: "{}",
+    created_at: "",
+  },
+  {
+    id: "ag-2",
+    name: "Claude Code",
+    transport: "stdio",
+    config: "{}",
+    is_default: false,
+    default_config_options: "{}",
+    created_at: "",
+  },
+];
+
+const configOptions: SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "gemini-4-neon",
+    options: [
+      { value: "gemini-4-neon", name: "Gemini 4 Neon", group: "Google" },
+      { value: "claude-opus-5-5", name: "Opus 5.5", group: "Anthropic" },
+    ],
+  },
+  {
+    id: "thought_level",
+    name: "Reasoning",
+    category: "thought_level",
+    type: "select",
+    currentValue: "medium",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+  },
+  {
+    id: "mode",
+    name: "Mode",
+    type: "select",
+    currentValue: "ask",
+    options: [
+      { value: "ask", name: "Ask" },
+      { value: "accept_edits", name: "Accept edits" },
+    ],
+  },
+];
+
+describe("UnifiedModelPicker", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("displays active model and reasoning in compact trigger and opens multi-pane selector", () => {
+    const onOpenChange = vi.fn();
+    const onSelectAgent = vi.fn();
+    const onChangeConfigOption = vi.fn();
+    const onManageAgents = vi.fn();
+
+    render(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId="ag-1"
+        configOptions={configOptions}
+        open={true}
+        onOpenChange={onOpenChange}
+        onSelectAgent={onSelectAgent}
+        onChangeConfigOption={onChangeConfigOption}
+        onManageAgents={onManageAgents}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Model" });
+    expect(trigger).toHaveTextContent("Gemini 4 Neon");
+    expect(trigger).toHaveTextContent("Medium");
+
+    // Left rail shows full agent names and switches agents
+    expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Agent Claude Code" }));
+    expect(onSelectAgent).toHaveBeenCalledWith("ag-2");
+
+    // Middle pane search + group headers + model select
+    expect(screen.getByText("Google")).toBeInTheDocument();
+    expect(screen.getByText("Anthropic")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Search models"), {
+      target: { value: "Opus" },
+    });
+    expect(
+      screen.queryByRole("button", { name: "Gemini 4 Neon" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Opus 5.5" }));
+    expect(onChangeConfigOption).toHaveBeenCalledWith("model", "claude-opus-5-5");
+
+    // Right pane reasoning select
+    fireEvent.click(screen.getByRole("button", { name: "High" }));
+    expect(onChangeConfigOption).toHaveBeenCalledWith("thought_level", "high");
+
+    // Footer extra mode option
+    fireEvent.click(screen.getByRole("button", { name: "Accept edits" }));
+    expect(onChangeConfigOption).toHaveBeenCalledWith("mode", "accept_edits");
+
+    // Manage agents button
+    fireEvent.click(screen.getByRole("button", { name: "Manage agents" }));
+    expect(onManageAgents).toHaveBeenCalled();
+  });
+
+  it("supports starring models and filtering by favorites", () => {
+    render(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId="ag-1"
+        configOptions={configOptions}
+        open={true}
+        onOpenChange={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onChangeConfigOption={vi.fn()}
+        onManageAgents={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Star Opus 5.5" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Filter favorite models" }),
+    );
+    expect(screen.getByRole("button", { name: "Opus 5.5" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Gemini 4 Neon" }),
+    ).not.toBeInTheDocument();
+  });
+});

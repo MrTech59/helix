@@ -4,6 +4,7 @@ import { backendListen as listen } from "../backend";
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUp,
   Bot,
   BookmarkPlus,
   Brain,
@@ -36,7 +37,6 @@ import {
   Quote,
   Search,
   Send,
-  Settings2,
   Square,
   Terminal,
   Users,
@@ -80,6 +80,7 @@ import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
@@ -366,7 +367,6 @@ export default function SessionView({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(session.title);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
-  const [configMenuSearch, setConfigMenuSearch] = useState("");
   const composerMenuRef = useRef<HTMLDivElement>(null);
   const paneRootRef = useRef<HTMLDivElement>(null);
   const [isNarrowPane, setIsNarrowPane] = useState(false);
@@ -474,6 +474,12 @@ export default function SessionView({
   const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<
     "chat" | "dag" | "files"
   >("chat");
+  const isCenteredEmptyChat =
+    messages.length === 0 &&
+    !isLoading &&
+    !activeTeamworkRun &&
+    !isInactiveTile &&
+    teamworkCanvasTab === "chat";
   const [hasOpenedFilesView, setHasOpenedFilesView] = useState(false);
   const [teamworkDrawerTab, setTeamworkDrawerTab] = useState<
     "board" | "workers" | "feed"
@@ -1950,14 +1956,12 @@ export default function SessionView({
   };
 
   const pickAgent = async (id: string) => {
-    setOpenMenu(null);
     const nextId = id || null;
     await updateSessionAgent(session.id, nextId);
     setSelectedAgentId(nextId);
   };
 
   const changeConfigOption = async (configId: string, value: string) => {
-    setOpenMenu(null);
     setError(null);
     try {
       const updated = await setSessionConfigOption(session.id, configId, value);
@@ -1973,7 +1977,6 @@ export default function SessionView({
   }, [session.id, session.title]);
 
   useEffect(() => {
-    setConfigMenuSearch("");
     if (!openMenu) return;
     const onMouseDown = (e: MouseEvent) => {
       if (
@@ -2968,7 +2971,9 @@ export default function SessionView({
             onKeyUp={updateSelectionAction}
             onScroll={() => setSelectionAction(null)}
             className={cn(
-              "flex-1 min-h-0 overflow-y-auto overscroll-contain",
+              isCenteredEmptyChat
+                ? "flex-none mt-auto overflow-y-auto overscroll-contain"
+                : "flex-1 min-h-0 overflow-y-auto overscroll-contain",
               compact || activeSettings.compactMessages
                 ? "px-3"
                 : "px-4 sm:px-6",
@@ -2985,7 +2990,12 @@ export default function SessionView({
             >
         {messages.length === 0 && (
           teamworkEnabled ? (
-            <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-10 space-y-5">
+            <div
+              className={cn(
+                "flex flex-col items-center justify-center text-center px-6 space-y-4",
+                isCenteredEmptyChat ? "py-2" : "h-full min-h-[260px] py-10",
+              )}
+            >
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2.5 text-xs font-medium text-violet-300">
                   Team Plan
@@ -3067,7 +3077,12 @@ export default function SessionView({
               </div>
             </div>
           ) : (
-            <div className="mt-8 flex flex-col items-center gap-3 px-6 text-center">
+            <div
+              className={cn(
+                "flex flex-col items-center gap-3 px-6 text-center",
+                isCenteredEmptyChat ? "mt-0 pb-1" : "mt-8",
+              )}
+            >
               <p className="text-sm font-medium text-foreground/80">
                 What would you like to work on?
               </p>
@@ -3861,13 +3876,15 @@ export default function SessionView({
       )}
 
       <div
+        data-centered={isCenteredEmptyChat ? "true" : "false"}
         className={cn(
-          "border-t border-border bg-card/30 shrink-0",
+          "bg-background shrink-0",
           isInactiveTile
             ? "px-2 py-1.5"
             : compact
               ? "px-3 py-2"
               : "px-4 sm:px-6 py-2.5 sm:py-3",
+          isCenteredEmptyChat && "mb-auto pb-8",
         )}
       >
         <div
@@ -4184,6 +4201,7 @@ export default function SessionView({
           </div>
         )}
 
+        <div ref={composerMenuRef}>
         <form
           className={cn(
             "transition-colors",
@@ -4318,7 +4336,7 @@ export default function SessionView({
               "flex items-center gap-2",
               isInactiveTile
                 ? "px-2.5 py-1.5"
-                : "px-2.5 pt-2 pb-1 sm:px-3 sm:pt-2.5 sm:pb-1.5",
+                : "px-3.5 pt-3.5 pb-4 sm:px-4 sm:pt-4 sm:pb-5",
             )}
           >
             <input
@@ -4333,22 +4351,6 @@ export default function SessionView({
                 }
               }}
             />
-            {!isInactiveTile && (
-              <button
-                type="button"
-                aria-label="Attach files"
-                title={
-                  supportsImages
-                    ? "Attach files"
-                    : "Attach files (this agent does not support native image vision)"
-                }
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isLoading}
-                className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-            )}
             <input
               ref={composerInputRef}
               className={cn(
@@ -4401,285 +4403,44 @@ export default function SessionView({
               }}
               disabled={isLoading && !onBtwQuestion}
             />
-            {isLoading ? (
-              <div className="flex items-center gap-1.5">
-                {isLocalBtwDraft && (
-                  <Button
-                    type="submit"
-                    size="xs"
-                    aria-label="Ask side question"
-                  >
-                    <Send className="h-3 w-3" />
-                    Ask BTW
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="destructive"
-                  aria-label="Stop generation"
-                  onClick={handleStop}
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  Stop
-                </Button>
-              </div>
-            ) : !isInactiveTile ||
+            {isInactiveTile &&
               Boolean(
                 input.trim() ||
                   attachments.length > 0 ||
                   quotedSnippets.length > 0 ||
                   browserComments.length > 0,
-              ) ? (
-              <Button
-                type="submit"
-                size="xs"
-                disabled={
-                  !input.trim() &&
-                  attachments.length === 0 &&
-                  quotedSnippets.length === 0 &&
-                  browserComments.length === 0
-                }
-              >
-                <Send className="h-3 w-3" />
-                {activeTeamworkRun &&
-                (activeTeamworkRun.status === "planning" ||
-                  activeTeamworkRun.status === "running" ||
-                  activeTeamworkRun.status === "synthesizing")
-                  ? "Steer"
-                  : teamworkEnabled && !activeTeamworkRun
-                    ? "Launch Team"
-                    : "Send"}
-              </Button>
-            ) : null}
+              ) && (
+                <Button
+                  type="submit"
+                  size="icon"
+                  className="h-7 w-7 rounded-full shrink-0"
+                  aria-label="Send"
+                  title="Send"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </Button>
+              )}
           </div>
 
           {!isInactiveTile && (
           <div
-            ref={composerMenuRef}
-            className="flex flex-nowrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1 text-[11px] sm:text-xs"
           >
-            {teamworkEnabled && (
-              <span
-                title="Used when a role is set to Inherit session model"
-                className="text-[11px] text-muted-foreground shrink-0"
-              >
-                Role default:
-              </span>
-            )}
-            <div className={cn("relative", teamworkEnabled && "opacity-65 hover:opacity-100 transition-opacity")}>
+            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
-                aria-label="Select agent"
-                onClick={() =>
-                  setOpenMenu((prev) => (prev === "agent" ? null : "agent"))
+                aria-label="Attach files"
+                title={
+                  supportsImages
+                    ? "Attach files"
+                    : "Attach files (this agent does not support native image vision)"
                 }
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 sm:py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isLoading}
+                className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
-                <Bot className="h-3 w-3 shrink-0" />
-                <span className="font-medium text-foreground truncate max-w-[100px] sm:max-w-[160px]">
-                  {activeAgent ? activeAgent.name : "Local only"}
-                </span>
-                <ChevronUp className="h-3 w-3 opacity-60 shrink-0" />
+                <Paperclip className="h-3.5 w-3.5" />
               </button>
-
-              {openMenu === "agent" && (
-                <div className="absolute bottom-full left-0 mb-1.5 w-56 rounded-lg border border-border bg-card text-card-foreground shadow-lg p-1 z-50">
-                  <button
-                    type="button"
-                    onClick={() => pickAgent("")}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
-                  >
-                    <span>Local only</span>
-                    {!selectedAgentId && <Check className="h-3 w-3" />}
-                  </button>
-                  {agentConnections.map((conn) => (
-                    <button
-                      key={conn.id}
-                      type="button"
-                      onClick={() => pickAgent(conn.id)}
-                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
-                    >
-                      <span className="truncate">
-                        {conn.name}{" "}
-                        <span className="text-muted-foreground">
-                          ({conn.transport})
-                        </span>
-                      </span>
-                      {selectedAgentId === conn.id && (
-                        <Check className="h-3 w-3 shrink-0" />
-                      )}
-                    </button>
-                  ))}
-                  <div className="my-1 border-t border-border" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      if (onOpenAgents) {
-                        onOpenAgents();
-                      } else {
-                        setShowAgents(true);
-                      }
-                    }}
-                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded text-left text-xs text-muted-foreground hover:text-foreground hover:bg-accent"
-                  >
-                    <Settings2 className="h-3 w-3" />
-                    <span>Manage agents…</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {selectedAgentId && isConnectingAgent && (
-              <span className="text-[11px] text-muted-foreground px-1">
-                Connecting…
-              </span>
-            )}
-
-            {selectedAgentId &&
-              !isConnectingAgent &&
-              configOptions.map((opt) => {
-                const activeChoice = opt.options.find(
-                  (c) => c.value === opt.currentValue,
-                );
-                return (
-                  <div key={opt.id} className="relative min-w-0">
-                    <button
-                      type="button"
-                      aria-label={opt.name}
-                      disabled={isLoading}
-                      onClick={() =>
-                        setOpenMenu((prev) =>
-                          prev === opt.id ? null : opt.id,
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 sm:py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
-                    >
-                      <span className="font-medium text-foreground truncate max-w-[100px] sm:max-w-[160px]">
-                        {activeChoice?.name ?? opt.currentValue}
-                      </span>
-                      <ChevronUp className="h-3 w-3 opacity-60 shrink-0" />
-                    </button>
-
-                    {openMenu === opt.id && (() => {
-                      const showSearch =
-                        opt.category === "model" ||
-                        opt.id.toLowerCase() === "model" ||
-                        opt.options.length > 6;
-                      const query = showSearch
-                        ? configMenuSearch.trim().toLowerCase()
-                        : "";
-                      const filteredChoices = query
-                        ? opt.options.filter(
-                            (c) =>
-                              c.name.toLowerCase().includes(query) ||
-                              c.value.toLowerCase().includes(query) ||
-                              (c.description &&
-                                c.description.toLowerCase().includes(query)) ||
-                              (c.group && c.group.toLowerCase().includes(query)),
-                          )
-                        : opt.options;
-
-                      return (
-                        <div className="absolute bottom-full left-0 mb-1.5 w-64 max-h-72 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 flex flex-col overflow-hidden">
-                          <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
-                            {opt.name}
-                          </div>
-                          {showSearch && (
-                            <div className="px-1.5 pb-1.5 border-b border-border/60 shrink-0">
-                              <div className="relative">
-                                <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  aria-label={`Filter ${opt.name.toLowerCase()} options`}
-                                  placeholder={`Search ${opt.name.toLowerCase()}...`}
-                                  value={configMenuSearch}
-                                  onChange={(e) =>
-                                    setConfigMenuSearch(e.target.value)
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      if (filteredChoices.length > 0) {
-                                        void changeConfigOption(
-                                          opt.id,
-                                          filteredChoices[0].value,
-                                        );
-                                      }
-                                    } else if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      setOpenMenu(null);
-                                    }
-                                  }}
-                                  className="w-full h-7 pl-6 pr-2 rounded border border-border bg-background text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                                />
-                              </div>
-                            </div>
-                          )}
-                          <div className="overflow-y-auto flex-1 p-1">
-                            {filteredChoices.length === 0 ? (
-                              <div className="px-2.5 py-2 text-xs text-muted-foreground">
-                                No matching options
-                              </div>
-                            ) : (
-                              filteredChoices.map((choice, idx) => {
-                                const prevGroup =
-                                  idx > 0
-                                    ? filteredChoices[idx - 1]?.group
-                                    : undefined;
-                                const showGroupHeader =
-                                  Boolean(choice.group) &&
-                                  choice.group !== prevGroup;
-
-                                return (
-                                  <div key={choice.value}>
-                                    {showGroupHeader && (
-                                      <div
-                                        className={cn(
-                                          "px-2.5 pt-1.5 pb-0.5 text-[10px] font-semibold text-muted-foreground/80",
-                                          idx > 0 &&
-                                            "mt-1 border-t border-border/60 pt-2",
-                                        )}
-                                      >
-                                        {choice.group}
-                                      </div>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        changeConfigOption(opt.id, choice.value)
-                                      }
-                                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs hover:bg-accent"
-                                    >
-                                      <div className="min-w-0">
-                                        <div className="truncate font-medium">
-                                          {choice.name}
-                                        </div>
-                                        {choice.description && (
-                                          <div className="text-[10px] text-muted-foreground truncate">
-                                            {choice.description}
-                                          </div>
-                                        )}
-                                      </div>
-                                      {opt.currentValue === choice.value && (
-                                        <Check className="h-3 w-3 shrink-0" />
-                                      )}
-                                    </button>
-                                  </div>
-                                );
-                              })
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                );
-              })}
 
             {(() => {
               const validIds = new Set(mcpServers.map((s) => s.id));
@@ -4805,8 +4566,113 @@ export default function SessionView({
               hasExistingRun={Boolean(activeTeamworkRun)}
               onToggleSetup={() => setShowTeamworkSetup((v) => !v)}
             />
+            </div>
 
-            {(() => {
+            <div className="flex items-center gap-1.5 ml-auto">
+            {teamworkEnabled && (
+              <span
+                title="Used when a role is set to Inherit session model"
+                className="text-[11px] text-muted-foreground shrink-0 max-sm:hidden"
+              >
+                Role default:
+              </span>
+            )}
+            <UnifiedModelPicker
+              agents={agentConnections}
+              selectedAgentId={selectedAgentId ?? ""}
+              isConnectingAgent={isConnectingAgent}
+              configOptions={configOptions}
+              disabled={isLoading}
+              dimmed={teamworkEnabled}
+              align="right"
+              open={
+                openMenu === "model-picker" ||
+                configOptions.some((o) => o.id === openMenu)
+              }
+              onOpenChange={(nextOpen) =>
+                setOpenMenu(nextOpen ? "model-picker" : null)
+              }
+              onSelectAgent={(id) => {
+                void pickAgent(id);
+              }}
+              onChangeConfigOption={(configId, value) => {
+                void changeConfigOption(configId, value);
+              }}
+              onManageAgents={() => {
+                setOpenMenu(null);
+                if (onOpenAgents) {
+                  onOpenAgents();
+                } else {
+                  setShowAgents(true);
+                }
+              }}
+            />
+
+            {isLoading ? (
+              <div className="flex items-center gap-1.5">
+                {isLocalBtwDraft && (
+                  <Button
+                    type="submit"
+                    size="xs"
+                    aria-label="Ask side question"
+                  >
+                    <Send className="h-3 w-3" />
+                    Ask BTW
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="destructive"
+                  className="h-8 w-8 rounded-full shrink-0"
+                  aria-label="Stop generation"
+                  title="Stop generation"
+                  onClick={handleStop}
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </Button>
+              </div>
+            ) : (
+              (() => {
+                const isSteering = Boolean(
+                  activeTeamworkRun &&
+                    (activeTeamworkRun.status === "planning" ||
+                      activeTeamworkRun.status === "running" ||
+                      activeTeamworkRun.status === "synthesizing"),
+                );
+                const isLaunchTeam = Boolean(
+                  teamworkEnabled && !activeTeamworkRun,
+                );
+                const sendLabel = isSteering
+                  ? "Steer"
+                  : isLaunchTeam
+                    ? "Launch Team"
+                    : "Send";
+                return (
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="h-8 w-8 rounded-full shrink-0"
+                    aria-label={sendLabel}
+                    title={sendLabel}
+                    disabled={
+                      !input.trim() &&
+                      attachments.length === 0 &&
+                      quotedSnippets.length === 0 &&
+                      browserComments.length === 0
+                    }
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </Button>
+                );
+              })()
+            )}
+            </div>
+          </div>
+          )}
+        </form>
+
+        {!isInactiveTile && (() => {
               const hasStats =
                 sessionStats.turns > 0 ||
                 sessionStats.steps > 0 ||
@@ -4817,7 +4683,7 @@ export default function SessionView({
               const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
               const stepsLabel = `${sessionStats.steps} ${sessionStats.steps === 1 ? "step" : "steps"}`;
               return (
-                <div className="w-full flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:gap-3 pt-1 sm:pt-1.5 mt-0.5 border-t border-border/40 text-[10px] sm:text-[11px] text-muted-foreground">
+                <div className="w-full flex flex-wrap items-center justify-between sm:justify-start gap-x-2.5 gap-y-0.5 sm:gap-3 px-1.5 pt-1.5 text-[10px] sm:text-[11px] text-muted-foreground">
                   <div className="relative">
                     <button
                       type="button"
@@ -4965,9 +4831,7 @@ export default function SessionView({
                 </div>
               );
             })()}
-          </div>
-          )}
-        </form>
+        </div>
         </div>
       </div>
         </div>

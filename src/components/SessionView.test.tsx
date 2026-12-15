@@ -211,9 +211,7 @@ describe("SessionView", () => {
 
     const modelTrigger = screen.getByRole("button", { name: "Model" });
     expect(modelTrigger).toHaveTextContent("Gemini 4 Neon");
-    expect(
-      screen.getByRole("button", { name: "Thinking Level" }),
-    ).toHaveTextContent("High");
+    expect(modelTrigger).toHaveTextContent("High");
 
     await user.click(modelTrigger);
     await user.click(screen.getByRole("button", { name: "Claude Sonnet 5.5" }));
@@ -2336,11 +2334,11 @@ describe("SessionView", () => {
     const modelBtn = await screen.findByRole("button", { name: "Model" });
     await user.click(modelBtn);
 
-    const searchInput = screen.getByLabelText("Filter model options");
+    const searchInput = screen.getByLabelText("Search models");
     expect(searchInput).toBeInTheDocument();
 
     await user.type(searchInput, "nonexistent-model");
-    expect(screen.getByText("No matching options")).toBeInTheDocument();
+    expect(screen.getByText("No matching models.")).toBeInTheDocument();
 
     await user.clear(searchInput);
     await user.type(searchInput, "qwen");
@@ -2358,7 +2356,7 @@ describe("SessionView", () => {
       );
     });
     expect(
-      screen.queryByLabelText("Filter model options"),
+      screen.queryByLabelText("Search models"),
     ).not.toBeInTheDocument();
   });
 
@@ -3345,5 +3343,92 @@ describe("SessionView", () => {
     await user.click(dagTab);
     expect(dagTab).toHaveAttribute("aria-selected", "true");
     expect(chatTab).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("keeps the unified model picker open when switching ACP agents", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "agent-1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "",
+      },
+      {
+        id: "agent-2",
+        name: "Claude Code",
+        transport: "stdio",
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ]);
+    vi.mocked(api.updateSessionAgent).mockResolvedValue({
+      ...baseSession,
+      agent_connection_id: "agent-2",
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const modelTrigger = await screen.findByRole("button", { name: "Model" });
+    await user.click(modelTrigger);
+    expect(
+      screen.getByRole("dialog", { name: "Agent and model selector" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Agent Claude Code" }),
+    );
+    await waitFor(() => {
+      expect(api.updateSessionAgent).toHaveBeenCalledWith("s1", "agent-2");
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Agent and model selector" }),
+    ).toBeInTheDocument();
+  });
+
+  it("centers the composer on a new empty chat and docks it to the bottom after sending", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          id: "m-new",
+          session_id: "s1",
+          role: "user",
+          content: "Hello",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-new",
+      session_id: "s1",
+      role: "user",
+      content: "Hello",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(
+      <SessionView
+        session={{ ...baseSession, agent_connection_id: null }}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const composerWrapper = screen
+      .getByTestId("composer-column")
+      .closest("[data-centered]") as HTMLElement;
+    expect(composerWrapper).toHaveAttribute("data-centered", "true");
+
+    await user.type(screen.getByPlaceholderText("Type a message..."), "Hello");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(composerWrapper).toHaveAttribute("data-centered", "false");
+    });
   });
 });
