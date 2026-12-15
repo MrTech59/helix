@@ -706,16 +706,26 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .map_err(|e| e.to_string())?;
-            service::send_prompt(
-                sink,
-                db,
-                acp,
-                str_arg(args, "sessionId")?,
-                str_arg(args, "content")?,
-                attachments,
-            )
-            .await?;
+            let session_id = str_arg(args, "sessionId")?;
+            let content = str_arg(args, "content")?;
+            let db_owned = db.clone();
+            let acp_owned = state.acp_manager.clone();
+            let handle = tokio::spawn(async move {
+                service::send_prompt(sink, &db_owned, &acp_owned, session_id, content, attachments)
+                    .await
+            });
+            handle
+                .await
+                .map_err(|e| format!("send_prompt task failed: {}", e))??;
             Ok(Value::Null)
+        }
+        "get_session_live_state" => {
+            let res = service::get_session_live_state(acp, str_arg(args, "sessionId")?).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_active_sessions" => {
+            let res = service::list_active_sessions(db, acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_session_available_commands" => {
             let res =

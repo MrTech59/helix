@@ -1,6 +1,7 @@
 import { backendInvoke as invoke, isTauriEnv } from "./backend";
 import type {
   AcpListedSession,
+  ActiveSessionsSummary,
   AgentConnection,
   AgentTestResult,
   AvailableCommand,
@@ -29,6 +30,7 @@ import type {
   SecretSummary,
   Session,
   SessionConfigOption,
+  SessionLiveState,
   Skill,
   StartTeamworkRunInput,
   SubagentActivitySnapshot,
@@ -239,6 +241,14 @@ export const sendPrompt = (
 
 export const cancelPrompt = (sessionId: string): Promise<void> =>
   invoke("cancel_prompt", { sessionId });
+
+export const getSessionLiveState = (
+  sessionId: string,
+): Promise<SessionLiveState | null> =>
+  invoke("get_session_live_state", { sessionId });
+
+export const listActiveSessions = (): Promise<ActiveSessionsSummary> =>
+  invoke("list_active_sessions");
 
 export const listSessionWorkspaceFiles = (
   sessionId: string,

@@ -1193,6 +1193,22 @@ pub async fn send_prompt(
 }
 
 #[tauri::command]
+pub async fn get_session_live_state(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Option<service::SessionLiveState>, String> {
+    Ok(service::get_session_live_state(&acp_manager, session_id).await)
+}
+
+#[tauri::command]
+pub async fn list_active_sessions(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<service::ActiveSessionsSummary, String> {
+    service::list_active_sessions(&db, &acp_manager).await
+}
+
+#[tauri::command]
 pub async fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     #[cfg(desktop)]
     {

@@ -67,6 +67,7 @@ vi.mock("../api", () => ({
   createMessage: vi.fn(),
   createSessionWorktree: vi.fn(),
   getProject: vi.fn(),
+  getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn(),
   importAcpSession: vi.fn(),
   listAgentAcpSessions: vi.fn(),
@@ -3678,5 +3679,98 @@ describe("SessionView", () => {
       }),
     ).not.toBeInTheDocument();
     expect(within(sidePanel).getByText("README.md")).toBeVisible();
+  });
+
+  it("hydrates live mid-turn streaming state on mount and re-syncs on ws-reconnected", async () => {
+    let reconnectCb: ((event: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "ws-reconnected") {
+        reconnectCb = cb as (event: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "user",
+        content: "Keep working while I close my browser",
+        created_at: "2026-12-15T19:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+      sessionId: "s1",
+      isRunning: true,
+      startedAtMs: 1700000000000,
+      streamingText: "Still streaming from server...",
+      streamingThought: "Checking server state",
+      toolCalls: [
+        {
+          toolCallId: "tc-live-1",
+          title: "Running cargo test",
+          status: "running",
+        },
+      ],
+      plan: [],
+      subagents: [],
+      pendingPermissions: [
+        {
+          requestId: "perm-hydrated-1",
+          sessionId: "s1",
+          title: "Run Get-ChildItem",
+          toolName: "run_command",
+          options: [
+            { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          ],
+        },
+      ],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Still streaming from server..."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Run Get-ChildItem")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Allow once" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Stop generation" }),
+    ).toBeInTheDocument();
+
+    // Simulate task finishing while disconnected and ws-reconnected firing
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "user",
+        content: "Keep working while I close my browser",
+        created_at: "2026-12-15T19:00:00Z",
+      },
+      {
+        id: "m2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Final completed answer from server.",
+        created_at: "2026-12-15T19:01:00Z",
+      },
+    ]);
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce(null);
+
+    await act(async () => {
+      reconnectCb?.({ payload: { backendId: "b1" } });
+    });
+
+    expect(
+      await screen.findByText("Final completed answer from server."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Allow once" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Stop generation" }),
+    ).not.toBeInTheDocument();
   });
 });

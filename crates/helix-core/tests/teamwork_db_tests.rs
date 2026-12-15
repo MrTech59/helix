@@ -496,3 +496,67 @@ async fn snapshot_lists_teamwork_artifacts_and_workspace_reader_allows_them() {
 
     let _ = std::fs::remove_dir_all(&artifacts_dir);
 }
+
+#[tokio::test]
+async fn list_active_sessions_reports_prompt_turns_and_running_teamwork() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = helix_core::service::AcpSessionManager::default();
+    let sess_prompt = create_session(&db, None, "Prompt Chat".into(), None)
+        .await
+        .unwrap();
+    let sess_tw_running = create_session(&db, None, "Team Running".into(), None)
+        .await
+        .unwrap();
+    let sess_tw_done = create_session(&db, None, "Team Done".into(), None)
+        .await
+        .unwrap();
+
+    // Insert active prompt turn
+    {
+        let entry = helix_core::service::ActiveTurnEntry {
+            started_at_ms: 1700000000000,
+            streaming_text: std::sync::Arc::new(std::sync::Mutex::new("hi".into())),
+            streaming_thought: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            tool_calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            plan: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            subagents: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        acp_manager
+            .active_turns
+            .lock()
+            .unwrap()
+            .insert(sess_prompt.id.clone(), entry);
+    }
+
+    let now = chrono::Utc::now();
+    let cfg_json = serde_json::to_string(&TeamworkRunConfig::default()).unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'Run 1', 'running', ?, ?, ?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&sess_tw_running.id)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'Run 2', 'completed', ?, ?, ?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&sess_tw_done.id)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let summary = helix_core::service::list_active_sessions(&db, &acp_manager)
+        .await
+        .unwrap();
+    assert_eq!(summary.prompt_session_ids, vec![sess_prompt.id]);
+    assert_eq!(summary.teamwork_session_ids, vec![sess_tw_running.id]);
+}

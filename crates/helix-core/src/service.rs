@@ -45,6 +45,64 @@ pub struct CachedAcpSession {
     pub last_seen_memory_version: u64,
 }
 
+#[derive(Clone)]
+pub struct ActiveTurnEntry {
+    pub started_at_ms: i64,
+    pub streaming_text: Arc<StdMutex<String>>,
+    pub streaming_thought: Arc<StdMutex<String>>,
+    pub tool_calls: Arc<StdMutex<Vec<PersistedToolCall>>>,
+    pub plan: Arc<StdMutex<Vec<PlanEntry>>>,
+    pub subagents: Arc<StdMutex<Vec<PersistedSubagent>>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLiveState {
+    pub session_id: String,
+    pub is_running: bool,
+    pub started_at_ms: i64,
+    pub streaming_text: String,
+    pub streaming_thought: String,
+    pub tool_calls: Vec<PersistedToolCall>,
+    pub plan: Vec<PlanEntry>,
+    pub subagents: Vec<PersistedSubagent>,
+    #[serde(default)]
+    pub pending_permissions: Vec<Value>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveSessionsSummary {
+    pub prompt_session_ids: Vec<String>,
+    pub teamwork_session_ids: Vec<String>,
+    #[serde(default)]
+    pub pending_permission_session_ids: Vec<String>,
+}
+
+struct ActiveTurnGuard {
+    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    session_id: String,
+    streaming_text_ptr: *const StdMutex<String>,
+}
+
+// SAFETY: `streaming_text_ptr` is only compared for pointer identity in `Drop`, never dereferenced.
+unsafe impl Send for ActiveTurnGuard {}
+unsafe impl Sync for ActiveTurnGuard {}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.active_turns.lock() {
+            let should_remove = map
+                .get(&self.session_id)
+                .map(|entry| std::ptr::eq(Arc::as_ptr(&entry.streaming_text), self.streaming_text_ptr))
+                .unwrap_or(false);
+            if should_remove {
+                map.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
@@ -54,6 +112,7 @@ pub struct AcpSessionManager {
     pub probed_mcp_http: TokioMutex<HashMap<String, bool>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
+    pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_pool: Arc<crate::browser::BrowserManagerPool>,
@@ -88,6 +147,121 @@ pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> 
         .values()
         .map(|p| p.event_payload.clone())
         .collect()
+}
+
+pub async fn get_session_live_state(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Option<SessionLiveState> {
+    let pending_permissions: Vec<Value> = acp_manager
+        .pending_permissions
+        .lock()
+        .await
+        .values()
+        .filter(|p| {
+            p.session_id == session_id
+                || p.event_payload
+                    .get("parentSessionId")
+                    .and_then(|v| v.as_str())
+                    == Some(session_id.as_str())
+        })
+        .map(|p| p.event_payload.clone())
+        .collect();
+
+    let entry = acp_manager
+        .active_turns
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session_id).cloned());
+
+    if let Some(entry) = entry {
+        let streaming_text = entry
+            .streaming_text
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let streaming_thought = entry
+            .streaming_thought
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let tool_calls = entry
+            .tool_calls
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let plan = entry.plan.lock().map(|g| g.clone()).unwrap_or_default();
+        let subagents = entry
+            .subagents
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        return Some(SessionLiveState {
+            session_id,
+            is_running: true,
+            started_at_ms: entry.started_at_ms,
+            streaming_text,
+            streaming_thought,
+            tool_calls,
+            plan,
+            subagents,
+            pending_permissions,
+        });
+    }
+
+    if !pending_permissions.is_empty() {
+        return Some(SessionLiveState {
+            session_id,
+            is_running: false,
+            started_at_ms: 0,
+            streaming_text: String::new(),
+            streaming_thought: String::new(),
+            tool_calls: Vec::new(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            pending_permissions,
+        });
+    }
+
+    None
+}
+
+pub async fn list_active_sessions(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<ActiveSessionsSummary, String> {
+    let prompt_session_ids: Vec<String> = acp_manager
+        .active_turns
+        .lock()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    let teamwork_session_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused')",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut perm_ids = HashSet::<String>::new();
+    for p in acp_manager.pending_permissions.lock().await.values() {
+        if !p.session_id.is_empty() {
+            perm_ids.insert(p.session_id.clone());
+        }
+        if let Some(parent_id) = p
+            .event_payload
+            .get("parentSessionId")
+            .and_then(|v| v.as_str())
+        {
+            if !parent_id.is_empty() {
+                perm_ids.insert(parent_id.to_string());
+            }
+        }
+    }
+    let pending_permission_session_ids: Vec<String> = perm_ids.into_iter().collect();
+    Ok(ActiveSessionsSummary {
+        prompt_session_ids,
+        teamwork_session_ids,
+        pending_permission_session_ids,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2330,18 +2504,18 @@ pub async fn session_supports_images(
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PersistedToolCall {
-    tool_call_id: String,
-    title: String,
+pub struct PersistedToolCall {
+    pub tool_call_id: String,
+    pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    status: String,
+    pub name: Option<String>,
+    pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
+    pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    command: Option<String>,
+    pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
+    pub output: Option<String>,
 }
 
 async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
@@ -2631,6 +2805,30 @@ pub async fn send_prompt(
 
     let assistant_content = Arc::new(StdMutex::new(String::new()));
     let assistant_content_cb = assistant_content.clone();
+    let streaming_thought = Arc::new(StdMutex::new(String::new()));
+    let streaming_thought_cb = streaming_thought.clone();
+    let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
+    let turn_tool_calls_cb = turn_tool_calls.clone();
+    let turn_plan = Arc::new(StdMutex::new(Vec::<PlanEntry>::new()));
+    let turn_plan_cb = turn_plan.clone();
+    let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
+    let turn_subagents_cb = turn_subagents.clone();
+    let active_turn_entry = ActiveTurnEntry {
+        started_at_ms: Utc::now().timestamp_millis(),
+        streaming_text: assistant_content.clone(),
+        streaming_thought: streaming_thought.clone(),
+        tool_calls: turn_tool_calls.clone(),
+        plan: turn_plan.clone(),
+        subagents: turn_subagents.clone(),
+    };
+    if let Ok(mut active) = acp_manager.active_turns.lock() {
+        active.insert(session_id.clone(), active_turn_entry);
+    }
+    let active_turn_guard = ActiveTurnGuard {
+        active_turns: acp_manager.active_turns.clone(),
+        session_id: session_id.clone(),
+        streaming_text_ptr: Arc::as_ptr(&assistant_content),
+    };
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
 
@@ -2967,12 +3165,6 @@ pub async fn send_prompt(
     });
 
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
-    let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
-    let turn_tool_calls_cb = turn_tool_calls.clone();
-    let turn_plan = Arc::new(StdMutex::new(Vec::<PlanEntry>::new()));
-    let turn_plan_cb = turn_plan.clone();
-    let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
-    let turn_subagents_cb = turn_subagents.clone();
     let root_acp_session_id = cached.acp_session_id.clone();
     let acp_title = Arc::new(StdMutex::new(None::<String>));
     let acp_title_cb = acp_title.clone();
@@ -3115,6 +3307,9 @@ pub async fn send_prompt(
                     if !delta.is_empty() {
                         if let Ok(mut tr) = metric_tracker_cb.lock() {
                             tr.record_first_token(turn_started.elapsed().as_millis() as i64);
+                        }
+                        if let Ok(mut thought_buf) = streaming_thought_cb.lock() {
+                            thought_buf.push_str(&delta);
                         }
                         emit_event(
                             sink_cb.as_ref(),
@@ -3409,6 +3604,17 @@ pub async fn send_prompt(
                 .bind(&session_id)
                 .execute(db)
                 .await;
+            drop(active_turn_guard);
+            emit_event(
+                sink.as_ref(),
+                "prompt-update",
+                PromptUpdateEvent {
+                    session_id: session_id.clone(),
+                    update: PromptUpdate::Error {
+                        message: err_msg.clone(),
+                    },
+                },
+            );
             return Err(err_msg);
         }
     };
@@ -3569,21 +3775,6 @@ pub async fn send_prompt(
         }
     }
 
-    emit_event(
-        sink.as_ref(),
-        "prompt-update",
-        PromptUpdateEvent {
-            session_id: session_id.clone(),
-            update: PromptUpdate::Stop {
-                stop_reason,
-                steps: stop_steps,
-                llm_ms: stop_llm_ms,
-                tool_ms: stop_tool_ms,
-                ttft_ms: stop_ttft_ms,
-            },
-        },
-    );
-
     if let Some(updated_opts) = latest_config_options.lock().ok().and_then(|g| g.clone()) {
         if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
             entry.config_options = updated_opts.clone();
@@ -3679,6 +3870,23 @@ pub async fn send_prompt(
             }
         }
     }
+
+    drop(active_turn_guard);
+
+    emit_event(
+        sink.as_ref(),
+        "prompt-update",
+        PromptUpdateEvent {
+            session_id: session_id.clone(),
+            update: PromptUpdate::Stop {
+                stop_reason,
+                steps: stop_steps,
+                llm_ms: stop_llm_ms,
+                tool_ms: stop_tool_ms,
+                ttft_ms: stop_ttft_ms,
+            },
+        },
+    );
 
     Ok(())
 }

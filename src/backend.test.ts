@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  __resetWsStateForTest,
   backendInvoke,
+  backendListen,
   extractPairingParams,
   getActiveRemoteBackend,
   getDeviceId,
@@ -10,6 +12,7 @@ import {
 
 describe("backend transport & device pairing", () => {
   beforeEach(() => {
+    __resetWsStateForTest();
     localStorage.clear();
     vi.restoreAllMocks();
   });
@@ -82,5 +85,81 @@ describe("backend transport & device pairing", () => {
       code: "WXYZ-9999",
       url: "https://host.ts.net",
     });
+  });
+
+  it("emits ws-reconnected on WebSocket reconnect and on visibilitychange when open", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-ws",
+        deviceId: getDeviceId(),
+        deviceName: "Laptop",
+        os: "linux",
+        version: "0.1.0",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sockets: Array<{
+      readyState: number;
+      onopen: (() => void) | null;
+      onclose: (() => void) | null;
+      onmessage: ((e: { data: string }) => void) | null;
+      close: () => void;
+    }> = [];
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      constructor(_url: string) {
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    vi.stubGlobal("WebSocket", MockWebSocket);
+
+    const backend = await pairRemoteBackend(
+      "http://100.64.0.10:7878",
+      "ABCD-1234",
+      "Laptop",
+    );
+
+    const reconnectHandler = vi.fn();
+    const unlisten = await backendListen("ws-reconnected", reconnectHandler);
+    expect(sockets).toHaveLength(1);
+
+    // Initial open does NOT fire ws-reconnected
+    sockets[0].readyState = 1;
+    sockets[0].onopen?.();
+    expect(reconnectHandler).not.toHaveBeenCalled();
+
+    // Visibility resume while open fires ws-reconnected
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(reconnectHandler).toHaveBeenCalledTimes(1);
+
+    // Close -> scheduled reconnect -> second open fires ws-reconnected
+    sockets[0].readyState = 3;
+    sockets[0].onclose?.();
+    vi.advanceTimersByTime(2000);
+    expect(sockets).toHaveLength(2);
+    sockets[1].readyState = 1;
+    sockets[1].onopen?.();
+    expect(reconnectHandler).toHaveBeenCalledTimes(2);
+
+    unlisten();
+    removeRemoteBackend(backend.id);
+    vi.useRealTimers();
   });
 });

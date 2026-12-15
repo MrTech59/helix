@@ -157,6 +157,7 @@ import {
   deleteTeamPreset,
   deleteTeamworkTask,
   getProject,
+  getSessionLiveState,
   getSessionStats,
   getTeamworkRunSnapshot,
   listMessagesForSession,
@@ -423,6 +424,7 @@ export default function SessionView({
     activeToolStarts: new Map(),
     seenToolIds: new Set(),
   });
+  const isLocalSendInFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -639,7 +641,98 @@ export default function SessionView({
     setPlanEntries([]);
     setLiveSubagents([]);
     setSwarmMembers([]);
-    loadMessages();
+
+    const applyHydratedLiveState = (
+      liveState: Awaited<ReturnType<typeof getSessionLiveState>> | undefined,
+    ) => {
+      if (!active) return;
+      if (liveState?.isRunning) {
+        setIsLoading(true);
+        setStreamingThought(liveState.streamingThought ?? "");
+        setToolCalls(liveState.toolCalls ?? []);
+        setPlanEntries(liveState.plan ?? []);
+        setLiveSubagents(liveState.subagents ?? []);
+        setPendingPermissions(liveState.pendingPermissions ?? []);
+        if (liveState.streamingText) {
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.id.startsWith("streaming-")) {
+              return [
+                ...prev.slice(0, -1),
+                { ...last, content: liveState.streamingText },
+              ];
+            }
+            if (
+              last &&
+              last.role === "assistant" &&
+              last.content === liveState.streamingText
+            ) {
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                id: "streaming-hydrated",
+                session_id: session.id,
+                role: "assistant",
+                content: liveState.streamingText,
+                created_at: new Date().toISOString(),
+              },
+            ];
+          });
+        }
+      } else {
+        if ((liveState?.pendingPermissions?.length ?? 0) > 0) {
+          setPendingPermissions(liveState!.pendingPermissions!);
+        } else if (!isLocalSendInFlightRef.current) {
+          setPendingPermissions([]);
+        }
+        if (!isLocalSendInFlightRef.current) {
+          setIsLoading(false);
+          setStreamingThought("");
+          setToolCalls([]);
+          setLiveSubagents([]);
+          setPlanEntries([]);
+        }
+      }
+    };
+
+    const syncSessionState = async () => {
+      try {
+        await loadMessages();
+        const runs = await listTeamworkRunsForSession?.(session.id);
+        if (active && Array.isArray(runs) && runs.length > 0) {
+          const latest = runs[0];
+          const isTerminal =
+            latest.status === "completed" ||
+            latest.status === "failed" ||
+            latest.status === "cancelled";
+          setActiveTeamworkRun(latest);
+          setTeamworkEnabled(!isTerminal);
+          const snap = await getTeamworkRunSnapshot?.(latest.id);
+          if (active && snap) {
+            setActiveTeamworkRun(snap.run);
+            setTeamworkTasks(snap.tasks);
+            setTeamworkNotes(snap.notes);
+            setTeamworkStats(snap.stats ?? null);
+            setTeamworkArtifacts(snap.artifacts ?? []);
+          }
+        }
+        const live = await getSessionLiveState?.(session.id);
+        applyHydratedLiveState(live);
+      } catch {
+        // ignore transient sync failures
+      }
+    };
+
+    void loadMessages()
+      .then(() => getSessionLiveState?.(session.id))
+      .then((live) => {
+        if (live?.isRunning || (live?.pendingPermissions?.length ?? 0) > 0) {
+          applyHydratedLiveState(live);
+        }
+      })
+      .catch(() => {});
     loadAgents();
     setSessionStats(createEmptySessionStats());
     getSessionStats(session.id)
@@ -696,6 +789,14 @@ export default function SessionView({
     let unlistenConsole: UnlistenFn | undefined;
     let unlistenBrowser: UnlistenFn | undefined;
     let unlistenNativeAgentOpen: UnlistenFn | undefined;
+    let unlistenReconnect: UnlistenFn | undefined;
+
+    listen("ws-reconnected", () => {
+      void syncSessionState();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlistenReconnect = fn;
+    });
 
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
@@ -830,6 +931,13 @@ export default function SessionView({
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
         setIsLoading(false);
+        if (!isLocalSendInFlightRef.current) {
+          void loadMessages();
+          setToolCalls([]);
+          setLiveSubagents([]);
+          setPlanEntries([]);
+          setStreamingThought("");
+        }
       } else if (event.payload.type === "stop") {
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null) {
@@ -890,6 +998,13 @@ export default function SessionView({
           });
         }
         setIsLoading(false);
+        if (!isLocalSendInFlightRef.current) {
+          void loadMessages();
+          setToolCalls([]);
+          setLiveSubagents([]);
+          setPlanEntries([]);
+          setStreamingThought("");
+        }
       }
     }).then((fn) => {
       if (!active) {
@@ -1115,6 +1230,7 @@ export default function SessionView({
       if (unlistenConsole) unlistenConsole();
       if (unlistenBrowser) unlistenBrowser();
       if (unlistenNativeAgentOpen) unlistenNativeAgentOpen();
+      if (unlistenReconnect) unlistenReconnect();
       if (unlistenTeamworkRun) unlistenTeamworkRun();
       if (unlistenTeamworkTask) unlistenTeamworkTask();
       if (unlistenTeamworkNote) unlistenTeamworkNote();
@@ -1772,6 +1888,8 @@ export default function SessionView({
       activeToolStarts: new Map(),
       seenToolIds: new Set(),
     };
+    isLocalSendInFlightRef.current = true;
+    let keepLoadingAfterDrop = false;
     try {
       await sendPrompt(
         session.id,
@@ -1797,23 +1915,58 @@ export default function SessionView({
       setPlanEntries([]);
     } catch (e) {
       try {
-        const refreshed = await listMessagesForSession(session.id);
-        setMessages(refreshed);
-        const last = refreshed[refreshed.length - 1];
-        if (last && last.role === "error") {
-          setToolCalls([]);
-          setLiveSubagents([]);
-          setPlanEntries([]);
+        const live = await getSessionLiveState?.(session.id).catch(() => null);
+        if (live?.isRunning) {
+          keepLoadingAfterDrop = true;
+          setStreamingThought(live.streamingThought ?? "");
+          setToolCalls(live.toolCalls ?? []);
+          setPlanEntries(live.plan ?? []);
+          setLiveSubagents(live.subagents ?? []);
+          setPendingPermissions(live.pendingPermissions ?? []);
+          if (live.streamingText) {
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && last.id.startsWith("streaming-")) {
+                return [
+                  ...prev.slice(0, -1),
+                  { ...last, content: live.streamingText },
+                ];
+              }
+              return [
+                ...prev,
+                {
+                  id: "streaming-hydrated",
+                  session_id: session.id,
+                  role: "assistant",
+                  content: live.streamingText,
+                  created_at: new Date().toISOString(),
+                },
+              ];
+            });
+          }
           setError(null);
         } else {
-          setError(String(e));
+          const refreshed = await listMessagesForSession(session.id);
+          setMessages(refreshed);
+          const last = refreshed[refreshed.length - 1];
+          if (last && (last.role === "error" || last.role === "assistant")) {
+            setToolCalls([]);
+            setLiveSubagents([]);
+            setPlanEntries([]);
+            setError(null);
+          } else {
+            setError(String(e));
+          }
         }
       } catch {
         setError(String(e));
       }
     } finally {
-      setIsLoading(false);
-      setPendingPermissions([]);
+      isLocalSendInFlightRef.current = false;
+      if (!keepLoadingAfterDrop) {
+        setIsLoading(false);
+        setPendingPermissions([]);
+      }
     }
   };
 

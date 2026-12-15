@@ -231,8 +231,46 @@ const wsListeners = new Map<string, Set<EventHandler>>();
 let wsInstance: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wsBackendId: string | null = null;
+let wsHasOpenedOnce = false;
+let wsLifecycleListenersRegistered = false;
 
-function closeWs() {
+function emitSyntheticWsEvent(event: string, payload: unknown) {
+  const handlers = wsListeners.get(event);
+  if (!handlers) return;
+  for (const h of handlers) {
+    h({ payload });
+  }
+}
+
+function handleResumeOrOnline() {
+  if (wsListeners.size === 0) return;
+  const current = getActiveRemoteBackend();
+  if (!current) return;
+  if (wsInstance && wsInstance.readyState === WebSocket.OPEN) {
+    emitSyntheticWsEvent("ws-reconnected", { backendId: current.id });
+    return;
+  }
+  if (!wsInstance || wsInstance.readyState === WebSocket.CLOSED) {
+    ensureWsConnected(current);
+  }
+}
+
+function registerWsLifecycleListeners() {
+  if (wsLifecycleListenersRegistered) return;
+  wsLifecycleListenersRegistered = true;
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", handleResumeOrOnline);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        handleResumeOrOnline();
+      }
+    });
+  }
+}
+
+function closeWs(resetOpenedState = true) {
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer);
     wsReconnectTimer = null;
@@ -242,9 +280,18 @@ function closeWs() {
     wsInstance = null;
   }
   wsBackendId = null;
+  if (resetOpenedState) {
+    wsHasOpenedOnce = false;
+  }
+}
+
+export function __resetWsStateForTest() {
+  wsListeners.clear();
+  closeWs(true);
 }
 
 function ensureWsConnected(remote: RemoteBackend) {
+  registerWsLifecycleListeners();
   if (
     wsInstance &&
     wsBackendId === remote.id &&
@@ -253,13 +300,22 @@ function ensureWsConnected(remote: RemoteBackend) {
   ) {
     return;
   }
-  closeWs();
+  const sameBackend = wsBackendId === remote.id;
+  closeWs(!sameBackend);
   wsBackendId = remote.id;
 
   const wsUrl = remote.url.replace(/^http/, "ws");
   const fullUrl = `${wsUrl}/api/events?token=${encodeURIComponent(remote.token)}&deviceId=${encodeURIComponent(getDeviceId())}`;
   const ws = new WebSocket(fullUrl);
   wsInstance = ws;
+
+  ws.onopen = () => {
+    if (wsInstance !== ws) return;
+    if (wsHasOpenedOnce) {
+      emitSyntheticWsEvent("ws-reconnected", { backendId: remote.id });
+    }
+    wsHasOpenedOnce = true;
+  };
 
   ws.onmessage = (msg) => {
     try {

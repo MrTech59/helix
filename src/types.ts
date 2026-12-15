@@ -640,3 +640,21 @@ export interface SecretSummary {
 export interface SecretStoreInfo {
   backend: string;
 }
+
+export interface SessionLiveState {
+  sessionId: string;
+  isRunning: boolean;
+  startedAtMs: number;
+  streamingText: string;
+  streamingThought: string;
+  toolCalls: ToolCallState[];
+  plan: PlanEntry[];
+  subagents: AcpSubagentState[];
+  pendingPermissions?: PermissionRequestEvent[];
+}
+
+export interface ActiveSessionsSummary {
+  promptSessionIds: string[];
+  teamworkSessionIds: string[];
+  pendingPermissionSessionIds?: string[];
+}

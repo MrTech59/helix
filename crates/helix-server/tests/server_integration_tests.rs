@@ -317,3 +317,131 @@ async fn server_supports_extended_rpc_commands_and_qr_pairing_url() {
     .unwrap();
     assert_eq!(cmds.status(), reqwest::StatusCode::OK);
 }
+
+#[tokio::test]
+async fn live_state_and_active_sessions_rpcs_report_running_turns_and_teamwork() {
+    let (base_url, state) = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    let code = state.auth.generate_pairing_code().await.code;
+    let pair_resp: Value = client
+        .post(format!("{}/api/auth/pair", base_url))
+        .json(&json!({
+            "code": code,
+            "deviceId": "dev-live-1",
+            "deviceName": "Laptop"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = pair_resp["token"].as_str().unwrap().to_string();
+
+    let rpc = |cmd: &str, args: Value| {
+        client
+            .post(format!("{}/api/rpc/{}", base_url, cmd))
+            .header("Authorization", format!("Bearer {}", token))
+            .header("X-Helix-Device-Id", "dev-live-1")
+            .json(&args)
+            .send()
+    };
+
+    // Initially empty
+    let empty_live: Value = rpc("get_session_live_state", json!({ "sessionId": "s-live" }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_live, Value::Null);
+
+    let empty_active: Value = rpc("list_active_sessions", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_active["promptSessionIds"], json!([]));
+    assert_eq!(empty_active["teamworkSessionIds"], json!([]));
+
+    // Seed an active turn entry in AcpSessionManager
+    {
+        let streaming_text = std::sync::Arc::new(std::sync::Mutex::new(
+            "Partial streamed reply".to_string(),
+        ));
+        let streaming_thought = std::sync::Arc::new(std::sync::Mutex::new(
+            "Thinking through steps".to_string(),
+        ));
+        let tool_calls = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            helix_core::service::PersistedToolCall {
+                tool_call_id: "tc-1".to_string(),
+                title: "Read file".to_string(),
+                name: Some("read_file".to_string()),
+                status: "running".to_string(),
+                kind: Some("read".to_string()),
+                command: None,
+                output: None,
+            },
+        ]));
+        let entry = helix_core::service::ActiveTurnEntry {
+            started_at_ms: 1700000000000,
+            streaming_text,
+            streaming_thought,
+            tool_calls,
+            plan: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            subagents: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        state
+            .acp_manager
+            .active_turns
+            .lock()
+            .unwrap()
+            .insert("s-live".to_string(), entry);
+    }
+    {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        state.acp_manager.pending_permissions.lock().await.insert(
+            "perm-live-1".to_string(),
+            helix_core::service::PendingPermission {
+                session_id: "s-live".to_string(),
+                project_id: None,
+                tool_name: "run_command".to_string(),
+                event_payload: json!({
+                    "requestId": "perm-live-1",
+                    "sessionId": "s-live",
+                    "title": "Run Get-ChildItem",
+                    "toolName": "run_command",
+                    "options": [
+                        { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" }
+                    ]
+                }),
+                tx,
+            },
+        );
+    }
+
+    let live: Value = rpc("get_session_live_state", json!({ "sessionId": "s-live" }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(live["sessionId"], json!("s-live"));
+    assert_eq!(live["isRunning"], json!(true));
+    assert_eq!(live["streamingText"], json!("Partial streamed reply"));
+    assert_eq!(live["streamingThought"], json!("Thinking through steps"));
+    assert_eq!(live["toolCalls"][0]["toolCallId"], json!("tc-1"));
+    assert_eq!(live["pendingPermissions"][0]["requestId"], json!("perm-live-1"));
+
+    let active: Value = rpc("list_active_sessions", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(active["promptSessionIds"], json!(["s-live"]));
+    assert_eq!(active["teamworkSessionIds"], json!([]));
+    assert_eq!(active["pendingPermissionSessionIds"], json!(["s-live"]));
+}

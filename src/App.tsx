@@ -17,6 +17,7 @@ import {
   createSession,
   createSessionWorktree,
   deleteSession,
+  listActiveSessions,
   listAgentConnections,
   listProjects,
   listSessionsForProject,
@@ -545,6 +546,61 @@ function App() {
           });
         },
       ),
+    );
+
+    const syncActiveSessions = async () => {
+      try {
+        const summary = await listActiveSessions?.();
+        if (!active || !summary) return;
+        const promptSet = new Set(summary.promptSessionIds ?? []);
+        const teamworkSet = new Set(summary.teamworkSessionIds ?? []);
+        const permSet = new Set(summary.pendingPermissionSessionIds ?? []);
+        setSessionActivity((prev) => {
+          const next: Record<string, SessionActivity> = {};
+          const allIds = new Set([
+            ...Object.keys(prev),
+            ...promptSet,
+            ...teamworkSet,
+            ...permSet,
+          ]);
+          for (const id of allIds) {
+            const existing = prev[id];
+            const isPromptLoading = promptSet.has(id);
+            const isTeamworkRunning = teamworkSet.has(id);
+            const isLoading = isPromptLoading || isTeamworkRunning;
+            const hasPendingPermission = summary.pendingPermissionSessionIds
+              ? permSet.has(id)
+              : (existing?.hasPendingPermission ?? false);
+            if (
+              !isLoading &&
+              !hasPendingPermission &&
+              !existing?.mode &&
+              !existing?.model
+            ) {
+              continue;
+            }
+            next[id] = {
+              hasPendingPermission,
+              mode: existing?.mode,
+              model: existing?.model,
+              isPromptLoading,
+              isTeamworkRunning,
+              isLoading,
+            };
+          }
+          return next;
+        });
+      } catch {
+        // ignore if unsupported or offline
+      }
+    };
+
+    void syncActiveSessions();
+
+    register(
+      backendListen("ws-reconnected", () => {
+        void syncActiveSessions();
+      }),
     );
 
     return () => {

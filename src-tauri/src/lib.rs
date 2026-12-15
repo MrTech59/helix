@@ -279,6 +279,8 @@ pub fn run() {
             commands::list_session_workspace_files,
             commands::read_session_workspace_file,
             commands::send_prompt,
+            commands::get_session_live_state,
+            commands::list_active_sessions,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::get_embedded_server_status,
