@@ -201,7 +201,7 @@ describe("App", () => {
         working_dir: "",
         default_agent_connection_id: null,
         default_config_options: "{}",
-        permission_policy: "ask",
+        permission_policy: "ask" as const,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
@@ -534,7 +534,7 @@ describe("App", () => {
         working_dir: "",
         default_agent_connection_id: "a1",
         default_config_options: "{}",
-        permission_policy: "ask",
+        permission_policy: "ask" as const,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
@@ -657,7 +657,7 @@ describe("App", () => {
         working_dir: "",
         default_agent_connection_id: "a1",
         default_config_options: "{}",
-        permission_policy: "ask",
+        permission_policy: "ask" as const,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
@@ -798,7 +798,7 @@ describe("App", () => {
         working_dir: "",
         default_agent_connection_id: null,
         default_config_options: "{}",
-        permission_policy: "ask",
+        permission_policy: "ask" as const,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
@@ -893,7 +893,7 @@ describe("App", () => {
         instructions: "",
         default_agent_connection_id: null,
         default_config_options: "",
-        permission_policy: "ask",
+        permission_policy: "ask" as const,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
@@ -1075,5 +1075,180 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "Close tab Quick chat" }));
     expect(api.deleteSession).not.toHaveBeenCalledWith("qs-typed");
     expect(within(sidebar).getByText("Quick chat")).toBeInTheDocument();
+  });
+
+  it("shows teamwork sessions as Working in the sidebar and keeps status across tab switches", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const list = handlers.get(eventName) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(eventName, list);
+      return () => {};
+    });
+
+    const project = {
+      id: "p1",
+      name: "Alpha",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\dev\\alpha",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      memory_bank_id: null,
+      memory_enabled: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sess1 = {
+      id: "s1",
+      project_id: "p1",
+      title: "Team Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sess2 = {
+      id: "s2",
+      project_id: "p1",
+      title: "Other Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([sess1, sess2]);
+
+    render(<App />);
+    const sidebar = screen.getByRole("complementary");
+    await within(sidebar).findByText("Team Chat");
+
+    // Emit teamwork:run_updated (running) for Team Chat
+    for (const cb of handlers.get("teamwork:run_updated") ?? []) {
+      cb({
+        payload: {
+          id: "run-1",
+          session_id: "s1",
+          goal_prompt: "Build feature",
+          status: "running",
+          config_json: "{}",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      });
+    }
+
+    await waitFor(() => {
+      expect(within(sidebar).getByTitle("Agent running")).toBeInTheDocument();
+      expect(within(sidebar).getAllByText("Working")).toHaveLength(2);
+    });
+
+    // Open Other Chat and switch tabs — Team Chat stays Working in sidebar
+    await user.click(within(sidebar).getByText("Other Chat"));
+    await screen.findByPlaceholderText("Type a message...");
+    expect(within(sidebar).getByTitle("Agent running")).toBeInTheDocument();
+    expect(within(sidebar).getAllByText("Working")).toHaveLength(2);
+
+    // Emit teamwork:run_updated (completed) in background — Working clears
+    for (const cb of handlers.get("teamwork:run_updated") ?? []) {
+      cb({
+        payload: {
+          id: "run-1",
+          session_id: "s1",
+          goal_prompt: "Build feature",
+          status: "completed",
+          config_json: "{}",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      });
+    }
+
+    await waitFor(() => {
+      expect(within(sidebar).queryByTitle("Agent running")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Working")).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps streaming sessions marked as Working in the sidebar when switching tabs", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      const list = handlers.get(eventName) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(eventName, list);
+      return () => {};
+    });
+
+    const project = {
+      id: "p1",
+      name: "Alpha",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\dev\\alpha",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      memory_bank_id: null,
+      memory_enabled: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sess1 = {
+      id: "s1",
+      project_id: "p1",
+      title: "Streaming Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sess2 = {
+      id: "s2",
+      project_id: "p1",
+      title: "Idle Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([sess1, sess2]);
+
+    render(<App />);
+    const sidebar = screen.getByRole("complementary");
+    await within(sidebar).findByText("Streaming Chat");
+
+    // Open Streaming Chat and start streaming
+    await user.click(within(sidebar).getByText("Streaming Chat"));
+    await screen.findByPlaceholderText("Type a message...");
+
+    for (const cb of handlers.get("prompt-update") ?? []) {
+      cb({ payload: { session_id: "s1", type: "delta", delta: "Working..." } });
+    }
+
+    await waitFor(() => {
+      expect(within(sidebar).getByTitle("Agent running")).toBeInTheDocument();
+      expect(within(sidebar).getAllByText("Working")).toHaveLength(2);
+    });
+
+    // Switch to Idle Chat — Streaming Chat stays Working in sidebar
+    await user.click(within(sidebar).getByText("Idle Chat"));
+    await screen.findByPlaceholderText("Type a message...");
+    expect(within(sidebar).getByTitle("Agent running")).toBeInTheDocument();
+    expect(within(sidebar).getAllByText("Working")).toHaveLength(2);
+
+    // Background stop event clears Working
+    for (const cb of handlers.get("prompt-update") ?? []) {
+      cb({ payload: { session_id: "s1", type: "stop" } });
+    }
+
+    await waitFor(() => {
+      expect(within(sidebar).queryByTitle("Agent running")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Working")).not.toBeInTheDocument();
+    });
   });
 });

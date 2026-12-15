@@ -103,6 +103,7 @@ import {
   QuestionChoiceCard,
 } from "./QuestionChoiceCard";
 import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
+import { isTeamworkStatusWorking } from "./ProjectSidebar";
 import { cn } from "../lib/utils";
 import {
   computeMessageDurationMs,
@@ -204,9 +205,12 @@ interface SessionViewProps {
   onSessionUpdated?: (session: Session) => void;
   onBack?: () => void;
   onClose?: () => void;
+  initialIsLoading?: boolean;
   onActivityChange?: (status: {
     isLoading: boolean;
     hasPendingPermission: boolean;
+    isPromptLoading?: boolean;
+    isTeamworkRunning?: boolean;
     mode?: string | null;
     model?: string | null;
   }) => void;
@@ -349,6 +353,7 @@ export default function SessionView({
   onSessionUpdated,
   onBack,
   onClose,
+  initialIsLoading = false,
   onActivityChange,
   compact = false,
   isFocused = true,
@@ -388,7 +393,8 @@ export default function SessionView({
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     session.agent_connection_id,
   );
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(initialIsLoading);
+  const [teamworkRunsLoaded, setTeamworkRunsLoaded] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const turnStartedAtRef = useRef<number | null>(null);
   const [responseDurations, setResponseDurations] = useState<
@@ -643,6 +649,7 @@ export default function SessionView({
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
       if (event.payload.type === "delta" && event.payload.delta) {
+        setIsLoading(true);
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
           timing.firstTokenRecorded = true;
@@ -659,6 +666,7 @@ export default function SessionView({
         }
         appendStreamingDelta(event.payload.delta);
       } else if (event.payload.type === "thoughtDelta" && event.payload.delta) {
+        setIsLoading(true);
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
           timing.firstTokenRecorded = true;
@@ -686,6 +694,7 @@ export default function SessionView({
       ) {
         setConfigOptions(event.payload.configOptions);
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
+        setIsLoading(true);
         const incoming = event.payload;
         const callId = incoming.toolCallId!;
         const timing = turnTimingRef.current;
@@ -942,35 +951,44 @@ export default function SessionView({
       })
       .catch(() => {});
 
-    listTeamworkRunsForSession?.(session.id)
-      ?.then((runs) => {
-        if (!active || !Array.isArray(runs) || runs.length === 0) {
-          if (active) {
-            setActiveTeamworkRun(null);
-            setTeamworkTasks([]);
-            setTeamworkNotes([]);
-            setTeamworkStats(null);
+    setTeamworkRunsLoaded(false);
+    const runsPromise = listTeamworkRunsForSession?.(session.id);
+    if (!runsPromise) {
+      setTeamworkRunsLoaded(true);
+    } else {
+      runsPromise
+        .then((runs) => {
+          if (!active || !Array.isArray(runs) || runs.length === 0) {
+            if (active) {
+              setActiveTeamworkRun(null);
+              setTeamworkTasks([]);
+              setTeamworkNotes([]);
+              setTeamworkStats(null);
+            }
+            return;
           }
-          return;
-        }
-        const latest = runs[0];
-        const isTerminal =
-          latest.status === "completed" ||
-          latest.status === "failed" ||
-          latest.status === "cancelled";
-        setActiveTeamworkRun(latest);
-        setTeamworkEnabled(!isTerminal);
-        getTeamworkRunSnapshot?.(latest.id)
-          ?.then((snap) => {
-            if (!active) return;
-            setActiveTeamworkRun(snap.run);
-            setTeamworkTasks(snap.tasks);
-            setTeamworkNotes(snap.notes);
-            setTeamworkStats(snap.stats ?? null);
-          })
-          .catch(() => {});
-      })
-      .catch(() => {});
+          const latest = runs[0];
+          const isTerminal =
+            latest.status === "completed" ||
+            latest.status === "failed" ||
+            latest.status === "cancelled";
+          setActiveTeamworkRun(latest);
+          setTeamworkEnabled(!isTerminal);
+          getTeamworkRunSnapshot?.(latest.id)
+            ?.then((snap) => {
+              if (!active) return;
+              setActiveTeamworkRun(snap.run);
+              setTeamworkTasks(snap.tasks);
+              setTeamworkNotes(snap.notes);
+              setTeamworkStats(snap.stats ?? null);
+            })
+            .catch(() => {});
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setTeamworkRunsLoaded(true);
+        });
+    }
 
     listen<TeamworkRun>("teamwork:run_updated", (event) => {
       const run = event.payload;
@@ -1108,13 +1126,29 @@ export default function SessionView({
       return choice?.name || opt.currentValue;
     };
 
+    const hasRunningSubagent = liveSubagents.some((s) => s.status === "running");
+    const isPromptLoading = isLoading || hasRunningSubagent;
+    const isTeamworkRunning =
+      teamworkRunsLoaded || activeTeamworkRun !== null
+        ? isTeamworkStatusWorking(activeTeamworkRun?.status)
+        : undefined;
+
     onActivityChange?.({
-      isLoading,
+      isLoading: isPromptLoading || Boolean(isTeamworkRunning),
+      isPromptLoading,
+      ...(isTeamworkRunning !== undefined ? { isTeamworkRunning } : {}),
       hasPendingPermission: pendingPermissions.length > 0,
       mode: resolveConfigLabel("mode"),
       model: resolveConfigLabel("model"),
     });
-  }, [isLoading, pendingPermissions.length, configOptions]);
+  }, [
+    isLoading,
+    pendingPermissions.length,
+    configOptions,
+    activeTeamworkRun?.status,
+    teamworkRunsLoaded,
+    liveSubagents,
+  ]);
 
   useEffect(() => {
     if (showSidePanel && sidePanelTab === "console") {

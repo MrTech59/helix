@@ -35,7 +35,13 @@ import {
   isTauriEnv,
   pairRemoteBackend,
 } from "./backend";
-import type { AgentConnection, Project, Session } from "./types";
+import type {
+  AgentConnection,
+  PermissionRequestEvent,
+  Project,
+  Session,
+  TeamworkRun,
+} from "./types";
 import { cn } from "./lib/utils";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import AppTooltipLayer from "./components/AppTooltipLayer";
@@ -47,6 +53,7 @@ import ProjectCreateModal, {
 } from "./components/ProjectCreateModal";
 import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
+  isTeamworkStatusWorking,
   type SessionActivity,
 } from "./components/ProjectSidebar";
 import SessionTabBar from "./components/SessionTabBar";
@@ -431,19 +438,120 @@ function App() {
   useEffect(() => {
     if (needsWebPairing) return;
     let active = true;
-    let unlisten: (() => void) | undefined;
-    backendListen<Session>("session-updated", (event) => {
-      handleSessionUpdated(event.payload);
-    }).then((fn) => {
-      if (!active) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
+    const unlisteners: Array<() => void> = [];
+    const register = (promise: Promise<() => void>) => {
+      promise
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlisteners.push(fn);
+          }
+        })
+        .catch(() => {});
+    };
+
+    register(
+      backendListen<Session>("session-updated", (event) => {
+        handleSessionUpdated(event.payload);
+      }),
+    );
+
+    register(
+      backendListen<{
+        session_id?: string;
+        type?: string;
+        subagent?: { status?: string };
+      }>("prompt-update", (event) => {
+        const payload = event.payload;
+        if (!payload?.session_id) return;
+        const sessionId = payload.session_id;
+        const startsOrStreams =
+          payload.type === "delta" ||
+          payload.type === "thoughtDelta" ||
+          payload.type === "toolCall" ||
+          payload.type === "plan" ||
+          (payload.type === "subagentUpdate" &&
+            payload.subagent?.status === "running");
+        const ends = payload.type === "stop" || payload.type === "error";
+        if (!startsOrStreams && !ends) return;
+
+        setSessionActivity((prev) => {
+          const existing = prev[sessionId];
+          const nextPromptLoading = startsOrStreams;
+          const nextTeamworkRunning = Boolean(existing?.isTeamworkRunning);
+          return {
+            ...prev,
+            [sessionId]: {
+              hasPendingPermission: existing?.hasPendingPermission ?? false,
+              mode: existing?.mode,
+              model: existing?.model,
+              isPromptLoading: nextPromptLoading,
+              isTeamworkRunning: existing?.isTeamworkRunning,
+              isLoading: nextPromptLoading || nextTeamworkRunning,
+            },
+          };
+        });
+      }),
+    );
+
+    register(
+      backendListen<TeamworkRun>("teamwork:run_updated", (event) => {
+        const run = event.payload;
+        if (!run?.session_id) return;
+        const working = isTeamworkStatusWorking(run.status);
+        setSessionActivity((prev) => {
+          const existing = prev[run.session_id];
+          const nextPromptLoading = Boolean(existing?.isPromptLoading);
+          return {
+            ...prev,
+            [run.session_id]: {
+              hasPendingPermission: existing?.hasPendingPermission ?? false,
+              mode: existing?.mode,
+              model: existing?.model,
+              isPromptLoading: existing?.isPromptLoading,
+              isTeamworkRunning: working,
+              isLoading: nextPromptLoading || working,
+            },
+          };
+        });
+      }),
+    );
+
+    register(
+      backendListen<PermissionRequestEvent>(
+        "acp-permission-request",
+        (event) => {
+          const payload = event.payload;
+          if (!payload) return;
+          const targetIds = [payload.parentSessionId, payload.sessionId].filter(
+            (id): id is string => Boolean(id),
+          );
+          if (targetIds.length === 0) return;
+          setSessionActivity((prev) => {
+            const next = { ...prev };
+            for (const id of targetIds) {
+              const existing = next[id];
+              next[id] = {
+                isLoading: existing?.isLoading ?? false,
+                isPromptLoading: existing?.isPromptLoading,
+                isTeamworkRunning: existing?.isTeamworkRunning,
+                mode: existing?.mode,
+                model: existing?.model,
+                hasPendingPermission: true,
+              };
+            }
+            return next;
+          });
+        },
+      ),
+    );
+
     return () => {
       active = false;
-      if (unlisten) unlisten();
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
   }, [activeBackendId, needsWebPairing]);
 
@@ -1386,11 +1494,28 @@ function App() {
                     onClose={() => closeSession(sess.id)}
                     onDraftActivity={() => markQuickChatActive(sess.id)}
                     onOpenAgents={() => openSettings("agents")}
+                    initialIsLoading={Boolean(
+                      sessionActivity[sess.id]?.isPromptLoading,
+                    )}
                     onActivityChange={(status) =>
-                      setSessionActivity((prev) => ({
-                        ...prev,
-                        [sess.id]: status,
-                      }))
+                      setSessionActivity((prev) => {
+                        const existing = prev[sess.id];
+                        const nextPromptLoading =
+                          status.isPromptLoading ?? status.isLoading;
+                        const nextTeamworkRunning =
+                          status.isTeamworkRunning ??
+                          Boolean(existing?.isTeamworkRunning);
+                        return {
+                          ...prev,
+                          [sess.id]: {
+                            ...status,
+                            isPromptLoading: nextPromptLoading,
+                            isTeamworkRunning: nextTeamworkRunning,
+                            isLoading:
+                              nextPromptLoading || nextTeamworkRunning,
+                          },
+                        };
+                      })
                     }
                   />
                 </div>

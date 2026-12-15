@@ -36,8 +36,14 @@ import { OverlayScrollArea } from "./OverlayScrollArea";
 export interface SessionActivity {
   isLoading: boolean;
   hasPendingPermission: boolean;
+  isPromptLoading?: boolean;
+  isTeamworkRunning?: boolean;
   mode?: string | null;
   model?: string | null;
+}
+
+export function isTeamworkStatusWorking(status?: string | null): boolean {
+  return status === "planning" || status === "running" || status === "synthesizing";
 }
 
 type StatusFilter = "all" | "working" | "approval";
