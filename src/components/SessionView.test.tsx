@@ -3475,4 +3475,61 @@ describe("SessionView", () => {
       screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("uses a multiline textarea composer where Shift+Enter inserts a newline and Enter submits", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.connectAcpSession).toHaveBeenCalled();
+    });
+
+    const composer = screen.getByPlaceholderText("Type a message...");
+    expect(composer.tagName).toBe("TEXTAREA");
+
+    await user.type(composer, "Line 1{Shift>}{Enter}{/Shift}Line 2");
+    expect(composer).toHaveValue("Line 1\nLine 2");
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "Line 1\nLine 2",
+        undefined,
+      );
+    });
+  });
+
+  it("allows typing while ACP agent is connecting and keeps Send disabled until ready", async () => {
+    const user = userEvent.setup();
+    let resolveConnect!: (opts: SessionConfigOption[]) => void;
+    vi.mocked(api.connectAcpSession).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const composer = screen.getByPlaceholderText("Type a message...");
+    expect(composer).not.toBeDisabled();
+
+    await user.type(composer, "Draft while loading");
+    expect(composer).toHaveValue("Draft while loading");
+
+    const sendBtn = screen.getByRole("button", { name: "Send" });
+    expect(sendBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveConnect(sampleOptions);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled();
+    });
+  });
 });

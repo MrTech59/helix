@@ -48,6 +48,7 @@ pub struct CachedAcpSession {
 #[derive(Default)]
 pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
+    pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
     pub probed_mcp_http: TokioMutex<HashMap<String, bool>>,
@@ -1584,6 +1585,15 @@ async fn ensure_acp_session(
     acp_manager: &AcpSessionManager,
     session_id: &str,
 ) -> Result<CachedAcpSession, String> {
+    let connect_lock = {
+        let mut locks = acp_manager.session_connect_locks.lock().await;
+        locks
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(TokioMutex::new(())))
+            .clone()
+    };
+    let _connect_guard = connect_lock.lock().await;
+
     let session = fetch_session(db, session_id).await?;
     let agent_id = session
         .agent_connection_id
@@ -1906,11 +1916,14 @@ async fn ensure_acp_session(
         last_seen_memory_version: crate::memory::current_memory_version(),
     };
 
-    acp_manager
+    let previous = acp_manager
         .sessions
         .lock()
         .await
         .insert(session_id.to_string(), cached.clone());
+    if let Some(prev) = previous {
+        let _ = prev.client.close().await;
+    }
 
     Ok(cached)
 }

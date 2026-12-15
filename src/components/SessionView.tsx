@@ -508,7 +508,7 @@ export default function SessionView({
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
   const [fileSearchFilter, setFileSearchFilter] = useState("");
   const [mentionDismissed, setMentionDismissed] = useState(false);
-  const composerInputRef = useRef<HTMLInputElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [browserComments, setBrowserComments] = useState<
@@ -1288,8 +1288,17 @@ export default function SessionView({
     return selected.join("\n\n");
   };
 
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const maxHeight = isInactiveTile ? 96 : 200;
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+  }, [input, isInactiveTile]);
+
   const send = async (overrideText?: string) => {
     const usingOverride = typeof overrideText === "string";
+    if (!usingOverride && isConnectingAgent) return;
     const text = usingOverride ? overrideText.trim() : input.trim();
     const pendingAttachments = usingOverride ? [] : [...attachments];
     const pendingQuotes = usingOverride ? [] : [...quotedSnippets];
@@ -1912,28 +1921,33 @@ export default function SessionView({
     composerInputRef.current?.focus();
   };
 
-  const handleMentionKeyDown = (e: React.KeyboardEvent) => {
-    if (!isMentionOpen) return;
+  const handleMentionKeyDown = (e: React.KeyboardEvent): boolean => {
+    if (!isMentionOpen) return false;
     if (e.key === "ArrowDown") {
-      if (displayedFiles.length === 0) return;
+      if (displayedFiles.length === 0) return false;
       e.preventDefault();
       setSelectedFileIndex((prev) => (prev + 1) % displayedFiles.length);
+      return true;
     } else if (e.key === "ArrowUp") {
-      if (displayedFiles.length === 0) return;
+      if (displayedFiles.length === 0) return false;
       e.preventDefault();
       setSelectedFileIndex(
         (prev) => (prev - 1 + displayedFiles.length) % displayedFiles.length,
       );
+      return true;
     } else if (e.key === "Enter" || e.key === "Tab") {
       const target = displayedFiles[selectedFileIndex] ?? displayedFiles[0];
-      if (!target) return;
+      if (!target) return false;
       e.preventDefault();
       selectMentionFile(target);
+      return true;
     } else if (e.key === "Escape") {
       e.preventDefault();
       setMentionDismissed(true);
       composerInputRef.current?.focus();
+      return true;
     }
+    return false;
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent) => {
@@ -1983,7 +1997,13 @@ export default function SessionView({
         return;
       }
     }
-    handleMentionKeyDown(e);
+    if (handleMentionKeyDown(e)) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      if (!isConnectingAgent) {
+        void send();
+      }
+    }
   };
 
   const pickAgent = async (id: string) => {
@@ -4459,8 +4479,9 @@ export default function SessionView({
             </div>
           )}
           <div
+            onClick={() => composerInputRef.current?.focus()}
             className={cn(
-              "flex items-center gap-2",
+              "flex items-center gap-2 cursor-text",
               isInactiveTile
                 ? "px-2.5 py-1.5"
                 : "px-3.5 pt-3.5 pb-4 sm:px-4 sm:pt-4 sm:pb-5",
@@ -4478,11 +4499,14 @@ export default function SessionView({
                 }
               }}
             />
-            <input
+            <textarea
               ref={composerInputRef}
+              rows={1}
               className={cn(
-                "flex-1 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50",
-                isInactiveTile ? "text-xs" : "text-sm",
+                "flex-1 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50 resize-none overflow-y-auto leading-relaxed whitespace-pre-wrap break-words",
+                isInactiveTile
+                  ? "text-xs max-h-24"
+                  : "text-sm min-h-[24px] max-h-[200px]",
               )}
               placeholder={
                 isInactiveTile
@@ -4542,7 +4566,8 @@ export default function SessionView({
                   size="icon"
                   className="h-7 w-7 rounded-full shrink-0"
                   aria-label="Send"
-                  title="Send"
+                  title={isConnectingAgent ? "Connecting to agent…" : "Send"}
+                  disabled={isConnectingAgent}
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
                 </Button>
@@ -4831,12 +4856,13 @@ export default function SessionView({
                     size="icon"
                     className="h-8 w-8 rounded-full shrink-0"
                     aria-label={sendLabel}
-                    title={sendLabel}
+                    title={isConnectingAgent ? "Connecting to agent…" : sendLabel}
                     disabled={
-                      !input.trim() &&
-                      attachments.length === 0 &&
-                      quotedSnippets.length === 0 &&
-                      browserComments.length === 0
+                      isConnectingAgent ||
+                      (!input.trim() &&
+                        attachments.length === 0 &&
+                        quotedSnippets.length === 0 &&
+                        browserComments.length === 0)
                     }
                   >
                     <ArrowUp className="h-4 w-4" />

@@ -837,25 +837,33 @@ function App() {
   };
 
   const handleQuickCreateSession = async (projectId: string) => {
-    const proj = projects.find((p) => p.id === projectId);
-    const created = await createSession(
-      projectId,
-      "New chat",
-      proj?.default_agent_connection_id ?? undefined,
-    );
-    await refreshProjectSessions(projectId);
-    openSession(created, "focus");
+    try {
+      const proj = projects.find((p) => p.id === projectId);
+      const created = await createSession(
+        projectId,
+        "New chat",
+        proj?.default_agent_connection_id ?? undefined,
+      );
+      await refreshProjectSessions(projectId);
+      openSession(created, "focus");
+    } catch (err) {
+      console.error("Failed to create project chat:", err);
+    }
   };
 
   const handleCreateStandaloneSession = async () => {
-    const created = await createSession(null, "Quick chat");
     try {
-      const standalone = await listStandaloneSessions();
-      setStandaloneSessions(standalone);
-    } catch {
-      setStandaloneSessions((prev) => [created, ...prev]);
+      const created = await createSession(null, "Quick chat");
+      try {
+        const standalone = await listStandaloneSessions();
+        setStandaloneSessions(standalone);
+      } catch {
+        setStandaloneSessions((prev) => [created, ...prev]);
+      }
+      openSession(created, "focus");
+    } catch (err) {
+      console.error("Failed to create quick chat:", err);
     }
-    openSession(created, "focus");
   };
 
   const handleStartTeamworkSession = async () => {
