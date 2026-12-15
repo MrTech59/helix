@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Code2,
   Copy,
+  Download,
+  ExternalLink,
   Eye,
   FileCode2,
   FileJson,
@@ -15,6 +19,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Loader2,
+  MoreVertical,
   Quote,
   RefreshCw,
   Search,
@@ -22,9 +27,15 @@ import {
   X,
 } from "lucide-react";
 import {
+  downloadSessionWorkspaceFile,
   listSessionWorkspaceFiles,
+  openFileInDefaultApp,
+  openFileLink,
   readSessionWorkspaceFile,
+  readSessionWorkspaceFileForDownload,
+  revealSessionWorkspaceFile,
 } from "../api";
+import { isLocalBackend } from "../backend";
 import type { WorkspaceFileContent } from "../types";
 import { cn } from "../lib/utils";
 import { highlightCodeToLines } from "../utils/highlightCode";
@@ -219,6 +230,23 @@ function fileBasename(p: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
+function formatDownloadBytes(bytes?: number): string {
+  if (bytes === undefined || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface DownloadToastItem {
+  id: string;
+  fileName: string;
+  status: "downloading" | "completed" | "error";
+  progress: number;
+  sizeBytes?: number;
+  savedPath?: string;
+  error?: string;
+}
+
 function normalizeForKey(p: string, workspaceDir?: string | null): string {
   let clean = p.trim().replace(/\\/g, "/");
   if (/^\/[a-zA-Z]:\//.test(clean)) {
@@ -379,8 +407,22 @@ export default function WorkspaceFilesView({
     x: number;
     y: number;
   } | null>(null);
+  const [fileContextMenu, setFileContextMenu] = useState<{
+    path: string;
+    isDir: boolean;
+    inViewer: boolean;
+    isBinary?: boolean;
+    cachedContent?: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [showHeaderActionsMenu, setShowHeaderActionsMenu] = useState(false);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileContextMenuRef = useRef<HTMLDivElement | null>(null);
+  const headerActionsMenuRef = useRef<HTMLDivElement | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const [downloads, setDownloads] = useState<DownloadToastItem[]>([]);
   const fileBodyRef = useRef<HTMLDivElement | null>(null);
   const fileSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [showFileSearch, setShowFileSearch] = useState(false);
@@ -522,19 +564,42 @@ export default function WorkspaceFilesView({
   ]);
 
   useEffect(() => {
-    if (!fileTabContextMenu) return;
+    if (!fileTabContextMenu && !fileContextMenu && !showHeaderActionsMenu) return;
     const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
+        fileTabContextMenu &&
         contextMenuRef.current &&
-        !contextMenuRef.current.contains(e.target as Node)
+        !contextMenuRef.current.contains(target)
       ) {
         setFileTabContextMenu(null);
       }
+      if (
+        fileContextMenu &&
+        fileContextMenuRef.current &&
+        !fileContextMenuRef.current.contains(target)
+      ) {
+        setFileContextMenu(null);
+      }
+      if (
+        showHeaderActionsMenu &&
+        headerActionsMenuRef.current &&
+        !headerActionsMenuRef.current.contains(target)
+      ) {
+        setShowHeaderActionsMenu(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFileTabContextMenu(null);
+      if (e.key === "Escape") {
+        setFileTabContextMenu(null);
+        setFileContextMenu(null);
+        setShowHeaderActionsMenu(false);
+      }
     };
-    const handleScroll = () => setFileTabContextMenu(null);
+    const handleScroll = () => {
+      setFileTabContextMenu(null);
+      setFileContextMenu(null);
+    };
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleScroll, true);
@@ -543,7 +608,7 @@ export default function WorkspaceFilesView({
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [fileTabContextMenu]);
+  }, [fileTabContextMenu, fileContextMenu, showHeaderActionsMenu]);
 
   // Live follow: auto-refresh active file / explorer when worker stream updates
   useEffect(() => {
@@ -563,6 +628,10 @@ export default function WorkspaceFilesView({
   useEffect(() => {
     return () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      for (const timer of downloadTimersRef.current) {
+        clearTimeout(timer);
+      }
+      downloadTimersRef.current.clear();
     };
   }, []);
 
@@ -581,6 +650,139 @@ export default function WorkspaceFilesView({
   const closeTab = (key: string) => {
     closeTabs([key]);
   };
+
+  const handleCopyPath = useCallback((path: string) => {
+    void navigator.clipboard?.writeText(path);
+    setCopiedPath(path);
+    setTimeout(() => setCopiedPath(null), 1500);
+  }, []);
+
+  const handleCopyContent = useCallback(
+    async (path: string, cachedContent?: string) => {
+      try {
+        if (cachedContent !== undefined) {
+          void navigator.clipboard?.writeText(cachedContent);
+          setCopiedPath(path);
+          setTimeout(() => setCopiedPath(null), 1500);
+          return;
+        }
+        const data = await readSessionWorkspaceFile(sessionId, path);
+        if (!data.isBinary) {
+          void navigator.clipboard?.writeText(data.content);
+          setCopiedPath(path);
+          setTimeout(() => setCopiedPath(null), 1500);
+        }
+      } catch {
+        // Ignore clipboard/read failures
+      }
+    },
+    [sessionId],
+  );
+
+  const dismissDownload = useCallback((id: string) => {
+    setDownloads((prev) => prev.filter((d) => d.id !== id));
+  }, []);
+
+  const handleDownloadFile = useCallback(
+    async (path: string) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const initialName = fileBasename(path) || "download";
+      setDownloads((prev) => [
+        ...prev.slice(-2),
+        {
+          id,
+          fileName: initialName,
+          status: "downloading",
+          progress: 20,
+        },
+      ]);
+
+      const progressTimer = setInterval(() => {
+        setDownloads((prev) =>
+          prev.map((d) =>
+            d.id === id && d.status === "downloading"
+              ? { ...d, progress: Math.min(90, d.progress + 15) }
+              : d,
+          ),
+        );
+      }, 140);
+
+      try {
+        if (isLocalBackend()) {
+          const saved = await downloadSessionWorkspaceFile(sessionId, path);
+          setDownloads((prev) =>
+            prev.map((d) =>
+              d.id === id
+                ? {
+                    ...d,
+                    fileName: saved.fileName || initialName,
+                    status: "completed",
+                    progress: 100,
+                    sizeBytes: saved.sizeBytes,
+                    savedPath: saved.savedPath,
+                  }
+                : d,
+            ),
+          );
+        } else {
+          const res = await readSessionWorkspaceFileForDownload(sessionId, path);
+          const link = document.createElement("a");
+          link.href = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
+          link.download = res.name || initialName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setDownloads((prev) =>
+            prev.map((d) =>
+              d.id === id
+                ? {
+                    ...d,
+                    fileName: res.name || initialName,
+                    status: "completed",
+                    progress: 100,
+                    sizeBytes: res.sizeBytes,
+                  }
+                : d,
+            ),
+          );
+        }
+
+        const dismissTimer = setTimeout(() => {
+          downloadTimersRef.current.delete(dismissTimer);
+          setDownloads((prev) => prev.filter((d) => d.id !== id));
+        }, 12000);
+        downloadTimersRef.current.add(dismissTimer);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : String(err || "Download failed");
+        setDownloads((prev) =>
+          prev.map((d) =>
+            d.id === id
+              ? { ...d, status: "error", progress: 100, error: msg }
+              : d,
+          ),
+        );
+      } finally {
+        clearInterval(progressTimer);
+      }
+    },
+    [sessionId],
+  );
+
+  const handleRevealInExplorer = useCallback(
+    (path: string) => {
+      void revealSessionWorkspaceFile(sessionId, path).catch(() => {});
+    },
+    [sessionId],
+  );
+
+  const openInFileSearch = useCallback(() => {
+    setShowFileSearch(true);
+    setTimeout(() => {
+      fileSearchInputRef.current?.focus();
+      fileSearchInputRef.current?.select();
+    }, 0);
+  }, []);
 
   const filteredFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -855,6 +1057,17 @@ export default function WorkspaceFilesView({
                   [node.path]: !prev[node.path],
                 }))
               }
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setFileContextMenu({
+                  path: node.path,
+                  isDir: true,
+                  inViewer: false,
+                  x: Math.min(e.clientX, window.innerWidth - 210),
+                  y: Math.min(e.clientY, window.innerHeight - 160),
+                });
+              }}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
               className="w-full flex items-center gap-1.5 py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground"
             >
@@ -882,6 +1095,17 @@ export default function WorkspaceFilesView({
           role="button"
           tabIndex={0}
           onClick={() => void openFile(node.path)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setFileContextMenu({
+              path: node.path,
+              isDir: false,
+              inViewer: false,
+              x: Math.min(e.clientX, window.innerWidth - 210),
+              y: Math.min(e.clientY, window.innerHeight - 210),
+            });
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -1037,6 +1261,17 @@ export default function WorkspaceFilesView({
                       role="button"
                       tabIndex={0}
                       onClick={() => void openFile(filePath)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setFileContextMenu({
+                          path: filePath,
+                          isDir: false,
+                          inViewer: false,
+                          x: Math.min(e.clientX, window.innerWidth - 210),
+                          y: Math.min(e.clientY, window.innerHeight - 210),
+                        });
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
@@ -1192,6 +1427,95 @@ export default function WorkspaceFilesView({
                   </button>
                 </>
               )}
+              <div ref={headerActionsMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="File actions"
+                  aria-haspopup="menu"
+                  aria-expanded={showHeaderActionsMenu}
+                  onClick={() => setShowHeaderActionsMenu((v) => !v)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                >
+                  <MoreVertical className="h-3.5 w-3.5" />
+                </button>
+                {showHeaderActionsMenu && (
+                  <div
+                    role="menu"
+                    aria-label="File actions menu"
+                    className="absolute right-0 top-full mt-1 z-50 min-w-[190px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
+                  >
+                    {activeFileTab.data && !activeFileTab.data.isBinary && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowHeaderActionsMenu(false);
+                          void handleCopyContent(
+                            activeFileTab.key,
+                            activeFileTab.data?.content ?? "",
+                          );
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                      >
+                        <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>Copy Content</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderActionsMenu(false);
+                        void handleDownloadFile(activeFileTab.key);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                    >
+                      <Download className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Download File</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderActionsMenu(false);
+                        handleCopyPath(
+                          activeFileTab.data?.path ?? activeFileTab.key,
+                        );
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                    >
+                      <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Copy Path</span>
+                    </button>
+                    {activeFileTab.data && !activeFileTab.data.isBinary && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowHeaderActionsMenu(false);
+                          openInFileSearch();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                      >
+                        <Search className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>Search</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderActionsMenu(false);
+                        handleRevealInExplorer(activeFileTab.key);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Show in File Explorer</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1262,6 +1586,20 @@ export default function WorkspaceFilesView({
             onMouseUp={updateFileSelectionAction}
             onKeyUp={updateFileSelectionAction}
             onScroll={() => setFileSelectionAction(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setFileContextMenu({
+                path: activeFileTab.key,
+                isDir: false,
+                inViewer: true,
+                isBinary: activeFileTab.data?.isBinary ?? false,
+                cachedContent: activeFileTab.data?.isBinary
+                  ? undefined
+                  : activeFileTab.data?.content,
+                x: Math.min(e.clientX, window.innerWidth - 210),
+                y: Math.min(e.clientY, window.innerHeight - 230),
+              });
+            }}
             className="flex-1 overflow-auto p-3"
           >
             {activeFileTab.loading && !activeFileTab.data ? (
@@ -1406,6 +1744,46 @@ export default function WorkspaceFilesView({
                 onClick={() => {
                   const key = fileTabContextMenu.key;
                   setFileTabContextMenu(null);
+                  void handleDownloadFile(key);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Download className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Download File</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const key = fileTabContextMenu.key;
+                  setFileTabContextMenu(null);
+                  handleCopyPath(key);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Copy Path</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const key = fileTabContextMenu.key;
+                  setFileTabContextMenu(null);
+                  handleRevealInExplorer(key);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                <span>Show in File Explorer</span>
+              </button>
+              <div className="my-1 border-t border-border" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const key = fileTabContextMenu.key;
+                  setFileTabContextMenu(null);
                   closeTab(key);
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
@@ -1451,6 +1829,197 @@ export default function WorkspaceFilesView({
             </div>
           );
         })()}
+
+      {fileContextMenu && (
+        <div
+          ref={fileContextMenuRef}
+          role="menu"
+          aria-label="Workspace file actions"
+          style={{ left: fileContextMenu.x, top: fileContextMenu.y }}
+          className="fixed z-50 min-w-[195px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
+        >
+          {!fileContextMenu.isDir && !fileContextMenu.inViewer && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = fileContextMenu.path;
+                setFileContextMenu(null);
+                void openFile(target);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Open</span>
+            </button>
+          )}
+          {!fileContextMenu.isDir && !fileContextMenu.isBinary && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = fileContextMenu.path;
+                const cached = fileContextMenu.cachedContent;
+                setFileContextMenu(null);
+                void handleCopyContent(target, cached);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Copy Content</span>
+            </button>
+          )}
+          {!fileContextMenu.isDir && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = fileContextMenu.path;
+                setFileContextMenu(null);
+                void handleDownloadFile(target);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <Download className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Download File</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = fileContextMenu.path;
+              setFileContextMenu(null);
+              handleCopyPath(target);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+          >
+            <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Copy Path</span>
+          </button>
+          {fileContextMenu.inViewer && !fileContextMenu.isBinary && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setFileContextMenu(null);
+                openInFileSearch();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <Search className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Search</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = fileContextMenu.path;
+              setFileContextMenu(null);
+              handleRevealInExplorer(target);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+            <span>Show in File Explorer</span>
+          </button>
+        </div>
+      )}
+
+      {downloads.length > 0 && (
+        <div
+          role="status"
+          aria-label="File downloads"
+          className="fixed bottom-4 right-4 z-50 w-80 space-y-2"
+        >
+          {downloads.map((item) => (
+            <div
+              key={item.id}
+              className="rounded-xl border border-border bg-card/95 backdrop-blur-sm text-card-foreground shadow-2xl p-3 text-xs space-y-2"
+            >
+              <div className="flex items-start gap-2.5">
+                {item.status === "downloading" ? (
+                  <Loader2 className="h-4 w-4 text-primary animate-spin shrink-0 mt-0.5" />
+                ) : item.status === "completed" ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
+                )}
+                <div className="flex-1 min-w-0">
+                  <div className="font-medium truncate text-foreground">
+                    {item.fileName}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground truncate">
+                    {item.status === "downloading"
+                      ? `Downloading… ${item.progress}%`
+                      : item.status === "completed"
+                        ? item.savedPath
+                          ? `Saved to Downloads${item.sizeBytes !== undefined ? ` · ${formatDownloadBytes(item.sizeBytes)}` : ""}`
+                          : `Downloaded${item.sizeBytes !== undefined ? ` · ${formatDownloadBytes(item.sizeBytes)}` : ""}`
+                        : item.error || "Download failed"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss download"
+                  onClick={() => dismissDownload(item.id)}
+                  className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden">
+                <div
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={item.progress}
+                  className={cn(
+                    "h-full transition-all duration-150",
+                    item.status === "error"
+                      ? "bg-destructive"
+                      : item.status === "completed"
+                        ? "bg-emerald-500"
+                        : "bg-primary",
+                  )}
+                  style={{ width: `${item.progress}%` }}
+                />
+              </div>
+
+              {item.status === "completed" && item.savedPath && (
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.savedPath) {
+                        void openFileInDefaultApp(item.savedPath).catch(() => {});
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Open file</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.savedPath) {
+                        void openFileLink(item.savedPath).catch(() => {});
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+                  >
+                    <FolderOpen className="h-3 w-3 text-amber-400" />
+                    <span>Show in folder</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {fileSelectionAction && onQuoteSelection && (
         <div

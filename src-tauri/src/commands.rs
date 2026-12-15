@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use helix_core::acp::protocol::{AcpListedSession, AvailableCommand, SessionConfigOption};
@@ -31,8 +31,9 @@ fn sink_for(app: &AppHandle) -> Arc<dyn EventSink> {
 
 #[tauri::command]
 pub fn open_file_link(app: AppHandle, path: String) -> Result<(), String> {
+    let clean = service::strip_windows_verbatim_prefix(std::path::Path::new(&path));
     app.opener()
-        .reveal_item_in_dir(&path)
+        .reveal_item_in_dir(&clean)
         .map_err(|e| e.to_string())
 }
 
@@ -1170,6 +1171,50 @@ pub async fn read_session_workspace_file(
     path: String,
 ) -> Result<helix_core::service::WorkspaceFileContent, String> {
     service::read_session_workspace_file(&db, session_id, path).await
+}
+
+#[tauri::command]
+pub async fn reveal_session_workspace_file(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_id: String,
+    path: String,
+) -> Result<(), String> {
+    let resolved = service::resolve_session_workspace_path(&db, session_id, path).await?;
+    app.opener()
+        .reveal_item_in_dir(&resolved)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn read_session_workspace_file_for_download(
+    db: State<'_, Db>,
+    session_id: String,
+    path: String,
+) -> Result<service::WorkspaceFileDownload, String> {
+    service::read_session_workspace_file_for_download(&db, session_id, path).await
+}
+
+#[tauri::command]
+pub fn open_file_in_default_app(app: AppHandle, path: String) -> Result<(), String> {
+    let clean = service::strip_windows_verbatim_prefix(std::path::Path::new(&path));
+    app.opener()
+        .open_path(&clean, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn download_session_workspace_file(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_id: String,
+    path: String,
+) -> Result<service::SavedDownloadResult, String> {
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
+    service::save_session_workspace_file_to_dir(&db, session_id, path, &downloads_dir).await
 }
 
 #[tauri::command]

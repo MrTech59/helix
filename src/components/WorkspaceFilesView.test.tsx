@@ -2,6 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import WorkspaceFilesView from "./WorkspaceFilesView";
 import * as api from "../api";
+import * as backend from "../backend";
+
+vi.mock("../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../backend")>();
+  return {
+    ...actual,
+    isLocalBackend: vi.fn(() => false),
+  };
+});
 
 vi.mock("../api", () => ({
   listSessionWorkspaceFiles: vi.fn().mockResolvedValue([
@@ -55,6 +64,20 @@ vi.mock("../api", () => ({
       language: "typescript",
     };
   }),
+  revealSessionWorkspaceFile: vi.fn().mockResolvedValue(undefined),
+  openFileLink: vi.fn().mockResolvedValue(undefined),
+  openFileInDefaultApp: vi.fn().mockResolvedValue(undefined),
+  downloadSessionWorkspaceFile: vi.fn(async (_sid: string, path: string) => ({
+    savedPath: `C:\\Users\\test\\Downloads\\${path.split("/").pop() ?? "file.txt"}`,
+    fileName: path.split("/").pop() ?? "file.txt",
+    sizeBytes: 2048,
+  })),
+  readSessionWorkspaceFileForDownload: vi.fn(async (_sid: string, path: string) => ({
+    name: path.split("/").pop() ?? "file.txt",
+    mimeType: "text/plain;charset=utf-8",
+    base64Data: "ZXhwb3J0IGNvbnN0IG9rID0gdHJ1ZTs=",
+    sizeBytes: 24,
+  })),
 }));
 
 describe("WorkspaceFilesView", () => {
@@ -393,5 +416,176 @@ describe("WorkspaceFilesView", () => {
     expect(
       container.querySelector('[data-line="4"]'),
     ).toHaveAttribute("data-highlighted", "false");
+  });
+
+  it("supports right-click file actions (Show in File Explorer, Download File, Copy Path, Copy Content) in tree, viewer, tabs, and header menu", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue([
+      "README.md",
+      "src/main.ts",
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:/dev/proj/README.md",
+      relativePath: "README.md",
+      content: "# Neon Pomodoro\n\nFocus timer app.",
+      sizeBytes: 34,
+      truncated: false,
+      isBinary: false,
+      language: "markdown",
+    });
+
+    render(
+      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("README.md")).toBeInTheDocument();
+    });
+
+    // 1) Right-click file in tree -> Show in File Explorer
+    fireEvent.contextMenu(screen.getByText("README.md"), {
+      clientX: 40,
+      clientY: 40,
+    });
+    const treeMenu = screen.getByRole("menu", {
+      name: "Workspace file actions",
+    });
+    expect(treeMenu).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Show in File Explorer" }),
+    );
+    expect(api.revealSessionWorkspaceFile).toHaveBeenCalledWith(
+      "s1",
+      "README.md",
+    );
+
+    // 2) Right-click file in tree -> Download File
+    fireEvent.contextMenu(screen.getByText("README.md"), {
+      clientX: 40,
+      clientY: 40,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Download File" }));
+    await waitFor(() => {
+      expect(api.readSessionWorkspaceFileForDownload).toHaveBeenCalledWith(
+        "s1",
+        "README.md",
+      );
+      expect(clickSpy).toHaveBeenCalled();
+    });
+
+    // 3) Open README.md, click header ⋮ menu -> Copy Path & Search
+    fireEvent.click(screen.getAllByText("README.md")[0]);
+    await waitFor(() => {
+      expect(screen.getByText("Neon Pomodoro")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "File actions" }));
+    expect(
+      screen.getByRole("menu", { name: "File actions menu" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
+    expect(writeText).toHaveBeenCalledWith("C:/dev/proj/README.md");
+
+    // 4) Right-click open file viewer body -> Copy Content & Search
+    fireEvent.contextMenu(screen.getByText("Neon Pomodoro"), {
+      clientX: 80,
+      clientY: 80,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Content" }));
+    expect(writeText).toHaveBeenCalledWith("# Neon Pomodoro\n\nFocus timer app.");
+
+    fireEvent.contextMenu(screen.getByText("Neon Pomodoro"), {
+      clientX: 80,
+      clientY: 80,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Search" }));
+    expect(screen.getByPlaceholderText("Find in file...")).toBeInTheDocument();
+
+    // 5) Right-click file tab -> includes Show in File Explorer, Download File, Copy Path
+    const readmeTabBtn = screen.getByRole("button", { name: "README.md" });
+    fireEvent.contextMenu(readmeTabBtn.parentElement!, {
+      clientX: 50,
+      clientY: 50,
+    });
+    const tabMenu = screen.getByRole("menu", { name: "File tab actions" });
+    expect(tabMenu).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Show in File Explorer" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Download File" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Copy Path" }),
+    ).toBeInTheDocument();
+
+    clickSpy.mockRestore();
+  });
+
+  it("shows download indicator with progress, Open file, and Show in folder actions on desktop download", async () => {
+    vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    let resolveDownload!: (val: {
+      savedPath: string;
+      fileName: string;
+      sizeBytes: number;
+    }) => void;
+    vi.mocked(api.downloadSessionWorkspaceFile).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["README.md"]);
+
+    render(
+      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("README.md")).toBeInTheDocument();
+    });
+
+    fireEvent.contextMenu(screen.getByText("README.md"), {
+      clientX: 40,
+      clientY: 40,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Download File" }));
+
+    const tray = screen.getByRole("status", { name: "File downloads" });
+    expect(tray).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    expect(screen.getByText(/Downloading…/)).toBeInTheDocument();
+
+    resolveDownload({
+      savedPath: "C:\\Users\\test\\Downloads\\README.md",
+      fileName: "README.md",
+      sizeBytes: 2048,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Saved to Downloads · 2\.0 KB/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    expect(api.openFileInDefaultApp).toHaveBeenCalledWith(
+      "C:\\Users\\test\\Downloads\\README.md",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
+    expect(api.openFileLink).toHaveBeenCalledWith(
+      "C:\\Users\\test\\Downloads\\README.md",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss download" }));
+    expect(
+      screen.queryByRole("status", { name: "File downloads" }),
+    ).not.toBeInTheDocument();
+
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
   });
 });

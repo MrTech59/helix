@@ -448,6 +448,19 @@ export interface WorkspaceFileContent {
   imageDataUrl?: string | null;
 }
 
+export interface WorkspaceFileDownload {
+  name: string;
+  mimeType: string;
+  base64Data: string;
+  sizeBytes: number;
+}
+
+export interface SavedDownloadResult {
+  savedPath: string;
+  fileName: string;
+  sizeBytes: number;
+}
+
 export interface GenerateTeamPresetInput {
   description: string;
   projectId?: string | null;

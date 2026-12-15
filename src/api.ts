@@ -268,6 +268,36 @@ export const readSessionWorkspaceFile = (
     path,
   });
 
+export const revealSessionWorkspaceFile = (
+  sessionId: string,
+  path: string,
+): Promise<void> =>
+  invoke("reveal_session_workspace_file", {
+    sessionId,
+    path,
+  });
+
+export const readSessionWorkspaceFileForDownload = (
+  sessionId: string,
+  path: string,
+): Promise<import("./types").WorkspaceFileDownload> =>
+  invoke("read_session_workspace_file_for_download", {
+    sessionId,
+    path,
+  });
+
+export const openFileInDefaultApp = (path: string): Promise<void> =>
+  invoke("open_file_in_default_app", { path });
+
+export const downloadSessionWorkspaceFile = (
+  sessionId: string,
+  path: string,
+): Promise<import("./types").SavedDownloadResult> =>
+  invoke("download_session_workspace_file", {
+    sessionId,
+    path,
+  });
+
 export const deleteMessage = (id: string): Promise<void> =>
   invoke("delete_message", { id });
 export const createAgentConnection = (

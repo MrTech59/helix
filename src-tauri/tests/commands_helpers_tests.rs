@@ -777,3 +777,104 @@ fn read_workspace_file_with_fallback_remaps_parent_repo_paths_into_worktree() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn resolve_workspace_path_and_download_handle_files_dirs_binary_and_traversal() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-resolve-dl-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let sub_dir = tmp_dir.join("src");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let ts_file = sub_dir.join("main.ts");
+    std::fs::write(&ts_file, "export const x = 42;\n").unwrap();
+    let bin_file = tmp_dir.join("icon.png");
+    std::fs::write(&bin_file, &[0x89u8, 0x50, 0x4E, 0x47, 0x00, 0x01]).unwrap();
+
+    // Resolves file and directory when allow_dir=true, rejects dir when allow_dir=false
+    let resolved_file = helix_core::service::resolve_workspace_path_at(
+        tmp_dir.to_str().unwrap(),
+        "src/main.ts",
+        false,
+    )
+    .expect("should resolve file");
+    assert!(resolved_file.ends_with("main.ts"));
+
+    let resolved_dir = helix_core::service::resolve_workspace_path_at(
+        tmp_dir.to_str().unwrap(),
+        "src",
+        true,
+    )
+    .expect("should resolve directory when allow_dir=true");
+    assert!(resolved_dir.ends_with("src"));
+
+    assert!(helix_core::service::resolve_workspace_path_at(
+        tmp_dir.to_str().unwrap(),
+        "src",
+        false,
+    )
+    .is_err());
+
+    // Blocks traversal outside workspace
+    assert!(helix_core::service::resolve_workspace_path_at(
+        tmp_dir.to_str().unwrap(),
+        "../outside.txt",
+        true,
+    )
+    .is_err());
+
+    // Download returns base64, name, mimeType, and sizeBytes for text & binary files
+    let text_dl = helix_core::service::read_workspace_file_for_download_at(
+        tmp_dir.to_str().unwrap(),
+        "src/main.ts",
+    )
+    .expect("text download should succeed");
+    assert_eq!(text_dl.name, "main.ts");
+    assert_eq!(text_dl.mime_type, "text/plain;charset=utf-8");
+    assert_eq!(text_dl.size_bytes, "export const x = 42;\n".len() as u64);
+    assert!(!text_dl.base64_data.is_empty());
+
+    let png_dl = helix_core::service::read_workspace_file_for_download_at(
+        tmp_dir.to_str().unwrap(),
+        "icon.png",
+    )
+    .expect("binary download should succeed");
+    assert_eq!(png_dl.name, "icon.png");
+    assert_eq!(png_dl.mime_type, "image/png");
+    assert_eq!(png_dl.size_bytes, 6);
+    assert!(!png_dl.base64_data.is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn copy_file_to_dir_unique_deduplicates_filenames_and_preserves_extensions() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-copy-unique-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let src_dir = tmp_dir.join("src");
+    let dl_dir = tmp_dir.join("downloads");
+    std::fs::create_dir_all(&src_dir).unwrap();
+
+    let report = src_dir.join("report.pdf");
+    std::fs::write(&report, b"pdf-1").unwrap();
+    let makefile = src_dir.join("Makefile");
+    std::fs::write(&makefile, b"all:\n\techo ok\n").unwrap();
+
+    let first = helix_core::service::copy_file_to_dir_unique(&report, &dl_dir).unwrap();
+    assert_eq!(first.file_name, "report.pdf");
+    assert_eq!(first.size_bytes, 5);
+    assert!(std::path::Path::new(&first.saved_path).exists());
+
+    let second = helix_core::service::copy_file_to_dir_unique(&report, &dl_dir).unwrap();
+    assert_eq!(second.file_name, "report (1).pdf");
+    assert!(std::path::Path::new(&second.saved_path).exists());
+
+    let mk1 = helix_core::service::copy_file_to_dir_unique(&makefile, &dl_dir).unwrap();
+    assert_eq!(mk1.file_name, "Makefile");
+    let mk2 = helix_core::service::copy_file_to_dir_unique(&makefile, &dl_dir).unwrap();
+    assert_eq!(mk2.file_name, "Makefile (1)");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

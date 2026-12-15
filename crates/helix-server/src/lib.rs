@@ -699,6 +699,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "read_session_workspace_file_for_download" => {
+            let res = service::read_session_workspace_file_for_download(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "path")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "send_prompt" => {
             let attachments: Option<Vec<service::PromptAttachment>> = args
                 .get("attachments")
@@ -1147,7 +1156,11 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(res)
         }
-        "open_file_link" | "browser_popout_window" => {
+        "open_file_link"
+        | "reveal_session_workspace_file"
+        | "open_file_in_default_app"
+        | "download_session_workspace_file"
+        | "browser_popout_window" => {
             Err("This action is only available in the desktop app".to_string())
         }
         "pick_executable_file" | "pick_directory" => Ok(Value::Null),

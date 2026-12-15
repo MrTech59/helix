@@ -4722,6 +4722,308 @@ pub async fn read_session_workspace_file(
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileDownload {
+    pub name: String,
+    pub mime_type: String,
+    pub base64_data: String,
+    pub size_bytes: u64,
+}
+
+pub fn strip_windows_verbatim_prefix(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().to_string();
+    #[cfg(windows)]
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        return stripped.to_string();
+    }
+    raw
+}
+
+fn download_mime_for_path(path: &std::path::Path) -> String {
+    if let Some(img) = image_mime_for_path(path) {
+        return img.to_string();
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "json" => "application/json".to_string(),
+        "html" | "htm" => "text/html;charset=utf-8".to_string(),
+        "csv" => "text/csv;charset=utf-8".to_string(),
+        "svg" => "image/svg+xml".to_string(),
+        "pdf" => "application/pdf".to_string(),
+        "md" | "markdown" | "txt" | "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "css" | "scss"
+        | "toml" | "yaml" | "yml" | "xml" | "sh" | "ps1" | "sql" | "log" => {
+            "text/plain;charset=utf-8".to_string()
+        }
+        _ => "application/octet-stream".to_string(),
+    }
+}
+
+pub fn resolve_workspace_path_at(
+    working_dir: &str,
+    requested_path: &str,
+    allow_dir: bool,
+) -> Result<std::path::PathBuf, String> {
+    let norm_req = normalize_requested_workspace_path(requested_path);
+    if norm_req.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+
+    let root = std::fs::canonicalize(working_dir)
+        .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
+    let req_p = std::path::PathBuf::from(&norm_req);
+    let mut candidate = if req_p.is_absolute() {
+        req_p
+    } else {
+        root.join(req_p)
+    };
+    if !candidate.exists()
+        && !std::path::Path::new(&norm_req).is_absolute()
+        && !norm_req.contains('/')
+        && !norm_req.contains('\\')
+    {
+        let matches = list_workspace_files(working_dir, Some(&norm_req));
+        let lower_req = norm_req.to_lowercase();
+        let best = matches
+            .into_iter()
+            .filter(|rel| {
+                std::path::Path::new(rel)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.to_lowercase() == lower_req)
+                    .unwrap_or(false)
+            })
+            .min_by_key(|rel| {
+                let exact = std::path::Path::new(rel)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    == Some(norm_req.as_str());
+                (if exact { 0 } else { 1 }, rel.len())
+            });
+        if let Some(rel) = best {
+            candidate = root.join(rel);
+        }
+    }
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("Failed to resolve '{}': {}", norm_req, e))?;
+
+    if !canonical.starts_with(&root)
+        && !is_allowed_external_image_path(&canonical)
+        && !is_allowed_teamwork_artifact_path(&canonical)
+    {
+        return Err("Path is outside the workspace directory".to_string());
+    }
+
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", norm_req, e))?;
+    if !meta.is_file() && !(allow_dir && meta.is_dir()) {
+        return Err("Selected path is not a file".to_string());
+    }
+
+    Ok(canonical)
+}
+
+pub fn resolve_workspace_path_with_fallback(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    requested_path: &str,
+    allow_dir: bool,
+) -> Result<std::path::PathBuf, String> {
+    let primary_err = match resolve_workspace_path_at(working_dir, requested_path, allow_dir) {
+        Ok(p) => return Ok(p),
+        Err(err) => err,
+    };
+
+    let Some(parent_dir) = fallback_project_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(primary_err);
+    };
+
+    let norm_req = normalize_requested_workspace_path(requested_path);
+    if !norm_req.is_empty() && std::path::Path::new(&norm_req).is_absolute() {
+        if let (Ok(parent_root), Ok(req_canonical)) = (
+            std::fs::canonicalize(parent_dir),
+            std::fs::canonicalize(&norm_req),
+        ) {
+            if let Ok(rel) = req_canonical.strip_prefix(&parent_root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if !rel_str.is_empty() {
+                    if let Ok(p) = resolve_workspace_path_at(working_dir, &rel_str, allow_dir) {
+                        return Ok(p);
+                    }
+                }
+            }
+        }
+    }
+
+    resolve_workspace_path_at(parent_dir, requested_path, allow_dir).map_err(|_| primary_err)
+}
+
+pub fn read_workspace_file_for_download_at(
+    working_dir: &str,
+    requested_path: &str,
+) -> Result<WorkspaceFileDownload, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
+    let canonical = resolve_workspace_path_at(working_dir, requested_path, false)?;
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", requested_path, e))?;
+    let size_bytes = meta.len();
+    if size_bytes > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "File exceeds 25 MB download limit ({} bytes)",
+            size_bytes
+        ));
+    }
+    let raw_bytes = std::fs::read(&canonical)
+        .map_err(|e| format!("Failed to read '{}': {}", requested_path, e))?;
+    let name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download")
+        .to_string();
+    Ok(WorkspaceFileDownload {
+        name,
+        mime_type: download_mime_for_path(&canonical),
+        base64_data: encode_base64(&raw_bytes),
+        size_bytes,
+    })
+}
+
+async fn resolve_session_workspace_dirs(
+    db: &Db,
+    session_id: &str,
+) -> Result<(String, Option<String>), String> {
+    let session = fetch_session(db, session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    let fallback_project_dir = project
+        .and_then(|p| {
+            let trimmed = p.working_dir.trim().to_string();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        });
+    Ok((cwd, fallback_project_dir))
+}
+
+pub async fn resolve_session_workspace_path(
+    db: &Db,
+    session_id: String,
+    path: String,
+) -> Result<String, String> {
+    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
+    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, true)?;
+    Ok(strip_windows_verbatim_prefix(&canonical))
+}
+
+pub async fn read_session_workspace_file_for_download(
+    db: &Db,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileDownload, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
+    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
+    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false)?;
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+    let size_bytes = meta.len();
+    if size_bytes > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "File exceeds 25 MB download limit ({} bytes)",
+            size_bytes
+        ));
+    }
+    let raw_bytes =
+        std::fs::read(&canonical).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    let name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download")
+        .to_string();
+    Ok(WorkspaceFileDownload {
+        name,
+        mime_type: download_mime_for_path(&canonical),
+        base64_data: encode_base64(&raw_bytes),
+        size_bytes,
+    })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDownloadResult {
+    pub saved_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+}
+
+pub fn copy_file_to_dir_unique(
+    src: &std::path::Path,
+    dest_dir: &std::path::Path,
+) -> Result<SavedDownloadResult, String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create Downloads directory: {}", e))?;
+
+    let orig_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let stem = std::path::Path::new(orig_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(orig_name);
+    let ext = std::path::Path::new(orig_name)
+        .extension()
+        .and_then(|e| e.to_str());
+
+    let mut candidate_name = orig_name.to_string();
+    let mut dest_path = dest_dir.join(&candidate_name);
+    let mut counter: usize = 1;
+    while dest_path.exists() {
+        candidate_name = match ext {
+            Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, counter, e),
+            _ => format!("{} ({})", stem, counter),
+        };
+        dest_path = dest_dir.join(&candidate_name);
+        counter += 1;
+    }
+
+    let size_bytes = std::fs::copy(src, &dest_path)
+        .map_err(|e| format!("Failed to copy file to Downloads: {}", e))?;
+
+    Ok(SavedDownloadResult {
+        saved_path: strip_windows_verbatim_prefix(&dest_path),
+        file_name: candidate_name,
+        size_bytes,
+    })
+}
+
+pub async fn save_session_workspace_file_to_dir(
+    db: &Db,
+    session_id: String,
+    path: String,
+    dest_dir: &std::path::Path,
+) -> Result<SavedDownloadResult, String> {
+    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
+    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false)?;
+    copy_file_to_dir_unique(&canonical, dest_dir)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FileChangeEntry {
     pub path: String,
     pub status: String,
