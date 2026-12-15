@@ -88,6 +88,7 @@ import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import MarkdownMessage from "./MarkdownMessage";
+import { OverlayScrollArea } from "./OverlayScrollArea";
 import PlanChecklistCard from "./PlanChecklistCard";
 import WorkspaceFilesView, {
   type ModifiedFileBadge,
@@ -235,6 +236,7 @@ interface SessionViewProps {
   onOpenAgents?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onTeamworkStarted?: () => void;
+  onDraftActivity?: () => void;
 }
 
 interface PromptUpdatePayload {
@@ -365,6 +367,7 @@ export default function SessionView({
   onOpenAgents,
   onOpenSession,
   onTeamworkStarted,
+  onDraftActivity,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -1299,6 +1302,7 @@ export default function SessionView({
   const send = async (overrideText?: string) => {
     const usingOverride = typeof overrideText === "string";
     if (!usingOverride && isConnectingAgent) return;
+    onDraftActivity?.();
     const text = usingOverride ? overrideText.trim() : input.trim();
     const pendingAttachments = usingOverride ? [] : [...attachments];
     const pendingQuotes = usingOverride ? [] : [...quotedSnippets];
@@ -1750,6 +1754,7 @@ export default function SessionView({
       }),
     );
     setAttachments((prev) => [...prev, ...loaded]);
+    onDraftActivity?.();
   };
 
   const slashMatch = input.match(/^\/([^\s]*)$/);
@@ -3078,15 +3083,14 @@ export default function SessionView({
               </div>
             )
           ) : (
-          <div
-            ref={messagesContainerRef}
+          <OverlayScrollArea
+            viewportRef={messagesContainerRef}
             onMouseUp={updateSelectionAction}
             onKeyUp={updateSelectionAction}
             onScroll={() => setSelectionAction(null)}
-            className={cn(
-              isCenteredEmptyChat
-                ? "flex-none mt-auto overflow-y-auto overscroll-contain"
-                : "flex-1 min-h-0 overflow-y-auto overscroll-contain",
+            className={isCenteredEmptyChat ? "flex-none mt-auto" : "flex-1 min-h-0"}
+            viewportClassName={cn(
+              "overscroll-contain",
               compact || activeSettings.compactMessages
                 ? "px-3"
                 : "px-4 sm:px-6",
@@ -3949,7 +3953,7 @@ export default function SessionView({
         )}
         <div ref={bottomRef} />
             </div>
-      </div>
+      </OverlayScrollArea>
           )}
 
       {selectionAction && (
@@ -4532,7 +4536,11 @@ export default function SessionView({
               }
               value={input}
               onChange={(e) => {
-                setInput(e.target.value);
+                const next = e.target.value;
+                setInput(next);
+                if (next.trim().length > 0) {
+                  onDraftActivity?.();
+                }
                 setMentionDismissed(false);
                 setSlashDismissed(false);
               }}

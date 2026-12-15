@@ -31,6 +31,7 @@ import { cn } from "../lib/utils";
 import { pickDirectory } from "../api";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { OverlayScrollArea } from "./OverlayScrollArea";
 
 export interface SessionActivity {
   isLoading: boolean;
@@ -908,7 +909,7 @@ export default function ProjectSidebar({
         </div>
       )}
 
-      <div className="flex-1 overflow-auto p-2 space-y-3">
+      <OverlayScrollArea className="flex-1 min-h-0" contentClassName="p-2 space-y-3">
         {pinnedEntries.length > 0 && (
           <div className="space-y-1 pb-2 border-b border-border/50">
             <button
@@ -1192,7 +1193,7 @@ export default function ProjectSidebar({
             )}
           </>
         )}
-      </div>
+      </OverlayScrollArea>
 
       {activeSessions.length > 0 && (
         <button

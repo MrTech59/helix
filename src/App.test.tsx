@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import App from "./App";
@@ -998,5 +998,82 @@ describe("App", () => {
       screen.getByRole("button", { name: /manage servers/i }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Servers \(/i)).not.toBeInTheDocument();
+  });
+
+  it("hides an untouched Quick chat from the sidebar and deletes it when its tab is closed", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      id: "qs-empty",
+      project_id: null,
+      title: "Quick chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.createSession).mockResolvedValue(standalone);
+    vi.mocked(api.listStandaloneSessions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([standalone]);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText("Type a message..."),
+      ).toBeInTheDocument();
+    });
+
+    // Empty quick chat must not appear in the Quick Chats / Recent sidebar list
+    const sidebar = screen.getByRole("complementary");
+    expect(within(sidebar).queryByText("Quick chat")).not.toBeInTheDocument();
+
+    // Closing the untouched tab deletes the session
+    await user.click(screen.getByRole("button", { name: "Close tab Quick chat" }));
+    await waitFor(() => {
+      expect(api.deleteSession).toHaveBeenCalledWith("qs-empty");
+    });
+    expect(within(sidebar).queryByText("Quick chat")).not.toBeInTheDocument();
+  });
+
+  it("promotes a Quick chat into the sidebar once the user types in it and keeps it on close", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      id: "qs-typed",
+      project_id: null,
+      title: "Quick chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.createSession).mockResolvedValue(standalone);
+    vi.mocked(api.listStandaloneSessions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([standalone]);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    const composer = await screen.findByPlaceholderText("Type a message...");
+
+    const sidebar = screen.getByRole("complementary");
+    expect(within(sidebar).queryByText("Quick chat")).not.toBeInTheDocument();
+
+    await user.type(composer, "Hello");
+    await waitFor(() => {
+      expect(within(sidebar).getByText("Quick chat")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Close tab Quick chat" }));
+    expect(api.deleteSession).not.toHaveBeenCalledWith("qs-typed");
+    expect(within(sidebar).getByText("Quick chat")).toBeInTheDocument();
   });
 });

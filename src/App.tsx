@@ -75,6 +75,9 @@ function App() {
     Record<string, Session[]>
   >({});
   const [standaloneSessions, setStandaloneSessions] = useState<Session[]>([]);
+  const [ephemeralQuickChatIds, setEphemeralQuickChatIds] = useState<string[]>(
+    [],
+  );
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
@@ -378,13 +381,38 @@ function App() {
       setProjects([]);
       setSessionsByProject({});
       setStandaloneSessions([]);
+      setEphemeralQuickChatIds([]);
     }
   }, [activeBackendId, needsWebPairing]);
+
+  const markQuickChatActive = (sessionId: string) => {
+    setEphemeralQuickChatIds((prev) =>
+      prev.includes(sessionId) ? prev.filter((id) => id !== sessionId) : prev,
+    );
+  };
+
+  const discardEphemeralQuickChats = (sessionIds: string[]) => {
+    const doomed = sessionIds.filter((id) =>
+      ephemeralQuickChatIds.includes(id),
+    );
+    if (doomed.length === 0) return;
+    const doomedSet = new Set(doomed);
+    setEphemeralQuickChatIds((prev) =>
+      prev.filter((id) => !doomedSet.has(id)),
+    );
+    setStandaloneSessions((prev) => prev.filter((s) => !doomedSet.has(s.id)));
+    for (const id of doomed) {
+      void deleteSession(id).catch(() => {});
+    }
+  };
 
   const handleSessionUpdated = (updated: Session) => {
     setOpenSessions((prev) =>
       prev.map((item) => (item.id === updated.id ? updated : item)),
     );
+    if (!updated.project_id && updated.title.trim().toLowerCase() !== "quick chat") {
+      markQuickChatActive(updated.id);
+    }
     if (updated.project_id) {
       const pid = updated.project_id;
       setSessionsByProject((prev) => ({
@@ -442,6 +470,7 @@ function App() {
         setStandaloneSessions(standaloneList);
       } catch {
         setStandaloneSessions([]);
+      setEphemeralQuickChatIds([]);
       }
       if (!hasRestoredWorkspaceRef.current) {
         hasRestoredWorkspaceRef.current = true;
@@ -854,6 +883,9 @@ function App() {
   const handleCreateStandaloneSession = async () => {
     try {
       const created = await createSession(null, "Quick chat");
+      setEphemeralQuickChatIds((prev) =>
+        prev.includes(created.id) ? prev : [...prev, created.id],
+      );
       try {
         const standalone = await listStandaloneSessions();
         setStandaloneSessions(standalone);
@@ -928,6 +960,7 @@ function App() {
   };
 
   const closeSession = (sessionId: string) => {
+    discardEphemeralQuickChats([sessionId]);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== sessionId);
       if (focusedSessionId === sessionId) {
@@ -942,6 +975,7 @@ function App() {
 
   const closeManySessions = (sessionIds: string[]) => {
     if (sessionIds.length === 0) return;
+    discardEphemeralQuickChats(sessionIds);
     const toClose = new Set(sessionIds);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => !toClose.has(s.id));
@@ -956,9 +990,12 @@ function App() {
   };
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const visibleStandaloneSessions = standaloneSessions.filter(
+    (s) => !ephemeralQuickChatIds.includes(s.id),
+  );
   const allSessions = [
     ...Object.values(sessionsByProject).flat(),
-    ...standaloneSessions,
+    ...visibleStandaloneSessions,
   ];
   const activeRemote = getActiveRemoteBackend();
   const activeBackendLabel = activeRemote ? activeRemote.name : "Local";
@@ -1045,7 +1082,7 @@ function App() {
       width={isMobile ? 288 : sidebarWidth}
       projects={projects}
       sessionsByProject={sessionsByProject}
-      standaloneSessions={standaloneSessions}
+      standaloneSessions={visibleStandaloneSessions}
       agentConnections={agentConnections}
       selectedProjectId={selectedProjectId}
       openSessionIds={openSessions.map((s) => s.id)}
@@ -1347,6 +1384,7 @@ function App() {
                       })
                     }
                     onClose={() => closeSession(sess.id)}
+                    onDraftActivity={() => markQuickChatActive(sess.id)}
                     onOpenAgents={() => openSettings("agents")}
                     onActivityChange={(status) =>
                       setSessionActivity((prev) => ({
@@ -1771,7 +1809,7 @@ function App() {
         <CommandPalette
           projects={projects}
           sessionsByProject={sessionsByProject}
-          standaloneSessions={standaloneSessions}
+          standaloneSessions={visibleStandaloneSessions}
           onSelectProject={(id) => {
             setSelectedProjectId(id);
             setFocusedSessionId(null);
