@@ -1,10 +1,12 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, FileText } from "lucide-react";
+import { Check, Copy, Download, Eye, FileText, FolderOpen } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { openFileLink } from "../api";
+import { openFileLink, revealSessionWorkspaceFile } from "../api";
 import { isLocalBackend } from "../backend";
+import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 
 function CodeBlock({ children }: { children: React.ReactNode }) {
   const preRef = useRef<HTMLPreElement | null>(null);
@@ -57,7 +59,10 @@ export interface FileOpenRange {
 
 interface MarkdownMessageProps {
   content: string;
+  sessionId?: string;
   onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  onDownloadFile?: (path: string) => void;
+  onRevealFile?: (path: string) => void;
   knownFiles?: Array<{ name: string; path: string }>;
 }
 
@@ -260,6 +265,9 @@ function createMarkdownComponents(
   knownFilesRef: React.RefObject<
     Array<{ name: string; path: string }> | undefined
   >,
+  onFileContextMenuRef: React.RefObject<
+    ((e: React.MouseEvent, path: string, range?: FileOpenRange) => void) | undefined
+  >,
 ): Components {
   return {
   h1: ({ children }) => (
@@ -332,6 +340,11 @@ function createMarkdownComponents(
             }
           }
         }}
+        onContextMenu={(e) => {
+          if (fileTarget) {
+            onFileContextMenuRef.current?.(e, fileTarget.path, fileTarget.range);
+          }
+        }}
         className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
       >
         {children}
@@ -360,6 +373,9 @@ function createMarkdownComponents(
               } else {
                 onOpenFileRef.current?.(resolved.path);
               }
+            }}
+            onContextMenu={(e) => {
+              onFileContextMenuRef.current?.(e, resolved.path, resolved.range);
             }}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/25 font-mono text-xs cursor-pointer transition-colors align-baseline"
           >
@@ -408,21 +424,76 @@ function createMarkdownComponents(
 
 const MarkdownMessage = memo(function MarkdownMessage({
   content,
+  sessionId,
   onOpenFile,
+  onDownloadFile,
+  onRevealFile,
   knownFiles,
 }: MarkdownMessageProps) {
+  const [fileLinkMenu, setFileLinkMenu] = useState<{
+    path: string;
+    range?: FileOpenRange;
+    x: number;
+    y: number;
+  } | null>(null);
+  const fileLinkMenuRef = useRef<HTMLDivElement | null>(null);
   const onOpenFileRef = useRef(onOpenFile);
   onOpenFileRef.current = onOpenFile;
   const knownFilesRef = useRef(knownFiles);
   knownFilesRef.current = knownFiles;
+  const onFileContextMenuRef = useRef<
+    ((e: React.MouseEvent, path: string, range?: FileOpenRange) => void) | undefined
+  >(undefined);
+  onFileContextMenuRef.current = (e, path, range) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFileLinkMenu({
+      path,
+      range,
+      x: Math.min(e.clientX, window.innerWidth - 210),
+      y: Math.min(e.clientY, window.innerHeight - 190),
+    });
+  };
+
+  useEffect(() => {
+    if (!fileLinkMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        fileLinkMenuRef.current &&
+        !fileLinkMenuRef.current.contains(e.target as Node)
+      ) {
+        setFileLinkMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFileLinkMenu(null);
+    };
+    const handleScroll = () => setFileLinkMenu(null);
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [fileLinkMenu]);
+
   const components = useMemo(
-    () => createMarkdownComponents(onOpenFileRef, knownFilesRef),
+    () =>
+      createMarkdownComponents(
+        onOpenFileRef,
+        knownFilesRef,
+        onFileContextMenuRef,
+      ),
     [],
   );
   const processedContent = useMemo(
     () => (onOpenFile ? linkifyFileAndLineReferences(content) : content),
     [content, Boolean(onOpenFile)],
   );
+  const canDownload = Boolean(onDownloadFile || sessionId);
+
   return (
     <div className="space-y-2.5 text-sm leading-relaxed break-words">
       <ReactMarkdown
@@ -432,6 +503,87 @@ const MarkdownMessage = memo(function MarkdownMessage({
       >
         {processedContent}
       </ReactMarkdown>
+      {fileLinkMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={fileLinkMenuRef}
+            role="menu"
+            aria-label="Markdown file link actions"
+            style={{ left: fileLinkMenu.x, top: fileLinkMenu.y }}
+            className="fixed z-50 min-w-[195px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
+          >
+            {onOpenFile && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const { path, range } = fileLinkMenu;
+                  setFileLinkMenu(null);
+                  onOpenFile(path, range);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Open in Files</span>
+              </button>
+            )}
+            {canDownload && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileLinkMenu.path;
+                  setFileLinkMenu(null);
+                  if (onDownloadFile) {
+                    onDownloadFile(target);
+                  } else if (sessionId) {
+                    void startWorkspaceFileDownload(sessionId, target);
+                  }
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Download className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Download File</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = fileLinkMenu.path;
+                setFileLinkMenu(null);
+                if (onRevealFile) {
+                  onRevealFile(target);
+                } else if (sessionId) {
+                  void revealSessionWorkspaceFile(sessionId, target).catch(
+                    () => {},
+                  );
+                } else {
+                  void openFileLink(target).catch(() => {});
+                }
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+              <span>Show in File Explorer</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = fileLinkMenu.path;
+                setFileLinkMenu(null);
+                void navigator.clipboard?.writeText(target);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Copy Path</span>
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 });

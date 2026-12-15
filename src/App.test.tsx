@@ -1251,4 +1251,25 @@ describe("App", () => {
       expect(within(sidebar).queryByText("Working")).not.toBeInTheDocument();
     });
   });
+
+  it("prevents default browser context menu on app surfaces while allowing it on inputs", async () => {
+    render(<App />);
+
+    const nonInputEvt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(nonInputEvt);
+    expect(nonInputEvt.defaultPrevented).toBe(true);
+
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    const inputEvt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(inputEvt);
+    expect(inputEvt.defaultPrevented).toBe(false);
+    input.remove();
+  });
 });

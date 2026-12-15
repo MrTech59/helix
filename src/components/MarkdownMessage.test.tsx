@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { openFileLink } from "../api";
+import {
+  downloadSessionWorkspaceFile,
+  openFileLink,
+  revealSessionWorkspaceFile,
+} from "../api";
 import MarkdownMessage, { fileUrlToPath } from "./MarkdownMessage";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -11,6 +15,10 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 
 vi.mock("../api", () => ({
   openFileLink: vi.fn(),
+  revealSessionWorkspaceFile: vi.fn(),
+  downloadSessionWorkspaceFile: vi.fn(),
+  readSessionWorkspaceFileForDownload: vi.fn(),
+  openFileInDefaultApp: vi.fn(),
 }));
 
 vi.mock("../backend", () => ({
@@ -22,6 +30,12 @@ describe("MarkdownMessage", () => {
     vi.clearAllMocks();
     vi.mocked(openUrl).mockResolvedValue(undefined);
     vi.mocked(openFileLink).mockResolvedValue(undefined);
+    vi.mocked(revealSessionWorkspaceFile).mockResolvedValue(undefined);
+    vi.mocked(downloadSessionWorkspaceFile).mockResolvedValue({
+      savedPath: "C:\\Users\\test\\Downloads\\service.rs",
+      fileName: "service.rs",
+      sizeBytes: 128,
+    });
   });
 
   it("parses file:// URLs into local paths", () => {
@@ -166,5 +180,57 @@ describe("MarkdownMessage", () => {
       startLine: 593,
       endLine: 624,
     });
+  });
+
+  it("opens custom right-click menu on markdown file links and inline code file references", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const onOpenFile = vi.fn();
+
+    render(
+      <MarkdownMessage
+        sessionId="sess-1"
+        onOpenFile={onOpenFile}
+        content={
+          "See [service.rs](file:///C:/dev/helix-acp/crates/helix-core/src/service.rs#L10-L20) and `src/App.tsx`."
+        }
+      />,
+    );
+
+    // 1) Right-click file:// link -> Show in File Explorer & Download File
+    const link = screen.getByRole("link", { name: "service.rs" });
+    fireEvent.contextMenu(link, { clientX: 60, clientY: 60 });
+    expect(
+      screen.getByRole("menu", { name: "Markdown file link actions" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Show in File Explorer" }),
+    );
+    expect(revealSessionWorkspaceFile).toHaveBeenCalledWith(
+      "sess-1",
+      "C:/dev/helix-acp/crates/helix-core/src/service.rs",
+    );
+
+    fireEvent.contextMenu(link, { clientX: 60, clientY: 60 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Download File" }));
+    await waitFor(() => {
+      expect(downloadSessionWorkspaceFile).toHaveBeenCalledWith(
+        "sess-1",
+        "C:/dev/helix-acp/crates/helix-core/src/service.rs",
+      );
+    });
+
+    // 2) Right-click inline code file button -> Open in Files & Copy Path
+    const codeBtn = screen.getByRole("button", { name: /src\/App\.tsx/i });
+    fireEvent.contextMenu(codeBtn, { clientX: 90, clientY: 90 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in Files" }));
+    expect(onOpenFile).toHaveBeenCalledWith("src/App.tsx", undefined);
+
+    fireEvent.contextMenu(codeBtn, { clientX: 90, clientY: 90 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
+    expect(writeText).toHaveBeenCalledWith("src/App.tsx");
   });
 });

@@ -3804,6 +3804,7 @@ export default function SessionView({
                         <div className="mt-2 pt-2 border-t border-border/50">
                           <MarkdownMessage
                             content={msg.content}
+                            sessionId={session.id}
                             onOpenFile={openWorkspaceFile}
                             knownFiles={teamworkArtifacts}
                           />
@@ -3813,6 +3814,7 @@ export default function SessionView({
                   ) : (
                     <MarkdownMessage
                       content={msg.content}
+                      sessionId={session.id}
                       onOpenFile={openWorkspaceFile}
                       knownFiles={teamworkArtifacts}
                     />

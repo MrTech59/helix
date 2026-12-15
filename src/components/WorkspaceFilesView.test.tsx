@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import WorkspaceFilesView from "./WorkspaceFilesView";
+import FileDownloadsTray from "./FileDownloadsTray";
+import { clearFileDownloadsForTest } from "../utils/fileDownloads";
 import * as api from "../api";
 import * as backend from "../backend";
 
@@ -81,6 +83,10 @@ vi.mock("../api", () => ({
 }));
 
 describe("WorkspaceFilesView", () => {
+  beforeEach(() => {
+    clearFileDownloadsForTest();
+  });
+
   it("renders folder tree, modified badges, filters files, opens files, and supports Raw/Preview toggles", async () => {
     render(
       <WorkspaceFilesView
@@ -156,7 +162,10 @@ describe("WorkspaceFilesView", () => {
 
   it("closes file tabs on middle-click and supports right-click context menu actions", async () => {
     render(
-      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+      <>
+        <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />
+        <FileDownloadsTray />
+      </>,
     );
 
     await waitFor(() => {
@@ -205,7 +214,10 @@ describe("WorkspaceFilesView", () => {
 
   it("hides the inner Files tab bar until a file tab is open", async () => {
     render(
-      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+      <>
+        <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />
+        <FileDownloadsTray />
+      </>,
     );
 
     await waitFor(() => {
@@ -240,7 +252,10 @@ describe("WorkspaceFilesView", () => {
     });
 
     render(
-      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+      <>
+        <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />
+        <FileDownloadsTray />
+      </>,
     );
     await waitFor(() => {
       expect(screen.getByText("shot.png")).toBeInTheDocument();
@@ -440,7 +455,10 @@ describe("WorkspaceFilesView", () => {
     });
 
     render(
-      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+      <>
+        <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />
+        <FileDownloadsTray />
+      </>,
     );
 
     await waitFor(() => {
@@ -543,7 +561,10 @@ describe("WorkspaceFilesView", () => {
     vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["README.md"]);
 
     render(
-      <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />,
+      <>
+        <WorkspaceFilesView sessionId="s1" workspaceDir="C:\\dev\\proj" />
+        <FileDownloadsTray />
+      </>,
     );
 
     await waitFor(() => {

@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Code2,
   Copy,
   Download,
-  ExternalLink,
   Eye,
   FileCode2,
   FileJson,
@@ -27,15 +24,11 @@ import {
   X,
 } from "lucide-react";
 import {
-  downloadSessionWorkspaceFile,
   listSessionWorkspaceFiles,
-  openFileInDefaultApp,
-  openFileLink,
   readSessionWorkspaceFile,
-  readSessionWorkspaceFileForDownload,
   revealSessionWorkspaceFile,
 } from "../api";
-import { isLocalBackend } from "../backend";
+import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import type { WorkspaceFileContent } from "../types";
 import { cn } from "../lib/utils";
 import { highlightCodeToLines } from "../utils/highlightCode";
@@ -230,23 +223,6 @@ function fileBasename(p: string): string {
   return idx >= 0 ? norm.slice(idx + 1) : norm;
 }
 
-function formatDownloadBytes(bytes?: number): string {
-  if (bytes === undefined || bytes < 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-interface DownloadToastItem {
-  id: string;
-  fileName: string;
-  status: "downloading" | "completed" | "error";
-  progress: number;
-  sizeBytes?: number;
-  savedPath?: string;
-  error?: string;
-}
-
 function normalizeForKey(p: string, workspaceDir?: string | null): string {
   let clean = p.trim().replace(/\\/g, "/");
   if (/^\/[a-zA-Z]:\//.test(clean)) {
@@ -421,8 +397,6 @@ export default function WorkspaceFilesView({
   const fileContextMenuRef = useRef<HTMLDivElement | null>(null);
   const headerActionsMenuRef = useRef<HTMLDivElement | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const downloadTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
-  const [downloads, setDownloads] = useState<DownloadToastItem[]>([]);
   const fileBodyRef = useRef<HTMLDivElement | null>(null);
   const fileSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [showFileSearch, setShowFileSearch] = useState(false);
@@ -628,10 +602,6 @@ export default function WorkspaceFilesView({
   useEffect(() => {
     return () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-      for (const timer of downloadTimersRef.current) {
-        clearTimeout(timer);
-      }
-      downloadTimersRef.current.clear();
     };
   }, []);
 
@@ -679,92 +649,9 @@ export default function WorkspaceFilesView({
     [sessionId],
   );
 
-  const dismissDownload = useCallback((id: string) => {
-    setDownloads((prev) => prev.filter((d) => d.id !== id));
-  }, []);
-
   const handleDownloadFile = useCallback(
-    async (path: string) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const initialName = fileBasename(path) || "download";
-      setDownloads((prev) => [
-        ...prev.slice(-2),
-        {
-          id,
-          fileName: initialName,
-          status: "downloading",
-          progress: 20,
-        },
-      ]);
-
-      const progressTimer = setInterval(() => {
-        setDownloads((prev) =>
-          prev.map((d) =>
-            d.id === id && d.status === "downloading"
-              ? { ...d, progress: Math.min(90, d.progress + 15) }
-              : d,
-          ),
-        );
-      }, 140);
-
-      try {
-        if (isLocalBackend()) {
-          const saved = await downloadSessionWorkspaceFile(sessionId, path);
-          setDownloads((prev) =>
-            prev.map((d) =>
-              d.id === id
-                ? {
-                    ...d,
-                    fileName: saved.fileName || initialName,
-                    status: "completed",
-                    progress: 100,
-                    sizeBytes: saved.sizeBytes,
-                    savedPath: saved.savedPath,
-                  }
-                : d,
-            ),
-          );
-        } else {
-          const res = await readSessionWorkspaceFileForDownload(sessionId, path);
-          const link = document.createElement("a");
-          link.href = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
-          link.download = res.name || initialName;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          setDownloads((prev) =>
-            prev.map((d) =>
-              d.id === id
-                ? {
-                    ...d,
-                    fileName: res.name || initialName,
-                    status: "completed",
-                    progress: 100,
-                    sizeBytes: res.sizeBytes,
-                  }
-                : d,
-            ),
-          );
-        }
-
-        const dismissTimer = setTimeout(() => {
-          downloadTimersRef.current.delete(dismissTimer);
-          setDownloads((prev) => prev.filter((d) => d.id !== id));
-        }, 12000);
-        downloadTimersRef.current.add(dismissTimer);
-      } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : String(err || "Download failed");
-        setDownloads((prev) =>
-          prev.map((d) =>
-            d.id === id
-              ? { ...d, status: "error", progress: 100, error: msg }
-              : d,
-          ),
-        );
-      } finally {
-        clearInterval(progressTimer);
-      }
+    (path: string) => {
+      void startWorkspaceFileDownload(sessionId, path);
     },
     [sessionId],
   );
@@ -1924,100 +1811,6 @@ export default function WorkspaceFilesView({
             <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
             <span>Show in File Explorer</span>
           </button>
-        </div>
-      )}
-
-      {downloads.length > 0 && (
-        <div
-          role="status"
-          aria-label="File downloads"
-          className="fixed bottom-4 right-4 z-50 w-80 space-y-2"
-        >
-          {downloads.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-xl border border-border bg-card/95 backdrop-blur-sm text-card-foreground shadow-2xl p-3 text-xs space-y-2"
-            >
-              <div className="flex items-start gap-2.5">
-                {item.status === "downloading" ? (
-                  <Loader2 className="h-4 w-4 text-primary animate-spin shrink-0 mt-0.5" />
-                ) : item.status === "completed" ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
-                )}
-                <div className="flex-1 min-w-0">
-                  <div className="font-medium truncate text-foreground">
-                    {item.fileName}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground truncate">
-                    {item.status === "downloading"
-                      ? `Downloading… ${item.progress}%`
-                      : item.status === "completed"
-                        ? item.savedPath
-                          ? `Saved to Downloads${item.sizeBytes !== undefined ? ` · ${formatDownloadBytes(item.sizeBytes)}` : ""}`
-                          : `Downloaded${item.sizeBytes !== undefined ? ` · ${formatDownloadBytes(item.sizeBytes)}` : ""}`
-                        : item.error || "Download failed"}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Dismiss download"
-                  onClick={() => dismissDownload(item.id)}
-                  className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground shrink-0"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden">
-                <div
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={item.progress}
-                  className={cn(
-                    "h-full transition-all duration-150",
-                    item.status === "error"
-                      ? "bg-destructive"
-                      : item.status === "completed"
-                        ? "bg-emerald-500"
-                        : "bg-primary",
-                  )}
-                  style={{ width: `${item.progress}%` }}
-                />
-              </div>
-
-              {item.status === "completed" && item.savedPath && (
-                <div className="flex items-center gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (item.savedPath) {
-                        void openFileInDefaultApp(item.savedPath).catch(() => {});
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    <span>Open file</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (item.savedPath) {
-                        void openFileLink(item.savedPath).catch(() => {});
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
-                  >
-                    <FolderOpen className="h-3 w-3 text-amber-400" />
-                    <span>Show in folder</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
         </div>
       )}
 
