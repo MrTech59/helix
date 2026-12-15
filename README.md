@@ -39,7 +39,7 @@ A local-first desktop and mobile/web harness for orchestrating **ACP (Agent Clie
 ### Desktop, Remote Access & Mobile PWA
 - **Desktop Integration**: Windows auto-start (**Settings → Chat → Start with Windows**), single-instance window focus, close-to-tray with double-click / right-click **Open Helix** & **Quit**, and built-in GitHub Releases auto-updater.
 - **Embedded Remote Access Server**: Toggle the HTTP/WebSocket server directly inside the desktop app under **Backends & Paired Devices → Remote Access (This Machine)**, configure bind address (`0.0.0.0` / `127.0.0.1`) and port (`7878`), and pair browsers or phones via a one-click link or QR code.
-- **Headless Server (`helix-server`)**: Run Helix standalone on Linux, macOS, or Windows for remote desktop or mobile access.
+- **Headless Server (`helix-server`)**: Run Helix standalone on Linux, macOS, or Windows for remote desktop or mobile access, with disconnect-resilient background execution and automatic live-state reconnect.
 - **Installable Mobile PWA**: Includes a web app manifest, service worker, and icons so phones/tablets can install Helix to the home screen with a sticky header and compact mobile composer.
 
 ---
@@ -76,12 +76,38 @@ npm run tauri dev
 npm run tauri build
 ```
 
-### Run Standalone Headless Server
+### Run Standalone Headless Server (`helix-server`)
+
+Build the web UI once and start the standalone HTTP/WebSocket server:
+
 ```bash
 npm run build
 cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist
 ```
+
+Or build and run the release binary directly:
+
+```bash
+npm run build
+cargo build --release -p helix-server
+./target/release/helix-server --host 0.0.0.0 --port 7878 --static-dir dist
+```
+
 Open the printed pairing URL (`http://<host>:7878/?pair=<CODE>`) or scan the terminal QR code to pair a browser or mobile device.
+
+#### CLI Flags & Environment Variables
+| Flag | Env Var | Default | Description |
+|---|---|---|---|
+| `--host` | `HELIX_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for LAN/Tailscale access) |
+| `--port` | `HELIX_PORT` | `7878` | HTTP & WebSocket server port |
+| `--db` | `HELIX_DB` | `helix-server.db` | SQLite database path |
+| `--static-dir` | `HELIX_STATIC_DIR` | *(none)* | Path to built web UI directory (`dist`) |
+
+#### What Headless Mode Supports
+- **Disconnect-Resilient Background Execution**: Chat prompts and Agent Teamwork runs continue executing on the server even if you close the browser tab or put your laptop to sleep, persisting all messages, tool calls, plans, subagent outputs, and Teamwork runs to SQLite.
+- **Automatic Reconnect & Live-State Hydration**: Reopening the browser or waking from sleep automatically reconnects the WebSocket and restores in-progress streaming text, **Thinking** blocks, tool calls, subagents, plan checklists, Teamwork board snapshots, sidebar `Working` indicators, and any pending permission approval prompts.
+- **Device Pairing & Scoped Auth**: Issues one-time pairing codes and QR URLs; paired browsers and phones authenticate over HTTP/WebSocket using device-scoped Bearer tokens.
+- **Full Web/PWA Feature Parity**: Serves the complete React UI and PWA from `--static-dir`, including Projects, Quick Chats, Agent Teamwork orchestration, ACP/tool subagent inspection, workspace file viewer, Git worktrees/diffs, Memory, MCP servers, and the encrypted Secrets vault.
 
 ---
 
