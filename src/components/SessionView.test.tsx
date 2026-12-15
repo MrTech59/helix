@@ -3296,7 +3296,7 @@ describe("SessionView", () => {
     expect(api.startTeamworkRun).not.toHaveBeenCalled();
   });
 
-  it("exposes Chat, Execution Graph and Files as tabs with aria-selected state", async () => {
+  it("exposes Chat and Execution Graph as tabs with aria-selected state", async () => {
     const user = userEvent.setup();
 
     vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
@@ -3336,7 +3336,7 @@ describe("SessionView", () => {
     const dagTab = await within(tablist).findByRole("tab", {
       name: /^(execution )?graph$/i,
     });
-    expect(within(tablist).getAllByRole("tab")).toHaveLength(3);
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
 
     const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
     expect(chatTab).toHaveAttribute("aria-selected", "true");
@@ -3531,5 +3531,87 @@ describe("SessionView", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled();
     });
+  });
+
+  it("opens clicked file references in the right-hand side panel without leaving chat", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-files",
+        session_id: "s1",
+        role: "assistant",
+        content: "Updated `src/App.tsx` with the fix.",
+        created_at: "2026-12-15T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["src/App.tsx"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:\\dev\\helix-acp\\src\\App.tsx",
+      relativePath: "src/App.tsx",
+      content: "export function App() { return null; }\n",
+      sizeBytes: 39,
+      truncated: false,
+      isBinary: false,
+      language: "tsx",
+      imageDataUrl: null,
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const fileChip = await screen.findByRole("button", { name: "src/App.tsx" });
+    await user.click(fileChip);
+
+    await waitFor(() => {
+      expect(api.readSessionWorkspaceFile).toHaveBeenCalledWith(
+        "s1",
+        "src/App.tsx",
+      );
+    });
+
+    const sidePanel = screen.getByRole("complementary");
+    expect(within(sidePanel).getByText("App.tsx")).toBeInTheDocument();
+    expect(
+      within(sidePanel).getByText(/export function App\(\)/),
+    ).toBeInTheDocument();
+
+    // Chat message and composer remain visible side-by-side
+    expect(screen.getByPlaceholderText("Type a message...")).toBeVisible();
+    expect(fileChip).toBeVisible();
+
+    // Selecting text inside the viewed file offers Quote and adds [filePath] snippet to composer
+    const codeEl = within(sidePanel).getByText(/export function App\(\)/);
+    const selSpy = vi.spyOn(window, "getSelection").mockImplementation(() => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "return null;",
+      anchorNode: codeEl,
+      focusNode: codeEl,
+      getRangeAt: () =>
+        ({
+          commonAncestorContainer: codeEl,
+          getBoundingClientRect: () => ({
+            left: 100,
+            right: 220,
+            top: 120,
+            bottom: 140,
+            width: 120,
+            height: 20,
+          }),
+        }) as unknown as Range,
+      removeAllRanges: vi.fn(),
+    }) as unknown as Selection);
+
+    try {
+      fireEvent.mouseUp(codeEl);
+      const toolbar = screen.getByRole("toolbar", {
+        name: "File selection actions",
+      });
+      await user.click(within(toolbar).getByRole("button", { name: /Quote/i }));
+      expect(
+        screen.getByText("[src/App.tsx] return null;"),
+      ).toBeInTheDocument();
+    } finally {
+      selSpy.mockRestore();
+    }
   });
 });

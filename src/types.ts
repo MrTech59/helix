@@ -574,11 +574,18 @@ export interface TeamworkRunStats {
   byTask: Record<string, TeamworkTaskStats>;
 }
 
+export interface TeamworkArtifactFile {
+  name: string;
+  path: string;
+  sizeBytes: number;
+}
+
 export interface TeamworkRunSnapshot {
   run: TeamworkRun;
   tasks: TeamworkTask[];
   notes: TeamworkNote[];
   stats?: TeamworkRunStats;
+  artifacts?: TeamworkArtifactFile[];
 }
 
 export interface StartTeamworkRunInput {

@@ -440,3 +440,59 @@ async fn delete_session_cascades_to_child_worker_sessions() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, unrelated.id);
 }
+
+#[tokio::test]
+async fn snapshot_lists_teamwork_artifacts_and_workspace_reader_allows_them() {
+    let db = init_memory_db().await.unwrap();
+    let proj = create_project(
+        &db,
+        "Artifact Proj".into(),
+        "".into(),
+        "".into(),
+        ".".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = create_session(&db, Some(proj.id.clone()), "Artifact Chat".into(), None)
+        .await
+        .unwrap();
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let cfg_json = serde_json::to_string(&TeamworkRunConfig::default()).unwrap();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'Generate reports', 'completed', ?, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(&sess.id)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let artifacts_dir = helix_core::teamwork::engine::teamwork_run_artifacts_dir(&run_id);
+    std::fs::create_dir_all(&artifacts_dir).unwrap();
+    let report_path = artifacts_dir.join("summary-report.md");
+    std::fs::write(&report_path, "# Summary Report\nAll checks passed.\n").unwrap();
+
+    let snap = get_teamwork_run_snapshot(&db, run_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(snap.artifacts.len(), 1);
+    assert_eq!(snap.artifacts[0].name, "summary-report.md");
+    assert!(snap.artifacts[0].size_bytes > 0);
+
+    let read_res = helix_core::service::read_workspace_file_at(
+        ".",
+        &report_path.to_string_lossy(),
+    )
+    .unwrap();
+    assert!(read_res.content.contains("# Summary Report"));
+
+    let _ = std::fs::remove_dir_all(&artifacts_dir);
+}

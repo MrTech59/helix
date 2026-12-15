@@ -232,4 +232,166 @@ describe("WorkspaceFilesView", () => {
       );
     });
   });
+
+  it("shows floating Quote action on text selection and quotes file path + selected text", async () => {
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["src/App.tsx"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:\\dev\\proj\\src\\App.tsx",
+      relativePath: "src/App.tsx",
+      content: "export function App() { return 'Hello'; }",
+      sizeBytes: 41,
+      truncated: false,
+      isBinary: false,
+      language: "tsx",
+      imageDataUrl: null,
+    });
+    const onQuoteSelection = vi.fn();
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s1"
+        workspaceDir="C:\\dev\\proj"
+        onQuoteSelection={onQuoteSelection}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("src")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText("src"));
+    fireEvent.click(screen.getByText("App.tsx"));
+
+    const codeEl = await screen.findByText(/export function App/);
+    const removeAllRanges = vi.fn();
+    const selSpy = vi.spyOn(window, "getSelection").mockImplementation(() => {
+      const liveEl = screen.queryByText(/export function App/);
+      if (!liveEl) return null;
+      return {
+        isCollapsed: false,
+        rangeCount: 1,
+        toString: () => "return 'Hello'",
+        anchorNode: liveEl,
+        focusNode: liveEl,
+        getRangeAt: () =>
+          ({
+            commonAncestorContainer: liveEl,
+            getBoundingClientRect: () => ({
+              left: 100,
+              right: 220,
+              top: 120,
+              bottom: 140,
+              width: 120,
+              height: 20,
+            }),
+          }) as unknown as Range,
+        removeAllRanges,
+      } as unknown as Selection;
+    });
+
+    try {
+      fireEvent.mouseUp(codeEl);
+      const toolbar = screen.getByRole("toolbar", {
+        name: "File selection actions",
+      });
+      expect(toolbar).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Quote/i }));
+      expect(onQuoteSelection).toHaveBeenCalledWith({
+        text: "return 'Hello'",
+        filePath: "src/App.tsx",
+        fileLabel: "App.tsx",
+      });
+      expect(
+        screen.queryByRole("toolbar", { name: "File selection actions" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      selSpy.mockRestore();
+    }
+  });
+
+  it("opens in-file search on Ctrl+F, counts matches, and navigates Next/Prev", async () => {
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["notes.txt"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:\\dev\\proj\\notes.txt",
+      relativePath: "notes.txt",
+      content: "alpha beta\ngamma alpha\nalpha delta",
+      sizeBytes: 34,
+      truncated: false,
+      isBinary: false,
+      language: "plaintext",
+      imageDataUrl: null,
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s1"
+        workspaceDir="C:\\dev\\proj"
+        requestedFile={{ path: "notes.txt", nonce: 1 }}
+        isVisible={true}
+      />,
+    );
+
+    await screen.findByText("alpha beta");
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const searchInput = await screen.findByRole("textbox", {
+      name: "Find in file",
+    });
+
+    fireEvent.change(searchInput, { target: { value: "alpha" } });
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(
+      screen.queryByRole("textbox", { name: "Find in file" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("highlights requested startLine..endLine briefly when opening a file range", async () => {
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["notes.md"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:\\dev\\proj\\notes.md",
+      relativePath: "notes.md",
+      content: "line one\nline two\nline three\nline four",
+      sizeBytes: 38,
+      truncated: false,
+      isBinary: false,
+      language: "markdown",
+      imageDataUrl: null,
+    });
+
+    const { container } = render(
+      <WorkspaceFilesView
+        sessionId="s1"
+        workspaceDir="C:\\dev\\proj"
+        requestedFile={{
+          path: "notes.md",
+          startLine: 2,
+          endLine: 3,
+          nonce: 10,
+        }}
+      />,
+    );
+
+    await screen.findByText("line two");
+
+    expect(
+      container.querySelector('[data-line="1"]'),
+    ).toHaveAttribute("data-highlighted", "false");
+    expect(
+      container.querySelector('[data-line="2"]'),
+    ).toHaveAttribute("data-highlighted", "true");
+    expect(
+      container.querySelector('[data-line="3"]'),
+    ).toHaveAttribute("data-highlighted", "true");
+    expect(
+      container.querySelector('[data-line="4"]'),
+    ).toHaveAttribute("data-highlighted", "false");
+  });
 });

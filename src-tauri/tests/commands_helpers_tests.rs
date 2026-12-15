@@ -711,3 +711,29 @@ fn read_workspace_file_at_supports_workspace_and_temp_images() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let _ = std::fs::remove_file(&temp_png);
 }
+
+#[test]
+fn read_workspace_file_at_resolves_bare_basename() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-basename-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let nested = tmp_dir.join("src").join("components");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("SubagentPanel.tsx"),
+        "export function SubagentPanel() {}\n",
+    )
+    .unwrap();
+
+    let res = helix_core::service::read_workspace_file_at(
+        tmp_dir.to_str().unwrap(),
+        "SubagentPanel.tsx",
+    )
+    .expect("should resolve bare basename inside workspace");
+    assert_eq!(res.relative_path, "src/components/SubagentPanel.tsx");
+    assert!(res.content.contains("SubagentPanel"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

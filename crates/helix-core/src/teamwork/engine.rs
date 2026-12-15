@@ -1313,15 +1313,38 @@ async fn run_final_synthesis(
         .collect::<Vec<_>>()
         .join("\n");
 
+    let artifacts = super::list_teamwork_run_artifacts(&run.id);
+    let artifacts_section = if artifacts.is_empty() {
+        String::new()
+    } else {
+        let lines = artifacts
+            .iter()
+            .map(|a| {
+                let norm = a.path.replace('\\', "/");
+                let url_path = if norm.starts_with('/') {
+                    format!("file://{}", norm)
+                } else {
+                    format!("file:///{}", norm)
+                };
+                format!("- [{}]({}) ({} bytes)", a.name, url_path, a.size_bytes)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "\n\nRun Artifact Files:\n{}\n(When mentioning deliverable files in your summary, link them using these exact `[filename](file:///...)` markdown links so the user can click to view them.)",
+            lines
+        )
+    };
+
     let synth_prompt = format!(
         r#"[Helix Agent Teamwork — Final Synthesis]
 All scheduled tasks for goal: "{}" have finished.
 
 Task Results:
-{}
+{}{}
 
 Please provide a concise, clear final summary for the user covering what was implemented, verification/test outcomes, and any worktree branches ready for review/merge."#,
-        run.goal_prompt, task_lines
+        run.goal_prompt, task_lines, artifacts_section
     );
 
     let _ = service::send_prompt(

@@ -307,4 +307,40 @@ describe("TeamworkMissionCard", () => {
     );
     expect(screen.getByText("QA Verifier")).toBeInTheDocument();
   });
+
+  it("renders deliverable artifact buttons and calls onOpenArtifact when clicked", () => {
+    const onOpenArtifact = vi.fn();
+
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "completed" }}
+        tasks={baseTasks}
+        artifacts={[
+          {
+            name: "T2-helix-inventory.md",
+            path: "C:\\temp\\helix-teamwork\\run-1\\T2-helix-inventory.md",
+            sizeBytes: 4096,
+          },
+          {
+            name: "T3-gap-analysis.md",
+            path: "C:\\temp\\helix-teamwork\\run-1\\T3-gap-analysis.md",
+            sizeBytes: 2048,
+          },
+        ]}
+        onOpenBoard={vi.fn()}
+        onOpenArtifact={onOpenArtifact}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Deliverables")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "T2-helix-inventory.md" }),
+    );
+    expect(onOpenArtifact).toHaveBeenCalledWith(
+      "C:\\temp\\helix-teamwork\\run-1\\T2-helix-inventory.md",
+    );
+  });
 });

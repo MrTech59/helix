@@ -1,7 +1,7 @@
-import { memo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, FileText } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileLink } from "../api";
 import { isLocalBackend } from "../backend";
@@ -50,8 +50,121 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
   );
 }
 
+export interface FileOpenRange {
+  startLine: number;
+  endLine?: number;
+}
+
 interface MarkdownMessageProps {
   content: string;
+  onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  knownFiles?: Array<{ name: string; path: string }>;
+}
+
+const INLINE_FILE_EXT_RE =
+  /\.(md|mdx|txt|ts|tsx|js|jsx|mjs|cjs|rs|toml|json|jsonl|yaml|yml|html|htm|css|scss|py|sh|ps1|sql|png|jpe?g|webp|gif|svg)$/i;
+const PROSE_FILE_EXT_PATTERN =
+  "(?:mdx|md|txt|tsx|ts|jsx|js|mjs|cjs|rs|toml|jsonl|json|yaml|yml|html|htm|scss|css|py|sh|ps1|sql|png|jpeg|jpg|webp|gif|svg)";
+
+function extractInlineText(children: React.ReactNode): string | null {
+  if (typeof children === "string") return children;
+  if (Array.isArray(children) && children.every((c) => typeof c === "string")) {
+    return children.join("");
+  }
+  return null;
+}
+
+function parseLineRangeFragment(fragment?: string): FileOpenRange | undefined {
+  if (!fragment) return undefined;
+  const m = fragment.match(/^L?(\d+)(?:[-–]L?(\d+))?$/i);
+  if (!m) return undefined;
+  const startLine = Number(m[1]);
+  if (!Number.isFinite(startLine) || startLine <= 0) return undefined;
+  const endLine = m[2] ? Number(m[2]) : undefined;
+  return endLine && Number.isFinite(endLine) && endLine >= startLine
+    ? { startLine, endLine }
+    : { startLine };
+}
+
+export function resolveInlineFileTarget(
+  raw: string,
+  knownFiles?: Array<{ name: string; path: string }>,
+): { path: string; range?: FileOpenRange } | null {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    /\s/.test(trimmed) ||
+    /[*|?<>…]/.test(trimmed) ||
+    trimmed.includes("...") ||
+    /^(https?:|mailto:)/i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  let range: FileOpenRange | undefined;
+  let base = trimmed;
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx >= 0) {
+    range = parseLineRangeFragment(trimmed.slice(hashIdx + 1));
+    base = trimmed.slice(0, hashIdx);
+  } else {
+    const colonMatch = trimmed.match(/^(.*):(\d+(?:[-–]\d+)?)$/);
+    if (colonMatch) {
+      base = colonMatch[1];
+      range = parseLineRangeFragment(colonMatch[2]);
+    }
+  }
+
+  const normalized = base.replace(/\\/g, "/");
+  if (knownFiles && knownFiles.length > 0) {
+    const lower = normalized.toLowerCase();
+    const match = knownFiles.find((f) => {
+      const fName = f.name.replace(/\\/g, "/").toLowerCase();
+      const fPath = f.path.replace(/\\/g, "/").toLowerCase();
+      return fName === lower || fPath === lower || fPath.endsWith(`/${lower}`);
+    });
+    if (match) return { path: match.path, range };
+  }
+
+  if (
+    (base.includes("/") || base.includes("\\")) &&
+    INLINE_FILE_EXT_RE.test(base)
+  ) {
+    return { path: base, range };
+  }
+  return null;
+}
+
+export function resolveInlineFilePath(
+  raw: string,
+  knownFiles?: Array<{ name: string; path: string }>,
+): string | null {
+  return resolveInlineFileTarget(raw, knownFiles)?.path ?? null;
+}
+
+export function parseFileUrlTarget(
+  href: string,
+): { path: string; range?: FileOpenRange } | null {
+  if (href.startsWith("helix-file://")) {
+    const hashIdx = href.indexOf("#");
+    const rawPath =
+      hashIdx >= 0
+        ? href.slice("helix-file://".length, hashIdx)
+        : href.slice("helix-file://".length);
+    const range =
+      hashIdx >= 0 ? parseLineRangeFragment(href.slice(hashIdx + 1)) : undefined;
+    try {
+      return { path: decodeURIComponent(rawPath), range };
+    } catch {
+      return { path: rawPath, range };
+    }
+  }
+  const filePath = fileUrlToPath(href);
+  if (!filePath) return null;
+  const hashIdx = href.indexOf("#");
+  const range =
+    hashIdx >= 0 ? parseLineRangeFragment(href.slice(hashIdx + 1)) : undefined;
+  return { path: filePath, range };
 }
 
 export function fileUrlToPath(href: string): string | null {
@@ -68,13 +181,70 @@ export function fileUrlToPath(href: string): string | null {
   }
 }
 
+export function linkifyFileAndLineReferences(content: string): string {
+  const fileOrLineRe = new RegExp(
+    `(?<![\\w/\\\\.-])(?:((?:[A-Za-z0-9_.-]+[\\\\/])*[A-Za-z0-9_-]+\\.${PROSE_FILE_EXT_PATTERN})(?![A-Za-z0-9_])(?::(\\d+(?:[-–]\\d+)?)|#(L\\d+(?:[-–]L?\\d+)?))?|\\b(L\\d+(?:[-–]L?\\d+)?)\\b)`,
+    "g",
+  );
+  const inlineFileCheckRe = new RegExp(
+    `^(?:[A-Za-z0-9_.-]+[\\\\/])*[A-Za-z0-9_-]+\\.${PROSE_FILE_EXT_PATTERN}$`,
+    "i",
+  );
+
+  let currentFile: string | null = null;
+  const fencedParts = content.split(/(```[\s\S]*?```)/g);
+
+  return fencedParts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      const tokenParts = part.split(/(\[[^\]]+\]\([^)]+\)|`[^`]+`)/g);
+      return tokenParts
+        .map((seg, sIdx) => {
+          if (sIdx % 2 === 1) {
+            if (seg.startsWith("`") && seg.endsWith("`")) {
+              const inner = seg.slice(1, -1).trim();
+              const stripped = inner
+                .replace(/:\d+(?:[-–]\d+)?$/, "")
+                .replace(/#L?\d+(?:[-–]L?\d+)?$/i, "");
+              if (inlineFileCheckRe.test(stripped)) {
+                currentFile = stripped;
+              }
+            }
+            return seg;
+          }
+          return seg.replace(
+            fileOrLineRe,
+            (full, filePath, colonRange, hashRange, standaloneLine) => {
+              if (filePath) {
+                currentFile = filePath;
+                const rangeStr = colonRange
+                  ? `#L${colonRange.replace(/[-–]/g, "-L")}`
+                  : hashRange
+                    ? `#${hashRange.replace(/–/g, "-")}`
+                    : "";
+                return `[${full}](helix-file://${encodeURIComponent(filePath)}${rangeStr})`;
+              }
+              if (standaloneLine && currentFile) {
+                const normLine = standaloneLine.replace(/–/g, "-");
+                return `[${full}](helix-file://${encodeURIComponent(currentFile)}#${normLine})`;
+              }
+              return full;
+            },
+          );
+        })
+        .join("");
+    })
+    .join("");
+}
+
 function allowSafeAndFileUrls(url: string): string {
   const trimmed = url.trim();
   if (
     trimmed.startsWith("http://") ||
     trimmed.startsWith("https://") ||
     trimmed.startsWith("mailto:") ||
-    trimmed.startsWith("file://")
+    trimmed.startsWith("file://") ||
+    trimmed.startsWith("helix-file://")
   ) {
     return trimmed;
   }
@@ -83,7 +253,15 @@ function allowSafeAndFileUrls(url: string): string {
 
 const REMARK_PLUGINS = [remarkGfm];
 
-const MARKDOWN_COMPONENTS: Components = {
+function createMarkdownComponents(
+  onOpenFileRef: React.RefObject<
+    ((path: string, range?: FileOpenRange) => void) | undefined
+  >,
+  knownFilesRef: React.RefObject<
+    Array<{ name: string; path: string }> | undefined
+  >,
+): Components {
+  return {
   h1: ({ children }) => (
     <h1 className="text-lg font-bold mt-3 mb-1.5">{children}</h1>
   ),
@@ -113,7 +291,7 @@ const MARKDOWN_COMPONENTS: Components = {
     <hr className="border-neutral-200 dark:border-neutral-700 my-3" />
   ),
   a: ({ href, children }) => {
-    const filePath = href ? fileUrlToPath(href) : null;
+    const fileTarget = href ? parseFileUrlTarget(href) : null;
     const isWeb =
       Boolean(href?.startsWith("http://")) ||
       Boolean(href?.startsWith("https://")) ||
@@ -121,16 +299,28 @@ const MARKDOWN_COMPONENTS: Components = {
     return (
       <a
         href={href || "#"}
-        title={filePath ?? href}
+        title={
+          fileTarget
+            ? fileTarget.range
+              ? `${fileTarget.path} (L${fileTarget.range.startLine}${fileTarget.range.endLine ? `-L${fileTarget.range.endLine}` : ""})`
+              : fileTarget.path
+            : href
+        }
         onClick={(e) => {
           e.preventDefault();
-          if (filePath) {
-            if (isLocalBackend()) {
-              openFileLink(filePath).catch((err) =>
+          if (fileTarget) {
+            if (onOpenFileRef.current) {
+              if (fileTarget.range) {
+                onOpenFileRef.current(fileTarget.path, fileTarget.range);
+              } else {
+                onOpenFileRef.current(fileTarget.path);
+              }
+            } else if (isLocalBackend()) {
+              openFileLink(fileTarget.path).catch((err) =>
                 console.error("Failed to open file link:", err),
               );
             } else if (navigator.clipboard) {
-              navigator.clipboard.writeText(filePath).catch(() => {});
+              navigator.clipboard.writeText(fileTarget.path).catch(() => {});
             }
           } else if (href && isWeb) {
             if (isLocalBackend()) {
@@ -153,6 +343,31 @@ const MARKDOWN_COMPONENTS: Components = {
     const isBlock = Boolean(className?.includes("language-"));
     if (isBlock) {
       return <code className={className}>{children}</code>;
+    }
+    if (onOpenFileRef.current) {
+      const rawText = extractInlineText(children);
+      const resolved = rawText
+        ? resolveInlineFileTarget(rawText, knownFilesRef.current)
+        : null;
+      if (resolved) {
+        return (
+          <button
+            type="button"
+            title={`Open ${resolved.path}`}
+            onClick={() => {
+              if (resolved.range) {
+                onOpenFileRef.current?.(resolved.path, resolved.range);
+              } else {
+                onOpenFileRef.current?.(resolved.path);
+              }
+            }}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/25 font-mono text-xs cursor-pointer transition-colors align-baseline"
+          >
+            <FileText className="h-3 w-3 shrink-0" />
+            <span>{children}</span>
+          </button>
+        );
+      }
     }
     return (
       <code className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-700/80 font-mono text-xs">
@@ -188,19 +403,34 @@ const MARKDOWN_COMPONENTS: Components = {
     </th>
   ),
   td: ({ children }) => <td className="px-3 py-2 align-top">{children}</td>,
-};
+  };
+}
 
 const MarkdownMessage = memo(function MarkdownMessage({
   content,
+  onOpenFile,
+  knownFiles,
 }: MarkdownMessageProps) {
+  const onOpenFileRef = useRef(onOpenFile);
+  onOpenFileRef.current = onOpenFile;
+  const knownFilesRef = useRef(knownFiles);
+  knownFilesRef.current = knownFiles;
+  const components = useMemo(
+    () => createMarkdownComponents(onOpenFileRef, knownFilesRef),
+    [],
+  );
+  const processedContent = useMemo(
+    () => (onOpenFile ? linkifyFileAndLineReferences(content) : content),
+    [content, Boolean(onOpenFile)],
+  );
   return (
     <div className="space-y-2.5 text-sm leading-relaxed break-words">
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         urlTransform={allowSafeAndFileUrls}
-        components={MARKDOWN_COMPONENTS}
+        components={components}
       >
-        {content}
+        {processedContent}
       </ReactMarkdown>
     </div>
   );

@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Code2,
   Copy,
   Eye,
@@ -14,6 +15,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Loader2,
+  Quote,
   RefreshCw,
   Search,
   Table2,
@@ -25,7 +27,7 @@ import {
 } from "../api";
 import type { WorkspaceFileContent } from "../types";
 import { cn } from "../lib/utils";
-import { highlightCodeToHtml } from "../utils/highlightCode";
+import { highlightCodeToLines } from "../utils/highlightCode";
 import MarkdownMessage from "./MarkdownMessage";
 import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 
@@ -179,6 +181,11 @@ interface OpenFileTab {
   error: string | null;
   data: WorkspaceFileContent | null;
   viewMode: "preview" | "code";
+  highlightRange?: {
+    startLine: number;
+    endLine: number;
+    nonce: number;
+  } | null;
 }
 
 export interface ModifiedFileBadge {
@@ -189,10 +196,21 @@ export interface ModifiedFileBadge {
 interface WorkspaceFilesViewProps {
   sessionId: string;
   workspaceDir?: string | null;
-  requestedFile?: { path: string; nonce: number } | null;
+  requestedFile?: {
+    path: string;
+    startLine?: number;
+    endLine?: number;
+    nonce: number;
+  } | null;
+  isVisible?: boolean;
   modifiedFiles?: Record<string, ModifiedFileBadge>;
   onConsumeRequestedFile?: () => void;
   onClose?: () => void;
+  onQuoteSelection?: (selection: {
+    text: string;
+    filePath: string;
+    fileLabel: string;
+  }) => void;
 }
 
 function fileBasename(p: string): string {
@@ -215,46 +233,125 @@ function normalizeForKey(p: string, workspaceDir?: string | null): string {
   return clean;
 }
 
+function renderHighlightedSearchLine(
+  line: string,
+  query: string,
+  activeOccurrenceIndex: number | null,
+): React.ReactNode {
+  const lowerLine = line.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  if (!lowerQuery) return line || " ";
+
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let occurrence = 0;
+  while (cursor <= lowerLine.length) {
+    const idx = lowerLine.indexOf(lowerQuery, cursor);
+    if (idx === -1) {
+      if (cursor < line.length) {
+        parts.push(line.slice(cursor));
+      }
+      break;
+    }
+    if (idx > cursor) {
+      parts.push(line.slice(cursor, idx));
+    }
+    const isActive = activeOccurrenceIndex === occurrence;
+    parts.push(
+      <mark
+        key={`${idx}-${occurrence}`}
+        data-active-match={isActive ? "true" : "false"}
+        className={cn(
+          "rounded-xs px-0.5 text-foreground",
+          isActive
+            ? "bg-amber-400/80 dark:bg-amber-400/70 text-neutral-950 font-medium"
+            : "bg-yellow-300/45 dark:bg-yellow-500/35",
+        )}
+      >
+        {line.slice(idx, idx + query.length)}
+      </mark>,
+    );
+    occurrence += 1;
+    cursor = idx + query.length;
+  }
+  return parts.length > 0 ? parts : " ";
+}
+
 function ShikiCodeBlock({
   code,
   language,
+  highlightRange,
+  searchQuery,
+  activeMatch,
 }: {
   code: string;
   language: string;
+  highlightRange?: { startLine: number; endLine: number } | null;
+  searchQuery?: string;
+  activeMatch?: { line: number; occurrenceInLine: number } | null;
 }) {
-  const [html, setHtml] = useState<string | null>(null);
+  const [shikiLines, setShikiLines] = useState<string[] | null>(null);
 
   useEffect(() => {
     let active = true;
-    setHtml(null);
-    highlightCodeToHtml(code, language).then((res) => {
-      if (active) setHtml(res);
+    setShikiLines(null);
+    highlightCodeToLines(code, language).then((res) => {
+      if (active) setShikiLines(res);
     });
     return () => {
       active = false;
     };
   }, [code, language]);
 
-  if (html) {
-    return (
-      <div
-        className="helix-shiki-code overflow-x-auto"
-        // Shiki escapes code tokens safely
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
-    );
-  }
+  const rawLines = useMemo(() => code.split(/\r?\n/), [code]);
+  const trimmedSearch = searchQuery?.trim() ?? "";
 
   return (
     <pre className="font-mono text-xs leading-relaxed text-foreground/95 overflow-x-auto">
-      {code.split("\n").map((line, i) => (
-        <div key={i} className="flex hover:bg-muted/30">
-          <span className="select-none w-11 shrink-0 pr-3 text-right text-muted-foreground/50 tabular-nums">
-            {i + 1}
-          </span>
-          <span className="whitespace-pre">{line}</span>
-        </div>
-      ))}
+      {rawLines.map((line, i) => {
+        const lineNum = i + 1;
+        const isRangeHighlighted = Boolean(
+          highlightRange &&
+            lineNum >= highlightRange.startLine &&
+            lineNum <= highlightRange.endLine,
+        );
+        const activeOcc =
+          activeMatch && activeMatch.line === lineNum
+            ? activeMatch.occurrenceInLine
+            : null;
+        const shikiLineHtml = !trimmedSearch ? shikiLines?.[i] : undefined;
+
+        return (
+          <div
+            key={lineNum}
+            data-line={lineNum}
+            data-highlighted={isRangeHighlighted ? "true" : "false"}
+            className={cn(
+              "flex border-l-2 transition-colors duration-700",
+              isRangeHighlighted
+                ? "bg-amber-500/20 border-l-amber-400"
+                : "border-l-transparent hover:bg-muted/30",
+            )}
+          >
+            <span className="select-none w-11 shrink-0 pr-3 text-right text-muted-foreground/50 tabular-nums">
+              {lineNum}
+            </span>
+            {shikiLineHtml !== undefined ? (
+              <span
+                className="flex-1 whitespace-pre"
+                // Shiki escapes code tokens safely
+                dangerouslySetInnerHTML={{ __html: shikiLineHtml || " " }}
+              />
+            ) : trimmedSearch ? (
+              <span className="flex-1 whitespace-pre">
+                {renderHighlightedSearchLine(line, trimmedSearch, activeOcc)}
+              </span>
+            ) : (
+              <span className="flex-1 whitespace-pre">{line || " "}</span>
+            )}
+          </div>
+        );
+      })}
     </pre>
   );
 }
@@ -263,8 +360,10 @@ export default function WorkspaceFilesView({
   sessionId,
   workspaceDir,
   requestedFile,
+  isVisible = true,
   modifiedFiles,
   onConsumeRequestedFile,
+  onQuoteSelection,
 }: WorkspaceFilesViewProps) {
   const [files, setFiles] = useState<string[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -282,6 +381,18 @@ export default function WorkspaceFilesView({
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileBodyRef = useRef<HTMLDivElement | null>(null);
+  const fileSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [showFileSearch, setShowFileSearch] = useState(false);
+  const [fileSearchQuery, setFileSearchQuery] = useState("");
+  const [fileSearchIndex, setFileSearchIndex] = useState(0);
+  const [fileSelectionAction, setFileSelectionAction] = useState<{
+    text: string;
+    left: number;
+    top: number;
+    filePath: string;
+    fileLabel: string;
+  } | null>(null);
 
   const loadFiles = useCallback(async () => {
     setLoadingList(true);
@@ -303,13 +414,31 @@ export default function WorkspaceFilesView({
   }, [loadFiles]);
 
   const openFile = useCallback(
-    async (rawPath: string, opts?: { background?: boolean }) => {
+    async (
+      rawPath: string,
+      opts?: {
+        background?: boolean;
+        startLine?: number;
+        endLine?: number;
+        nonce?: number;
+      },
+    ) => {
       const key = normalizeForKey(rawPath, workspaceDir);
       if (!key) return;
       const label = fileBasename(key);
       const previewKind = getPreviewKind(label);
+      const hasRange = typeof opts?.startLine === "number" && opts.startLine > 0;
+      const highlightRange = hasRange
+        ? {
+            startLine: opts!.startLine!,
+            endLine: Math.max(opts!.startLine!, opts!.endLine ?? opts!.startLine!),
+            nonce: opts?.nonce ?? Date.now(),
+          }
+        : undefined;
       const defaultMode: "preview" | "code" =
-        previewKind === "markdown" || previewKind === "svg" ? "preview" : "code";
+        hasRange || (previewKind !== "markdown" && previewKind !== "svg")
+          ? "code"
+          : "preview";
 
       if (!opts?.background) {
         setActiveTab(key);
@@ -317,7 +446,16 @@ export default function WorkspaceFilesView({
           const exists = prev.some((t) => t.key === key);
           if (exists) {
             return prev.map((t) =>
-              t.key === key ? { ...t, loading: true, error: null } : t,
+              t.key === key
+                ? {
+                    ...t,
+                    loading: true,
+                    error: null,
+                    ...(hasRange
+                      ? { viewMode: "code" as const, highlightRange }
+                      : {}),
+                  }
+                : t,
             );
           }
           return [
@@ -329,6 +467,7 @@ export default function WorkspaceFilesView({
               error: null,
               data: null,
               viewMode: defaultMode,
+              ...(highlightRange ? { highlightRange } : {}),
             },
           ];
         });
@@ -366,10 +505,21 @@ export default function WorkspaceFilesView({
 
   useEffect(() => {
     if (requestedFile?.path) {
-      void openFile(requestedFile.path);
+      void openFile(requestedFile.path, {
+        startLine: requestedFile.startLine,
+        endLine: requestedFile.endLine,
+        nonce: requestedFile.nonce,
+      });
       onConsumeRequestedFile?.();
     }
-  }, [requestedFile?.nonce, requestedFile?.path, openFile, onConsumeRequestedFile]);
+  }, [
+    requestedFile?.nonce,
+    requestedFile?.path,
+    requestedFile?.startLine,
+    requestedFile?.endLine,
+    openFile,
+    onConsumeRequestedFile,
+  ]);
 
   useEffect(() => {
     if (!fileTabContextMenu) return;
@@ -444,6 +594,213 @@ export default function WorkspaceFilesView({
     activeTab !== "__files__"
       ? openTabs.find((t) => t.key === activeTab) ?? null
       : null;
+
+  const clearFileSelection = useCallback(() => {
+    setFileSelectionAction(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore in non-browser environments
+    }
+  }, []);
+
+  const updateFileSelectionAction = useCallback(() => {
+    const container = fileBodyRef.current;
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (
+      !onQuoteSelection ||
+      !activeFileTab?.data ||
+      !container ||
+      !sel ||
+      sel.isCollapsed ||
+      sel.rangeCount === 0
+    ) {
+      setFileSelectionAction(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setFileSelectionAction(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const inside =
+      container.contains(range.commonAncestorContainer) ||
+      (Boolean(sel.anchorNode && container.contains(sel.anchorNode)) &&
+        Boolean(sel.focusNode && container.contains(sel.focusNode)));
+    if (!inside) {
+      setFileSelectionAction(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const viewportWidth =
+      typeof window !== "undefined" ? window.innerWidth : 0;
+    const viewportHeight =
+      typeof window !== "undefined" ? window.innerHeight : 0;
+    const pillWidth = 150;
+    const left =
+      viewportWidth > 0
+        ? Math.max(
+            8,
+            Math.min(
+              Math.max(rect.left, rect.right - pillWidth),
+              viewportWidth - pillWidth - 8,
+            ),
+          )
+        : rect.left;
+    const top =
+      viewportHeight > 0 && rect.bottom + 44 > viewportHeight
+        ? Math.max(8, rect.top - 40)
+        : rect.bottom + 6;
+    setFileSelectionAction({
+      text,
+      left,
+      top,
+      filePath: activeFileTab.data.relativePath || activeFileTab.data.path,
+      fileLabel: activeFileTab.label,
+    });
+  }, [activeFileTab, onQuoteSelection]);
+
+  useEffect(() => {
+    setFileSelectionAction(null);
+  }, [activeTab]);
+
+  const activeTabHighlight = activeFileTab?.highlightRange ?? null;
+  const activeTabHasData = Boolean(activeFileTab?.data);
+  useEffect(() => {
+    if (!activeTabHighlight || !activeTabHasData || !activeFileTab) return;
+    const targetLine = activeTabHighlight.startLine;
+    const container = fileBodyRef.current;
+    const lineEl = container?.querySelector<HTMLElement>(
+      `[data-line="${targetLine}"]`,
+    );
+    lineEl?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+
+    const tabKey = activeFileTab.key;
+    const nonce = activeTabHighlight.nonce;
+    const timer = setTimeout(() => {
+      setOpenTabs((prev) =>
+        prev.map((t) =>
+          t.key === tabKey && t.highlightRange?.nonce === nonce
+            ? { ...t, highlightRange: null }
+            : t,
+        ),
+      );
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [activeTabHighlight?.nonce, activeTabHasData, activeFileTab?.key]);
+
+  const fileSearchMatches = useMemo(() => {
+    const q = fileSearchQuery.trim().toLowerCase();
+    const content = activeFileTab?.data?.content;
+    if (!q || !content || activeFileTab?.data?.isBinary) return [];
+    const lines = content.split(/\r?\n/);
+    const matches: Array<{ line: number; occurrenceInLine: number }> = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const lowerLine = lines[i].toLowerCase();
+      let cursor = 0;
+      let occurrenceInLine = 0;
+      while (cursor <= lowerLine.length) {
+        const idx = lowerLine.indexOf(q, cursor);
+        if (idx === -1) break;
+        matches.push({ line: i + 1, occurrenceInLine });
+        occurrenceInLine += 1;
+        cursor = idx + q.length;
+      }
+    }
+    return matches;
+  }, [fileSearchQuery, activeFileTab?.data?.content, activeFileTab?.data?.isBinary]);
+
+  const normalizedSearchIndex =
+    fileSearchMatches.length > 0
+      ? ((fileSearchIndex % fileSearchMatches.length) + fileSearchMatches.length) %
+        fileSearchMatches.length
+      : 0;
+  const activeSearchMatch =
+    fileSearchMatches.length > 0
+      ? fileSearchMatches[normalizedSearchIndex]
+      : null;
+
+  useEffect(() => {
+    setFileSearchIndex(0);
+  }, [fileSearchQuery, activeTab]);
+
+  useEffect(() => {
+    if (!showFileSearch || !fileSearchQuery.trim() || !activeFileTab) return;
+    if (activeFileTab.viewMode === "preview") {
+      setOpenTabs((prev) =>
+        prev.map((t) =>
+          t.key === activeFileTab.key ? { ...t, viewMode: "code" } : t,
+        ),
+      );
+    }
+  }, [showFileSearch, fileSearchQuery, activeFileTab?.key, activeFileTab?.viewMode]);
+
+  useEffect(() => {
+    if (!activeSearchMatch || !fileBodyRef.current) return;
+    const el = fileBodyRef.current.querySelector<HTMLElement>(
+      `[data-line="${activeSearchMatch.line}"]`,
+    );
+    el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }, [activeSearchMatch?.line, normalizedSearchIndex]);
+
+  useEffect(() => {
+    if (!isVisible || !activeFileTab?.data || activeFileTab.data.isBinary) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowFileSearch(true);
+        setTimeout(() => {
+          fileSearchInputRef.current?.focus();
+          fileSearchInputRef.current?.select();
+        }, 0);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isVisible, activeFileTab?.key, activeFileTab?.data]);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const container = fileBodyRef.current;
+      const sel = window.getSelection();
+      if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setFileSelectionAction(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!container.contains(range.commonAncestorContainer)) {
+        setFileSelectionAction(null);
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () =>
+      document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
+
+  useEffect(() => {
+    if (!fileSelectionAction || !onQuoteSelection) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFileSelectionAction(null);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        onQuoteSelection({
+          text: fileSelectionAction.text,
+          filePath: fileSelectionAction.filePath,
+          fileLabel: fileSelectionAction.fileLabel,
+        });
+        clearFileSelection();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fileSelectionAction, onQuoteSelection, clearFileSelection]);
 
   const activePreviewKind = activeFileTab
     ? getPreviewKind(
@@ -791,30 +1148,122 @@ export default function WorkspaceFilesView({
                 />
               </button>
               {activeFileTab.data && !activeFileTab.data.isBinary && (
-                <button
-                  type="button"
-                  aria-label="Copy file content"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(
-                      activeFileTab.data?.content ?? "",
-                    );
-                    setCopiedPath(activeFileTab.key);
-                    setTimeout(() => setCopiedPath(null), 1500);
-                  }}
-                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
-                >
-                  {copiedPath === activeFileTab.key ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    aria-label="Find in file"
+                    title="Find in file (Ctrl+F)"
+                    onClick={() => {
+                      setShowFileSearch((v) => {
+                        const next = !v;
+                        if (next) {
+                          setTimeout(() => {
+                            fileSearchInputRef.current?.focus();
+                            fileSearchInputRef.current?.select();
+                          }, 0);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={cn(
+                      "p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground",
+                      showFileSearch && "bg-primary/15 text-primary",
+                    )}
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Copy file content"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(
+                        activeFileTab.data?.content ?? "",
+                      );
+                      setCopiedPath(activeFileTab.key);
+                      setTimeout(() => setCopiedPath(null), 1500);
+                    }}
+                    className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                  >
+                    {copiedPath === activeFileTab.key ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </>
               )}
             </div>
           </div>
 
+          {showFileSearch &&
+            activeFileTab.data &&
+            !activeFileTab.data.isBinary && (
+              <div className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 border-b border-border/60 bg-muted/30 text-xs">
+                <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <input
+                  ref={fileSearchInputRef}
+                  type="text"
+                  aria-label="Find in file"
+                  placeholder="Find in file..."
+                  value={fileSearchQuery}
+                  onChange={(e) => setFileSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setShowFileSearch(false);
+                    } else if (e.key === "Enter" && fileSearchMatches.length > 0) {
+                      e.preventDefault();
+                      setFileSearchIndex((prev) =>
+                        e.shiftKey ? prev - 1 : prev + 1,
+                      );
+                    }
+                  }}
+                  className="flex-1 min-w-0 h-6 px-2 rounded border border-input bg-background text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+                <span className="text-[11px] text-muted-foreground tabular-nums shrink-0 min-w-[54px] text-right">
+                  {fileSearchQuery.trim()
+                    ? fileSearchMatches.length > 0
+                      ? `${normalizedSearchIndex + 1} of ${fileSearchMatches.length}`
+                      : "No results"
+                    : ""}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Previous match"
+                  disabled={fileSearchMatches.length === 0}
+                  onClick={() => setFileSearchIndex((prev) => prev - 1)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next match"
+                  disabled={fileSearchMatches.length === 0}
+                  onClick={() => setFileSearchIndex((prev) => prev + 1)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Close file search"
+                  onClick={() => setShowFileSearch(false)}
+                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
           {/* File Body */}
-          <div className="flex-1 overflow-auto p-3">
+          <div
+            ref={fileBodyRef}
+            onMouseUp={updateFileSelectionAction}
+            onKeyUp={updateFileSelectionAction}
+            onScroll={() => setFileSelectionAction(null)}
+            className="flex-1 overflow-auto p-3"
+          >
             {activeFileTab.loading && !activeFileTab.data ? (
               <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -920,6 +1369,9 @@ export default function WorkspaceFilesView({
                   <ShikiCodeBlock
                     code={activeFileTab.data.content}
                     language={activeFileTab.data.language}
+                    highlightRange={activeFileTab.highlightRange}
+                    searchQuery={showFileSearch ? fileSearchQuery : undefined}
+                    activeMatch={showFileSearch ? activeSearchMatch : null}
                   />
                 )}
               </>
@@ -999,6 +1451,35 @@ export default function WorkspaceFilesView({
             </div>
           );
         })()}
+
+      {fileSelectionAction && onQuoteSelection && (
+        <div
+          role="toolbar"
+          aria-label="File selection actions"
+          style={{ left: fileSelectionAction.left, top: fileSelectionAction.top }}
+          className="fixed z-50 rounded-full border border-border bg-card/95 backdrop-blur-sm shadow-lg overflow-hidden text-xs flex items-center"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onQuoteSelection({
+                text: fileSelectionAction.text,
+                filePath: fileSelectionAction.filePath,
+                fileLabel: fileSelectionAction.fileLabel,
+              });
+              clearFileSelection();
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent text-foreground transition-colors"
+          >
+            <Quote className="h-3.5 w-3.5 text-primary" />
+            <span>Quote</span>
+            <kbd className="text-[10px] text-muted-foreground font-mono">
+              Ctrl+L
+            </kbd>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

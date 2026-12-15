@@ -64,6 +64,7 @@ import type {
   SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
+  TeamworkArtifactFile,
   TeamworkNote,
   TeamworkRun,
   TeamworkRunStats,
@@ -429,6 +430,8 @@ export default function SessionView({
   );
   const [workspaceFileRequest, setWorkspaceFileRequest] = useState<{
     path: string;
+    startLine?: number;
+    endLine?: number;
     nonce: number;
   } | null>(null);
   const [modifiedFilesByPath, setModifiedFilesByPath] = useState<
@@ -470,6 +473,9 @@ export default function SessionView({
   const [teamworkStats, setTeamworkStats] = useState<TeamworkRunStats | null>(
     null,
   );
+  const [teamworkArtifacts, setTeamworkArtifacts] = useState<
+    TeamworkArtifactFile[]
+  >([]);
   const [showTeamworkDrawer, setShowTeamworkDrawer] = useState(false);
   const [showTeamworkSetup, setShowTeamworkSetup] = useState(false);
   const [pendingTeamworkGoal, setPendingTeamworkGoal] = useState<string | null>(
@@ -490,9 +496,9 @@ export default function SessionView({
   const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
     number | null
   >(null);
-  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<
-    "chat" | "dag" | "files"
-  >("chat");
+  const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<"chat" | "dag">(
+    "chat",
+  );
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
@@ -547,8 +553,22 @@ export default function SessionView({
     return Number.isFinite(saved) && saved >= 300 && saved <= 960 ? saved : 420;
   });
   const [sidePanelTab, setSidePanelTab] = useState<
-    "console" | "log" | "changes" | "subagents" | "browser"
+    "console" | "log" | "changes" | "subagents" | "browser" | "files"
   >("console");
+  const openWorkspaceFile = (
+    filePath: string,
+    range?: { startLine: number; endLine?: number },
+  ) => {
+    setHasOpenedFilesView(true);
+    setWorkspaceFileRequest({
+      path: filePath,
+      startLine: range?.startLine,
+      endLine: range?.endLine,
+      nonce: Date.now(),
+    });
+    setSidePanelTab("files");
+    setShowSidePanel(true);
+  };
   const [browserState, setBrowserState] = useState<BrowserState>({
     url: "",
     title: "",
@@ -964,6 +984,7 @@ export default function SessionView({
               setTeamworkTasks([]);
               setTeamworkNotes([]);
               setTeamworkStats(null);
+              setTeamworkArtifacts([]);
             }
             return;
           }
@@ -981,6 +1002,7 @@ export default function SessionView({
               setTeamworkTasks(snap.tasks);
               setTeamworkNotes(snap.notes);
               setTeamworkStats(snap.stats ?? null);
+              setTeamworkArtifacts(snap.artifacts ?? []);
             })
             .catch(() => {});
         })
@@ -994,6 +1016,17 @@ export default function SessionView({
       const run = event.payload;
       if (!run || run.session_id !== session.id) return;
       setActiveTeamworkRun(run);
+      if (
+        run.status === "synthesizing" ||
+        run.status === "completed"
+      ) {
+        getTeamworkRunSnapshot?.(run.id)
+          ?.then((snap) => {
+            if (!active) return;
+            setTeamworkArtifacts(snap.artifacts ?? []);
+          })
+          .catch(() => {});
+      }
       if (
         run.status === "completed" ||
         run.status === "failed" ||
@@ -2714,6 +2747,26 @@ export default function SessionView({
                     role="menuitem"
                     onClick={() => {
                       setShowHeaderOverflowMenu(false);
+                      if (showSidePanel && sidePanelTab === "files") {
+                        setShowSidePanel(false);
+                      } else {
+                        setHasOpenedFilesView(true);
+                        setSidePanelTab("files");
+                        setShowSidePanel(true);
+                      }
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Files</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderOverflowMenu(false);
                       if (showSidePanel && sidePanelTab === "browser") {
                         setShowSidePanel(false);
                       } else {
@@ -2730,6 +2783,26 @@ export default function SessionView({
                     {browserState.isOpen && (
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderOverflowMenu(false);
+                      if (showSidePanel && sidePanelTab === "files") {
+                        setShowSidePanel(false);
+                      } else {
+                        setHasOpenedFilesView(true);
+                        setSidePanelTab("files");
+                        setShowSidePanel(true);
+                      }
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Files</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -2817,6 +2890,30 @@ export default function SessionView({
                   </span>
                 </Button>
               )}
+              <Button
+                variant={
+                  showSidePanel && sidePanelTab === "files"
+                    ? "secondary"
+                    : "outline"
+                }
+                size="xs"
+                aria-label="Files"
+                title="Toggle Files panel"
+                onClick={() => {
+                  if (showSidePanel && sidePanelTab === "files") {
+                    setShowSidePanel(false);
+                  } else {
+                    setHasOpenedFilesView(true);
+                    setSidePanelTab("files");
+                    setShowSidePanel(true);
+                  }
+                }}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span className={compact ? "sr-only" : "max-lg:hidden"}>
+                  Files
+                </span>
+              </Button>
               <Button
                 variant={
                   showSidePanel && sidePanelTab === "browser"
@@ -2939,10 +3036,7 @@ export default function SessionView({
           </>
         )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {(teamworkEnabled ||
-            activeTeamworkRun ||
-            Boolean(session.project_id) ||
-            teamworkCanvasTab === "files") && (
+          {(teamworkEnabled || activeTeamworkRun) && (
             <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/30">
               <div
                 role="tablist"
@@ -2964,87 +3058,48 @@ export default function SessionView({
                   <MessageSquare className="h-3.5 w-3.5" />
                   <span>Chat</span>
                 </button>
-                {(teamworkEnabled || activeTeamworkRun) && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={teamworkCanvasTab === "dag"}
-                    onClick={() => {
-                      setTeamworkCanvasTab("dag");
-                      if (showTeamworkDrawer && teamworkDrawerTab === "board") {
-                        if (
-                          teamworkTasks.some((t) => Boolean(t.worker_session_id))
-                        ) {
-                          setTeamworkDrawerTab("workers");
-                        } else {
-                          setShowTeamworkDrawer(false);
-                        }
-                      }
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
-                      teamworkCanvasTab === "dag"
-                        ? "bg-card text-foreground shadow-xs border-violet-500"
-                        : "text-muted-foreground hover:text-foreground border-transparent",
-                    )}
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                    <span>{compact ? "Graph" : "Execution Graph"}</span>
-                    {teamworkTasks.length > 0 && (
-                      <span className="px-1.5 py-0 rounded-full bg-violet-500/15 text-violet-400 text-[10px]">
-                        {teamworkTasks.length}
-                      </span>
-                    )}
-                    {teamworkTasks.some((t) => t.status === "in_progress") && (
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse"
-                      />
-                    )}
-                  </button>
-                )}
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={teamworkCanvasTab === "files"}
+                  aria-selected={teamworkCanvasTab === "dag"}
                   onClick={() => {
-                    setHasOpenedFilesView(true);
-                    setTeamworkCanvasTab("files");
+                    setTeamworkCanvasTab("dag");
+                    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
+                      if (
+                        teamworkTasks.some((t) => Boolean(t.worker_session_id))
+                      ) {
+                        setTeamworkDrawerTab("workers");
+                      } else {
+                        setShowTeamworkDrawer(false);
+                      }
+                    }
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
-                    teamworkCanvasTab === "files"
-                      ? "bg-card text-foreground shadow-xs border-primary"
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
+                    teamworkCanvasTab === "dag"
+                      ? "bg-card text-foreground shadow-xs border-violet-500"
                       : "text-muted-foreground hover:text-foreground border-transparent",
                   )}
                 >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>Files</span>
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span>{compact ? "Graph" : "Execution Graph"}</span>
+                  {teamworkTasks.length > 0 && (
+                    <span className="px-1.5 py-0 rounded-full bg-violet-500/15 text-violet-400 text-[10px]">
+                      {teamworkTasks.length}
+                    </span>
+                  )}
+                  {teamworkTasks.some((t) => t.status === "in_progress") && (
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse"
+                    />
+                  )}
                 </button>
               </div>
             </div>
           )}
 
-          {(hasOpenedFilesView || teamworkCanvasTab === "files") && (
-            <div
-              className={
-                teamworkCanvasTab === "files"
-                  ? "flex-1 flex flex-col min-w-0 min-h-0"
-                  : "hidden"
-              }
-            >
-              <WorkspaceFilesView
-                sessionId={session.id}
-                workspaceDir={projectWorkingDir}
-                requestedFile={workspaceFileRequest}
-                modifiedFiles={modifiedFilesByPath}
-                onConsumeRequestedFile={() => setWorkspaceFileRequest(null)}
-                onClose={() => setTeamworkCanvasTab("chat")}
-              />
-            </div>
-          )}
-
-          {teamworkCanvasTab === "files" ? null : teamworkCanvasTab === "dag" &&
+          {teamworkCanvasTab === "dag" &&
             (teamworkEnabled || activeTeamworkRun) ? (
             activeTeamworkRun && teamworkTasks.length > 0 ? (
               <TeamworkDagGraph
@@ -3064,11 +3119,7 @@ export default function SessionView({
                   setShowTeamworkDrawer(true);
                 }}
                 onOpenWorkerSession={onOpenSession}
-                onOpenWorkspaceFile={(filePath) => {
-                  setHasOpenedFilesView(true);
-                  setWorkspaceFileRequest({ path: filePath, nonce: Date.now() });
-                  setTeamworkCanvasTab("files");
-                }}
+                onOpenWorkspaceFile={openWorkspaceFile}
                 onRetryTask={(taskId, role, agentId, configOptions) => {
                   void retryTeamworkTask(
                     taskId,
@@ -3668,12 +3719,20 @@ export default function SessionView({
                           Show raw planner output
                         </summary>
                         <div className="mt-2 pt-2 border-t border-border/50">
-                          <MarkdownMessage content={msg.content} />
+                          <MarkdownMessage
+                            content={msg.content}
+                            onOpenFile={openWorkspaceFile}
+                            knownFiles={teamworkArtifacts}
+                          />
                         </div>
                       </details>
                     </div>
                   ) : (
-                    <MarkdownMessage content={msg.content} />
+                    <MarkdownMessage
+                      content={msg.content}
+                      onOpenFile={openWorkspaceFile}
+                      knownFiles={teamworkArtifacts}
+                    />
                   )}
                   <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
                     {durationMs !== null ? (
@@ -3734,6 +3793,8 @@ export default function SessionView({
             run={activeTeamworkRun}
             tasks={teamworkTasks}
             stats={teamworkStats}
+            artifacts={teamworkArtifacts}
+            onOpenArtifact={openWorkspaceFile}
             isBoardOpen={showTeamworkDrawer}
             plannerLivePreview={
               activeTeamworkRun.status === "planning"
@@ -5172,11 +5233,25 @@ export default function SessionView({
                 >
                   Browser
                 </button>
+                <button
+                  onClick={() => {
+                    setHasOpenedFilesView(true);
+                    setSidePanelTab("files");
+                  }}
+                  className={`px-2 py-1 rounded ${
+                    sidePanelTab === "files"
+                      ? "bg-neutral-800 text-white font-semibold"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Files
+                </button>
               </div>
               <div className="flex items-center gap-2">
                 {sidePanelTab !== "changes" &&
                   sidePanelTab !== "subagents" &&
-                  sidePanelTab !== "browser" && (
+                  sidePanelTab !== "browser" &&
+                  sidePanelTab !== "files" && (
                   <button
                     onClick={() =>
                       sidePanelTab === "console"
@@ -5198,7 +5273,30 @@ export default function SessionView({
               </div>
             </div>
 
-            {sidePanelTab === "console" ? (
+            {(hasOpenedFilesView || sidePanelTab === "files") && (
+              <div
+                className={
+                  sidePanelTab === "files"
+                    ? "flex-1 flex flex-col min-w-0 min-h-0 bg-background text-foreground"
+                    : "hidden"
+                }
+              >
+                <WorkspaceFilesView
+                  sessionId={session.id}
+                  workspaceDir={projectWorkingDir}
+                  requestedFile={workspaceFileRequest}
+                  isVisible={showSidePanel && sidePanelTab === "files"}
+                  modifiedFiles={modifiedFilesByPath}
+                  onConsumeRequestedFile={() => setWorkspaceFileRequest(null)}
+                  onClose={() => setShowSidePanel(false)}
+                  onQuoteSelection={({ text, filePath }) =>
+                    handleQuoteSelection(`[${filePath}] ${text}`)
+                  }
+                />
+              </div>
+            )}
+
+            {sidePanelTab === "files" ? null : sidePanelTab === "console" ? (
               <div className="flex-1 overflow-auto p-3 font-mono text-xs space-y-2">
                 {consoleEntries.length === 0 ? (
                   <p className="text-neutral-500">
@@ -5392,11 +5490,7 @@ export default function SessionView({
             }}
             onOpenWorkerSession={onOpenSession}
             workspaceDir={projectWorkingDir}
-            onOpenWorkspaceFile={(filePath) => {
-              setHasOpenedFilesView(true);
-              setWorkspaceFileRequest({ path: filePath, nonce: Date.now() });
-              setTeamworkCanvasTab("files");
-            }}
+            onOpenWorkspaceFile={openWorkspaceFile}
           />
           </>
         )}

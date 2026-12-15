@@ -181,6 +181,14 @@ pub struct TeamworkRunStats {
     pub by_task: HashMap<String, TeamworkTaskStats>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamworkArtifactFile {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamworkRunSnapshot {
@@ -188,6 +196,8 @@ pub struct TeamworkRunSnapshot {
     pub tasks: Vec<TeamworkTask>,
     pub notes: Vec<TeamworkNote>,
     pub stats: TeamworkRunStats,
+    #[serde(default)]
+    pub artifacts: Vec<TeamworkArtifactFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1118,6 +1128,51 @@ pub async fn get_teamwork_run_stats(
     Ok(stats)
 }
 
+fn collect_artifacts_in_dir(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    depth: usize,
+    out: &mut Vec<TeamworkArtifactFile>,
+) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_artifacts_in_dir(root, &path, depth + 1, out);
+        } else if meta.is_file() {
+            let name = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(TeamworkArtifactFile {
+                name,
+                path: path.to_string_lossy().to_string(),
+                size_bytes: meta.len(),
+            });
+        }
+    }
+}
+
+pub fn list_teamwork_run_artifacts(run_id: &str) -> Vec<TeamworkArtifactFile> {
+    let dir = engine::teamwork_run_artifacts_dir(run_id);
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    collect_artifacts_in_dir(&dir, &dir, 0, &mut out);
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 pub async fn get_teamwork_run_snapshot(
     db: &Db,
     run_id: String,
@@ -1126,11 +1181,13 @@ pub async fn get_teamwork_run_snapshot(
     let tasks = list_teamwork_tasks(db, &run_id).await?;
     let notes = list_teamwork_notes(db, &run_id).await?;
     let stats = get_teamwork_run_stats(db, &run_id).await?;
+    let artifacts = list_teamwork_run_artifacts(&run_id);
     Ok(TeamworkRunSnapshot {
         run,
         tasks,
         notes,
         stats,
+        artifacts,
     })
 }
 

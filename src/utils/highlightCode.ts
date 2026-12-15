@@ -61,3 +61,20 @@ export async function highlightCodeToHtml(
     return null;
   }
 }
+
+export async function highlightCodeToLines(
+  code: string,
+  language: string,
+): Promise<string[] | null> {
+  const html = await highlightCodeToHtml(code, language);
+  if (!html) return null;
+
+  const lineCount = code.split(/\r?\n/).length;
+  const matches = Array.from(
+    html.matchAll(/<span class="line">([\s\S]*?)<\/span>(?=\n|<\/code>)/g),
+  );
+  if (matches.length !== lineCount) {
+    return null;
+  }
+  return matches.map((m) => m[1]);
+}

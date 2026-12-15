@@ -4243,6 +4243,17 @@ fn is_allowed_external_image_path(canonical: &std::path::Path) -> bool {
     false
 }
 
+fn is_allowed_teamwork_artifact_path(canonical: &std::path::Path) -> bool {
+    if let Ok(artifacts_root) =
+        std::fs::canonicalize(std::env::temp_dir().join("helix-teamwork"))
+    {
+        if canonical.starts_with(&artifacts_root) {
+            return true;
+        }
+    }
+    false
+}
+
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
@@ -4281,15 +4292,45 @@ pub fn read_workspace_file_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
-    let candidate = if req_p.is_absolute() {
+    let mut candidate = if req_p.is_absolute() {
         req_p
     } else {
         root.join(req_p)
     };
+    if !candidate.exists()
+        && !std::path::Path::new(&norm_req).is_absolute()
+        && !norm_req.contains('/')
+        && !norm_req.contains('\\')
+    {
+        let matches = list_workspace_files(working_dir, Some(&norm_req));
+        let lower_req = norm_req.to_lowercase();
+        let best = matches
+            .into_iter()
+            .filter(|rel| {
+                std::path::Path::new(rel)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.to_lowercase() == lower_req)
+                    .unwrap_or(false)
+            })
+            .min_by_key(|rel| {
+                let exact = std::path::Path::new(rel)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    == Some(norm_req.as_str());
+                (if exact { 0 } else { 1 }, rel.len())
+            });
+        if let Some(rel) = best {
+            candidate = root.join(rel);
+        }
+    }
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
-    if !canonical.starts_with(&root) && !is_allowed_external_image_path(&canonical) {
+    if !canonical.starts_with(&root)
+        && !is_allowed_external_image_path(&canonical)
+        && !is_allowed_teamwork_artifact_path(&canonical)
+    {
         return Err("Path is outside the workspace directory".to_string());
     }
 

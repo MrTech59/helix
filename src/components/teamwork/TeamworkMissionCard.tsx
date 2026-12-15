@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  FileText,
   GitBranch,
   GitMerge,
   LayoutGrid,
@@ -16,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  TeamworkArtifactFile,
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
@@ -41,9 +43,11 @@ interface TeamworkMissionCardProps {
   run: TeamworkRun;
   tasks: TeamworkTask[];
   stats?: TeamworkRunStats | null;
+  artifacts?: TeamworkArtifactFile[];
   isBoardOpen?: boolean;
   plannerLivePreview?: PlannerLivePreview | null;
   onOpenBoard: () => void;
+  onOpenArtifact?: (path: string) => void;
   onInspectWorker?: (taskId: string) => void;
   onApprove: (runId: string) => void;
   onRefinePlan?: (runId: string, feedback: string) => Promise<void> | void;
@@ -62,13 +66,21 @@ const STATUS_BADGE: Record<string, string> = {
   cancelled: "bg-muted text-muted-foreground border-border",
 };
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function TeamworkMissionCard({
   run,
   tasks,
   stats,
+  artifacts = [],
   isBoardOpen = false,
   plannerLivePreview,
   onOpenBoard,
+  onOpenArtifact,
   onInspectWorker,
   onApprove,
   onRefinePlan,
@@ -362,6 +374,29 @@ export default function TeamworkMissionCard({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {artifacts.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-border/60"
+          aria-label="Deliverable files"
+        >
+          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground mr-1">
+            Deliverables
+          </span>
+          {artifacts.map((art) => (
+            <button
+              key={art.path}
+              type="button"
+              title={`${art.path} (${formatBytes(art.sizeBytes)})`}
+              onClick={() => onOpenArtifact?.(art.path)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 px-2 py-1 text-[11px] font-mono text-blue-500 dark:text-blue-400 transition-colors cursor-pointer"
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="truncate max-w-[220px]">{art.name}</span>
+            </button>
+          ))}
         </div>
       )}
 

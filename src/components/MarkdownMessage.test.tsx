@@ -101,4 +101,70 @@ describe("MarkdownMessage", () => {
     expect(pBefore.isConnected).toBe(true);
     expect(screen.getByText("First paragraph updated")).toBe(pBefore);
   });
+
+  it("opens file:// links, known deliverable inline code, and workspace file paths via onOpenFile", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+
+    render(
+      <MarkdownMessage
+        onOpenFile={onOpenFile}
+        knownFiles={[
+          {
+            name: "T2-helix-inventory.md",
+            path: "C:\\temp\\helix-teamwork\\run-1\\T2-helix-inventory.md",
+          },
+        ]}
+        content={
+          "See [Report](file:///C:/temp/report.md), `T2-helix-inventory.md`, `src/types.ts:42`, and `useState`."
+        }
+      />,
+    );
+
+    await user.click(screen.getByRole("link", { name: "Report" }));
+    expect(onOpenFile).toHaveBeenCalledWith("C:/temp/report.md");
+
+    await user.click(
+      screen.getByRole("button", { name: "T2-helix-inventory.md" }),
+    );
+    expect(onOpenFile).toHaveBeenCalledWith(
+      "C:\\temp\\helix-teamwork\\run-1\\T2-helix-inventory.md",
+    );
+
+    await user.click(screen.getByRole("button", { name: "src/types.ts:42" }));
+    expect(onOpenFile).toHaveBeenCalledWith("src/types.ts", { startLine: 42 });
+
+    // Non-file inline code remains a plain <code> element, not a button
+    expect(
+      screen.queryByRole("button", { name: "useState" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("useState").tagName).toBe("CODE");
+  });
+
+  it("linkifies contextual filenames and line ranges like (SubagentPanel.tsx) and (L172-L507)", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+
+    render(
+      <MarkdownMessage
+        onOpenFile={onOpenFile}
+        content="Frontend Auditor — Supported Subagent Sources (SubagentPanel.tsx): Parsed via parseSubagentRunsFromToolCall (L172-L507) with backfill (L593-L624)."
+      />,
+    );
+
+    await user.click(screen.getByRole("link", { name: "SubagentPanel.tsx" }));
+    expect(onOpenFile).toHaveBeenCalledWith("SubagentPanel.tsx");
+
+    await user.click(screen.getByRole("link", { name: "L172-L507" }));
+    expect(onOpenFile).toHaveBeenCalledWith("SubagentPanel.tsx", {
+      startLine: 172,
+      endLine: 507,
+    });
+
+    await user.click(screen.getByRole("link", { name: "L593-L624" }));
+    expect(onOpenFile).toHaveBeenCalledWith("SubagentPanel.tsx", {
+      startLine: 593,
+      endLine: 624,
+    });
+  });
 });
