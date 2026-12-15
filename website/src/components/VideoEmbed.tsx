@@ -28,7 +28,7 @@ export function VideoEmbed({
     >
       <div className="relative aspect-video w-full bg-surface-950">
         <video
-          className="h-full w-full object-cover"
+          className="block h-full w-full object-contain"
           controls
           playsInline
           muted
@@ -42,7 +42,6 @@ export function VideoEmbed({
             src={getCaptionVttPath(videoFilename)}
             srcLang="en"
             label="English captions"
-            default
           />
           Your browser does not support HTML5 video playback.
         </video>

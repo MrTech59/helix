@@ -6,45 +6,27 @@ Helix is a local-first desktop and mobile/web harness for orchestrating **ACP (A
 
 ---
 
-## Prerequisites
+## Download & Install the Desktop App
 
-- **Node.js** (v20+) and **npm**
-- **Rust** (stable toolchain via [rustup](https://rustup.rs/))
-- **Ubuntu / Debian** (for Tauri desktop builds only):
-  ```bash
-  sudo apt update && sudo apt install -y \
-    libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-    patchelf pkg-config libssl-dev libgtk-3-dev
-  ```
+Download the latest precompiled desktop installer from [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest):
 
----
+1. Choose either the **NSIS installer** (`Helix_<version>_x64-setup.exe`) or the **MSI installer** (`Helix_<version>_x64_en-US.msi`).
+2. Run the installer and launch **Helix** from the Start Menu.
+3. Future releases are delivered automatically through the built-in updater (**Settings → About**).
 
-## Install & Run the Desktop App
-
-Clone the repository, install frontend dependencies, and launch the Tauri desktop app:
-
-```bash
-git clone https://github.com/jodendaal/helix-acp-harness.git
-cd helix-acp-harness
-npm install
-npm run tauri dev
-```
-
-To build a release desktop installer:
-
-```bash
-npm run tauri build
-```
+> **Tip:** Want Helix ready when you sign in? Enable **Start with Windows** under **Settings → Chat**.
 
 ---
 
 ## Run the Headless Web Server (Optional)
 
-If you want to run Helix on a remote machine or access it from a browser or phone, build the web UI and start `helix-server`:
+If you want to access Helix from another browser or phone, you have two options:
+
+1. **Embedded Remote Access (zero CLI setup)**: Inside the desktop app, open **Backends & Paired Devices → Remote Access (This Machine)** and toggle **Enable remote access server** on.
+2. **Standalone `helix-server` Binary**: On an always-on host, run the precompiled `helix-server` binary with the bundled web UI directory:
 
 ```bash
-npm run build
-cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist
+helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
 ```
 
 See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for pairing instructions, environment variables, and PWA installation.

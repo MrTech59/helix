@@ -1,6 +1,7 @@
 import landingRaw from '../../content/landing.md?raw';
 
 export const REPO_URL = 'https://github.com/jodendaal/helix-acp-harness';
+export const RELEASES_URL = 'https://github.com/jodendaal/helix-acp-harness/releases/latest';
 export const SITE_TITLE = 'Helix — One Unified Harness for Every ACP Coding Agent';
 export const SITE_DESCRIPTION =
   'Stop juggling incompatible AI coding tools. Orchestrate every ACP agent, run multi-model Agent Teamwork, and reconnect from anywhere with Helix.';
@@ -203,13 +204,13 @@ export const CAPABILITIES: CapabilityRow[] = [
   },
 ];
 
-export const QUICKSTART_CODE = `# 1. Desktop app (Tauri v2)
-npm install
-npm run tauri dev
+export const QUICKSTART_CODE = `# 1. Desktop App (Windows Installer)
+# Download the latest Helix_*_x64-setup.exe or .msi from:
+# https://github.com/jodendaal/helix-acp-harness/releases/latest
+# Run the installer — existing installations update automatically.
 
-# 2. Standalone headless server + Web/PWA UI
-npm run build
-cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist`;
+# 2. Standalone Headless Server (precompiled binary + Web/PWA UI)
+helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist`;
 
 export const FAQS: FaqItem[] = [
   {

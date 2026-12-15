@@ -93,16 +93,16 @@ Start a job at your desk, close your laptop, and check in from your phone or ano
 
 ## Quickstart
 
-Run the desktop app locally or start the standalone headless server:
+Install the precompiled Helix desktop app from GitHub Releases or start the standalone `helix-server` binary:
 
 ```bash
-# 1. Desktop app (Tauri v2)
-npm install
-npm run tauri dev
+# 1. Desktop App (Windows Installer)
+# Download the latest Helix_*_x64-setup.exe or .msi from:
+# https://github.com/jodendaal/helix-acp-harness/releases/latest
+# Run the installer — existing installations update automatically.
 
-# 2. Standalone headless server + Web/PWA UI
-npm run build
-cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist
+# 2. Standalone Headless Server (precompiled binary + Web/PWA UI)
+helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
 ```
 
 Open the printed `http://<host>:7878/?pair=<CODE>` URL or scan the QR code in your terminal to pair any browser or phone.

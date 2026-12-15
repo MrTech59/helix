@@ -23,7 +23,7 @@ import {
   HERO_DATA,
   PROBLEM_ITEMS,
   QUICKSTART_CODE,
-  REPO_URL,
+  RELEASES_URL,
   SOLUTION_PILLARS,
 } from '../lib/landing';
 import { withBase } from '../lib/media';
@@ -52,7 +52,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           className="pointer-events-none absolute inset-x-0 -top-40 h-[500px] bg-[radial-gradient(ellipse_at_top,rgba(59,130,246,0.18),transparent_65%)]"
           aria-hidden="true"
         />
-        <div className="relative mx-auto max-w-7xl px-4 pt-14 pb-20 sm:px-6 lg:px-8 lg:pt-20 lg:pb-24">
+        <div className="relative mx-auto max-w-7xl px-4 pt-10 pb-14 sm:px-6 lg:px-8 lg:pt-14 lg:pb-16">
           <div className="mx-auto max-w-4xl text-center">
             <div className="inline-flex items-center gap-2 rounded-full border border-brand-500/30 bg-brand-500/10 px-3.5 py-1 text-xs font-medium text-brand-300 mb-6">
               <span className="h-2 w-2 rounded-full bg-brand-400 animate-pulse" />
@@ -107,7 +107,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           </div>
 
           {/* Hero Video */}
-          <div className="mx-auto mt-12 max-w-5xl">
+          <div className="mx-auto mt-8 max-w-4xl">
             <VideoEmbed
               videoFilename={HERO_DATA.videoFilename}
               posterFilename={HERO_DATA.posterFilename}
@@ -363,8 +363,11 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             </div>
             <h2 className="text-3xl font-bold tracking-tight text-white">Quickstart</h2>
             <p className="mt-3 text-base text-slate-300">
-              Run the desktop app locally or start the standalone headless server, then open the
-              printed <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300 font-mono text-sm">http://&lt;host&gt;:7878/?pair=&lt;CODE&gt;</code> URL or scan the QR code in your terminal.
+              Install the precompiled Helix desktop app from GitHub Releases or start the standalone{' '}
+              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300 font-mono text-sm">helix-server</code>{' '}
+              binary, then open the printed{' '}
+              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300 font-mono text-sm">http://&lt;host&gt;:7878/?pair=&lt;CODE&gt;</code>{' '}
+              URL or scan the QR code.
             </p>
           </div>
 
@@ -388,13 +391,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               <ArrowRight className="h-4 w-4" />
             </a>
             <a
-              href={REPO_URL}
+              href={RELEASES_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-5 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
             >
               <Github className="h-4 w-4" />
-              Clone on GitHub
+              Download Latest Release
             </a>
           </div>
         </div>

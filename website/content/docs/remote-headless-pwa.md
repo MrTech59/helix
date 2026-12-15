@@ -24,18 +24,14 @@ You can view and revoke **Paired devices** at any time from the same panel.
 
 ## Option 2: Standalone Headless Server (`helix-server`)
 
-For always-on workstations, home servers, or cloud VMs, build the web UI once and run `helix-server`:
+For always-on workstations, home servers, or cloud VMs, run the precompiled `helix-server` binary pointed at your bundled web UI directory (`./dist`):
 
 ```bash
-# Build the React web UI into dist/
-npm run build
+# Start the precompiled headless server on all interfaces (LAN / Tailscale)
+helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
 
-# Run directly via Cargo
-cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist
-
-# Or build and run the release binary
-cargo build --release -p helix-server
-./target/release/helix-server --host 0.0.0.0 --port 7878 --static-dir dist
+# Or configure via environment variables
+HELIX_HOST=0.0.0.0 HELIX_PORT=7878 HELIX_DB=/var/lib/helix/helix-server.db HELIX_STATIC_DIR=./dist helix-server
 ```
 
 On startup, `helix-server` prints the listening URL, database path, secret store backend, a one-time **Pairing code**, a **Pairing URL** (`http://<host>:7878/?pair=<CODE>`), and a **terminal QR code**.
