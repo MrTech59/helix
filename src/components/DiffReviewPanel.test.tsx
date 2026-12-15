@@ -60,4 +60,76 @@ describe("DiffReviewPanel", () => {
       expect(screen.getByText("Committed abc1234")).toBeInTheDocument();
     });
   });
+
+  it("scrolls the focused file into view and re-expands/scrolls on repeated focusRequestId", async () => {
+    const user = userEvent.setup();
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = vi.fn();
+
+    const changes = [
+      {
+        path: "src/components/App.tsx",
+        status: "modified" as const,
+        added: 2,
+        removed: 1,
+        diff: "@@ -1,2 +1,3 @@\n-old line\n+new line",
+      },
+      {
+        path: "README.md",
+        status: "added" as const,
+        added: 3,
+        removed: 0,
+        diff: "@@ -1,0 +1,3 @@\n+# Helix",
+      },
+    ];
+
+    try {
+      const { rerender } = render(
+        <DiffReviewPanel
+          changes={changes}
+          focusedPath="README.md"
+          focusRequestId={1}
+        />,
+      );
+
+      const appCard = screen
+        .getByRole("button", { name: /App\.tsx/i })
+        .closest("div")!;
+      const readmeCard = screen
+        .getByRole("button", { name: /README\.md/i })
+        .closest("div")!;
+
+      const appScrollSpy = vi.fn();
+      const readmeScrollSpy = vi.fn();
+      appCard.scrollIntoView = appScrollSpy;
+      readmeCard.scrollIntoView = readmeScrollSpy;
+
+      // Collapse README.md, then re-trigger with incremented focusRequestId
+      await user.click(screen.getByRole("button", { name: /README\.md/i }));
+      expect(screen.queryByText("+# Helix")).not.toBeInTheDocument();
+
+      rerender(
+        <DiffReviewPanel
+          changes={changes}
+          focusedPath="README.md"
+          focusRequestId={2}
+        />,
+      );
+
+      expect(screen.getByText("+# Helix")).toBeInTheDocument();
+      expect(readmeScrollSpy).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+      expect(appScrollSpy).not.toHaveBeenCalled();
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
 });

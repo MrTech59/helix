@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  Message,
   TeamworkArtifactFile,
   TeamworkRun,
   TeamworkRunStats,
@@ -66,6 +67,31 @@ const STATUS_BADGE: Record<string, string> = {
   cancelled: "bg-muted text-muted-foreground border-border",
 };
 
+export const DEFAULT_VISIBLE_ARTIFACTS = 4;
+
+const TERMINAL_TEAMWORK_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+export function computeTeamworkCardInsertIndex(
+  messages: Pick<Message, "created_at">[],
+  run: Pick<TeamworkRun, "status" | "updated_at"> | null,
+): number | null {
+  if (!run) return null;
+  if (!TERMINAL_TEAMWORK_STATUSES.has(run.status)) {
+    return messages.length;
+  }
+  const finishedMs = Date.parse(run.updated_at);
+  if (Number.isNaN(finishedMs)) {
+    return messages.length;
+  }
+  for (let i = 0; i < messages.length; i += 1) {
+    const msgMs = Date.parse(messages[i].created_at);
+    if (!Number.isNaN(msgMs) && msgMs > finishedMs) {
+      return i;
+    }
+  }
+  return messages.length;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -90,6 +116,11 @@ export default function TeamworkMissionCard({
   const [showRefineInput, setShowRefineInput] = useState(false);
   const [refineFeedback, setRefineFeedback] = useState("");
   const [submittingRefine, setSubmittingRefine] = useState(false);
+  const [showAllArtifacts, setShowAllArtifacts] = useState(false);
+
+  useEffect(() => {
+    setShowAllArtifacts(false);
+  }, [run.id]);
   const totalMs = (stats?.totalLlmMs ?? 0) + (stats?.totalToolMs ?? 0);
   const hasStats = Boolean(
     stats && (stats.totalTokens > 0 || totalMs > 0),
@@ -122,6 +153,13 @@ export default function TeamworkMissionCard({
   );
   const totalReworks = tasks.reduce((sum, t) => sum + (t.retry_count ?? 0), 0);
   const percent = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+  const visibleArtifacts = showAllArtifacts
+    ? artifacts
+    : artifacts.slice(0, DEFAULT_VISIBLE_ARTIFACTS);
+  const hiddenArtifactCount = Math.max(
+    0,
+    artifacts.length - visibleArtifacts.length,
+  );
 
   return (
     <div
@@ -379,13 +417,19 @@ export default function TeamworkMissionCard({
 
       {artifacts.length > 0 && (
         <div
-          className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-border/60"
+          className={cn(
+            "flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-border/60",
+            showAllArtifacts && "max-h-36 overflow-y-auto",
+          )}
           aria-label="Deliverable files"
         >
-          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground mr-1">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
             Deliverables
           </span>
-          {artifacts.map((art) => (
+          <span className="text-[10px] text-muted-foreground/70 tabular-nums mr-1">
+            ({artifacts.length})
+          </span>
+          {visibleArtifacts.map((art) => (
             <button
               key={art.path}
               type="button"
@@ -397,6 +441,15 @@ export default function TeamworkMissionCard({
               <span className="truncate max-w-[220px]">{art.name}</span>
             </button>
           ))}
+          {artifacts.length > DEFAULT_VISIBLE_ARTIFACTS && (
+            <button
+              type="button"
+              onClick={() => setShowAllArtifacts((v) => !v)}
+              className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 hover:bg-muted px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
+              {showAllArtifacts ? "Show less" : `+${hiddenArtifactCount} more`}
+            </button>
+          )}
         </div>
       )}
 

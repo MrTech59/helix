@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2, GitCommitHorizontal } from "lucide-react";
 import type { FileChangeEntry } from "../types";
 import { Button } from "./ui/button";
@@ -7,6 +7,7 @@ import { Input } from "./ui/input";
 interface DiffReviewPanelProps {
   changes: FileChangeEntry[];
   focusedPath?: string | null;
+  focusRequestId?: number;
   onCommit?: (message: string) => Promise<string>;
 }
 
@@ -32,16 +33,27 @@ function StatusIcon({ status }: { status: string }) {
   return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />;
 }
 
-export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focusedPath, onCommit }) => {
+export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
+  changes,
+  focusedPath,
+  focusRequestId,
+  onCommit,
+}) => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [commitMessage, setCommitMessage] = useState("");
   const [isCommitting, setIsCommitting] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (!focusedPath) return;
     setCollapsed((prev) => ({ ...prev, [focusedPath]: false }));
-  }, [focusedPath]);
+    const rafId = requestAnimationFrame(() => {
+      const el = fileRefs.current[focusedPath];
+      el?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [focusedPath, focusRequestId, changes]);
 
   if (changes.length === 0) {
     return (
@@ -123,7 +135,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({ changes, focus
         return (
           <div
             key={entry.path}
-            className={`overflow-hidden rounded-md border transition-colors ${
+            ref={(el) => {
+              fileRefs.current[entry.path] = el;
+            }}
+            className={`scroll-mt-2.5 overflow-hidden rounded-md border transition-colors ${
               isFocused ? "border-primary/70 ring-1 ring-primary/30" : "border-border/70"
             } bg-background`}
           >

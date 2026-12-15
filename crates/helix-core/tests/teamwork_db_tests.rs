@@ -560,3 +560,64 @@ async fn list_active_sessions_reports_prompt_turns_and_running_teamwork() {
     assert_eq!(summary.prompt_session_ids, vec![sess_prompt.id]);
     assert_eq!(summary.teamwork_session_ids, vec![sess_tw_running.id]);
 }
+
+#[tokio::test]
+async fn list_teamwork_run_artifacts_filters_noise_dirs_and_temp_files() {
+    let run_id = format!("filter-test-{}", uuid::Uuid::new_v4());
+    let artifacts_dir = helix_core::teamwork::engine::teamwork_run_artifacts_dir(&run_id);
+    std::fs::create_dir_all(&artifacts_dir).unwrap();
+
+    // Kept deliverable files
+    std::fs::write(artifacts_dir.join("summary-report.md"), "# Report").unwrap();
+    std::fs::create_dir_all(artifacts_dir.join("capture")).unwrap();
+    std::fs::write(
+        artifacts_dir.join("capture").join("build-manifest.mjs"),
+        "export {};",
+    )
+    .unwrap();
+    std::fs::write(artifacts_dir.join("demo.db"), "sqlite").unwrap();
+
+    // Ignored directories
+    std::fs::create_dir_all(artifacts_dir.join("repo").join(".git")).unwrap();
+    std::fs::write(artifacts_dir.join("repo").join(".git").join("HEAD"), "ref: main").unwrap();
+    std::fs::write(artifacts_dir.join("repo").join(".git").join("config"), "[core]").unwrap();
+    std::fs::create_dir_all(artifacts_dir.join("capture").join("node_modules").join("pkg")).unwrap();
+    std::fs::write(
+        artifacts_dir
+            .join("capture")
+            .join("node_modules")
+            .join("pkg")
+            .join("index.js"),
+        "module.exports = {};",
+    )
+    .unwrap();
+    std::fs::write(
+        artifacts_dir
+            .join("capture")
+            .join("node_modules")
+            .join(".package-lock.json"),
+        "{}",
+    )
+    .unwrap();
+
+    // Ignored files (SQLite sidecars, dotfiles, lockfiles, temp files)
+    std::fs::write(artifacts_dir.join("demo.db-shm"), "shm").unwrap();
+    std::fs::write(artifacts_dir.join("demo.db-wal"), "wal").unwrap();
+    std::fs::write(artifacts_dir.join("demo.db-journal"), "journal").unwrap();
+    std::fs::write(artifacts_dir.join(".DS_Store"), "ds").unwrap();
+    std::fs::write(artifacts_dir.join("package-lock.json"), "{}").unwrap();
+    std::fs::write(artifacts_dir.join("scratch.tmp"), "tmp").unwrap();
+
+    let artifacts = helix_core::teamwork::list_teamwork_run_artifacts(&run_id);
+    let names: Vec<String> = artifacts.into_iter().map(|a| a.name).collect();
+    assert_eq!(
+        names,
+        vec![
+            "capture/build-manifest.mjs".to_string(),
+            "demo.db".to_string(),
+            "summary-report.md".to_string(),
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&artifacts_dir);
+}

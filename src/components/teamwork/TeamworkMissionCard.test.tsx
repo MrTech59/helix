@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import TeamworkMissionCard from "./TeamworkMissionCard";
+import TeamworkMissionCard, {
+  computeTeamworkCardInsertIndex,
+  DEFAULT_VISIBLE_ARTIFACTS,
+} from "./TeamworkMissionCard";
 import type { TeamworkRun, TeamworkTask } from "../../types";
 
 const baseRun: TeamworkRun = {
@@ -342,5 +345,91 @@ describe("TeamworkMissionCard", () => {
     expect(onOpenArtifact).toHaveBeenCalledWith(
       "C:\\temp\\helix-teamwork\\run-1\\T2-helix-inventory.md",
     );
+  });
+
+  it("caps deliverables to 4 by default and toggles expand/collapse", () => {
+    const manyArtifacts = Array.from({ length: 6 }, (_, i) => ({
+      name: `deliverable-${i + 1}.md`,
+      path: `C:\\temp\\helix-teamwork\\run-1\\deliverable-${i + 1}.md`,
+      sizeBytes: 1024 * (i + 1),
+    }));
+
+    render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "completed" }}
+        tasks={baseTasks}
+        artifacts={manyArtifacts}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(DEFAULT_VISIBLE_ARTIFACTS).toBe(4);
+    expect(screen.getByText("(6)")).toBeInTheDocument();
+    expect(screen.getByText("deliverable-1.md")).toBeInTheDocument();
+    expect(screen.getByText("deliverable-4.md")).toBeInTheDocument();
+    expect(screen.queryByText("deliverable-5.md")).not.toBeInTheDocument();
+
+    const expandBtn = screen.getByRole("button", { name: "+2 more" });
+    fireEvent.click(expandBtn);
+
+    expect(screen.getByText("deliverable-5.md")).toBeInTheDocument();
+    expect(screen.getByText("deliverable-6.md")).toBeInTheDocument();
+
+    const collapseBtn = screen.getByRole("button", { name: "Show less" });
+    fireEvent.click(collapseBtn);
+
+    expect(screen.queryByText("deliverable-5.md")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "+2 more" })).toBeInTheDocument();
+  });
+});
+
+describe("computeTeamworkCardInsertIndex", () => {
+  const msgs = [
+    { created_at: "2026-12-15T10:00:00Z" },
+    { created_at: "2026-12-15T10:05:00Z" },
+    { created_at: "2026-12-15T10:10:00Z" },
+  ];
+
+  it("returns null when run is null", () => {
+    expect(computeTeamworkCardInsertIndex(msgs, null)).toBeNull();
+  });
+
+  it("keeps non-terminal runs at the end even if messages have later timestamps", () => {
+    for (const status of [
+      "running",
+      "planning",
+      "awaiting_approval",
+      "synthesizing",
+    ]) {
+      expect(
+        computeTeamworkCardInsertIndex(msgs, {
+          status,
+          updated_at: "2026-12-15T10:01:00Z",
+        }),
+      ).toBe(msgs.length);
+    }
+  });
+
+  it("returns messages.length for completed runs when no follow-up messages exist", () => {
+    expect(
+      computeTeamworkCardInsertIndex(msgs, {
+        status: "completed",
+        updated_at: "2026-12-15T10:10:00Z",
+      }),
+    ).toBe(msgs.length);
+  });
+
+  it("anchors terminal runs before the first follow-up message after updated_at", () => {
+    for (const status of ["completed", "failed", "cancelled"]) {
+      expect(
+        computeTeamworkCardInsertIndex(msgs, {
+          status,
+          updated_at: "2026-12-15T10:05:00Z",
+        }),
+      ).toBe(2);
+    }
   });
 });

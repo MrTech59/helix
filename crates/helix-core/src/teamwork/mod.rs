@@ -1128,6 +1128,45 @@ pub async fn get_teamwork_run_stats(
     Ok(stats)
 }
 
+fn should_ignore_artifact_dir(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "node_modules" | "__pycache__" | "target" | "dist" | "build" | "venv" | "env" | "vendor"
+    )
+}
+
+fn should_ignore_artifact_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with('.') {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "thumbs.db"
+            | "desktop.ini"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "cargo.lock"
+    ) {
+        return true;
+    }
+    lower.ends_with("-shm")
+        || lower.ends_with("-wal")
+        || lower.ends_with("-journal")
+        || lower.ends_with(".tmp")
+        || lower.ends_with(".temp")
+        || lower.ends_with(".bak")
+        || lower.ends_with(".swp")
+        || lower.ends_with(".swo")
+        || lower.ends_with(".pyc")
+        || lower.ends_with(".pyo")
+        || lower.ends_with(".lock")
+}
+
 fn collect_artifacts_in_dir(
     root: &std::path::Path,
     dir: &std::path::Path,
@@ -1145,9 +1184,16 @@ fn collect_artifacts_in_dir(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        let file_name = entry.file_name().to_string_lossy().to_string();
         if meta.is_dir() {
+            if should_ignore_artifact_dir(&file_name) {
+                continue;
+            }
             collect_artifacts_in_dir(root, &path, depth + 1, out);
         } else if meta.is_file() {
+            if should_ignore_artifact_file(&file_name) {
+                continue;
+            }
             let name = path
                 .strip_prefix(root)
                 .unwrap_or(&path)

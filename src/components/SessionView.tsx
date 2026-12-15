@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import {
@@ -81,7 +81,9 @@ import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
 import TeamworkDrawer from "./teamwork/TeamworkDrawer";
-import TeamworkMissionCard from "./teamwork/TeamworkMissionCard";
+import TeamworkMissionCard, {
+  computeTeamworkCardInsertIndex,
+} from "./teamwork/TeamworkMissionCard";
 import TeamworkSetupPanel, {
   getRoleVisualMeta,
 } from "./teamwork/TeamworkSetupPanel";
@@ -90,6 +92,7 @@ import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
+import PermissionRequestCard from "./PermissionRequestCard";
 import MarkdownMessage from "./MarkdownMessage";
 import { OverlayScrollArea } from "./OverlayScrollArea";
 import PlanChecklistCard from "./PlanChecklistCard";
@@ -617,6 +620,7 @@ export default function SessionView({
   const [showSubagentPopover, setShowSubagentPopover] = useState(false);
   const [reviewChanges, setReviewChanges] = useState<FileChangeEntry[]>([]);
   const [focusedDiffPath, setFocusedDiffPath] = useState<string | null>(null);
+  const [focusedDiffRequestId, setFocusedDiffRequestId] = useState(0);
   const [expandedChangeCards, setExpandedChangeCards] = useState<
     Record<string, boolean>
   >({});
@@ -3414,7 +3418,71 @@ export default function SessionView({
             </div>
           )
         )}
-        {messages.map((msg, idx) => {
+        {(() => {
+          const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+            messages,
+            activeTeamworkRun,
+          );
+          const teamworkMissionCardNode = activeTeamworkRun ? (
+            <TeamworkMissionCard
+              run={activeTeamworkRun}
+              tasks={teamworkTasks}
+              stats={teamworkStats}
+              artifacts={teamworkArtifacts}
+              onOpenArtifact={openWorkspaceFile}
+              isBoardOpen={showTeamworkDrawer}
+              plannerLivePreview={
+                activeTeamworkRun.status === "planning"
+                  ? {
+                      streamingText:
+                        messages[messages.length - 1]?.role === "assistant"
+                          ? messages[messages.length - 1].content
+                          : "",
+                      streamingThought,
+                      activeToolTitle:
+                        [...toolCalls]
+                          .reverse()
+                          .find(
+                            (tc) =>
+                              tc.status === "in_progress" ||
+                              tc.status === "pending",
+                          )?.title ?? null,
+                    }
+                  : null
+              }
+              onOpenBoard={() => {
+                setTeamworkDrawerTab("board");
+                setShowTeamworkDrawer((v) => !v);
+              }}
+              onInspectWorker={(taskId) => {
+                setSelectedWorkerTaskId(taskId);
+                setTeamworkDrawerTab("workers");
+                setShowTeamworkDrawer(true);
+              }}
+              onApprove={(runId) => {
+                void approveTeamworkRun(runId).catch((e) => setError(String(e)));
+              }}
+              onRefinePlan={async (runId, feedback) => {
+                try {
+                  await refineTeamworkPlan(runId, feedback);
+                } catch (e) {
+                  setError(String(e));
+                }
+              }}
+              onCancel={(runId) => {
+                void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
+              }}
+              onMergeWorktree={(taskId) => {
+                void mergeTeamworkTaskWorktree(taskId).catch((e) =>
+                  setError(String(e)),
+                );
+              }}
+            />
+          ) : null;
+          return (
+            <>
+              {messages.map((msg, idx) => {
+                const renderedMsg = (() => {
           if (msg.role === "subagent") {
             return null;
           }
@@ -3462,6 +3530,7 @@ export default function SessionView({
             const openReview = (focusPath?: string) => {
               setReviewChanges(parsedChanges);
               setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
+              setFocusedDiffRequestId((n) => n + 1);
               openSidePanelTab("changes");
             };
             const fileIconColor = (fileName: string) => {
@@ -3841,227 +3910,37 @@ export default function SessionView({
               })()}
             </div>
           );
-        })}
-        {planEntries.length > 0 && (
-          <PlanChecklistCard entries={planEntries} isLive={isLoading} />
-        )}
-        {activeSettings.showToolCalls && toolCalls.length > 0 && (
-          <div className="space-y-1.5">
-            {toolCalls.map((tc) => renderToolCallCard(tc, tc.toolCallId))}
-          </div>
-        )}
-        {activeTeamworkRun && (
-          <TeamworkMissionCard
-            run={activeTeamworkRun}
-            tasks={teamworkTasks}
-            stats={teamworkStats}
-            artifacts={teamworkArtifacts}
-            onOpenArtifact={openWorkspaceFile}
-            isBoardOpen={showTeamworkDrawer}
-            plannerLivePreview={
-              activeTeamworkRun.status === "planning"
-                ? {
-                    streamingText:
-                      messages[messages.length - 1]?.role === "assistant"
-                        ? messages[messages.length - 1].content
-                        : "",
-                    streamingThought,
-                    activeToolTitle:
-                      [...toolCalls]
-                        .reverse()
-                        .find(
-                          (tc) =>
-                            tc.status === "in_progress" ||
-                            tc.status === "pending",
-                        )?.title ?? null,
-                  }
-                : null
-            }
-            onOpenBoard={() => {
-              setTeamworkDrawerTab("board");
-              setShowTeamworkDrawer((v) => !v);
-            }}
-            onInspectWorker={(taskId) => {
-              setSelectedWorkerTaskId(taskId);
-              setTeamworkDrawerTab("workers");
-              setShowTeamworkDrawer(true);
-            }}
-            onApprove={(runId) => {
-              void approveTeamworkRun(runId).catch((e) => setError(String(e)));
-            }}
-            onRefinePlan={async (runId, feedback) => {
-              try {
-                await refineTeamworkPlan(runId, feedback);
-              } catch (e) {
-                setError(String(e));
-              }
-            }}
-            onCancel={(runId) => {
-              void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
-            }}
-            onMergeWorktree={(taskId) => {
-              void mergeTeamworkTaskWorktree(taskId).catch((e) =>
-                setError(String(e)),
-              );
-            }}
-          />
-        )}
-        {pendingPermissions.map((perm) => (
-          <div
-            key={perm.requestId}
-            className="p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 space-y-2"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-                  Permission requested{perm.toolName ? ` (${perm.toolName})` : ""}
-                </span>
-                {perm.workerRole && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/15 text-primary font-medium">
-                    {perm.workerRole}
-                    {perm.taskKey ? ` · ${perm.taskKey}` : ""}
-                  </span>
-                )}
-              </div>
-              {perm.kind && (
-                <span className="text-xs px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100">
-                  {perm.kind}
-                </span>
+                })();
+                if (idx === teamworkCardInsertIndex && teamworkMissionCardNode) {
+                  return (
+                    <Fragment key={msg.id}>
+                      {teamworkMissionCardNode}
+                      {renderedMsg}
+                    </Fragment>
+                  );
+                }
+                return renderedMsg;
+              })}
+              {planEntries.length > 0 && (
+                <PlanChecklistCard entries={planEntries} isLive={isLoading} />
               )}
-            </div>
-            <p className="text-xs font-mono break-all text-neutral-800 dark:text-neutral-200">
-              {perm.title}
-            </p>
-            {perm.rawInput !== undefined && perm.rawInput !== null && (
-              <pre className="text-xs p-2 rounded bg-white/70 dark:bg-neutral-900 overflow-auto max-h-32">
-                {JSON.stringify(perm.rawInput, null, 2)}
-              </pre>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {(() => {
-                const allowOpt =
-                  perm.options.find((o) =>
-                    o.kind?.toLowerCase().startsWith("allow"),
-                  ) ??
-                  perm.options.find(
-                    (o) =>
-                      o.optionId.toLowerCase().includes("allow") ||
-                      o.name.toLowerCase().includes("allow"),
-                  ) ??
-                  perm.options[0];
-                const rejectOpts = perm.options.filter(
-                  (o) =>
-                    o.kind?.toLowerCase().startsWith("reject") ||
-                    o.optionId.toLowerCase().includes("deny") ||
-                    o.optionId.toLowerCase().includes("reject") ||
-                    o.name.toLowerCase().includes("deny") ||
-                    o.name.toLowerCase().includes("reject"),
-                );
-                const toolLabel = perm.toolName ?? "this tool";
-                return (
-                  <>
-                    {allowOpt && (
-                      <>
-                        <button
-                          onClick={() =>
-                            handlePermission(
-                              perm.requestId,
-                              allowOpt.optionId,
-                              "once",
-                            )
-                          }
-                          className="px-3 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700"
-                        >
-                          Allow once
-                        </button>
-                        <button
-                          onClick={() =>
-                            handlePermission(
-                              perm.requestId,
-                              allowOpt.optionId,
-                              "session_tool",
-                            )
-                          }
-                          className="px-3 py-1 text-xs rounded bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/60 dark:text-blue-100"
-                        >
-                          Allow {toolLabel} (session)
-                        </button>
-                        <button
-                          onClick={() =>
-                            handlePermission(
-                              perm.requestId,
-                              allowOpt.optionId,
-                              "session_all",
-                            )
-                          }
-                          className="px-3 py-1 text-xs rounded bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/60 dark:text-blue-100"
-                        >
-                          Allow all (session)
-                        </button>
-                        {session.project_id && (
-                          <>
-                            <button
-                              onClick={() =>
-                                handlePermission(
-                                  perm.requestId,
-                                  allowOpt.optionId,
-                                  "project_tool",
-                                )
-                              }
-                              className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
-                            >
-                              Allow {toolLabel} (project)
-                            </button>
-                            <button
-                              onClick={() =>
-                                handlePermission(
-                                  perm.requestId,
-                                  allowOpt.optionId,
-                                  "project_all",
-                                )
-                              }
-                              className="px-3 py-1 text-xs rounded bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900/60 dark:text-indigo-100"
-                            >
-                              Allow all (project)
-                            </button>
-                          </>
-                        )}
-                        <button
-                          onClick={() =>
-                            handlePermission(
-                              perm.requestId,
-                              allowOpt.optionId,
-                              "global_tool",
-                            )
-                          }
-                          className="px-3 py-1 text-xs rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-900/60 dark:text-emerald-100"
-                        >
-                          Always allow {toolLabel}
-                        </button>
-                      </>
-                    )}
-                    {rejectOpts.map((opt) => (
-                      <button
-                        key={opt.optionId}
-                        onClick={() =>
-                          handlePermission(perm.requestId, opt.optionId, "once")
-                        }
-                        className="px-3 py-1 text-xs rounded bg-red-600 text-white hover:bg-red-700"
-                      >
-                        {opt.name}
-                      </button>
-                    ))}
-                  </>
-                );
-              })()}
-              <button
-                onClick={() => handlePermission(perm.requestId, null)}
-                className="px-3 py-1 text-xs rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
+              {activeSettings.showToolCalls && toolCalls.length > 0 && (
+                <div className="space-y-1.5">
+                  {toolCalls.map((tc) => renderToolCallCard(tc, tc.toolCallId))}
+                </div>
+              )}
+              {teamworkCardInsertIndex === messages.length &&
+                teamworkMissionCardNode}
+            </>
+          );
+        })()}
+        {pendingPermissions.map((perm) => (
+          <PermissionRequestCard
+            key={perm.requestId}
+            perm={perm}
+            hasProject={Boolean(session.project_id)}
+            onRespond={handlePermission}
+          />
         ))}
         {(() => {
           const hasRunningTool = toolCalls.some((tc) =>
@@ -5600,6 +5479,7 @@ export default function SessionView({
                 <DiffReviewPanel
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
+                  focusRequestId={focusedDiffRequestId}
                   onCommit={(msg) => commitSessionChanges(session.id, msg)}
                 />
               </div>
