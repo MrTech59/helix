@@ -100,7 +100,6 @@ export default function TeamworkComposerControl({
   onSelectPreset,
   onEditTeam,
   onCreateNewTeam,
-  hasExistingRun = false,
   disabled = false,
 }: TeamworkComposerControlProps) {
   const [showTooltip, setShowTooltip] = useState(false);
@@ -135,11 +134,6 @@ export default function TeamworkComposerControl({
           role="switch"
           aria-checked={false}
           aria-label="Enable agent teamwork"
-          title={
-            hasExistingRun
-              ? "Agent Teamwork (Off)"
-              : "Enable Agent Teamwork"
-          }
           disabled={disabled}
           onMouseEnter={() => setShowTooltip(true)}
           onMouseLeave={() => setShowTooltip(false)}

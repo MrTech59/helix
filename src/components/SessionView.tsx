@@ -230,6 +230,7 @@ interface SessionViewProps {
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
   onOpenSession?: (sessionId: string) => void;
+  onTeamworkStarted?: () => void;
 }
 
 interface PromptUpdatePayload {
@@ -357,6 +358,7 @@ export default function SessionView({
   onConsumeInitialDraft,
   onOpenAgents,
   onOpenSession,
+  onTeamworkStarted,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -1432,6 +1434,8 @@ export default function SessionView({
     setShowThought(false);
 
     const launchTeamworkRun = async (goalPrompt: string) => {
+      setShowTeamworkSetup(false);
+      onTeamworkStarted?.();
       const run = await startTeamworkRun({
         sessionId: session.id,
         goalPrompt,
@@ -5537,6 +5541,9 @@ export default function SessionView({
                         cancelTeamworkRun(activeTeamworkRun.id),
                       ).catch(() => {});
                     }
+                    setPendingTeamworkGoal(null);
+                    setShowTeamworkSetup(false);
+                    onTeamworkStarted?.();
                     const run = await startTeamworkRun({
                       sessionId: session.id,
                       goalPrompt: goal,

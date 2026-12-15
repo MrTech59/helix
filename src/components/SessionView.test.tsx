@@ -73,6 +73,7 @@ vi.mock("../api", () => ({
   listAgentConnections: vi.fn(),
   listMcpServers: vi.fn(),
   listMessagesForSession: vi.fn(),
+  probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
   listSessionAvailableCommands: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
   readSessionWorkspaceFile: vi.fn(),
@@ -3430,5 +3431,47 @@ describe("SessionView", () => {
     await waitFor(() => {
       expect(composerWrapper).toHaveAttribute("data-centered", "false");
     });
+  });
+
+  it("closes Team Setup and invokes onTeamworkStarted when submitting the first teamwork prompt", async () => {
+    const user = userEvent.setup();
+    const onTeamworkStarted = vi.fn();
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      id: "tw-1",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build feature",
+      status: "planning",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-15T00:00:00Z",
+      updated_at: "2026-12-15T00:00:00Z",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        initialTeamwork={true}
+        onTeamworkStarted={onTeamworkStarted}
+      />,
+    );
+
+    expect(
+      screen.getByRole("complementary", { name: /team setup & guardrails/i }),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText(
+        "Describe a complex task for the team to coordinate on...",
+      ),
+      "Build feature",
+    );
+    await user.click(screen.getByRole("button", { name: "Launch Team" }));
+
+    expect(onTeamworkStarted).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
+    ).not.toBeInTheDocument();
   });
 });

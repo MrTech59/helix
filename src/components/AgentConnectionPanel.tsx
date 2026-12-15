@@ -20,6 +20,7 @@ import type {
   SessionConfigOption,
   Transport,
 } from "../types";
+import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   createAgentConnection,
@@ -698,6 +699,10 @@ export default function AgentConnectionPanel({
                               : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
                           }`}
                         >
+                          <AgentIcon
+                            presetId={chip.id}
+                            className="h-3 w-3 shrink-0"
+                          />
                           <span>+ {chip.label}</span>
                         </button>
                       );
@@ -1243,7 +1248,10 @@ export default function AgentConnectionPanel({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                          <AgentIcon
+                            agent={conn}
+                            className="h-4 w-4 shrink-0"
+                          />
                           <span className="font-medium text-sm truncate">
                             {conn.name}
                           </span>

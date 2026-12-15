@@ -1273,6 +1273,7 @@ function App() {
                         : undefined
                     }
                     onSessionUpdated={handleSessionUpdated}
+                    onTeamworkStarted={() => setSidebarOpen(false)}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
                     onTileHeaderPointerDown={

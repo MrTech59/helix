@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { AgentConnection, SessionConfigOption } from "../types";
 import { cn } from "../lib/utils";
+import AgentIcon from "./AgentIcon";
 
 const FAVORITES_STORAGE_KEY = "helix:favorite-models";
 
@@ -186,11 +187,11 @@ export default function UnifiedModelPicker({
             : "Local only"
         }
       >
-        <span className="h-4 w-4 rounded bg-primary/15 text-primary border border-primary/25 flex items-center justify-center shrink-0">
+        <span className="h-4 w-4 flex items-center justify-center shrink-0">
           {isConnectingAgent ? (
-            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           ) : (
-            <Bot className="h-2.5 w-2.5" />
+            <AgentIcon agent={activeAgent} className="h-3.5 w-3.5" />
           )}
         </span>
         <span className="font-medium text-foreground truncate">
@@ -263,7 +264,7 @@ export default function UnifiedModelPicker({
                       {isActive && (
                         <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
                       )}
-                      <Bot className="h-3 w-3 shrink-0 opacity-75" />
+                      <AgentIcon agent={conn} className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{conn.name}</span>
                     </button>
                   );
