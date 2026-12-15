@@ -629,6 +629,7 @@ export interface UpdateTeamworkTaskPatch {
   acceptanceCriteria?: string;
   assignedRole?: string;
   agentConnectionId?: string | null;
+  configOptions?: Record<string, string>;
   dependsOn?: string[];
   useWorktree?: boolean;
 }

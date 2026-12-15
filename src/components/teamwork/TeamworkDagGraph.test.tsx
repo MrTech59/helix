@@ -431,4 +431,74 @@ describe("TeamworkDagGraph", () => {
       maxParallelWorkers: 3,
     });
   });
+
+  it("allows switching model on pending (Save) and completed (Save or Save & Re-run) tasks", () => {
+    const onRetryTask = vi.fn();
+    const onUpdateTask = vi.fn();
+    const agents = [
+      {
+        id: "agent-ag",
+        name: "Antigravity",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: true,
+        default_config_options: JSON.stringify({ model: "gemini-4-neon" }),
+        created_at: "",
+      },
+    ];
+    const runWithRoles: TeamworkRun = {
+      ...run,
+      status: "running",
+      config_json: JSON.stringify({
+        roles: [
+          {
+            role: "implementer",
+            label: "Implementer",
+            agentConnectionId: "agent-ag",
+            configOptions: { model: "gemini-4-hydrogen" },
+          },
+        ],
+      }),
+    };
+    const completedTask = makeTask("1", "T1", "implementer", [], "completed");
+    const pendingTask = makeTask("2", "T2", "implementer", ["T1"], "pending");
+
+    render(
+      <TeamworkDagGraph
+        run={runWithRoles}
+        tasks={[completedTask, pendingTask]}
+        agents={agents}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={onRetryTask}
+        onUpdateTask={onUpdateTask}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    // Pending task T2: Save updates agent/model without calling onRetryTask
+    fireEvent.click(screen.getByRole("button", { name: "Configure T2" }));
+    expect(screen.queryByRole("button", { name: /^restart & run$/i })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Model override for T2"), {
+      target: { value: "gemini-4-neon" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    expect(onUpdateTask).toHaveBeenCalledWith("2", {
+      agentConnectionId: "agent-ag",
+      configOptions: { model: "gemini-4-neon" },
+    });
+    expect(onRetryTask).not.toHaveBeenCalled();
+
+    // Completed task T1: offers both Save and Save & Re-run
+    fireEvent.click(screen.getByRole("button", { name: "Configure T1" }));
+    fireEvent.change(screen.getByLabelText("Model override for T1"), {
+      target: { value: "gemini-4-pro" },
+    });
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^save & re-run$/i }));
+    expect(onRetryTask).toHaveBeenCalledWith("1", null, "agent-ag", {
+      model: "gemini-4-pro",
+    });
+  });
 });

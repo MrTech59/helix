@@ -711,4 +711,70 @@ describe("TeamworkDrawer", () => {
     expect(preview.textContent).not.toContain("#");
     expect(preview.textContent).toContain("Token refresh endpoint");
   });
+
+  it("relabels status notes as UPDATE and renders HANDOFF and REWORK badges", () => {
+    const notes: TeamworkNote[] = [
+      {
+        id: "n-status",
+        run_id: "run-1",
+        task_id: "t1",
+        author_role: "coder",
+        author_label: "app_auditor (T1)",
+        kind: "status",
+        content: "Starting codebase audit",
+        created_at: "",
+      },
+      {
+        id: "n-handoff",
+        run_id: "run-1",
+        task_id: "t1",
+        author_role: "coder",
+        author_label: "app_auditor (T1)",
+        kind: "handoff",
+        content: "Published spec",
+        created_at: "",
+      },
+      {
+        id: "n-rework",
+        run_id: "run-1",
+        task_id: "t1",
+        author_role: "qa",
+        author_label: "qa (T1)",
+        kind: "rework_request",
+        content: "Missing edge case",
+        created_at: "",
+      },
+    ];
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={tasks}
+        notes={notes}
+        agents={[]}
+        initialTab="feed"
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("UPDATE")).toBeInTheDocument();
+    expect(screen.getByText("HANDOFF")).toBeInTheDocument();
+    expect(screen.getByText("REWORK")).toBeInTheDocument();
+    expect(screen.queryByText(/^status$/i)).not.toBeInTheDocument();
+
+    // Opening the status note modal also shows UPDATE badge
+    fireEvent.click(screen.getByText("Starting codebase audit"));
+    const dialog = screen.getByRole("dialog", {
+      name: /app_auditor \(T1\) status note/i,
+    });
+    expect(within(dialog).getByText("UPDATE")).toBeInTheDocument();
+  });
 });

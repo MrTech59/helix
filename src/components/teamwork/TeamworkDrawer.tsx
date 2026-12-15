@@ -39,6 +39,7 @@ import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkNoteModal, {
   extractHandoffHighlights,
   formatFeedNotePreview,
+  getNoteKindMeta,
   parseReworkSummary,
 } from "./TeamworkNoteModal";
 import TeamworkTaskModal, {
@@ -703,6 +704,7 @@ export default function TeamworkDrawer({
                   const { badges, files } = extractHandoffHighlights(n.content);
                   const preview = formatFeedNotePreview(n.content);
                   const isRework = n.kind === "rework_request";
+                  const kindMeta = getNoteKindMeta(n.kind);
                   const reworkInfo = isRework
                     ? parseReworkSummary(n.content)
                     : null;
@@ -753,13 +755,11 @@ export default function TeamworkDrawer({
                           <span
                             className={cn(
                               "inline-flex items-center gap-1 uppercase px-1.5 py-0.5 rounded shrink-0",
-                              isRework
-                                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold"
-                                : "bg-muted text-muted-foreground",
+                              kindMeta.badgeClass,
                             )}
                           >
                             {isRework && <RotateCcw className="h-2.5 w-2.5" />}
-                            {isRework ? "REWORK" : n.kind}
+                            {kindMeta.label}
                           </span>
                         </div>
                       </div>

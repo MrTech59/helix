@@ -112,6 +112,49 @@ function formatNoteTimestamp(raw: string): string | null {
   });
 }
 
+export function getNoteKindMeta(kind: string): {
+  label: string;
+  badgeClass: string;
+} {
+  switch (kind) {
+    case "rework_request":
+      return {
+        label: "REWORK",
+        badgeClass:
+          "bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold",
+      };
+    case "status":
+      return {
+        label: "UPDATE",
+        badgeClass:
+          "bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/25",
+      };
+    case "handoff":
+      return {
+        label: "HANDOFF",
+        badgeClass:
+          "bg-violet-500/15 text-violet-600 dark:text-violet-300 border border-violet-500/25",
+      };
+    case "finding":
+      return {
+        label: "FINDING",
+        badgeClass:
+          "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25",
+      };
+    case "question":
+      return {
+        label: "QUESTION",
+        badgeClass:
+          "bg-orange-500/15 text-orange-600 dark:text-orange-300 border border-orange-500/25",
+      };
+    default:
+      return {
+        label: kind.replace(/_/g, " ").toUpperCase(),
+        badgeClass: "bg-muted text-muted-foreground",
+      };
+  }
+}
+
 export default function TeamworkNoteModal({
   note,
   linkedTask,
@@ -146,6 +189,7 @@ export default function TeamworkNoteModal({
     [note.created_at],
   );
   const isRework = note.kind === "rework_request";
+  const kindMeta = getNoteKindMeta(note.kind);
   const reworkInfo = useMemo(
     () => (isRework ? parseReworkSummary(note.content) : null),
     [isRework, note.content],
@@ -202,13 +246,11 @@ export default function TeamworkNoteModal({
             <span
               className={cn(
                 "inline-flex items-center gap-1 px-2 py-0.5 rounded-full uppercase font-medium",
-                isRework
-                  ? "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                  : "bg-muted text-muted-foreground",
+                kindMeta.badgeClass,
               )}
             >
               {isRework && <RotateCcw className="h-3 w-3" />}
-              {isRework ? "REWORK" : note.kind}
+              {kindMeta.label}
             </span>
 
             {reworkInfo && (

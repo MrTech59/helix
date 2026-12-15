@@ -23,6 +23,7 @@ import type {
   TeamworkRun,
   TeamworkRunStats,
   TeamworkTask,
+  UpdateTeamworkTaskPatch,
 } from "../../types";
 import { probeAgentConfigOptions } from "../../api";
 import { cn } from "../../lib/utils";
@@ -63,6 +64,7 @@ interface TeamworkDagGraphProps {
   ) => void;
   onSkipTask: (taskId: string) => void;
   onMergeWorktree: (taskId: string) => void;
+  onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
   onUpdateRunConfig?: (
     runId: string,
     patch: { maxRetries?: number; maxParallelWorkers?: number },
@@ -129,6 +131,7 @@ export default function TeamworkDagGraph({
   onRetryTask,
   onSkipTask,
   onMergeWorktree,
+  onUpdateTask,
   onUpdateRunConfig,
 }: TeamworkDagGraphProps) {
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
@@ -434,8 +437,10 @@ export default function TeamworkDagGraph({
                   agents,
                 );
                 const isConfiguring = configuringTaskId === task.id;
-                const canConfigureOrRestart =
-                  isTaskRunning(task.status) || isBlockedOrFailed;
+                const isPending = task.status === "pending";
+                const isDoneOrSkipped =
+                  task.status === "completed" || task.status === "skipped";
+                const canConfigureOrRestart = run.status !== "cancelled";
                 const modelConfigOpt = resolveConfigOptionForCommand(
                   "model",
                   probedByAgent[draftAgentId] ?? [],
@@ -588,7 +593,15 @@ export default function TeamworkDagGraph({
                                 openTaskConfigurator(task);
                               }}
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                              title="Change agent/model & restart task"
+                              title={
+                                isTaskRunning(task.status)
+                                  ? "Change agent/model & restart task"
+                                  : isPending
+                                    ? "Change agent/model before this step runs"
+                                    : isDoneOrSkipped
+                                      ? "Change agent/model (save or re-run)"
+                                      : "Change agent/model & retry task"
+                              }
                             >
                               <SlidersHorizontal className="h-2.5 w-2.5" />
                               <span>Switch</span>
@@ -668,7 +681,9 @@ export default function TeamworkDagGraph({
                         <div className="font-medium text-foreground">
                           {isTaskRunning(task.status)
                             ? "Switch Agent / Model & Restart"
-                            : "Configure Agent / Model & Retry"}
+                            : isPending || isDoneOrSkipped
+                              ? "Switch Agent / Model"
+                              : "Configure Agent / Model & Retry"}
                         </div>
                         {agents.length > 0 && (
                           <SearchableConfigSelect
@@ -723,31 +738,97 @@ export default function TeamworkDagGraph({
                           >
                             Cancel
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="h-6 px-2.5 text-[11px]"
-                            onClick={() => {
+                          {(() => {
+                            const buildNextOpts = () => {
                               const nextOpts = { ...execMeta.configOptions };
                               if (draftModel.trim()) {
                                 nextOpts.model = draftModel.trim();
                               } else {
                                 delete nextOpts.model;
                               }
-                              onRetryTask(
-                                task.id,
-                                null,
-                                draftAgentId || null,
-                                nextOpts,
+                              return nextOpts;
+                            };
+                            if (isPending) {
+                              return (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="h-6 px-2.5 text-[11px]"
+                                  onClick={() => {
+                                    onUpdateTask?.(task.id, {
+                                      agentConnectionId: draftAgentId || null,
+                                      configOptions: buildNextOpts(),
+                                    });
+                                    setConfiguringTaskId(null);
+                                  }}
+                                >
+                                  Save
+                                </Button>
                               );
-                              setConfiguringTaskId(null);
-                            }}
-                          >
-                            <RotateCcw className="h-3 w-3 mr-1" />
-                            {isTaskRunning(task.status)
-                              ? "Restart & Run"
-                              : "Apply & Retry"}
-                          </Button>
+                            }
+                            if (isDoneOrSkipped) {
+                              return (
+                                <>
+                                  {onUpdateTask && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="secondary"
+                                      className="h-6 px-2 text-[11px]"
+                                      onClick={() => {
+                                        onUpdateTask(task.id, {
+                                          agentConnectionId:
+                                            draftAgentId || null,
+                                          configOptions: buildNextOpts(),
+                                        });
+                                        setConfiguringTaskId(null);
+                                      }}
+                                    >
+                                      Save
+                                    </Button>
+                                  )}
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    className="h-6 px-2.5 text-[11px]"
+                                    onClick={() => {
+                                      onRetryTask(
+                                        task.id,
+                                        null,
+                                        draftAgentId || null,
+                                        buildNextOpts(),
+                                      );
+                                      setConfiguringTaskId(null);
+                                    }}
+                                  >
+                                    <RotateCcw className="h-3 w-3 mr-1" />
+                                    Save &amp; Re-run
+                                  </Button>
+                                </>
+                              );
+                            }
+                            return (
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-6 px-2.5 text-[11px]"
+                                onClick={() => {
+                                  onRetryTask(
+                                    task.id,
+                                    null,
+                                    draftAgentId || null,
+                                    buildNextOpts(),
+                                  );
+                                  setConfiguringTaskId(null);
+                                }}
+                              >
+                                <RotateCcw className="h-3 w-3 mr-1" />
+                                {isTaskRunning(task.status)
+                                  ? "Restart & Run"
+                                  : "Apply & Retry"}
+                              </Button>
+                            );
+                          })()}
                         </div>
                       </div>
                     )}

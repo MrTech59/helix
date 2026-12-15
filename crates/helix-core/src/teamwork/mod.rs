@@ -303,6 +303,7 @@ pub struct UpdateTeamworkTaskPatch {
     pub acceptance_criteria: Option<String>,
     pub assigned_role: Option<String>,
     pub agent_connection_id: Option<Option<String>>,
+    pub config_options: Option<std::collections::HashMap<String, String>>,
     pub depends_on: Option<Vec<String>>,
     pub use_worktree: Option<bool>,
 }
@@ -1359,6 +1360,10 @@ pub async fn update_teamwork_task(
     let agent_connection_id = patch
         .agent_connection_id
         .unwrap_or(existing.agent_connection_id);
+    let config_options_json = match patch.config_options {
+        Some(opts) => serde_json::to_string(&opts).unwrap_or_else(|_| "{}".to_string()),
+        None => existing.config_options_json,
+    };
     let use_worktree = patch.use_worktree.unwrap_or(existing.use_worktree);
 
     let deps_json = match patch.depends_on {
@@ -1391,13 +1396,14 @@ pub async fn update_teamwork_task(
 
     let now = Utc::now();
     query(
-        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, depends_on_json = ?, use_worktree = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, updated_at = ? WHERE id = ?",
     )
     .bind(title.trim())
     .bind(&description)
     .bind(&acceptance_criteria)
     .bind(&assigned_role)
     .bind(&agent_connection_id)
+    .bind(&config_options_json)
     .bind(&deps_json)
     .bind(use_worktree)
     .bind(&now)

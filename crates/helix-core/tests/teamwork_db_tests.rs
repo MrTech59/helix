@@ -186,6 +186,11 @@ async fn teamwork_tasks_notes_and_dag_validation() {
         UpdateTeamworkTaskPatch {
             use_worktree: Some(false),
             title: Some("Implement API v2".into()),
+            agent_connection_id: Some(Some("agent-2".into())),
+            config_options: Some(std::collections::HashMap::from([(
+                "model".to_string(),
+                "gemini-4-neon".to_string(),
+            )])),
             ..Default::default()
         },
     )
@@ -193,6 +198,9 @@ async fn teamwork_tasks_notes_and_dag_validation() {
     .unwrap();
     assert!(!patched.use_worktree);
     assert_eq!(patched.title, "Implement API v2");
+    assert_eq!(patched.agent_connection_id.as_deref(), Some("agent-2"));
+    assert!(patched.config_options_json.contains("gemini-4-neon"));
+    assert_eq!(patched.status, "pending");
 
     let note = add_teamwork_note(
         &db,

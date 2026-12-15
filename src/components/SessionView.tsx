@@ -3359,6 +3359,11 @@ export default function SessionView({
                     setError(String(e)),
                   );
                 }}
+                onUpdateTask={(taskId, patch) => {
+                  void updateTeamworkTask(taskId, patch).catch((e) =>
+                    setError(String(e)),
+                  );
+                }}
                 onSkipTask={(taskId) => {
                   void skipTeamworkTask(taskId).catch((e) =>
                     setError(String(e)),
