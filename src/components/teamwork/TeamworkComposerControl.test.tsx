@@ -31,7 +31,7 @@ describe("TeamworkComposerControl", () => {
       name: /enable agent teamwork/i,
     });
     expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(toggle).toHaveTextContent("Teamwork");
+    expect(toggle).toHaveTextContent("");
     fireEvent.click(toggle);
     expect(onToggleEnabled).toHaveBeenCalledWith(true);
 
@@ -119,5 +119,95 @@ describe("TeamworkComposerControl", () => {
       />,
     );
     expect(trigger).toHaveTextContent("3 roles");
+  });
+
+  it("hides the tooltip immediately when clicking the teamwork toggle", () => {
+    const onToggleEnabled = vi.fn();
+    render(
+      <TeamworkComposerControl
+        enabled={false}
+        onToggleEnabled={onToggleEnabled}
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 10,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        presets={[]}
+        setupOpen={false}
+        onToggleSetup={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", {
+      name: /enable agent teamwork/i,
+    });
+    fireEvent.mouseEnter(toggle);
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(onToggleEnabled).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("opens preset dropdown menu to select saved teams, edit team, or create new team", () => {
+    const onSelectPreset = vi.fn();
+    const onEditTeam = vi.fn();
+    const onCreateNewTeam = vi.fn();
+    const preset = {
+      id: "p1",
+      name: "UX Polish Squad",
+      description: "",
+      roles_json: JSON.stringify(buildDefaultTeamRoles("a1")),
+      max_parallel_workers: 3,
+      max_retries: 10,
+      auto_run_plan: false,
+      auto_approve_workers: true,
+      is_default: false,
+      created_at: "",
+      updated_at: "",
+    };
+
+    render(
+      <TeamworkComposerControl
+        enabled={true}
+        onToggleEnabled={vi.fn()}
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 10,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        presets={[preset]}
+        onSelectPreset={onSelectPreset}
+        onEditTeam={onEditTeam}
+        onCreateNewTeam={onCreateNewTeam}
+      />,
+    );
+
+    const dropdownBtn = screen.getByRole("button", {
+      name: /configure team setup/i,
+    });
+    fireEvent.click(dropdownBtn);
+    expect(
+      screen.getByRole("menu", { name: "Team preset menu" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /UX Polish Squad/i }));
+    expect(onSelectPreset).toHaveBeenCalledWith(preset);
+
+    fireEvent.click(dropdownBtn);
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: /edit team & guardrails/i }),
+    );
+    expect(onEditTeam).toHaveBeenCalled();
+
+    fireEvent.click(dropdownBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: /create new team/i }));
+    expect(onCreateNewTeam).toHaveBeenCalled();
   });
 });

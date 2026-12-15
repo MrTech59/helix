@@ -1,5 +1,12 @@
-import { useState } from "react";
-import { ChevronDown, ChevronUp, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Settings2,
+  Users,
+} from "lucide-react";
 import type { TeamPreset, TeamRoleConfig } from "../../types";
 import { cn } from "../../lib/utils";
 
@@ -58,8 +65,27 @@ interface TeamworkComposerControlProps {
   presets: TeamPreset[];
   setupOpen?: boolean;
   onToggleSetup?: () => void;
+  menuOpen?: boolean;
+  onMenuOpenChange?: (open: boolean) => void;
+  onSelectPreset?: (preset: TeamPreset) => void;
+  onEditTeam?: () => void;
+  onCreateNewTeam?: () => void;
   hasExistingRun?: boolean;
   disabled?: boolean;
+}
+
+function countPresetRoles(preset: TeamPreset): number {
+  try {
+    const arr = JSON.parse(preset.roles_json);
+    if (Array.isArray(arr)) {
+      return arr.filter(
+        (r: { enabled?: boolean }) => r && r.enabled !== false,
+      ).length;
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return 0;
 }
 
 export default function TeamworkComposerControl({
@@ -69,10 +95,32 @@ export default function TeamworkComposerControl({
   presets,
   setupOpen = false,
   onToggleSetup,
+  menuOpen,
+  onMenuOpenChange,
+  onSelectPreset,
+  onEditTeam,
+  onCreateNewTeam,
   hasExistingRun = false,
   disabled = false,
 }: TeamworkComposerControlProps) {
   const [showTooltip, setShowTooltip] = useState(false);
+  const [internalMenuOpen, setInternalMenuOpen] = useState(false);
+
+  const isMenuOpen = menuOpen !== undefined ? menuOpen : internalMenuOpen;
+  const setMenuOpen = (next: boolean) => {
+    if (onMenuOpenChange) {
+      onMenuOpenChange(next);
+    } else {
+      setInternalMenuOpen(next);
+    }
+  };
+
+  useEffect(() => {
+    setShowTooltip(false);
+    if (!enabled) {
+      setMenuOpen(false);
+    }
+  }, [enabled, setupOpen]);
 
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
   const enabledRolesCount = config.roles.filter(
@@ -87,22 +135,26 @@ export default function TeamworkComposerControl({
           role="switch"
           aria-checked={false}
           aria-label="Enable agent teamwork"
+          title={
+            hasExistingRun
+              ? "Agent Teamwork (Off)"
+              : "Enable Agent Teamwork"
+          }
           disabled={disabled}
           onMouseEnter={() => setShowTooltip(true)}
           onMouseLeave={() => setShowTooltip(false)}
           onFocus={() => setShowTooltip(true)}
           onBlur={() => setShowTooltip(false)}
-          onClick={() => onToggleEnabled(true)}
+          onClick={() => {
+            setShowTooltip(false);
+            onToggleEnabled(true);
+          }}
           className={cn(
-            "inline-flex items-center gap-1 px-2 py-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
+            "inline-flex items-center justify-center p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
             disabled && "opacity-50 cursor-not-allowed",
           )}
         >
-          <Users className="h-3 w-3 shrink-0" />
-          <span>Teamwork</span>
-          {hasExistingRun && (
-            <span className="text-[10px] text-muted-foreground/80">· Off</span>
-          )}
+          <Users className="h-3.5 w-3.5 shrink-0" />
         </button>
       ) : (
         <div className="inline-flex items-center rounded-md border border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300 overflow-hidden">
@@ -114,7 +166,12 @@ export default function TeamworkComposerControl({
             disabled={disabled}
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}
-            onClick={() => onToggleEnabled(false)}
+            onBlur={() => setShowTooltip(false)}
+            onClick={() => {
+              setShowTooltip(false);
+              setMenuOpen(false);
+              onToggleEnabled(false);
+            }}
             className={cn(
               "inline-flex items-center gap-1 px-2 py-1 hover:bg-violet-500/20 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50",
               disabled && "opacity-50 cursor-not-allowed",
@@ -123,11 +180,22 @@ export default function TeamworkComposerControl({
             <Users className="h-3 w-3 shrink-0" />
             <span>Teamwork</span>
           </button>
-          {onToggleSetup && (
+          {(onSelectPreset || onEditTeam || onCreateNewTeam || onToggleSetup) && (
             <button
               type="button"
-              onClick={onToggleSetup}
-              aria-expanded={setupOpen}
+              onClick={() => {
+                setShowTooltip(false);
+                if (onSelectPreset || onEditTeam || onCreateNewTeam) {
+                  setMenuOpen(!isMenuOpen);
+                } else {
+                  onToggleSetup?.();
+                }
+              }}
+              aria-expanded={
+                onSelectPreset || onEditTeam || onCreateNewTeam
+                  ? isMenuOpen
+                  : setupOpen
+              }
               aria-label="Configure team setup"
               className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-violet-500/30 hover:bg-violet-500/20 transition-colors text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
             >
@@ -136,7 +204,7 @@ export default function TeamworkComposerControl({
                   ? activePreset.name
                   : `${enabledRolesCount} roles`}
               </span>
-              {setupOpen ? (
+              {isMenuOpen ? (
                 <ChevronUp className="h-3 w-3" />
               ) : (
                 <ChevronDown className="h-3 w-3" />
@@ -146,7 +214,96 @@ export default function TeamworkComposerControl({
         </div>
       )}
 
-      {showTooltip && (
+      {enabled && isMenuOpen && (
+        <div
+          role="menu"
+          aria-label="Team preset menu"
+          className="absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 p-1.5 space-y-1 text-xs"
+        >
+          <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Saved Teams
+          </div>
+          {presets.length === 0 ? (
+            <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
+              No saved teams yet.
+            </div>
+          ) : (
+            <div className="max-h-48 overflow-y-auto space-y-0.5">
+              {presets.map((preset) => {
+                const isSelected = config.presetId === preset.id;
+                const roleCount = countPresetRoles(preset);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSelectPreset?.(preset);
+                      setMenuOpen(false);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left transition-colors",
+                      isSelected
+                        ? "bg-accent text-foreground font-medium"
+                        : "hover:bg-accent/70 text-foreground",
+                    )}
+                  >
+                    <span className="truncate">{preset.name}</span>
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      {roleCount > 0 && (
+                        <span className="text-[10px] text-muted-foreground">
+                          {roleCount} roles
+                        </span>
+                      )}
+                      {isSelected && (
+                        <Check className="h-3 w-3 text-primary" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="h-px bg-border/60 my-1" />
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              if (onEditTeam) {
+                onEditTeam();
+              } else {
+                onToggleSetup?.();
+              }
+            }}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-foreground"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span>Edit team &amp; guardrails…</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              if (onCreateNewTeam) {
+                onCreateNewTeam();
+              } else {
+                onToggleSetup?.();
+              }
+            }}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span>Create new team…</span>
+          </button>
+        </div>
+      )}
+
+      {showTooltip && !isMenuOpen && (
         <div
           role="tooltip"
           className="absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg bg-zinc-900 text-zinc-100 px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-zinc-700 z-50 pointer-events-none"

@@ -1309,7 +1309,7 @@ describe("SessionView", () => {
     const mcpBtn = await screen.findByRole("button", {
       name: "Session MCP servers",
     });
-    expect(mcpBtn).toHaveTextContent("MCP (0)");
+    expect(mcpBtn).toHaveTextContent("");
 
     await user.click(mcpBtn);
     const checkbox = screen.getByRole("checkbox");

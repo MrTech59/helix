@@ -4482,22 +4482,35 @@ export default function SessionView({
                 }
               };
 
+              const isMcpActive =
+                effectiveMcpIds.length > 0 || sessionMcpOverride !== null;
+
               return (
                 <div className="relative">
                   <button
                     type="button"
                     aria-label="Session MCP servers"
+                    title={`MCP servers (${effectiveMcpIds.length})`}
                     onClick={() =>
                       setOpenMenu((prev) => (prev === "mcp" ? null : "mcp"))
                     }
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                  >
-                    <Plug className="h-3 w-3" />
-                    <span>MCP ({effectiveMcpIds.length})</span>
-                    {sessionMcpOverride !== null && (
-                      <span className="text-[10px] text-primary">•</span>
+                    className={cn(
+                      "inline-flex items-center rounded-md transition-colors",
+                      isMcpActive
+                        ? "gap-1 px-2 py-1 bg-accent/60 hover:bg-accent text-foreground"
+                        : "p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground",
                     )}
-                    <ChevronUp className="h-3 w-3 opacity-60" />
+                  >
+                    <Plug className="h-3.5 w-3.5 shrink-0" />
+                    {isMcpActive && (
+                      <>
+                        <span>MCP ({effectiveMcpIds.length})</span>
+                        {sessionMcpOverride !== null && (
+                          <span className="text-[10px] text-primary">•</span>
+                        )}
+                        <ChevronUp className="h-3 w-3 opacity-60" />
+                      </>
+                    )}
                   </button>
 
                   {openMenu === "mcp" && (
@@ -4557,14 +4570,51 @@ export default function SessionView({
               enabled={teamworkEnabled}
               onToggleEnabled={(next) => {
                 setTeamworkEnabled(next);
-                setShowTeamworkSetup(next);
-                if (!next) setTeamworkCanvasTab("chat");
+                if (!next) {
+                  setShowTeamworkSetup(false);
+                  setTeamworkCanvasTab("chat");
+                }
               }}
               config={teamworkConfig}
               presets={teamPresets}
               setupOpen={showTeamworkSetup}
               hasExistingRun={Boolean(activeTeamworkRun)}
               onToggleSetup={() => setShowTeamworkSetup((v) => !v)}
+              menuOpen={openMenu === "teamwork"}
+              onMenuOpenChange={(open) =>
+                setOpenMenu(open ? "teamwork" : null)
+              }
+              onSelectPreset={(preset) => {
+                let parsedRoles = teamworkConfig.roles;
+                try {
+                  const arr = JSON.parse(preset.roles_json);
+                  if (Array.isArray(arr) && arr.length > 0) {
+                    parsedRoles = arr;
+                  }
+                } catch {
+                  // keep existing roles
+                }
+                setTeamworkConfig({
+                  presetId: preset.id,
+                  roles: parsedRoles,
+                  maxParallelWorkers: preset.max_parallel_workers,
+                  maxRetries: preset.max_retries,
+                  autoRunPlan: preset.auto_run_plan,
+                  autoApproveWorkers: preset.auto_approve_workers,
+                });
+              }}
+              onEditTeam={() => setShowTeamworkSetup(true)}
+              onCreateNewTeam={() => {
+                setTeamworkConfig({
+                  presetId: null,
+                  roles: buildDefaultTeamRoles(selectedAgentId),
+                  maxParallelWorkers: 3,
+                  maxRetries: 10,
+                  autoRunPlan: false,
+                  autoApproveWorkers: true,
+                });
+                setShowTeamworkSetup(true);
+              }}
             />
             </div>
 
