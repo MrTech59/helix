@@ -57,6 +57,18 @@ function extractConversationId(output?: string): string | null {
     if (typeof parsed?.conversation_id === "string" && parsed.conversation_id) {
       return parsed.conversation_id;
     }
+    if (
+      typeof parsed?.metadata?.sessionID === "string" &&
+      parsed.metadata.sessionID
+    ) {
+      return parsed.metadata.sessionID;
+    }
+    if (
+      typeof parsed?.metadata?.sessionId === "string" &&
+      parsed.metadata.sessionId
+    ) {
+      return parsed.metadata.sessionId;
+    }
   } catch {
     // fallback to UUID regex below
   }
@@ -447,9 +459,11 @@ function parseSubagentRunsFromToolCall(tc: ToolCallState): SubagentRun[] {
     }
   }
 
-  // 5. Antigravity `invoke_subagent`, Claude/Codex `Task`/`Agent`/`spawn_agent`
+  // 5. Antigravity `invoke_subagent`, OpenCode `subagent`, Claude/Codex `Task`/`Agent`/`spawn_agent`
   const isSubagentTool =
     /invoke_subagent/i.test(label) ||
+    nameLower === "subagent" ||
+    titleLower === "subagent" ||
     nameLower === "task" ||
     titleLower === "task" ||
     nameLower === "agent" ||
@@ -483,6 +497,33 @@ function parseSubagentRunsFromToolCall(tc: ToolCallState): SubagentRun[] {
     }
   }
 
+  let cleanOutput = tc.output;
+  if (tc.output) {
+    try {
+      const parsedOut = JSON.parse(tc.output) as Record<string, unknown>;
+      const meta = parsedOut?.metadata as Record<string, unknown> | undefined;
+      if (
+        meta &&
+        (typeof meta.sessionID === "string" || typeof meta.sessionId === "string")
+      ) {
+        if (meta.status === "running") {
+          runInBackground = true;
+        }
+        const textOut =
+          typeof parsedOut.output === "string"
+            ? parsedOut.output
+            : typeof parsedOut.result === "string"
+              ? parsedOut.result
+              : typeof parsedOut.text === "string"
+                ? parsedOut.text
+                : undefined;
+        cleanOutput = textOut;
+      }
+    } catch {
+      // keep raw output when not OpenCode metadata JSON
+    }
+  }
+
   const status =
     tc.status === "failed"
       ? "failed"
@@ -501,7 +542,7 @@ function parseSubagentRunsFromToolCall(tc: ToolCallState): SubagentRun[] {
       model,
       conversationId: extractConversationId(tc.output),
       status,
-      output: tc.output,
+      output: cleanOutput,
     },
   ];
 }
@@ -549,6 +590,29 @@ export function extractSubagentRuns(
   const byId = new Map<string, SubagentRun>();
   const assistantTexts: string[] = [];
   const acpSubagentsById = new Map<string, AcpSubagentState>();
+  const childToolsBySession = new Map<string, ToolCallState[]>();
+
+  const recordToolCall = (tc: ToolCallState) => {
+    const parsedRuns = parseSubagentRunsFromToolCall(tc);
+    if (parsedRuns.length > 0) {
+      for (const run of parsedRuns) {
+        byId.set(run.toolCallId, mergeSubagentRun(byId.get(run.toolCallId), run));
+      }
+      return;
+    }
+    const colonIdx = tc.toolCallId.indexOf(":");
+    if (colonIdx > 0) {
+      const prefix = tc.toolCallId.slice(0, colonIdx);
+      const list = childToolsBySession.get(prefix) ?? [];
+      const existingIdx = list.findIndex((c) => c.toolCallId === tc.toolCallId);
+      if (existingIdx >= 0) {
+        list[existingIdx] = tc;
+      } else {
+        list.push(tc);
+      }
+      childToolsBySession.set(prefix, list);
+    }
+  };
 
   for (const msg of messages) {
     if (msg.role === "assistant" && msg.content) {
@@ -569,18 +633,14 @@ export function extractSubagentRuns(
     if (msg.role !== "tool") continue;
     try {
       const tc = JSON.parse(msg.content) as ToolCallState;
-      for (const run of parseSubagentRunsFromToolCall(tc)) {
-        byId.set(run.toolCallId, mergeSubagentRun(byId.get(run.toolCallId), run));
-      }
+      recordToolCall(tc);
     } catch {
       // ignore invalid tool JSON
     }
   }
 
   for (const tc of liveToolCalls) {
-    for (const run of parseSubagentRunsFromToolCall(tc)) {
-      byId.set(run.toolCallId, mergeSubagentRun(byId.get(run.toolCallId), run));
-    }
+    recordToolCall(tc);
   }
 
   for (const sub of liveSubagents) {
@@ -692,6 +752,21 @@ export function extractSubagentRuns(
         status: member.status || "running",
         source: "acp",
       });
+    }
+  }
+
+  for (const run of runs) {
+    if (!run.output && run.conversationId) {
+      const childTools = childToolsBySession.get(run.conversationId);
+      if (childTools && childTools.length > 0) {
+        run.output = childTools
+          .map((ct) => {
+            const label = ct.name || ct.title || "tool";
+            const arg = ct.command ? `: \`${ct.command}\`` : "";
+            return `- \`${label}\` (${ct.status})${arg}`;
+          })
+          .join("\n");
+      }
     }
   }
 

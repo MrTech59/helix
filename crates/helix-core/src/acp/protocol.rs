@@ -635,6 +635,8 @@ pub enum SessionUpdate {
         description: Option<Option<String>>,
         cwd: Option<Option<String>>,
         state: Option<Option<SubagentStateSnapshot>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     SessionMessage {
@@ -822,6 +824,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                         ),
                         error,
                     })),
+                    output: None,
                 },
             });
         }
@@ -987,28 +990,38 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                             .and_then(|d| d.get("task"))
                             .and_then(|s| s.as_str())
                             .map(|s| Some(s.to_string()));
-                        let state = if let Some(comp) = completed {
+                        let (state, output) = if let Some(comp) = completed {
                             let failed = comp.get("success").and_then(|b| b.as_bool()) == Some(false);
-                            let error = if failed {
-                                comp.get("summary")
-                                    .and_then(|s| s.as_str())
-                                    .map(String::from)
+                            let summary = comp
+                                .get("summary")
+                                .and_then(|s| s.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                            let (error, output) = if failed {
+                                (summary, None)
                             } else {
-                                None
+                                (None, summary)
                             };
-                            Some(Some(SubagentStateSnapshot {
-                                state: "idle".to_string(),
-                                stop_reason: Some(
-                                    if failed { "error" } else { "end_turn" }.to_string(),
-                                ),
-                                error,
-                            }))
+                            (
+                                Some(Some(SubagentStateSnapshot {
+                                    state: "idle".to_string(),
+                                    stop_reason: Some(
+                                        if failed { "error" } else { "end_turn" }.to_string(),
+                                    ),
+                                    error,
+                                })),
+                                output,
+                            )
                         } else {
-                            Some(Some(SubagentStateSnapshot {
-                                state: "running".to_string(),
-                                stop_reason: None,
-                                error: None,
-                            }))
+                            (
+                                Some(Some(SubagentStateSnapshot {
+                                    state: "running".to_string(),
+                                    stop_reason: None,
+                                    error: None,
+                                })),
+                                None,
+                            )
                         };
                         return Some(ParsedSessionUpdate {
                             session_id: params_session_id.clone(),
@@ -1019,6 +1032,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                                 description,
                                 cwd: None,
                                 state,
+                                output,
                             },
                         });
                     }
@@ -1098,6 +1112,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                     description,
                     cwd,
                     state,
+                    output: None,
                 })
             }
             "session_message" => {

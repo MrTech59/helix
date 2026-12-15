@@ -46,6 +46,7 @@ fn parses_subagent_update_with_full_fields_and_patch_semantics() {
                 stop_reason: None,
                 error: None,
             })),
+            output: None,
         }
     );
 
@@ -75,6 +76,7 @@ fn parses_subagent_update_with_full_fields_and_patch_semantics() {
             description: Some(None),
             cwd: None,
             state: Some(None),
+            output: None,
         }
     );
 }
@@ -243,6 +245,7 @@ fn apply_subagent_update_merges_patches_and_child_output() {
             stop_reason: None,
             error: None,
         })),
+        None,
     );
     apply_subagent_prompt(
         &mut list,
@@ -265,6 +268,7 @@ fn apply_subagent_update_merges_patches_and_child_output() {
             stop_reason: Some("error".to_string()),
             error: Some("Timed out".to_string()),
         })),
+        None,
     );
 
     assert_eq!(list.len(), 1);
@@ -561,6 +565,56 @@ fn parses_devin_and_copilot_subagent_notifications() {
             let st = state.unwrap().unwrap();
             assert_eq!(st.stop_reason.as_deref(), Some("error"));
             assert_eq!(st.error.as_deref(), Some("Worker crashed"));
+        }
+        other => panic!("expected SubagentUpdate, got {:?}", other),
+    }
+
+    // Devin subagent_completed with success=true captures summary into output
+    let devin_completed = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "root-devin",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "status": "completed",
+                "_meta": {
+                    "cognition.ai/subagent_completed": {
+                        "agentId": "devin-child-1",
+                        "success": true,
+                        "summary": "Found 14 SessionUpdate variants."
+                    }
+                }
+            }
+        }
+    })
+    .to_string();
+    match parse_session_update_notification(&devin_completed) {
+        Some(SessionUpdate::SubagentUpdate {
+            session_id,
+            state,
+            output,
+            ..
+        }) => {
+            assert_eq!(session_id, "devin-child-1");
+            assert_eq!(state.unwrap().unwrap().stop_reason.as_deref(), Some("end_turn"));
+            assert_eq!(output.as_deref(), Some("Found 14 SessionUpdate variants."));
+            let mut list = Vec::new();
+            let persisted = apply_subagent_update(
+                &mut list,
+                &session_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                output,
+            );
+            assert_eq!(
+                persisted.output.as_deref(),
+                Some("Found 14 SessionUpdate variants.")
+            );
         }
         other => panic!("expected SubagentUpdate, got {:?}", other),
     }

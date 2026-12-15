@@ -2410,6 +2410,7 @@ pub fn apply_subagent_update(
     description: Option<Option<String>>,
     cwd: Option<Option<String>>,
     state: Option<Option<SubagentStateSnapshot>>,
+    output: Option<String>,
 ) -> PersistedSubagent {
     let entry = find_or_insert_subagent(subagents, session_id, parent_session_id);
     if let Some(t) = title {
@@ -2420,6 +2421,11 @@ pub fn apply_subagent_update(
     }
     if let Some(c) = cwd {
         entry.cwd = c;
+    }
+    if let Some(out) = output {
+        if !out.trim().is_empty() {
+            entry.output = Some(out);
+        }
     }
     match state {
         None => {}
@@ -3012,6 +3018,7 @@ pub async fn send_prompt(
                             description,
                             cwd,
                             state,
+                            output,
                         } => {
                             if let Ok(mut list) = turn_subagents_cb.lock() {
                                 let subagent = apply_subagent_update(
@@ -3022,6 +3029,7 @@ pub async fn send_prompt(
                                     description,
                                     cwd,
                                     state,
+                                    output,
                                 );
                                 emit_event(
                                     sink_cb.as_ref(),
@@ -3287,6 +3295,7 @@ pub async fn send_prompt(
                     description,
                     cwd,
                     state,
+                    output,
                 } => {
                     let subagent = if let Ok(mut list) = turn_subagents_cb.lock() {
                         let is_new = !list.iter().any(|s| s.session_id == session_id);
@@ -3298,6 +3307,7 @@ pub async fn send_prompt(
                             description,
                             cwd,
                             state,
+                            output,
                         );
                         if is_new || sub.status != "running" {
                             let label = sub

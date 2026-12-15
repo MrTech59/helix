@@ -559,6 +559,62 @@ describe("extractSubagentRuns", () => {
       conversationId: "omp:root-1:BackendAuditor",
     });
   });
+
+  it("extracts OpenCode subagent tool calls, avoids raw metadata JSON, and attributes ses_* child tool calls", () => {
+    const messages: Message[] = [
+      {
+        id: "m-oc-sub",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "chatcmpl-tool-1",
+          name: "subagent",
+          title: "subagent",
+          status: "completed",
+          kind: "think",
+          command: JSON.stringify({
+            agent: "explore",
+            description: "Backend protocol audit",
+            prompt: "Inspect protocol.rs",
+          }),
+          output: JSON.stringify({
+            metadata: {
+              sessionID: "ses_abc123",
+              status: "running",
+              truncated: false,
+            },
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-oc-child-tool",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "ses_abc123:chatcmpl-tool-read",
+          name: "read",
+          title: "Backend protocol audit: read",
+          status: "completed",
+          kind: "read",
+          command: "crates/helix-core/src/acp/protocol.rs",
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, []);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      toolCallId: "chatcmpl-tool-1",
+      role: "Backend protocol audit",
+      typeName: "explore",
+      prompt: "Inspect protocol.rs",
+      conversationId: "ses_abc123",
+      status: "running",
+      output: "- `read` (completed): `crates/helix-core/src/acp/protocol.rs`",
+    });
+  });
 });
 
 describe("SubagentPanel", () => {
