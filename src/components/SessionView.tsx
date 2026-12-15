@@ -32,9 +32,11 @@ import {
   MessageSquare,
   MessageSquarePlus,
   MoreHorizontal,
+  PanelRight,
   Paperclip,
   Pencil,
   Plug,
+  Plus,
   Quote,
   Search,
   Send,
@@ -552,22 +554,51 @@ export default function SessionView({
     const saved = Number(localStorage.getItem("helix_side_panel_width"));
     return Number.isFinite(saved) && saved >= 300 && saved <= 960 ? saved : 420;
   });
+  type SidePanelTabId =
+    | "console"
+    | "log"
+    | "changes"
+    | "subagents"
+    | "browser"
+    | "files";
+  const [openSidePanelTabs, setOpenSidePanelTabs] = useState<SidePanelTabId[]>(
+    [],
+  );
   const [sidePanelTab, setSidePanelTab] = useState<
-    "console" | "log" | "changes" | "subagents" | "browser" | "files"
-  >("console");
+    SidePanelTabId | "launcher"
+  >("launcher");
+  const openSidePanelTab = (tab: SidePanelTabId) => {
+    if (tab === "files") {
+      setHasOpenedFilesView(true);
+    }
+    setOpenSidePanelTabs((prev) =>
+      prev.includes(tab) ? prev : [...prev, tab],
+    );
+    setSidePanelTab(tab);
+    setShowSidePanel(true);
+  };
+  const closeSidePanelTab = (tab: SidePanelTabId) => {
+    setOpenSidePanelTabs((prev) => {
+      const idx = prev.indexOf(tab);
+      const next = prev.filter((t) => t !== tab);
+      if (sidePanelTab === tab) {
+        const fallback = next[Math.max(0, idx - 1)] ?? "launcher";
+        setSidePanelTab(fallback);
+      }
+      return next;
+    });
+  };
   const openWorkspaceFile = (
     filePath: string,
     range?: { startLine: number; endLine?: number },
   ) => {
-    setHasOpenedFilesView(true);
     setWorkspaceFileRequest({
       path: filePath,
       startLine: range?.startLine,
       endLine: range?.endLine,
       nonce: Date.now(),
     });
-    setSidePanelTab("files");
-    setShowSidePanel(true);
+    openSidePanelTab("files");
   };
   const [browserState, setBrowserState] = useState<BrowserState>({
     url: "",
@@ -923,8 +954,7 @@ export default function SessionView({
           event.payload.isOpen &&
           (event.payload.url || event.payload.screenshotBase64)
         ) {
-          setShowSidePanel(true);
-          setSidePanelTab("browser");
+          openSidePanelTab("browser");
         }
       }
     }).then((fn) => {
@@ -948,8 +978,7 @@ export default function SessionView({
           headless: false,
         }));
         if (autoOpenBrowserRef.current) {
-          setShowSidePanel(true);
-          setSidePanelTab("browser");
+          openSidePanelTab("browser");
         }
       },
     ).then((fn) => {
@@ -1629,8 +1658,7 @@ export default function SessionView({
         (c) => c.name.toLowerCase() === "browse",
       );
       if (cmdName === "helix:browse" || !agentHasBrowse) {
-        setSidePanelTab("browser");
-        setShowSidePanel(true);
+        openSidePanelTab("browser");
         const rawArgs = (browseMatch[2] ?? "").trim();
         const [rawUrl = "", ...restParts] = rawArgs
           ? rawArgs.split(/\s+/)
@@ -2239,6 +2267,8 @@ export default function SessionView({
   useEffect(() => {
     setQuotedSnippets([]);
     setPendingParentContext(null);
+    setOpenSidePanelTabs([]);
+    setSidePanelTab("launcher");
   }, [session.id]);
 
   useEffect(() => {
@@ -2747,79 +2777,17 @@ export default function SessionView({
                     role="menuitem"
                     onClick={() => {
                       setShowHeaderOverflowMenu(false);
-                      if (showSidePanel && sidePanelTab === "files") {
-                        setShowSidePanel(false);
-                      } else {
-                        setHasOpenedFilesView(true);
-                        setSidePanelTab("files");
-                        setShowSidePanel(true);
-                      }
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
-                  >
-                    <span className="flex items-center gap-2">
-                      <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Files</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowHeaderOverflowMenu(false);
-                      if (showSidePanel && sidePanelTab === "browser") {
-                        setShowSidePanel(false);
-                      } else {
-                        setSidePanelTab("browser");
-                        setShowSidePanel(true);
-                      }
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Globe className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Browser</span>
-                    </span>
-                    {browserState.isOpen && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowHeaderOverflowMenu(false);
-                      if (showSidePanel && sidePanelTab === "files") {
-                        setShowSidePanel(false);
-                      } else {
-                        setHasOpenedFilesView(true);
-                        setSidePanelTab("files");
-                        setShowSidePanel(true);
-                      }
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
-                  >
-                    <span className="flex items-center gap-2">
-                      <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Files</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowHeaderOverflowMenu(false);
                       setShowSidePanel((v) => !v);
                     }}
                     className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
                   >
                     <span className="flex items-center gap-2">
-                      <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Console</span>
+                      <PanelRight className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Side panel</span>
                     </span>
-                    <span className="text-[11px] font-mono text-muted-foreground">
-                      {consoleEntries.length}
-                    </span>
+                    {browserState.isOpen && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    )}
                   </button>
                 </div>
               )}
@@ -2891,70 +2859,16 @@ export default function SessionView({
                 </Button>
               )}
               <Button
-                variant={
-                  showSidePanel && sidePanelTab === "files"
-                    ? "secondary"
-                    : "outline"
-                }
-                size="xs"
-                aria-label="Files"
-                title="Toggle Files panel"
-                onClick={() => {
-                  if (showSidePanel && sidePanelTab === "files") {
-                    setShowSidePanel(false);
-                  } else {
-                    setHasOpenedFilesView(true);
-                    setSidePanelTab("files");
-                    setShowSidePanel(true);
-                  }
-                }}
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                <span className={compact ? "sr-only" : "max-lg:hidden"}>
-                  Files
-                </span>
-              </Button>
-              <Button
-                variant={
-                  showSidePanel && sidePanelTab === "browser"
-                    ? "secondary"
-                    : "outline"
-                }
-                size="xs"
-                aria-label="Browser"
-                title="Toggle Browser panel"
-                onClick={() => {
-                  if (showSidePanel && sidePanelTab === "browser") {
-                    setShowSidePanel(false);
-                  } else {
-                    setSidePanelTab("browser");
-                    setShowSidePanel(true);
-                  }
-                }}
-              >
-                <Globe className="h-3.5 w-3.5" />
-                <span className={compact ? "sr-only" : "max-lg:hidden"}>
-                  Browser
-                </span>
-                {browserState.isOpen && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                )}
-              </Button>
-              <Button
                 variant={showSidePanel ? "secondary" : "outline"}
                 size="xs"
-                aria-label={`Console (${consoleEntries.length})`}
-                title={`Console (${consoleEntries.length})`}
+                aria-label="Toggle side panel"
+                title="Toggle side panel"
                 onClick={() => setShowSidePanel((v) => !v)}
+                className="px-2"
               >
-                <Terminal className="h-3.5 w-3.5" />
-                <span className={compact ? "sr-only" : "max-lg:hidden"}>
-                  Console ({consoleEntries.length})
-                </span>
-                {consoleEntries.length > 0 && (
-                  <span className="text-[10px] font-mono text-muted-foreground lg:hidden">
-                    {consoleEntries.length}
-                  </span>
+                <PanelRight className="h-3.5 w-3.5" />
+                {browserState.isOpen && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 )}
               </Button>
             </>
@@ -3378,8 +3292,7 @@ export default function SessionView({
             const openReview = (focusPath?: string) => {
               setReviewChanges(parsedChanges);
               setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
-              setSidePanelTab("changes");
-              setShowSidePanel(true);
+              openSidePanelTab("changes");
             };
             const fileIconColor = (fileName: string) => {
               const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
@@ -4156,8 +4069,7 @@ export default function SessionView({
                       type="button"
                       onClick={() => {
                         setSelectedSubagentId(run.toolCallId);
-                        setSidePanelTab("subagents");
-                        setShowSidePanel(true);
+                        openSidePanelTab("subagents");
                         setShowSubagentPopover(false);
                       }}
                       className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
@@ -5182,76 +5094,72 @@ export default function SessionView({
               className="fixed inset-y-0 right-0 z-40 w-full sm:w-96 md:static md:w-[var(--side-panel-width)] md:max-w-[75vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col shrink-0"
             >
             <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-neutral-800 text-xs">
-              <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap min-w-0">
+              <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap min-w-0">
+                {openSidePanelTabs.map((tabId) => {
+                  const meta: Record<
+                    SidePanelTabId,
+                    { label: string }
+                  > = {
+                    console: {
+                      label: `Console (${consoleEntries.length})`,
+                    },
+                    log: { label: `ACP Log (${acpLogs.length})` },
+                    changes: { label: `Changes (${reviewChanges.length})` },
+                    subagents: {
+                      label: `Subagents (${subagentRuns.length})`,
+                    },
+                    browser: { label: "Browser" },
+                    files: { label: "Files" },
+                  };
+                  const isSelected = sidePanelTab === tabId;
+                  return (
+                    <div
+                      key={tabId}
+                      className={cn(
+                        "inline-flex items-center rounded transition-colors",
+                        isSelected
+                          ? "bg-neutral-800 text-white font-semibold"
+                          : "text-neutral-400 hover:text-white hover:bg-neutral-900",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openSidePanelTab(tabId)}
+                        className="pl-2 pr-1 py-1 text-left"
+                      >
+                        {meta[tabId].label}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Close ${meta[tabId].label} tab`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeSidePanelTab(tabId);
+                        }}
+                        className="pr-1.5 pl-0.5 py-1 text-neutral-500 hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
                 <button
-                  onClick={() => setSidePanelTab("console")}
-                  className={`px-2 py-1 rounded ${
-                    sidePanelTab === "console"
-                      ? "bg-neutral-800 text-white font-semibold"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
+                  type="button"
+                  aria-label="Add side panel tab"
+                  title="New Tab"
+                  onClick={() => setSidePanelTab("launcher")}
+                  className={cn(
+                    "p-1 rounded transition-colors",
+                    sidePanelTab === "launcher"
+                      ? "bg-neutral-800 text-white"
+                      : "text-neutral-400 hover:text-white hover:bg-neutral-900",
+                  )}
                 >
-                  Console ({consoleEntries.length})
-                </button>
-                <button
-                  onClick={() => setSidePanelTab("log")}
-                  className={`px-2 py-1 rounded ${
-                    sidePanelTab === "log"
-                      ? "bg-neutral-800 text-white font-semibold"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  ACP Log ({acpLogs.length})
-                </button>
-                <button
-                  onClick={() => setSidePanelTab("changes")}
-                  className={`px-2 py-1 rounded ${
-                    sidePanelTab === "changes"
-                      ? "bg-neutral-800 text-white font-semibold"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  Changes ({reviewChanges.length})
-                </button>
-                <button
-                  onClick={() => setSidePanelTab("subagents")}
-                  className={`px-2 py-1 rounded ${
-                    sidePanelTab === "subagents"
-                      ? "bg-neutral-800 text-white font-semibold"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  Subagents ({subagentRuns.length})
-                </button>
-                <button
-                  onClick={() => setSidePanelTab("browser")}
-                  className={`px-2 py-1 rounded ${
-                    sidePanelTab === "browser"
-                      ? "bg-neutral-800 text-white font-semibold"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  Browser
-                </button>
-                <button
-                  onClick={() => {
-                    setHasOpenedFilesView(true);
-                    setSidePanelTab("files");
-                  }}
-                  className={`px-2 py-1 rounded ${
-                    sidePanelTab === "files"
-                      ? "bg-neutral-800 text-white font-semibold"
-                      : "text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  Files
+                  <Plus className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="flex items-center gap-2">
-                {sidePanelTab !== "changes" &&
-                  sidePanelTab !== "subagents" &&
-                  sidePanelTab !== "browser" &&
-                  sidePanelTab !== "files" && (
+              <div className="flex items-center gap-2 shrink-0">
+                {(sidePanelTab === "console" || sidePanelTab === "log") && (
                   <button
                     onClick={() =>
                       sidePanelTab === "console"
@@ -5272,6 +5180,131 @@ export default function SessionView({
                 </button>
               </div>
             </div>
+
+            {sidePanelTab === "launcher" && (
+              <div
+                className="flex-1 overflow-y-auto p-3 space-y-4 text-xs"
+                aria-label="Side panel launcher"
+              >
+                <div className="space-y-1">
+                  {(
+                    [
+                      {
+                        id: "files" as const,
+                        label: "Files",
+                        icon: FolderOpen,
+                      },
+                      {
+                        id: "changes" as const,
+                        label: "Review",
+                        icon: FileDiff,
+                        count: reviewChanges.length,
+                      },
+                      {
+                        id: "browser" as const,
+                        label: "Browser",
+                        icon: Globe,
+                        activeDot: browserState.isOpen,
+                      },
+                      {
+                        id: "console" as const,
+                        label: "Console",
+                        icon: Terminal,
+                        count: consoleEntries.length,
+                      },
+                      {
+                        id: "subagents" as const,
+                        label: "Subagents",
+                        icon: Users,
+                        count: subagentRuns.length,
+                      },
+                      {
+                        id: "log" as const,
+                        label: "ACP Log",
+                        icon: FileCode2,
+                        count: acpLogs.length,
+                      },
+                    ] satisfies Array<{
+                      id: SidePanelTabId;
+                      label: string;
+                      icon: typeof FolderOpen;
+                      count?: number;
+                      activeDot?: boolean;
+                    }>
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openSidePanelTab(item.id)}
+                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Icon className="h-4 w-4 text-neutral-400" />
+                          <span>{item.label}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          {item.activeDot && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                          )}
+                          {typeof item.count === "number" && item.count > 0 && (
+                            <span className="text-[11px] font-mono text-neutral-500">
+                              {item.count}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {subagentRuns.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-neutral-800/80">
+                    <div className="px-2.5 text-[11px] font-medium text-neutral-500">
+                      Subagents {subagentRuns.length}
+                    </div>
+                    {subagentRuns.slice(0, 5).map((run) => (
+                      <button
+                        key={run.toolCallId}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSubagentId(run.toolCallId);
+                          openSidePanelTab("subagents");
+                        }}
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                      >
+                        <span className="truncate">{run.role}</span>
+                        <span className="text-[10px] text-neutral-500 shrink-0 ml-2">
+                          {run.status}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {teamworkArtifacts.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-neutral-800/80">
+                    <div className="px-2.5 text-[11px] font-medium text-neutral-500">
+                      Deliverables {teamworkArtifacts.length}
+                    </div>
+                    {teamworkArtifacts.map((art) => (
+                      <button
+                        key={art.path}
+                        type="button"
+                        onClick={() => openWorkspaceFile(art.path)}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
+                        <span className="truncate font-mono text-[11px]">
+                          {art.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {(hasOpenedFilesView || sidePanelTab === "files") && (
               <div
@@ -5296,7 +5329,7 @@ export default function SessionView({
               </div>
             )}
 
-            {sidePanelTab === "files" ? null : sidePanelTab === "console" ? (
+            {sidePanelTab === "files" || sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
               <div className="flex-1 overflow-auto p-3 font-mono text-xs space-y-2">
                 {consoleEntries.length === 0 ? (
                   <p className="text-neutral-500">

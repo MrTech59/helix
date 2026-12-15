@@ -459,7 +459,9 @@ describe("SessionView", () => {
       "once",
     );
 
-    await user.click(screen.getByRole("button", { name: /Console \(4\)/ }));
+    await user.click(screen.getByRole("button", { name: "Toggle side panel" }));
+    const launcher = screen.getByLabelText("Side panel launcher");
+    await user.click(within(launcher).getByRole("button", { name: /Console/i }));
     expect(
       screen.getByText("$ Get-ChildItem C:\\temp\\live-kill"),
     ).toBeInTheDocument();
@@ -467,7 +469,11 @@ describe("SessionView", () => {
     expect(screen.getByText("Connected to Antigravity")).toBeInTheDocument();
     expect(screen.getByText("Checking folder contents")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /ACP Log \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: "Add side panel tab" }));
+    const launcherAgain = screen.getByLabelText("Side panel launcher");
+    await user.click(
+      within(launcherAgain).getByRole("button", { name: /ACP Log/i }),
+    );
     expect(
       screen.getByText("session/request_permission"),
     ).toBeInTheDocument();
@@ -1345,8 +1351,8 @@ describe("SessionView", () => {
       />,
     );
 
-    const consoleBtn = await screen.findByRole("button", { name: "Console (0)" });
-    expect(consoleBtn.querySelector("span.sr-only")).toBeTruthy();
+    const panelBtn = await screen.findByRole("button", { name: "Toggle side panel" });
+    expect(panelBtn.textContent?.trim()).toBe("");
 
     // Emitting a browser-update event for a different sessionId must be ignored
     act(() => {
@@ -1384,11 +1390,11 @@ describe("SessionView", () => {
     expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
     expect(screen.getByAltText("Helix Live")).toBeInTheDocument();
 
-    // Clicking the header Browser button toggles the Browser panel closed and back open
-    const browserHeaderBtn = screen.getAllByRole("button", { name: "Browser" })[0];
-    await user.click(browserHeaderBtn);
+    // Clicking the header side panel button toggles the panel closed and back open
+    const panelHeaderBtn = screen.getByRole("button", { name: "Toggle side panel" });
+    await user.click(panelHeaderBtn);
     expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
-    await user.click(browserHeaderBtn);
+    await user.click(panelHeaderBtn);
     expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
   });
 
@@ -1397,7 +1403,7 @@ describe("SessionView", () => {
     localStorage.removeItem("helix_side_panel_width");
     render(<SessionView session={baseSession} onBack={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: "Browser" }));
+    await user.click(await screen.findByRole("button", { name: "Toggle side panel" }));
 
     const handle = screen.getByRole("separator", { name: "Resize side panel" });
     const aside = handle.nextElementSibling as HTMLElement;
@@ -1426,7 +1432,7 @@ describe("SessionView", () => {
       />,
     );
 
-    await screen.findByRole("button", { name: "Browser" });
+    await screen.findByRole("button", { name: "Toggle side panel" });
 
     act(() => {
       listeners.get("browser-update")?.({
@@ -2978,10 +2984,7 @@ describe("SessionView", () => {
         screen.getByRole("menuitem", { name: "Delegate to agent" }),
       ).toBeInTheDocument();
       expect(
-        screen.getByRole("menuitem", { name: "Browser" }),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByRole("menuitem", { name: /Console/ }),
+        screen.getByRole("menuitem", { name: "Side panel" }),
       ).toBeInTheDocument();
     } finally {
       globalThis.ResizeObserver = OriginalResizeObserver;
@@ -3613,5 +3616,66 @@ describe("SessionView", () => {
     } finally {
       selSpy.mockRestore();
     }
+  });
+
+  it("opens side panel on launcher with no pre-loaded tabs, adds tabs via +, and closes tabs", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["README.md"]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const toggleBtn = await screen.findByRole("button", {
+      name: "Toggle side panel",
+    });
+    expect(toggleBtn.textContent?.trim()).toBe("");
+    await user.click(toggleBtn);
+
+    const sidePanel = screen.getByRole("complementary");
+    expect(
+      within(sidePanel).getByLabelText("Side panel launcher"),
+    ).toBeInTheDocument();
+    expect(
+      within(sidePanel).queryByRole("button", { name: /Close .* tab/ }),
+    ).not.toBeInTheDocument();
+
+    // Pick Files from launcher -> opens Files tab
+    await user.click(
+      within(
+        within(sidePanel).getByLabelText("Side panel launcher"),
+      ).getByRole("button", { name: /Files/i }),
+    );
+    expect(
+      await within(sidePanel).findByText("README.md"),
+    ).toBeInTheDocument();
+    expect(
+      within(sidePanel).getByRole("button", { name: "Close Files tab" }),
+    ).toBeInTheDocument();
+
+    // Click + to open launcher and add Console tab alongside Files
+    await user.click(
+      within(sidePanel).getByRole("button", { name: "Add side panel tab" }),
+    );
+    await user.click(
+      within(
+        within(sidePanel).getByLabelText("Side panel launcher"),
+      ).getByRole("button", { name: /Console/i }),
+    );
+    expect(
+      within(sidePanel).getByRole("button", { name: "Close Files tab" }),
+    ).toBeInTheDocument();
+    expect(
+      within(sidePanel).getByRole("button", { name: "Close Console (0) tab" }),
+    ).toBeInTheDocument();
+
+    // Closing Console tab removes it and falls back to Files tab
+    await user.click(
+      within(sidePanel).getByRole("button", { name: "Close Console (0) tab" }),
+    );
+    expect(
+      within(sidePanel).queryByRole("button", {
+        name: "Close Console (0) tab",
+      }),
+    ).not.toBeInTheDocument();
+    expect(within(sidePanel).getByText("README.md")).toBeVisible();
   });
 });

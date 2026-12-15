@@ -737,3 +737,43 @@ fn read_workspace_file_at_resolves_bare_basename() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn read_workspace_file_with_fallback_remaps_parent_repo_paths_into_worktree() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-worktree-fallback-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let parent_src = tmp_dir.join("src");
+    let wt_dir = tmp_dir.join(".helix-worktrees").join("wt1");
+    let wt_src = wt_dir.join("src");
+    std::fs::create_dir_all(&parent_src).unwrap();
+    std::fs::create_dir_all(&wt_src).unwrap();
+
+    let parent_app = parent_src.join("App.tsx");
+    let wt_app = wt_src.join("App.tsx");
+    let parent_only = tmp_dir.join("local-only.md");
+    std::fs::write(&parent_app, "parent\n").unwrap();
+    std::fs::write(&wt_app, "worktree\n").unwrap();
+    std::fs::write(&parent_only, "parent-only\n").unwrap();
+
+    let remapped = helix_core::service::read_workspace_file_with_fallback(
+        wt_dir.to_str().unwrap(),
+        Some(tmp_dir.to_str().unwrap()),
+        parent_app.to_str().unwrap(),
+    )
+    .expect("should remap parent repo path into active worktree");
+    assert_eq!(remapped.content, "worktree\n");
+    assert_eq!(remapped.relative_path, "src/App.tsx");
+
+    let fallback = helix_core::service::read_workspace_file_with_fallback(
+        wt_dir.to_str().unwrap(),
+        Some(tmp_dir.to_str().unwrap()),
+        parent_only.to_str().unwrap(),
+    )
+    .expect("should fall back to parent repo when file is absent in worktree");
+    assert_eq!(fallback.content, "parent-only\n");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

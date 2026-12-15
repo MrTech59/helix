@@ -4394,6 +4394,43 @@ pub fn read_workspace_file_at(
     })
 }
 
+pub fn read_workspace_file_with_fallback(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    requested_path: &str,
+) -> Result<WorkspaceFileContent, String> {
+    let primary_err = match read_workspace_file_at(working_dir, requested_path) {
+        Ok(content) => return Ok(content),
+        Err(err) => err,
+    };
+
+    let Some(parent_dir) = fallback_project_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(primary_err);
+    };
+
+    let norm_req = normalize_requested_workspace_path(requested_path);
+    if !norm_req.is_empty() && std::path::Path::new(&norm_req).is_absolute() {
+        if let (Ok(parent_root), Ok(req_canonical)) = (
+            std::fs::canonicalize(parent_dir),
+            std::fs::canonicalize(&norm_req),
+        ) {
+            if let Ok(rel) = req_canonical.strip_prefix(&parent_root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if !rel_str.is_empty() {
+                    if let Ok(content) = read_workspace_file_at(working_dir, &rel_str) {
+                        return Ok(content);
+                    }
+                }
+            }
+        }
+    }
+
+    read_workspace_file_at(parent_dir, requested_path).map_err(|_| primary_err)
+}
+
 pub async fn read_session_workspace_file(
     db: &Db,
     session_id: String,
@@ -4412,7 +4449,11 @@ pub async fn read_session_workspace_file(
         None => String::new(),
     };
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
-    read_workspace_file_at(&cwd, &path)
+    let fallback_project_dir = project
+        .as_ref()
+        .map(|p| p.working_dir.trim())
+        .filter(|s| !s.is_empty());
+    read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
