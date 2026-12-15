@@ -3835,29 +3835,6 @@ export default function SessionView({
             </div>
           );
         })}
-        {activeSettings.showThinking && streamingThought && (
-          <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
-            <button
-              type="button"
-              aria-expanded={showThought}
-              onClick={() => setShowThought((v) => !v)}
-              className="flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground w-full text-left"
-            >
-              <Brain className="h-3.5 w-3.5 text-primary/80" />
-              <span>{isLoading ? "Thinking…" : "Thought process"}</span>
-              {showThought ? (
-                <ChevronDown className="h-3.5 w-3.5 ml-auto" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 ml-auto" />
-              )}
-            </button>
-            {showThought && (
-              <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
-                {streamingThought}
-              </pre>
-            )}
-          </div>
-        )}
         {planEntries.length > 0 && (
           <PlanChecklistCard entries={planEntries} isLive={isLoading} />
         )}
@@ -4079,39 +4056,94 @@ export default function SessionView({
             </div>
           </div>
         ))}
-        {isLoading && (
-          <div
-            role="status"
-            aria-label="Agent is working"
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
-          >
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                style={{ animationDelay: "150ms" }}
-              />
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                style={{ animationDelay: "300ms" }}
-              />
-            </span>
-            <span>
-              {toolCalls.some((tc) =>
-                ["pending", "in_progress", "running"].includes(
-                  tc.status.toLowerCase(),
-                ),
-              )
+        {(() => {
+          const hasRunningTool = toolCalls.some((tc) =>
+            ["pending", "in_progress", "running"].includes(
+              tc.status.toLowerCase(),
+            ),
+          );
+          if (activeSettings.showThinking && streamingThought) {
+            const label = isLoading
+              ? hasRunningTool
                 ? "Running tool…"
-                : streamingThought
-                  ? "Thinking…"
-                  : "Agent is working…"}
-            </span>
-            <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
-              {formatElapsedDuration(elapsedMs)}
-            </span>
-          </div>
-        )}
+                : "Thinking…"
+              : "Thought process";
+            return (
+              <div
+                role={isLoading ? "status" : undefined}
+                aria-label={isLoading ? "Agent is working" : undefined}
+                className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-expanded={showThought}
+                  aria-label={label}
+                  onClick={() => setShowThought((v) => !v)}
+                  className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
+                >
+                  {isLoading && (
+                    <span className="flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                        style={{ animationDelay: "150ms" }}
+                      />
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                        style={{ animationDelay: "300ms" }}
+                      />
+                    </span>
+                  )}
+                  <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                  <span>{label}</span>
+                  {isLoading && (
+                    <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+                      {formatElapsedDuration(elapsedMs)}
+                    </span>
+                  )}
+                  {showThought ? (
+                    <ChevronDown className="h-3.5 w-3.5 ml-auto" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 ml-auto" />
+                  )}
+                </button>
+                {showThought && (
+                  <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                    {streamingThought}
+                  </pre>
+                )}
+              </div>
+            );
+          }
+          if (isLoading) {
+            return (
+              <div
+                role="status"
+                aria-label="Agent is working"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
+              >
+                <span className="flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                    style={{ animationDelay: "150ms" }}
+                  />
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                    style={{ animationDelay: "300ms" }}
+                  />
+                </span>
+                <span>
+                  {hasRunningTool ? "Running tool…" : "Agent is working…"}
+                </span>
+                <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+                  {formatElapsedDuration(elapsedMs)}
+                </span>
+              </div>
+            );
+          }
+          return null;
+        })()}
         {pendingQuestions.length > 0 && (
           <QuestionChoiceCard
             questions={pendingQuestions}

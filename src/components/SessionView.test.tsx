@@ -644,6 +644,7 @@ describe("SessionView", () => {
       });
     });
 
+    expect(screen.getAllByText("Thinking…")).toHaveLength(1);
     const thinkingBtn = screen.getByRole("button", { name: "Thinking…" });
     expect(thinkingBtn).toBeInTheDocument();
     await user.click(thinkingBtn);
