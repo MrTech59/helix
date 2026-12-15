@@ -142,4 +142,35 @@ describe("UnifiedModelPicker", () => {
       screen.queryByRole("button", { name: "Gemini 4 Neon" }),
     ).not.toBeInTheDocument();
   });
+
+  it("closes on outside click and Escape key without closing on inside click", () => {
+    const onOpenChange = vi.fn();
+    render(
+      <div>
+        <button type="button">Outside target</button>
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          open={true}
+          onOpenChange={onOpenChange}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />
+      </div>,
+    );
+
+    // Clicking inside the dialog does not close it
+    fireEvent.mouseDown(screen.getByLabelText("Search models"));
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Clicking outside closes it
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Outside target" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    onOpenChange.mockClear();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

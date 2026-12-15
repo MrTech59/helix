@@ -2797,8 +2797,8 @@ export default function SessionView({
               {activeTeamworkRun && (
                 <Button
                   type="button"
-                  variant={showTeamworkDrawer ? "secondary" : "outline"}
-                  size="xs"
+                  variant={showTeamworkDrawer ? "secondary" : "ghost"}
+                  size="icon"
                   aria-label="Team Board"
                   title={
                     showTeamworkDrawer
@@ -2806,24 +2806,32 @@ export default function SessionView({
                       : "Open Teamwork Board"
                   }
                   onClick={() => setShowTeamworkDrawer((v) => !v)}
+                  className={cn(
+                    "h-7 w-7 relative",
+                    showTeamworkDrawer
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
                 >
                   <Users className="h-3.5 w-3.5" />
-                  <span className={compact ? "sr-only" : "max-lg:hidden"}>
-                    Team Board
-                  </span>
                   {activeTeamworkRun.status === "running" && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
+                    <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
                   )}
                 </Button>
               )}
               {!session.worktree_branch && session.project_id && (
                 <Button
                   type="button"
-                  variant="outline"
-                  size="xs"
+                  variant="ghost"
+                  size="icon"
                   aria-label="Create git worktree"
-                  title="Isolate session in a Git worktree"
+                  title={
+                    isCreatingWorktree
+                      ? "Creating git worktree…"
+                      : "Isolate session in a Git worktree"
+                  }
                   disabled={isCreatingWorktree}
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
                   onClick={async () => {
                     setIsCreatingWorktree(true);
                     setError(null);
@@ -2837,38 +2845,42 @@ export default function SessionView({
                     }
                   }}
                 >
-                  <GitBranch className="h-3.5 w-3.5" />
-                  <span className={compact ? "sr-only" : "max-lg:hidden"}>
-                    {isCreatingWorktree ? "Creating…" : "Worktree"}
-                  </span>
+                  {isCreatingWorktree ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <GitBranch className="h-3.5 w-3.5" />
+                  )}
                 </Button>
               )}
               {onDelegateToAgent && (
                 <Button
                   type="button"
-                  variant="outline"
-                  size="xs"
+                  variant="ghost"
+                  size="icon"
                   aria-label="Delegate to agent"
                   title="Delegate sub-task to another ACP agent"
                   onClick={() => setShowDelegateModal(true)}
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
                 >
                   <GitFork className="h-3.5 w-3.5" />
-                  <span className={compact ? "sr-only" : "max-lg:hidden"}>
-                    Delegate
-                  </span>
                 </Button>
               )}
               <Button
-                variant={showSidePanel ? "secondary" : "outline"}
-                size="xs"
+                variant={showSidePanel ? "secondary" : "ghost"}
+                size="icon"
                 aria-label="Toggle side panel"
                 title="Toggle side panel"
                 onClick={() => setShowSidePanel((v) => !v)}
-                className="px-2"
+                className={cn(
+                  "h-7 w-7 relative",
+                  showSidePanel
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
               >
                 <PanelRight className="h-3.5 w-3.5" />
                 {browserState.isOpen && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 )}
               </Button>
             </>
@@ -5143,20 +5155,22 @@ export default function SessionView({
                     </div>
                   );
                 })}
-                <button
-                  type="button"
-                  aria-label="Add side panel tab"
-                  title="New Tab"
-                  onClick={() => setSidePanelTab("launcher")}
-                  className={cn(
-                    "p-1 rounded transition-colors",
-                    sidePanelTab === "launcher"
-                      ? "bg-neutral-800 text-white"
-                      : "text-neutral-400 hover:text-white hover:bg-neutral-900",
-                  )}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
+                {openSidePanelTabs.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="Add side panel tab"
+                    title="New Tab"
+                    onClick={() => setSidePanelTab("launcher")}
+                    className={cn(
+                      "p-1 rounded transition-colors",
+                      sidePanelTab === "launcher"
+                        ? "bg-neutral-800 text-white"
+                        : "text-neutral-400 hover:text-white hover:bg-neutral-900",
+                    )}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {(sidePanelTab === "console" || sidePanelTab === "log") && (

@@ -3062,9 +3062,7 @@ describe("SessionView", () => {
       name: "Team Board",
     });
     // Below lg the text label collapses to icon-only so the title keeps width
-    expect(
-      teamBoardBtn.querySelector("span")?.className ?? "",
-    ).toContain("max-lg:hidden");
+    expect(teamBoardBtn.textContent?.trim()).toBe("");
     expect(
       screen.queryByRole("complementary", { name: "Teamwork drawer" }),
     ).not.toBeInTheDocument();
@@ -3636,6 +3634,9 @@ describe("SessionView", () => {
     ).toBeInTheDocument();
     expect(
       within(sidePanel).queryByRole("button", { name: /Close .* tab/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(sidePanel).queryByRole("button", { name: "Add side panel tab" }),
     ).not.toBeInTheDocument();
 
     // Pick Files from launcher -> opens Files tab

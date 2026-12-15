@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -88,6 +88,7 @@ export default function UnifiedModelPicker({
   onChangeConfigOption,
   onManageAgents,
 }: UnifiedModelPickerProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(() =>
@@ -97,8 +98,28 @@ export default function UnifiedModelPicker({
   useEffect(() => {
     if (!open) {
       setSearch("");
+      return;
     }
-  }, [open]);
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        onOpenChange(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onOpenChange(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onOpenChange]);
 
   const activeAgent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) ?? null,
@@ -169,6 +190,7 @@ export default function UnifiedModelPicker({
 
   return (
     <div
+      ref={containerRef}
       className={cn(
         "relative min-w-0",
         dimmed && "opacity-65 hover:opacity-100 transition-opacity",
