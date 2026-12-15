@@ -1,0 +1,236 @@
+{
+  "generatedAt": "2026-12-15T21:27:26.571Z",
+  "baseDir": "website/public/media",
+  "publicPrefix": "media/",
+  "totals": {
+    "videos": 3,
+    "posters": 3,
+    "screenshots": 9,
+    "totalBytes": 5952932
+  },
+  "assets": [
+    {
+      "filename": "demo-unified-harness.mp4",
+      "path": "media/demo-unified-harness.mp4",
+      "type": "video",
+      "poster": "media/demo-unified-harness-poster.png",
+      "width": 1280,
+      "height": 720,
+      "durationSec": 33.67,
+      "codec": "h264",
+      "sizeBytes": 1122535,
+      "sizeKB": 1096,
+      "usedIn": [
+        "landing.md"
+      ],
+      "alt": "Helix unified multi-harness workspace demo video showing ACP presets, @file mentions, Thinking blocks, tool calls, /model and /effort switching, and /btw Side Questions in Split layout.",
+      "caption": "Unified Multi-Harness Workspace: connect ACP agents, stream Thinking blocks and tool calls, switch models with /model and /effort, and branch /btw Side Questions in Split layout."
+    },
+    {
+      "filename": "demo-agent-teamwork.mp4",
+      "path": "media/demo-agent-teamwork.mp4",
+      "type": "video",
+      "poster": "media/demo-agent-teamwork-poster.png",
+      "width": 1280,
+      "height": 720,
+      "durationSec": 27.93,
+      "codec": "h264",
+      "sizeBytes": 907760,
+      "sizeKB": 886,
+      "usedIn": [
+        "landing.md",
+        "docs/agent-teamwork.md"
+      ],
+      "alt": "Helix multi-model Agent Teamwork demo video showing Planner, Implementer, Tester, and Reviewer role routing, live DAG Board, parallel workers in git worktrees, and Feed handoffs.",
+      "caption": "Multi-Model Agent Teamwork: route Planner, Implementer, Tester, and Reviewer roles to distinct models, approve the dependency DAG, and watch parallel workers coordinate in isolated git worktrees."
+    },
+    {
+      "filename": "demo-remote-headless.mp4",
+      "path": "media/demo-remote-headless.mp4",
+      "type": "video",
+      "poster": "media/demo-remote-headless-poster.png",
+      "width": 1280,
+      "height": 720,
+      "durationSec": 29.13,
+      "codec": "h264",
+      "sizeBytes": 577767,
+      "sizeKB": 564,
+      "usedIn": [
+        "landing.md",
+        "docs/remote-headless-pwa.md"
+      ],
+      "alt": "Helix headless remote server and Mobile PWA reconnect demo video showing helix-server startup with QR pairing, mobile browser pairing, mid-turn disconnect, and WebSocket live-state hydration.",
+      "caption": "Remote Headless Server & Mobile PWA: launch helix-server with QR pairing, kick off a task on mobile, step away, and reconnect with automatic live-state hydration and permission approvals."
+    },
+    {
+      "filename": "demo-unified-harness-poster.png",
+      "path": "media/demo-unified-harness-poster.png",
+      "type": "poster",
+      "width": 1280,
+      "height": 720,
+      "sizeBytes": 409859,
+      "sizeKB": 400,
+      "usedIn": [
+        "landing.md"
+      ],
+      "alt": "Poster frame for the Helix Unified Multi-Harness Workspace demo video showing active chat streaming and /effort slash command.",
+      "caption": "Unified Multi-Harness Workspace video poster."
+    },
+    {
+      "filename": "demo-agent-teamwork-poster.png",
+      "path": "media/demo-agent-teamwork-poster.png",
+      "type": "poster",
+      "width": 1280,
+      "height": 720,
+      "sizeBytes": 468215,
+      "sizeKB": 457,
+      "usedIn": [
+        "landing.md",
+        "docs/agent-teamwork.md"
+      ],
+      "alt": "Poster frame for the Helix Multi-Model Agent Teamwork demo video showing Team Setup & Guardrails with distinct models per role.",
+      "caption": "Multi-Model Agent Teamwork video poster."
+    },
+    {
+      "filename": "demo-remote-headless-poster.png",
+      "path": "media/demo-remote-headless-poster.png",
+      "type": "poster",
+      "width": 1280,
+      "height": 720,
+      "sizeBytes": 188776,
+      "sizeKB": 184,
+      "usedIn": [
+        "landing.md",
+        "docs/remote-headless-pwa.md"
+      ],
+      "alt": "Poster frame for the Helix Remote Headless Server & Mobile PWA demo video showing a paired mobile PWA session.",
+      "caption": "Remote Headless Server & Mobile PWA video poster."
+    },
+    {
+      "filename": "shot-getting-started-workspace.png",
+      "path": "media/shot-getting-started-workspace.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 271529,
+      "sizeKB": 265,
+      "usedIn": [
+        "docs/getting-started.md"
+      ],
+      "alt": "Helix main desktop workspace displaying the Grouped sidebar with Projects and Quick Chats, active Markdown chat with code and file chips, collapsible Thought process block, and bottom Stats Bar.",
+      "caption": "Helix main workspace with project sidebar, streaming chat, and session stats bar."
+    },
+    {
+      "filename": "shot-acp-agents-settings.png",
+      "path": "media/shot-acp-agents-settings.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 271113,
+      "sizeKB": 265,
+      "usedIn": [
+        "docs/acp-agents.md"
+      ],
+      "alt": "Settings → ACP Agents panel showing built-in presets including Antigravity, Claude Code, Codex, Hermes (Local), Hermes (Remote HTTP Gateway), Hermes (Remote SSH), OpenCode, and Oh My Pi (OMP).",
+      "caption": "Configuring ACP agent presets and transports in Settings → ACP Agents."
+    },
+    {
+      "filename": "shot-teamwork-setup.png",
+      "path": "media/shot-teamwork-setup.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 317752,
+      "sizeKB": 310,
+      "usedIn": [
+        "docs/agent-teamwork.md"
+      ],
+      "alt": "Team Setup & Guardrails panel with the Full-Stack Quartet preset assigning distinct ACP agents and models to Planner, Implementer, Tester, and Reviewer roles.",
+      "caption": "Multi-model role routing and execution controls in Teamwork Setup."
+    },
+    {
+      "filename": "shot-teamwork-drawer-dag.png",
+      "path": "media/shot-teamwork-drawer-dag.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 307724,
+      "sizeKB": 301,
+      "usedIn": [
+        "docs/agent-teamwork.md"
+      ],
+      "alt": "Teamwork Board drawer displaying tasks T1 through T4 with dependency badges, parallel in-progress worktree branches, and Tasks, Workers, and Feed tabs.",
+      "caption": "Teamwork drawer Board tab displaying the dependency DAG and task statuses."
+    },
+    {
+      "filename": "shot-backends-remote-access.png",
+      "path": "media/shot-backends-remote-access.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 215863,
+      "sizeKB": 211,
+      "usedIn": [
+        "docs/remote-headless-pwa.md"
+      ],
+      "alt": "Backends & Paired Devices modal showing Local (This machine), Remote Access (This Machine) running on 0.0.0.0:7878, generated pairing URL and QR code, and Paired devices list.",
+      "caption": "Embedded Remote Access server and QR pairing in Backends & Paired Devices."
+    },
+    {
+      "filename": "shot-mobile-pwa-chat.png",
+      "path": "media/shot-mobile-pwa-chat.png",
+      "type": "screenshot",
+      "width": 780,
+      "height": 1688,
+      "sizeBytes": 157878,
+      "sizeKB": 154,
+      "usedIn": [
+        "docs/remote-headless-pwa.md"
+      ],
+      "alt": "Helix Mobile PWA at 390x844 viewport showing the sticky mobile header, active Markdown chat response, Thought process block, compact composer, and session stats bar.",
+      "caption": "Helix Mobile PWA view with sticky header and compact composer."
+    },
+    {
+      "filename": "shot-memory-settings.png",
+      "path": "media/shot-memory-settings.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 225539,
+      "sizeKB": 220,
+      "usedIn": [
+        "docs/workspace-memory-mcp-browser.md"
+      ],
+      "alt": "Settings → Memory panel showing Active Provider set to Local SQLite (built-in), Retrieval Mode set to On-demand via MCP tools (Recommended), Auto-retain toggle, and Open Memory Explorer button.",
+      "caption": "Cross-session memory configuration in Settings → Memory."
+    },
+    {
+      "filename": "shot-mcp-servers-panel.png",
+      "path": "media/shot-mcp-servers-panel.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 230304,
+      "sizeKB": 225,
+      "usedIn": [
+        "docs/workspace-memory-mcp-browser.md"
+      ],
+      "alt": "MCP Servers global registry modal showing configured stdio and http servers alongside the Add MCP Server form with preset selector and transport configuration.",
+      "caption": "Managing global, project, and session MCP servers with built-in presets."
+    },
+    {
+      "filename": "shot-browser-permissions.png",
+      "path": "media/shot-browser-permissions.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 280318,
+      "sizeKB": 274,
+      "usedIn": [
+        "docs/workspace-memory-mcp-browser.md"
+      ],
+      "alt": "Settings → Browser panel showing Auto-open Browser panel, Enable Browser MCP tools, Headless mode, Browser executable path, and Allowed domains settings.",
+      "caption": "Integrated CDP browser settings in Settings → Browser."
+    }
+  ]
+}

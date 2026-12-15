@@ -1,0 +1,13 @@
+WEBVTT
+
+00:00.000 --> 00:07.500
+Enable Agent Teamwork in the composer or run /team to assign distinct ACP agents and models to Planner, Implementer, Tester, and Reviewer roles.
+
+00:07.500 --> 00:15.500
+The Planner decomposes your goal into a dependency-aware DAG of tasks on the Teamwork Board.
+
+00:15.500 --> 00:22.000
+Approve the plan to launch parallel workers in isolated git worktrees and watch live worker streams.
+
+00:22.000 --> 00:27.930
+Review handoff notes in the Feed, verify results, and merge completed worktrees cleanly.

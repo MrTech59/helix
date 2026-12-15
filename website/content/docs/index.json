@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "repository": "https://github.com/jodendaal/helix-acp-harness",
+  "basePath": "/helix-acp-harness/",
+  "articles": [
+    {
+      "slug": "getting-started",
+      "title": "Getting Started & Installation",
+      "description": "Install the Helix desktop app or headless server, create Projects and Quick Chats, and master slash commands, @file mentions, and tiled layouts.",
+      "category": "Core",
+      "order": 1,
+      "readingTime": "6 min read",
+      "file": "website/content/docs/getting-started.md",
+      "media": [
+        "media/shot-getting-started-workspace.png",
+        "media/demo-unified-harness.mp4"
+      ]
+    },
+    {
+      "slug": "acp-agents",
+      "title": "Configuring ACP Agents & Transports",
+      "description": "Connect Antigravity, Claude Code, Codex, Hermes, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, or Hermes Gateway.",
+      "category": "Agents",
+      "order": 2,
+      "readingTime": "5 min read",
+      "file": "website/content/docs/acp-agents.md",
+      "media": [
+        "media/shot-acp-agents-settings.png",
+        "media/demo-unified-harness.mp4"
+      ]
+    },
+    {
+      "slug": "agent-teamwork",
+      "title": "Agent Teamwork Setup & Workflows",
+      "description": "Orchestrate multi-model Planner, Implementer, Tester, and Reviewer roles with a dependency DAG, live worker streams, shared feed, and git worktrees.",
+      "category": "Orchestration",
+      "order": 3,
+      "readingTime": "6 min read",
+      "file": "website/content/docs/agent-teamwork.md",
+      "media": [
+        "media/shot-teamwork-setup.png",
+        "media/shot-teamwork-drawer-dag.png",
+        "media/demo-agent-teamwork.mp4"
+      ]
+    },
+    {
+      "slug": "remote-headless-pwa",
+      "title": "Remote Access, Headless Server & Mobile PWA",
+      "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, resume long-running jobs after disconnect, and install the Mobile PWA.",
+      "category": "Remote & Mobile",
+      "order": 4,
+      "readingTime": "5 min read",
+      "file": "website/content/docs/remote-headless-pwa.md",
+      "media": [
+        "media/shot-backends-remote-access.png",
+        "media/shot-mobile-pwa-chat.png",
+        "media/demo-remote-headless.mp4"
+      ]
+    },
+    {
+      "slug": "workspace-memory-mcp-browser",
+      "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
+      "description": "Configure git worktrees, Local SQLite or Hindsight memory, MCP server presets, the CDP Integrated Browser, granular tool permissions, and the Secrets vault.",
+      "category": "Configuration",
+      "order": 5,
+      "readingTime": "7 min read",
+      "file": "website/content/docs/workspace-memory-mcp-browser.md",
+      "media": [
+        "media/shot-memory-settings.png",
+        "media/shot-mcp-servers-panel.png",
+        "media/shot-browser-permissions.png"
+      ]
+    }
+  ]
+}

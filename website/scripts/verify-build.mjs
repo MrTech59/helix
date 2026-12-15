@@ -1,0 +1,128 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const distDir = path.join(rootDir, 'dist');
+const basePath = process.env.VITE_BASE_PATH || '/helix-acp-harness/';
+
+const docsIndex = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'content', 'docs', 'index.json'), 'utf-8')
+);
+const mediaManifest = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'content', 'media-manifest.json'), 'utf-8')
+);
+
+const errors = [];
+
+function assertFileExists(relPath) {
+  const full = path.join(distDir, relPath);
+  if (!fs.existsSync(full)) {
+    errors.push(`Missing expected file: ${relPath}`);
+  }
+}
+
+// 1. Check required HTML & Pages files
+assertFileExists('index.html');
+assertFileExists('404.html');
+assertFileExists('.nojekyll');
+assertFileExists('docs/index.html');
+assertFileExists('favicon.svg');
+
+for (const article of docsIndex.articles) {
+  assertFileExists(path.join('docs', article.slug, 'index.html'));
+}
+
+// 2. Check all manifest media assets + VTT captions
+for (const asset of mediaManifest.assets) {
+  assertFileExists(asset.path);
+  if (asset.type === 'video') {
+    const vttPath = asset.path.replace(/\.mp4$/, '.vtt');
+    assertFileExists(vttPath);
+  }
+}
+
+// 3. Scan all generated HTML files for broken local links/assets, SEO tags, and video attributes
+function walkHtml(dir) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkHtml(full));
+    } else if (entry.name.endsWith('.html')) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+const htmlFiles = walkHtml(distDir);
+for (const htmlFile of htmlFiles) {
+  const relHtml = path.relative(distDir, htmlFile);
+  const content = fs.readFileSync(htmlFile, 'utf-8');
+
+  // SEO / OpenGraph checks
+  for (const tag of ['<title>', 'name="description"', 'property="og:title"', 'property="og:image"', 'rel="canonical"']) {
+    if (!content.includes(tag)) {
+      errors.push(`${relHtml}: missing SEO/OG tag (${tag})`);
+    }
+  }
+
+  // Video accessibility checks
+  const videoMatches = content.match(/<video\b[^>]*>[\s\S]*?<\/video>/g) || [];
+  for (const videoTag of videoMatches) {
+    if (!videoTag.includes('controls')) errors.push(`${relHtml}: <video> missing controls`);
+    if (!videoTag.includes('playsinline') && !videoTag.includes('playsInline')) {
+      errors.push(`${relHtml}: <video> missing playsinline`);
+    }
+    if (!videoTag.includes('preload="metadata"')) {
+      errors.push(`${relHtml}: <video> missing preload="metadata"`);
+    }
+    if (!videoTag.includes('poster="')) errors.push(`${relHtml}: <video> missing poster`);
+    if (!videoTag.includes('<track')) errors.push(`${relHtml}: <video> missing <track> captions`);
+  }
+
+  // Internal src / href / poster resolution
+  const attrRegex = /(?:src|href|poster)="([^"]+)"/g;
+  let match;
+  while ((match = attrRegex.exec(content)) !== null) {
+    const url = match[1];
+    if (
+      url.startsWith('http://') ||
+      url.startsWith('https://') ||
+      url.startsWith('#') ||
+      url.startsWith('mailto:') ||
+      url.startsWith('data:')
+    ) {
+      continue;
+    }
+
+    const cleanUrl = url.split('#')[0].split('?')[0];
+    if (!cleanUrl.startsWith(basePath)) {
+      errors.push(`${relHtml}: local URL "${url}" does not start with basePath "${basePath}"`);
+      continue;
+    }
+
+    const relTarget = cleanUrl.slice(basePath.length);
+    let targetPath = path.join(distDir, relTarget);
+    if (relTarget === '' || relTarget.endsWith('/')) {
+      targetPath = path.join(targetPath, 'index.html');
+    }
+    if (!fs.existsSync(targetPath)) {
+      errors.push(`${relHtml}: broken reference "${url}" -> ${path.relative(distDir, targetPath)} not found`);
+    }
+  }
+}
+
+if (errors.length > 0) {
+  console.error('Build verification failed with errors:');
+  for (const err of errors) {
+    console.error(`  - ${err}`);
+  }
+  process.exit(1);
+}
+
+console.log(
+  `Verified ${htmlFiles.length} HTML pages and ${mediaManifest.assets.length} media assets with zero broken references.`
+);

@@ -1,0 +1,13 @@
+WEBVTT
+
+00:00.000 --> 00:08.000
+Connect any ACP-compatible coding agent in Settings -> ACP Agents across stdio, HTTP, WebSocket, or Hermes Gateway.
+
+00:08.000 --> 00:17.000
+Reference workspace files with @mentions, stream Markdown with collapsible Thinking blocks, and inspect expandable tool call cards.
+
+00:17.000 --> 00:25.000
+Switch models and reasoning effort mid-session with /model and /effort via ACP configOptions.
+
+00:25.000 --> 00:33.670
+Branch /btw Side Questions in Split or Grid layouts without losing your main conversation context.
