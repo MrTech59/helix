@@ -1,12 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TitleBar from "./TitleBar";
 
 const snapListeners: Record<string, () => void> = {};
 
+const mockIsTauri = vi.hoisted(() => ({ value: true }));
+
 vi.mock("../backend", () => ({
-  isTauriEnv: () => true,
+  isTauriEnv: () => mockIsTauri.value,
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -27,6 +29,10 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 describe("TitleBar", () => {
+  beforeEach(() => {
+    mockIsTauri.value = true;
+  });
+
   it("renders centered search, layout controls, sidebar toggle, and snap-layout maximize button", async () => {
     const user = userEvent.setup();
     const onToggleSidebar = vi.fn();
@@ -112,5 +118,23 @@ describe("TitleBar", () => {
     expect(
       screen.getByRole("button", { name: "Install update v0.2.0" }),
     ).toHaveTextContent("Updating… 45%");
+  });
+
+  it("renders the web install button as muted secondary chrome", async () => {
+    const user = userEvent.setup();
+    mockIsTauri.value = false;
+    const onInstallPwa = vi.fn();
+
+    render(<TitleBar canInstallPwa onInstallPwa={onInstallPwa} />);
+
+    const installBtn = screen.getByRole("button", {
+      name: "Install Helix app",
+    });
+    // Muted chrome styling — the primary blue tint is reserved for updates
+    expect(installBtn).toHaveClass("text-muted-foreground");
+    expect(installBtn.className).not.toContain("text-primary");
+
+    await user.click(installBtn);
+    expect(onInstallPwa).toHaveBeenCalledTimes(1);
   });
 });

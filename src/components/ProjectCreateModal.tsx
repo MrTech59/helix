@@ -104,6 +104,17 @@ export default function ProjectCreateModal({
     };
   }, [defaultAgentId]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const handleBrowse = async () => {
     try {
       const picked = await pickDirectory();
@@ -206,7 +217,6 @@ export default function ProjectCreateModal({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 aria-label="Browse working directory"
                 onClick={handleBrowse}
               >

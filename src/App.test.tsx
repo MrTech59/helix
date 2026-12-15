@@ -490,6 +490,39 @@ describe("App", () => {
     }
   });
 
+  it("transitions from the pairing screen to the paired workspace without a hook-order crash", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("");
+    const remote = {
+      id: "remote-1",
+      name: "Remote",
+      url: "http://localhost:3000",
+      token: "tok",
+    };
+    let paired = false;
+    vi.mocked(backend.getActiveRemoteBackend).mockImplementation(() =>
+      paired ? remote : null,
+    );
+    vi.mocked(backend.pairRemoteBackend).mockImplementation(async () => {
+      paired = true;
+      return remote;
+    });
+
+    const originalUrl = window.location.href;
+    window.history.replaceState({}, "", "/?pair=AUTO-5678");
+    try {
+      render(<App />);
+      // Auto-pair flips the app into the paired workspace; hook order must stay
+      // stable across this transition (regression for React error #310).
+      expect(await screen.findByText("Welcome to Helix")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Servers \(Remote\)/i }),
+      ).toBeInTheDocument();
+    } finally {
+      window.history.replaceState({}, "", originalUrl);
+    }
+  });
+
   it("opens a tiled BTW side session when submitting /btw from an open session", async () => {
     const user = userEvent.setup();
     vi.mocked(api.listProjects).mockResolvedValue([
@@ -957,8 +990,9 @@ describe("App", () => {
     expect(
       screen.getByText(/Antigravity ready · 1 agent configured · Local/i),
     ).toBeInTheDocument();
-    // Team badge replaces DAG jargon; server link avoids repeating the label
-    expect(screen.getByText("Team")).toBeInTheDocument();
+    // Violet icon + kbd hint convey team semantics; no redundant badge
+    expect(screen.queryByText(/^Team$/)).not.toBeInTheDocument();
+    expect(screen.getByText("Ctrl+Shift+N")).toBeInTheDocument();
     expect(screen.queryByText(/^DAG$/)).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /manage servers/i }),

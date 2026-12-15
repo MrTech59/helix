@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Brain,
+  ChevronDown,
   Pin,
   PinOff,
   Plus,
@@ -59,6 +60,7 @@ export default function MemoryModal({
   const [reflectResult, setReflectResult] =
     useState<MemoryReflectResult | null>(null);
   const [isReflecting, setIsReflecting] = useState(false);
+  const [reflectOpen, setReflectOpen] = useState(true);
   const [confirmClear, setConfirmClear] = useState(false);
   const [memoryConfig, setMemoryConfig] = useState<MemoryConfig | null>(null);
 
@@ -96,6 +98,16 @@ export default function MemoryModal({
       .then(setMemoryConfig)
       .catch(() => setMemoryConfig(null));
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,6 +186,9 @@ export default function MemoryModal({
       role="dialog"
       aria-modal="true"
       aria-label="Memory Explorer"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-3xl h-[620px] max-h-[88vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
@@ -292,7 +307,7 @@ export default function MemoryModal({
 
           <form
             onSubmit={handleAdd}
-            className="rounded-lg border border-border/80 bg-card/50 p-3 space-y-2"
+            className="border-b border-white/[0.06] pb-4 space-y-2"
           >
             <div className="text-xs font-medium text-foreground">
               Add memory
@@ -332,49 +347,67 @@ export default function MemoryModal({
             </div>
           </form>
 
-          <form
-            onSubmit={handleReflect}
-            className="rounded-lg border border-border/80 bg-card/40 p-3 space-y-2"
-          >
-            <div className="flex items-center gap-2">
+          <div className="border-b border-white/[0.06] pb-4 space-y-2">
+            <button
+              type="button"
+              aria-expanded={reflectOpen}
+              onClick={() => setReflectOpen((v) => !v)}
+              className="flex items-center gap-2 text-xs font-medium text-foreground hover:text-foreground/80 transition-colors cursor-pointer"
+            >
               <Sparkles className="h-3.5 w-3.5 text-primary" />
-              <span className="text-xs font-medium">Reflect over memories</span>
-            </div>
-            <div className="flex gap-1.5">
-              <Input
-                placeholder="Ask what Helix remembers or infers..."
-                value={reflectQuery}
-                onChange={(e) => setReflectQuery(e.target.value)}
-                className="h-7 text-xs flex-1"
-              />
-              <Button
-                type="submit"
-                size="xs"
-                variant="outline"
-                disabled={!reflectQuery.trim() || isReflecting}
-              >
-                {isReflecting ? "Reflecting…" : "Reflect"}
-              </Button>
-            </div>
-            {reflectResult && (
-              <div className="rounded-md border border-border/60 bg-background/80 p-2.5 text-xs whitespace-pre-wrap space-y-1">
-                <p>{reflectResult.text}</p>
-                {reflectResult.basedOn.length > 0 && (
-                  <p className="text-[11px] text-muted-foreground">
-                    Sources: {reflectResult.basedOn.join(", ")}
-                  </p>
+              Reflect over memories
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 text-muted-foreground transition-transform",
+                  !reflectOpen && "-rotate-90",
                 )}
-              </div>
+              />
+            </button>
+            {reflectOpen && (
+              <form onSubmit={handleReflect} className="space-y-2">
+                <div className="flex gap-1.5">
+                  <Input
+                    placeholder="Ask what Helix remembers or infers..."
+                    value={reflectQuery}
+                    onChange={(e) => setReflectQuery(e.target.value)}
+                    className="h-7 text-xs flex-1"
+                  />
+                  <Button
+                    type="submit"
+                    size="xs"
+                    variant="outline"
+                    disabled={!reflectQuery.trim() || isReflecting}
+                  >
+                    {isReflecting ? "Reflecting…" : "Reflect"}
+                  </Button>
+                </div>
+                {reflectResult && (
+                  <div className="rounded-md border border-border/60 bg-background/80 p-2.5 text-xs whitespace-pre-wrap space-y-1">
+                    <p>{reflectResult.text}</p>
+                    {reflectResult.basedOn.length > 0 && (
+                      <p className="text-[11px] text-muted-foreground">
+                        Sources: {reflectResult.basedOn.join(", ")}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </form>
             )}
-          </form>
+          </div>
 
           <div className="space-y-2">
             {isLoading ? (
               <p className="text-xs text-muted-foreground">Loading memories…</p>
             ) : items.length === 0 ? (
-              <p className="text-xs text-muted-foreground text-center py-6">
-                No memories stored in this scope yet.
-              </p>
+              <div className="text-center py-6 space-y-1">
+                <p className="text-xs font-medium text-foreground">
+                  No memories stored in this scope yet.
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Facts, preferences, and architectural decisions saved here are
+                  recalled automatically in future sessions.
+                </p>
+              </div>
             ) : (
               items.map((item) => (
                 <div

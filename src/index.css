@@ -85,6 +85,15 @@ body,
   background: transparent;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .helix-shiki-code pre {
   margin: 0;
   padding: 0;

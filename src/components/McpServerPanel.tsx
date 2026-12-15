@@ -163,6 +163,16 @@ export default function McpServerPanel({
     loadServers();
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const resetForm = () => {
     setEditingId(null);
     setPresetId("custom");
@@ -350,7 +360,15 @@ export default function McpServerPanel({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="MCP Servers"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-border">
           <div className="flex items-center gap-2">
@@ -380,9 +398,15 @@ export default function McpServerPanel({
             </div>
 
             {servers.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                No MCP servers configured yet. Add one on the right to make it
-                available to projects and chats.
+              <div className="rounded-lg bg-white/[0.02] p-6 text-center space-y-1.5">
+                <Plug className="h-5 w-5 text-muted-foreground/70 mx-auto" />
+                <p className="text-xs font-medium text-foreground">
+                  Connect external tools via MCP
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Give agents access to local files, GitHub, databases, or custom
+                  APIs. Pick a preset on the right to get started.
+                </p>
               </div>
             ) : (
               <div className="space-y-2">

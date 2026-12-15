@@ -101,6 +101,24 @@ describe("SessionTabBar", () => {
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 
+  it("hides the horizontal scrollbar on the tab strip", () => {
+    const { container } = render(
+      <SessionTabBar
+        openSessions={[projectSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const header = container.querySelector("header");
+    expect(header!.className).toContain("overflow-x-auto");
+    expect(header!.className).toContain("no-scrollbar");
+  });
+
   it("shows Quick chat, fallback model, and live status for a standalone tab", () => {
     const { rerender } = render(
       <SessionTabBar

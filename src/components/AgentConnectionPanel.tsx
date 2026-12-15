@@ -216,6 +216,7 @@ export default function AgentConnectionPanel({
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<AgentConnection | null>(null);
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [showAllPresets, setShowAllPresets] = useState(false);
   const [defaultConfigOptions, setDefaultConfigOptions] = useState<
     Record<string, string>
   >({});
@@ -474,6 +475,7 @@ export default function AgentConnectionPanel({
 
   const reset = () => {
     setPresetId("");
+    setShowAllPresets(false);
     setName("");
     setTransport("stdio");
     setConfig("");
@@ -663,30 +665,51 @@ export default function AgentConnectionPanel({
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {!editing && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[
-                    { id: "antigravity", label: "Antigravity" },
-                    { id: "devin-cli", label: "Devin CLI" },
-                    { id: "deepseek-harness", label: "DeepSeek Harness" },
-                    { id: "claude-code", label: "Claude Code" },
-                    { id: "custom", label: "Custom stdio" },
-                  ].map((chip) => {
-                    const active = presetId === chip.id;
-                    return (
-                      <button
-                        key={chip.id}
-                        type="button"
-                        onClick={() => handlePresetChange(chip.id)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
-                          active
-                            ? "border-blue-500/40 bg-blue-500/15 text-blue-400"
-                            : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
-                        }`}
-                      >
-                        <span>+ {chip.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-medium text-muted-foreground">
+                    Preset
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(showAllPresets
+                      ? [
+                          ...ACP_PRESETS.map((preset) => ({
+                            id: preset.id,
+                            label: preset.label,
+                          })),
+                          { id: "custom", label: "Custom stdio" },
+                        ]
+                      : [
+                          { id: "antigravity", label: "Antigravity" },
+                          { id: "devin-cli", label: "Devin CLI" },
+                          { id: "deepseek-harness", label: "DeepSeek Harness" },
+                          { id: "claude-code", label: "Claude Code" },
+                          { id: "custom", label: "Custom stdio" },
+                        ]
+                    ).map((chip) => {
+                      const active = presetId === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => handlePresetChange(chip.id)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                            active
+                              ? "border-blue-500/40 bg-blue-500/15 text-blue-400"
+                              : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
+                          }`}
+                        >
+                          <span>+ {chip.label}</span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPresets((v) => !v)}
+                      className="inline-flex items-center px-2 py-0.5 rounded-full border border-dashed border-border text-[11px] font-medium text-muted-foreground hover:text-foreground hover:border-border transition-colors cursor-pointer"
+                    >
+                      {showAllPresets ? "Fewer presets" : "More presets"}
+                    </button>
+                  </div>
                 </div>
               )}
               {error && (
@@ -695,29 +718,43 @@ export default function AgentConnectionPanel({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">
-                    Preset
-                  </label>
-                  <SearchableConfigSelect
-                    ariaLabel="Agent preset"
-                    optionName="Preset"
-                    choices={[
-                      ...ACP_PRESETS.map((preset) => ({
-                        value: preset.id,
-                        name: preset.label,
-                      })),
-                      { value: "custom", name: "Custom (manual config)" },
-                    ]}
-                    value={presetId}
-                    emptyOptionLabel="Select a preset..."
-                    variant="compact"
-                    triggerClassName="h-8 px-2.5 rounded-md text-xs"
-                    onChange={handlePresetChange}
-                  />
-                </div>
+              {editing ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      Preset
+                    </label>
+                    <SearchableConfigSelect
+                      ariaLabel="Agent preset"
+                      optionName="Preset"
+                      choices={[
+                        ...ACP_PRESETS.map((preset) => ({
+                          value: preset.id,
+                          name: preset.label,
+                        })),
+                        { value: "custom", name: "Custom (manual config)" },
+                      ]}
+                      value={presetId}
+                      emptyOptionLabel="Select a preset..."
+                      variant="compact"
+                      triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                      onChange={handlePresetChange}
+                    />
+                  </div>
 
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      Agent name
+                    </label>
+                    <Input
+                      className="h-8 text-xs"
+                      placeholder="Agent name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  </div>
+                </div>
+              ) : (
                 <div className="space-y-1">
                   <label className="text-[11px] font-medium text-muted-foreground">
                     Agent name
@@ -729,7 +766,7 @@ export default function AgentConnectionPanel({
                     onChange={(e) => setName(e.target.value)}
                   />
                 </div>
-              </div>
+              )}
 
             {selectedPreset?.requiresLocalBinary && (
               <div className="space-y-2.5 pt-1 border-t border-border/60">
@@ -1164,10 +1201,12 @@ export default function AgentConnectionPanel({
               Configure local or remote ACP agent connections.
             </p>
           </div>
-          <Button type="button" size="sm" onClick={openAddModal}>
-            <Plus className="h-3.5 w-3.5" />
-            Add Agent
-          </Button>
+          {connections.length > 0 && (
+            <Button type="button" size="sm" onClick={openAddModal}>
+              <Plus className="h-3.5 w-3.5" />
+              Add Agent
+            </Button>
+          )}
         </div>
       )}
 
@@ -1181,16 +1220,12 @@ export default function AgentConnectionPanel({
               </span>
             </div>
             {connections.length === 0 ? (
-              <div className="py-6 px-4 rounded-xl border border-dashed border-border/70 text-center space-y-2.5">
+              <div className="py-8 px-4 text-center space-y-2.5">
                 <p className="text-xs text-muted-foreground">
-                  No agents configured yet.
+                  No agents configured yet. Connect Antigravity, Claude Code,
+                  Devin, or a custom ACP agent to start chatting.
                 </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={openAddModal}
-                >
+                <Button type="button" size="sm" onClick={openAddModal}>
                   <Plus className="h-3.5 w-3.5" />
                   Add your first agent
                 </Button>
@@ -1362,10 +1397,12 @@ export default function AgentConnectionPanel({
               </div>
             </div>
             <div className="flex items-center gap-2">
+            {connections.length > 0 && (
               <Button type="button" size="sm" onClick={openAddModal}>
                 <Plus className="h-3.5 w-3.5" />
                 Add Agent
               </Button>
+            )}
               {onClose && (
                 <Button
                   variant="ghost"

@@ -330,4 +330,21 @@ describe("TeamworkWorkerStream", () => {
     fireEvent.click(screen.getByRole("button", { name: /console \(1\)/i }));
     expect(screen.getByText("Checking edge cases")).toBeInTheDocument();
   });
+
+  it("renders a human-readable role label and treats running status as active", () => {
+    render(
+      <TeamworkWorkerStream
+        task={{
+          ...task,
+          assigned_role: "ui_polish_implementer",
+          status: "running",
+        }}
+        onOpenWorkerSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("UI Polish Implementer")).toBeInTheDocument();
+    expect(screen.queryByText("ui_polish_implementer")).toBeNull();
+    expect(screen.getByText(/Live/)).toBeInTheDocument();
+  });
 });

@@ -31,10 +31,12 @@ import {
   formatCompactTokens,
   formatStatDuration,
 } from "../../utils/sessionStats";
+import { formatRoleLabel } from "../../utils/roleLabels";
 import MarkdownMessage from "../MarkdownMessage";
 import PlanChecklistCard from "../PlanChecklistCard";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { isTaskRunning } from "./TeamworkTaskModal";
 import {
   clearWorkerLiveStreaming,
   getWorkerLiveSnapshot,
@@ -354,7 +356,7 @@ export default function TeamworkWorkerStream({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (task.status !== "in_progress") {
+    if (!isTaskRunning(task.status)) {
       setElapsedMs(0);
       return;
     }
@@ -414,10 +416,10 @@ export default function TeamworkWorkerStream({
   }, [messages.length, streamingText, liveToolCalls.length]);
 
   const roleMeta = getRoleVisualMeta(task.assigned_role);
-  const isRunning = task.status === "in_progress";
+  const isRunning = isTaskRunning(task.status);
 
   return (
-    <div className="flex flex-col h-full min-h-0 rounded-xl border border-border bg-card/30 overflow-hidden">
+    <div className="flex flex-col h-full min-h-0 overflow-hidden">
       {/* Header (2-row layout so badges never clip in narrow drawers) */}
       <div className="shrink-0 px-3 py-2 border-b border-border bg-card/60 space-y-1.5">
         <div className="flex items-center justify-between gap-2 min-w-0">
@@ -451,11 +453,11 @@ export default function TeamworkWorkerStream({
           <div className="flex items-center gap-1.5">
             <span
               className={cn(
-                "px-2 py-0.5 rounded-full border text-[10px] capitalize font-medium shrink-0",
+                "px-2 py-0.5 rounded-full border text-[10px] font-medium shrink-0",
                 roleMeta.activePillClass,
               )}
             >
-              {task.assigned_role}
+              {formatRoleLabel(task.assigned_role)}
             </span>
             {taskStats &&
               (taskStats.totalTokens > 0 ||

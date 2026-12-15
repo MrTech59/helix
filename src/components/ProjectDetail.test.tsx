@@ -281,6 +281,40 @@ describe("ProjectDetail", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("pins header actions to one row, de-cards Configuration, and keeps a single primary CTA", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <ProjectDetail
+        project={project}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    // Header no longer wraps action buttons onto a second row.
+    const headerRow = container.querySelector('[class*="sm:flex-row"]');
+    expect(headerRow).toBeTruthy();
+    expect(headerRow!.className).not.toContain("flex-wrap");
+
+    // Quick-config pills stay on a single scrollable row.
+    const pillStrip = container.querySelector(".no-scrollbar");
+    expect(pillStrip).toBeTruthy();
+    expect(pillStrip!.className).not.toContain("flex-wrap");
+
+    // Configuration renders on the open canvas with hairline dividers, no outer card.
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+    expect(container.querySelector('[class*="divide-y"]')).toBeTruthy();
+    expect(
+      container.querySelector('[class*="rounded-xl"][class*="bg-card/40"]'),
+    ).toBeNull();
+
+    const newChat = screen.getByRole("button", { name: "New chat" });
+    expect(newChat.className).toContain("bg-primary");
+    const saveMemory = screen.getByRole("button", { name: "Save memory" });
+    expect(saveMemory.className).toContain("bg-secondary");
+  });
+
   it("hides child worker sessions from the flat list and badges parents with agent-run counts", async () => {
     const session = (
       id: string,

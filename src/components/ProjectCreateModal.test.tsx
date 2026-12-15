@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectCreateModal from "./ProjectCreateModal";
 import * as api from "../api";
@@ -110,5 +110,13 @@ describe("ProjectCreateModal", () => {
         }),
       );
     });
+  });
+
+  it("closes on Escape", () => {
+    const onClose = vi.fn();
+    render(<ProjectCreateModal onCreate={vi.fn()} onClose={onClose} />);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

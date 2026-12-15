@@ -549,7 +549,7 @@ export default function WorkspaceFilesView({
       {/* Tab Bar — hidden while no file tabs are open (SessionView already
           exposes the Chat/Files switch) */}
       {openTabs.length > 0 && (
-      <div className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 border-b border-border bg-card/40 overflow-x-auto text-xs">
+      <div className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 border-b border-border bg-card/40 overflow-x-auto no-scrollbar text-xs">
         <button
           type="button"
           onClick={() => setActiveTab("__files__")}

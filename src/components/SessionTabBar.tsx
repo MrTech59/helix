@@ -317,7 +317,7 @@ export default function SessionTabBar({
       <header
         ref={headerRef}
         onScroll={() => setHoveredTab(null)}
-        className="h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto shrink-0 select-none"
+        className="h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto no-scrollbar shrink-0 select-none"
       >
         {openSessions.map((s, idx) => {
           const isFocused = focusedSessionId === s.id;

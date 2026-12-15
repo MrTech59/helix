@@ -990,9 +990,19 @@ export default function ProjectSidebar({
                 </button>
                 {(isFiltering || quickChatsExpanded) &&
                   (filteredStandalone.length === 0 ? (
-                    <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                      No quick chats
-                    </p>
+                    <div className="px-2 py-1.5 space-y-1">
+                      <p className="text-[11px] text-muted-foreground">
+                        One-off chats not tied to a project.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onCreateStandaloneSession}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Start a quick chat
+                      </button>
+                    </div>
                   ) : (
                     <div className="pl-3 space-y-1">
                       {(isFiltering || showAllBySection["quick"]
@@ -1207,13 +1217,13 @@ export default function ProjectSidebar({
       )}
 
       <div className="p-2.5 border-t border-border bg-card/40">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-0.5">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             aria-label={`Server: ${activeBackendLabel}`}
             title={`Server: ${activeBackendLabel}`}
-            className="flex-1 min-w-0 justify-start gap-1.5 px-2.5 text-xs"
+            className="h-7 flex-1 min-w-0 justify-start gap-1.5 px-2 text-xs hover:bg-white/[0.05]"
             onClick={onOpenBackends}
           >
             <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -1222,9 +1232,9 @@ export default function ProjectSidebar({
             </span>
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
             size="icon"
-            className="shrink-0"
+            className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
             aria-label="Toggle theme"
             title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
             onClick={onToggleDarkMode}
@@ -1237,9 +1247,9 @@ export default function ProjectSidebar({
           </Button>
           {onOpenMcpServers && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className="shrink-0"
+              className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
               aria-label="MCP Servers"
               title="MCP Servers"
               onClick={onOpenMcpServers}
@@ -1249,9 +1259,9 @@ export default function ProjectSidebar({
           )}
           {onOpenMemory && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className="shrink-0"
+              className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
               aria-label="Memory"
               title="Memory Explorer"
               onClick={onOpenMemory}
@@ -1261,9 +1271,9 @@ export default function ProjectSidebar({
           )}
           {onOpenUsageReport && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className="shrink-0"
+              className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
               aria-label="Usage Report"
               title="Usage & Statistics"
               onClick={onOpenUsageReport}
@@ -1273,9 +1283,9 @@ export default function ProjectSidebar({
           )}
           {onOpenSettings && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className="shrink-0"
+              className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
               aria-label="Settings"
               title="Settings (Ctrl+,)"
               onClick={onOpenSettings}

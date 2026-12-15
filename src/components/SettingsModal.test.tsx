@@ -197,6 +197,14 @@ describe("SettingsModal", () => {
     expect(screen.getByText("Version")).toBeInTheDocument();
     expect(screen.getByText("Updates")).toBeInTheDocument();
 
+    // Read-only tabs show no Reset action and no save indicator
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
+
+    // Reset is only offered on preference tabs (Chat / Appearance)
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
     await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
     expect(onResetSettings).toHaveBeenCalledTimes(1);
 
@@ -311,5 +319,97 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Chat" }));
     expect(screen.getByText("Chat Window")).toBeInTheDocument();
+  });
+
+  it("scopes the footer: Reset only on Chat/Appearance, scoped notes elsewhere, bare footer on read-only tabs", async () => {
+    const user = userEvent.setup();
+    const onResetSettings = vi.fn();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={onResetSettings}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Reset to defaults" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "ACP Agents" }));
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Agent connections are saved automatically"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Secrets" }));
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Vault secrets are managed independently"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Memory" }));
+    expect(screen.getByText("Changes apply immediately")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Browser" }));
+    expect(screen.getByText("Changes apply immediately")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(
+      screen.getByRole("button", { name: "Reset to defaults" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "About" }));
+    expect(
+      screen.queryByRole("button", { name: "Reset to defaults" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("reveals and hides the Hindsight API key with an embedded toggle", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Memory" }));
+    await user.click(screen.getByLabelText("Active Provider"));
+    await user.click(
+      screen.getByRole("option", { name: "Hindsight (Vectorize)" }),
+    );
+
+    const keyInput = screen.getByLabelText("Hindsight API Key");
+    expect(keyInput).toHaveAttribute("type", "password");
+
+    await user.click(
+      screen.getByRole("button", { name: "Show Hindsight API Key" }),
+    );
+    expect(keyInput).toHaveAttribute("type", "text");
+
+    await user.click(
+      screen.getByRole("button", { name: "Hide Hindsight API Key" }),
+    );
+    expect(keyInput).toHaveAttribute("type", "password");
   });
 });

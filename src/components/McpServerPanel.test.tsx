@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import McpServerPanel from "./McpServerPanel";
 import * as api from "../api";
@@ -139,5 +139,38 @@ describe("McpServerPanel", () => {
         false,
       );
     });
+  });
+
+  it("closes on Escape and backdrop click and exposes dialog semantics", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    const onClose = vi.fn();
+
+    render(<McpServerPanel onClose={onClose} />);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "MCP Servers",
+    });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseDown(dialog);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("explains why MCP servers are useful in the empty state", async () => {
+    vi.mocked(api.listMcpServers).mockResolvedValue([]);
+    render(<McpServerPanel onClose={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Connect external tools via MCP"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Give agents access to local files, GitHub, databases, or custom APIs/i,
+      ),
+    ).toBeInTheDocument();
   });
 });

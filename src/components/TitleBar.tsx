@@ -161,7 +161,7 @@ export default function TitleBar({
             aria-label="Install Helix app"
             title="Install Helix as an app"
             onClick={onInstallPwa}
-            className="h-7 px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="h-7 px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
             <span>Install</span>

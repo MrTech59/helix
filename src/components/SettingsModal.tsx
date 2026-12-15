@@ -3,6 +3,8 @@ import {
   Bot,
   Brain,
   Download,
+  Eye,
+  EyeOff,
   Globe,
   Info,
   KeyRound,
@@ -103,7 +105,7 @@ function ToggleRow({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-card/50 px-3.5 py-3",
+        "flex items-center justify-between gap-4 py-3",
         disabled && "opacity-50",
       )}
     >
@@ -180,6 +182,7 @@ export default function SettingsModal({
   });
   const [memHealth, setMemHealth] = useState<MemoryHealth | null>(null);
   const [isTestingMem, setIsTestingMem] = useState(false);
+  const [showHindsightKey, setShowHindsightKey] = useState(false);
   const [hindsightBanks, setHindsightBanks] = useState<HindsightBank[]>([]);
   const [isLoadingBanks, setIsLoadingBanks] = useState(false);
   const [isCreatingBank, setIsCreatingBank] = useState(false);
@@ -214,6 +217,15 @@ export default function SettingsModal({
     ? updateProgress
     : localUpdateProgress;
   const effectiveUpdateError = updateError ?? localUpdateError;
+
+  const scopedFooterNote =
+    activeTab === "agents"
+      ? "Agent connections are saved automatically"
+      : activeTab === "secrets"
+        ? "Vault secrets are managed independently"
+        : activeTab === "memory" || activeTab === "browser"
+          ? "Changes apply immediately"
+          : null;
 
   useEffect(() => {
     if (memConfig.provider !== "hindsight") {
@@ -276,7 +288,7 @@ export default function SettingsModal({
       .catch(() => {});
     detectBrowserExecutable()
       .then((exe) => {
-        if (!cancelled) setDetectedBrowser(exe);
+        if (!cancelled) setDetectedBrowser(exe ? exe.replace(/\\/g, "/") : exe);
       })
       .catch(() => {});
     getQuickChatPermissionPolicy()
@@ -431,6 +443,7 @@ export default function SettingsModal({
                   </p>
                 </div>
 
+                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
                 <ToggleRow
                   id="setting-show-thinking"
                   label="Show thinking process"
@@ -485,15 +498,16 @@ export default function SettingsModal({
                     onUpdateSettings({ rememberOpenSessions: v })
                   }
                 />
+                </div>
 
-                <div className="pt-2 space-y-2">
+                <div className="pt-3 space-y-2 border-t border-white/[0.06]">
                   <div>
                     <h3 className="text-sm font-semibold">Quick Chats</h3>
                     <p className="text-xs text-muted-foreground">
                       Default tool approval policy for Quick Chats (chats not linked to a project).
                     </p>
                   </div>
-                  <div className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-card/50 px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-4 py-1.5">
                     <div className="min-w-0 space-y-0.5">
                       <label
                         htmlFor="setting-quick-chat-permissions"
@@ -523,14 +537,14 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="pt-2 space-y-2">
+                <div className="pt-3 space-y-2 border-t border-white/[0.06]">
                   <div>
                     <h3 className="text-sm font-semibold">Terminal</h3>
                     <p className="text-xs text-muted-foreground">
                       Choose which shell Helix uses for ACP terminal commands and advertises to agents.
                     </p>
                   </div>
-                  <div className="rounded-lg border border-border/70 bg-card/50 px-3.5 py-3 space-y-2">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-4">
                       <div className="min-w-0 space-y-0.5">
                         <label
@@ -572,7 +586,7 @@ export default function SettingsModal({
                 </div>
 
                 {isTauriEnv() && (
-                  <div className="pt-2 space-y-2">
+                  <div className="pt-3 space-y-2 border-t border-white/[0.06]">
                     <div>
                       <h3 className="text-sm font-semibold">Desktop</h3>
                       <p className="text-xs text-muted-foreground">
@@ -671,7 +685,7 @@ export default function SettingsModal({
                 </div>
 
                 {memConfig.provider === "hindsight" && (
-                  <div className="rounded-lg border border-border/70 bg-card/40 p-3 space-y-2">
+                  <div className="border-l-2 border-white/[0.08] pl-3.5 space-y-2.5">
                     <div className="space-y-1">
                       <label className="block font-medium">
                         Hindsight Base URL
@@ -691,15 +705,36 @@ export default function SettingsModal({
                         <label className="block font-medium">
                           API Key (optional)
                         </label>
-                        <Input
-                          type="password"
-                          aria-label="Hindsight API Key"
-                          value={memConfig.hindsightApiKey}
-                          onChange={(e) =>
-                            void patchMemory({ hindsightApiKey: e.target.value })
-                          }
-                          className="h-8 text-xs font-mono"
-                        />
+                        <div className="relative">
+                          <Input
+                            type={showHindsightKey ? "text" : "password"}
+                            aria-label="Hindsight API Key"
+                            value={memConfig.hindsightApiKey}
+                            onChange={(e) =>
+                              void patchMemory({
+                                hindsightApiKey: e.target.value,
+                              })
+                            }
+                            className="h-8 text-xs font-mono pr-8"
+                          />
+                          <button
+                            type="button"
+                            aria-label={
+                              showHindsightKey
+                                ? "Hide Hindsight API Key"
+                                : "Show Hindsight API Key"
+                            }
+                            title={showHindsightKey ? "Hide key" : "Show key"}
+                            onClick={() => setShowHindsightKey((v) => !v)}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
+                          >
+                            {showHindsightKey ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
                       </div>
                       <div className="space-y-1">
                         <label className="block font-medium">
@@ -831,6 +866,7 @@ export default function SettingsModal({
                   </div>
                 )}
 
+                <div className="border-t border-white/[0.06]">
                 <ToggleRow
                   id="setting-auto-retain"
                   label="Auto-retain completed turns"
@@ -838,6 +874,7 @@ export default function SettingsModal({
                   checked={memConfig.autoRetain}
                   onChange={(v) => void patchMemory({ autoRetain: v })}
                 />
+                </div>
 
                 <div className="flex items-center justify-between gap-3 pt-1">
                   <Button
@@ -897,6 +934,7 @@ export default function SettingsModal({
                     Uses your installed Edge/Chrome/Chromium via CDP (no bundled browser binary).
                   </p>
                 </div>
+                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
                 <ToggleRow
                   id="setting-browser-auto-open"
                   label="Auto-open Browser panel"
@@ -918,7 +956,8 @@ export default function SettingsModal({
                   checked={browserConfig.headless}
                   onChange={(v) => void patchBrowser({ headless: v })}
                 />
-                <div className="space-y-1.5 rounded-lg border border-border/70 bg-card/50 p-3">
+                </div>
+                <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
                   <label
                     htmlFor="browser-exe-path"
                     className="block text-xs font-medium text-foreground"
@@ -956,7 +995,7 @@ export default function SettingsModal({
                     </p>
                   )}
                 </div>
-                <div className="space-y-1.5 rounded-lg border border-border/70 bg-card/50 p-3">
+                <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
                   <label
                     htmlFor="browser-allowed-domains"
                     className="block text-xs font-medium text-foreground"
@@ -1008,11 +1047,11 @@ export default function SettingsModal({
                     Quick navigation and editing shortcuts.
                   </p>
                 </div>
-                <div className="rounded-lg border border-border/70 divide-y divide-border/60">
+                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
                   {SHORTCUTS.map((item) => (
                     <div
                       key={item.keys}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
                     >
                       <span className="text-foreground">{item.description}</span>
                       <kbd className="px-2 py-0.5 rounded border border-border bg-muted font-mono text-[11px] text-muted-foreground shrink-0">
@@ -1033,18 +1072,18 @@ export default function SettingsModal({
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-border/70 bg-card/50 divide-y divide-border/60">
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+                  <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
                     <span className="text-muted-foreground">Application</span>
                     <span className="font-medium text-foreground">Helix</span>
                   </div>
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
                     <span className="text-muted-foreground">Version</span>
                     <span className="font-mono font-medium text-foreground">
                       v{appVersion}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
                     <span className="text-muted-foreground">Environment</span>
                     <span className="text-foreground">
                       {isTauriEnv() ? "Desktop (Tauri)" : "Web"}
@@ -1052,7 +1091,7 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-border/70 bg-card/50 p-3.5 space-y-2.5">
+                <div className="border-t border-white/[0.06] pt-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
@@ -1148,8 +1187,8 @@ export default function SettingsModal({
         </div>
 
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
-          <div className="flex items-center gap-2">
-            {activeTab !== "secrets" ? (
+          <div className="flex items-center gap-2 min-w-0">
+            {activeTab === "chat" || activeTab === "appearance" ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -1159,16 +1198,18 @@ export default function SettingsModal({
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset to defaults
               </Button>
-            ) : (
-              <span className="text-[11px] text-muted-foreground">
-                Vault secrets are managed independently
+            ) : scopedFooterNote ? (
+              <span className="text-[11px] text-muted-foreground truncate">
+                {scopedFooterNote}
               </span>
-            )}
+            ) : null}
           </div>
           <div className="flex items-center gap-3">
-            <span className="text-[11px] text-muted-foreground">
-              All changes saved
-            </span>
+            {activeTab !== "shortcuts" && activeTab !== "about" && (
+              <span className="text-[11px] text-muted-foreground">
+                All changes saved
+              </span>
+            )}
             <Button type="button" variant="secondary" size="sm" onClick={onClose}>
               Close
             </Button>

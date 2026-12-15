@@ -126,11 +126,17 @@ export function extractTaskFiles(
   return files;
 }
 
+/** Tasks are active while the worker is executing (backend may emit either status). */
+export function isTaskRunning(status: string): boolean {
+  return status === "in_progress" || status === "running";
+}
+
 export function taskStatusPillClass(status: string): string {
   switch (status) {
     case "completed":
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     case "in_progress":
+    case "running":
       return "bg-violet-500/15 text-violet-300 border-violet-500/30";
     case "needs_rework":
     case "rework":
@@ -250,7 +256,7 @@ export default function TeamworkTaskModal({
                 taskStatusPillClass(task.status),
               )}
             >
-              {task.status === "in_progress" && (
+              {isTaskRunning(task.status) && (
                 <Loader2 className="h-3 w-3 animate-spin text-violet-400" />
               )}
               {task.status === "completed" && (
@@ -312,13 +318,13 @@ export default function TeamworkTaskModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
-          <section className="space-y-1.5">
+        <div className="flex-1 overflow-y-auto p-5 text-sm divide-y divide-white/[0.06]">
+          <section className="space-y-1.5 pt-4 first:pt-0">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Task Brief
             </h3>
             {formattedBrief ? (
-              <div className="rounded-lg border border-border/70 bg-card/40 p-3.5 text-foreground/90">
+              <div className="text-foreground/90">
                 <MarkdownMessage content={formattedBrief} />
               </div>
             ) : (
@@ -329,11 +335,11 @@ export default function TeamworkTaskModal({
           </section>
 
           {formattedCriteria && (
-            <section className="space-y-1.5">
+            <section className="space-y-1.5 pt-4">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Acceptance Criteria
               </h3>
-              <div className="rounded-lg border border-border/70 bg-card/40 p-3.5 text-foreground/90">
+              <div className="text-foreground/90">
                 <MarkdownMessage content={formattedCriteria} />
               </div>
             </section>
@@ -342,7 +348,7 @@ export default function TeamworkTaskModal({
           {task.rework_feedback &&
             task.status !== "completed" &&
             task.status !== "skipped" && (
-              <section className="space-y-1.5">
+              <section className="space-y-1.5 pt-4">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
                   Rework Feedback
                 </h3>
@@ -353,7 +359,7 @@ export default function TeamworkTaskModal({
             )}
 
           {reworkHistory.length > 0 && (
-            <section className="space-y-2">
+            <section className="space-y-2 pt-4">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
                 Rework History ({reworkHistory.length})
               </h3>
@@ -380,17 +386,17 @@ export default function TeamworkTaskModal({
             </section>
           )}
 
-          <section className="space-y-2">
+          <section className="space-y-2 pt-4">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Output Summary
             </h3>
             {task.result_summary ? (
-              <div className="rounded-lg border border-border/70 bg-card/40 p-3.5 text-foreground/90">
+              <div className="text-foreground/90">
                 <MarkdownMessage content={task.result_summary} />
               </div>
             ) : (
               <p className="text-xs text-muted-foreground italic">
-                {task.status === "in_progress"
+                {isTaskRunning(task.status)
                   ? "Worker is currently executing this task…"
                   : "No output summary recorded yet."}
               </p>
@@ -478,7 +484,7 @@ export default function TeamworkTaskModal({
                 }}
               >
                 <Eye className="h-3.5 w-3.5 mr-1.5" />
-                {task.status === "in_progress" ? "Watch Live" : "View Output"}
+                {isTaskRunning(task.status) ? "Watch Live" : "View Output"}
               </Button>
             )}
           </div>

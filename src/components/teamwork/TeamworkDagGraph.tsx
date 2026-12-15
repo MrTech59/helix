@@ -40,7 +40,10 @@ import {
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
-import TeamworkTaskModal, { taskStatusPillClass } from "./TeamworkTaskModal";
+import TeamworkTaskModal, {
+  isTaskRunning,
+  taskStatusPillClass,
+} from "./TeamworkTaskModal";
 
 interface TeamworkDagGraphProps {
   run: TeamworkRun;
@@ -190,7 +193,7 @@ export default function TeamworkDagGraph({
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-background">
       {/* Run summary bar */}
-      <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/50 px-4 py-2.5 text-xs">
+      <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3 text-xs">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-semibold text-foreground">
             Execution Graph (DAG)
@@ -432,7 +435,7 @@ export default function TeamworkDagGraph({
                 );
                 const isConfiguring = configuringTaskId === task.id;
                 const canConfigureOrRestart =
-                  task.status === "in_progress" || isBlockedOrFailed;
+                  isTaskRunning(task.status) || isBlockedOrFailed;
                 const modelConfigOpt = resolveConfigOptionForCommand(
                   "model",
                   probedByAgent[draftAgentId] ?? [],
@@ -453,7 +456,7 @@ export default function TeamworkDagGraph({
                     }}
                     className={cn(
                       "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
-                      task.status === "in_progress"
+                      isTaskRunning(task.status)
                         ? roleMeta.activeCardClass
                         : "border-border/80",
                     )}
@@ -487,7 +490,7 @@ export default function TeamworkDagGraph({
                           taskStatusPillClass(task.status),
                         )}
                       >
-                        {task.status === "in_progress" && (
+                        {isTaskRunning(task.status) && (
                           <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
                         )}
                         {task.status === "completed" && (
@@ -600,14 +603,14 @@ export default function TeamworkDagGraph({
                               }}
                               className={cn(
                                 "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
-                                task.status === "in_progress"
+                                isTaskRunning(task.status)
                                   ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
                                   : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
                               )}
                             >
                               <Eye className="h-2.5 w-2.5" />
                               <span>
-                                {task.status === "in_progress"
+                                {isTaskRunning(task.status)
                                   ? "Watch Live"
                                   : "View Output"}
                               </span>
@@ -641,7 +644,7 @@ export default function TeamworkDagGraph({
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                             Merge
                           </Button>
-                        ) : task.status === "in_progress" ? (
+                        ) : isTaskRunning(task.status) ? (
                           <span className="text-muted-foreground/80">
                             active branch
                           </span>
@@ -663,7 +666,7 @@ export default function TeamworkDagGraph({
                         className="rounded-lg border border-border bg-background/90 p-2.5 space-y-2 text-[11px]"
                       >
                         <div className="font-medium text-foreground">
-                          {task.status === "in_progress"
+                          {isTaskRunning(task.status)
                             ? "Switch Agent / Model & Restart"
                             : "Configure Agent / Model & Retry"}
                         </div>
@@ -741,7 +744,7 @@ export default function TeamworkDagGraph({
                             }}
                           >
                             <RotateCcw className="h-3 w-3 mr-1" />
-                            {task.status === "in_progress"
+                            {isTaskRunning(task.status)
                               ? "Restart & Run"
                               : "Apply & Retry"}
                           </Button>

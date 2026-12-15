@@ -160,6 +160,11 @@ function App() {
   const [isPairing, setIsPairing] = useState(false);
   const autoPairAttemptedRef = useRef(false);
 
+  // Must run unconditionally before the needsWebPairing early return below:
+  // hook order must not change across pairing transitions (React error #310).
+  const { canInstall: canInstallPwa, promptInstall: promptPwaInstall } =
+    usePwaInstallPrompt();
+
   const needsWebPairing = !isTauriEnv() && !getActiveRemoteBackend();
 
   useEffect(() => {
@@ -1084,9 +1089,6 @@ function App() {
     />
   );
 
-  const { canInstall: canInstallPwa, promptInstall: promptPwaInstall } =
-    usePwaInstallPrompt();
-
   return (
     <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
       <AppTooltipLayer />
@@ -1475,8 +1477,8 @@ function App() {
                     browsing, or coordinating a multi-agent team.
                   </p>
 
-                  <div className="w-full rounded-xl border border-border/80 bg-card/40 p-4 text-left space-y-3 mb-5">
-                    <div className="flex items-start gap-3">
+                  <div className="w-full border-y border-white/[0.06] divide-y divide-white/[0.06] text-left mb-5">
+                    <div className="flex items-start gap-3 py-3">
                       <span className="h-5 w-5 rounded-full bg-blue-500/15 border border-blue-500/35 text-blue-400 text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                         1
                       </span>
@@ -1490,7 +1492,7 @@ function App() {
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-start gap-3">
+                    <div className="flex items-start gap-3 py-3">
                       <span className="h-5 w-5 rounded-full bg-muted/40 border border-border text-muted-foreground text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                         2
                       </span>
@@ -1571,7 +1573,7 @@ function App() {
                   <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mb-1.5">
                     Helix
                   </h1>
-                  <p className="text-sm text-muted-foreground mb-6 max-w-md">
+                  <p className="text-sm text-muted-foreground mb-6 max-w-lg">
                     Start a quick chat, orchestrate a multi-agent team, or open
                     a workspace project.
                   </p>
@@ -1595,7 +1597,7 @@ function App() {
                           New Quick Chat
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Start a session with {defaultAgent?.name ?? "your default agent"}.
+                          Chat one-on-one with {defaultAgent?.name ?? "your default agent"} in a focused single pane.
                         </p>
                       </div>
                     </button>
@@ -1609,22 +1611,16 @@ function App() {
                         <div className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
                           <Users className="h-4 w-4" />
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="text-[10px] font-medium text-violet-400/90 px-1.5 py-0.5 rounded bg-violet-500/10">
-                            Team
-                          </span>
-                          <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60">
-                            Ctrl+Shift+N
-                          </kbd>
-                        </div>
+                        <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
+                          Ctrl+Shift+N
+                        </kbd>
                       </div>
                       <div className="w-full text-left">
                         <div className="text-sm font-semibold text-foreground group-hover:text-violet-400 transition-colors">
                           Orchestrate a Team
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Plan tasks and run a multi-agent team in
-                          parallel.
+                          Break work into tasks and run a multi-agent team in parallel.
                         </p>
                       </div>
                     </button>
@@ -1647,7 +1643,7 @@ function App() {
                           Workspace &amp; Projects
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          Jump to a project, switch chats, or run commands.
+                          Jump to a project, switch chats, or run commands from anywhere.
                         </p>
                       </div>
                     </button>

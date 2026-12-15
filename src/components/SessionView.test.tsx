@@ -225,6 +225,58 @@ describe("SessionView", () => {
     );
   });
 
+  it("renders a calm blank-pane starter with prompt chips and hides extras in compact tiles", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    expect(
+      screen.getByText("What would you like to work on?"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Explain this codebase" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Review recent changes" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Debug an issue" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Coordinate a multi-agent team/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Type \/ for commands/),
+    ).toBeInTheDocument();
+
+    // Starter chips populate the composer and enable Send.
+    const sendBtn = screen.getByRole("button", { name: "Send" });
+    expect(sendBtn).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Debug an issue" }));
+    expect(sendBtn).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Explain this codebase" }),
+    ).not.toBeInTheDocument();
+
+    unmount();
+
+    // Compact tiles keep only the heading and the team CTA.
+    render(<SessionView session={baseSession} compact onBack={vi.fn()} />);
+    expect(
+      screen.getByText("What would you like to work on?"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Explain this codebase" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Type \/ for commands/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Coordinate a multi-agent team/i }),
+    ).toBeInTheDocument();
+  });
+
   it("displays project badge and supports inline chat renaming", async () => {
     const user = userEvent.setup();
     const onSessionUpdated = vi.fn();

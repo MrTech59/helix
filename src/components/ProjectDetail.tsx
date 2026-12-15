@@ -465,8 +465,8 @@ export default function ProjectDetail({
 
         {/* Top Hero Header (Always Live) */}
         <div className="space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-3 min-w-0">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex flex-1 min-w-0 items-start gap-3">
               <div className="h-10 w-10 rounded-xl bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center text-sm font-bold shrink-0">
                 {projectInitials(name || project.name)}
               </div>
@@ -510,7 +510,7 @@ export default function ProjectDetail({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void handleBrowseWorkingDir()}
@@ -523,7 +523,7 @@ export default function ProjectDetail({
                     </span>
                   </button>
                   {description && (
-                    <span className="text-xs text-muted-foreground truncate max-w-md">
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">
                       {description}
                     </span>
                   )}
@@ -598,8 +598,8 @@ export default function ProjectDetail({
           </div>
 
           {/* Live Quick-Config Pill Strip */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <div className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+            <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
               <Bot className="h-3 w-3 text-muted-foreground shrink-0" />
               <label
                 htmlFor="project-quick-agent"
@@ -639,7 +639,7 @@ export default function ProjectDetail({
             {agentConfigOptions.map((opt) => (
               <div
                 key={opt.id}
-                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]"
               >
                 <label
                   htmlFor={`project-quick-opt-${opt.id}`}
@@ -670,7 +670,7 @@ export default function ProjectDetail({
               </div>
             ))}
 
-            <div className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
+            <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
               <label
                 htmlFor="project-quick-permissions"
                 className="text-muted-foreground select-none"
@@ -908,6 +908,7 @@ export default function ProjectDetail({
                   <Button
                     type="button"
                     size="sm"
+                    variant="secondary"
                     onClick={() => {
                       setEditingSkill(null);
                       setSkillName("");
@@ -1022,9 +1023,8 @@ export default function ProjectDetail({
 
         {/* Tab 3: Configuration */}
         {activeTab === "config" && (
-          <div className="space-y-5">
-            <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-4">
-              <div className="space-y-1.5">
+          <div className="divide-y divide-white/[0.06]">
+              <div className="space-y-1.5 py-4 first:pt-0">
                 <label
                   htmlFor="project-config-description"
                   className="block text-xs font-medium text-muted-foreground select-none"
@@ -1050,7 +1050,7 @@ export default function ProjectDetail({
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 py-4">
                 <label
                   htmlFor="project-config-workdir"
                   className="block text-xs font-medium text-muted-foreground select-none"
@@ -1087,7 +1087,7 @@ export default function ProjectDetail({
               </div>
 
               {mcpServers.length > 0 && (
-                <div className="space-y-1.5 pt-2 border-t border-border/50">
+                <div className="space-y-1.5 py-4">
                   <label className="block text-xs font-medium text-muted-foreground select-none">
                     Project MCP Servers
                   </label>
@@ -1117,7 +1117,7 @@ export default function ProjectDetail({
                 </div>
               )}
 
-              <div className="space-y-2 pt-2 border-t border-border/50">
+              <div className="space-y-2 py-4">
                 <label className="block text-xs font-medium text-muted-foreground select-none">
                   Project Memory Override
                 </label>
@@ -1161,16 +1161,16 @@ export default function ProjectDetail({
                   <Button
                     type="button"
                     size="sm"
+                    variant="secondary"
                     onClick={() => void handleSaveMemoryOverride()}
                   >
                     Save memory
                   </Button>
                 </div>
               </div>
-            </div>
 
             {permissionRules.length > 0 && (
-              <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-2">
+              <div className="space-y-2 py-4">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Saved tool approvals
                 </h3>

@@ -41,7 +41,10 @@ import TeamworkNoteModal, {
   formatFeedNotePreview,
   parseReworkSummary,
 } from "./TeamworkNoteModal";
-import TeamworkTaskModal, { taskStatusPillClass } from "./TeamworkTaskModal";
+import TeamworkTaskModal, {
+  isTaskRunning,
+  taskStatusPillClass,
+} from "./TeamworkTaskModal";
 import TeamworkWorkerStream from "./TeamworkWorkerStream";
 import { subscribeWorkerStreamStore } from "./workerStreamStore";
 
@@ -165,7 +168,7 @@ export default function TeamworkDrawer({
   const workerTasks = tasks.filter((t) => Boolean(t.worker_session_id));
   const activeWorkerTask =
     workerTasks.find((t) => t.id === selectedWorkerTaskId) ??
-    workerTasks.find((t) => t.status === "in_progress") ??
+    workerTasks.find((t) => isTaskRunning(t.status)) ??
     workerTasks[0] ??
     null;
 
@@ -248,9 +251,9 @@ export default function TeamworkDrawer({
       </div>
 
       {tab === "workers" ? (
-        <div className="flex-1 min-h-0 flex flex-col p-3 text-xs space-y-2.5">
+        <div className="flex-1 min-h-0 flex flex-col text-xs">
           {workerTasks.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 text-center py-8 text-muted-foreground">
+            <div className="flex flex-col items-center gap-2 text-center py-8 px-3 text-muted-foreground">
               <Users className="h-5 w-5 opacity-40" />
               <p className="text-xs font-medium text-foreground/80">
                 No worker sessions yet
@@ -262,7 +265,7 @@ export default function TeamworkDrawer({
             </div>
           ) : (
             <>
-              <div className="shrink-0 flex flex-wrap items-center gap-1.5">
+              <div className="shrink-0 flex flex-wrap items-center gap-1.5 px-3 py-2.5">
                 {workerTasks.map((wt) => {
                   const roleMeta = getRoleVisualMeta(wt.assigned_role);
                   const isActive = activeWorkerTask?.id === wt.id;
@@ -278,7 +281,7 @@ export default function TeamworkDrawer({
                           : "border-border text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {wt.status === "in_progress" ? (
+                      {isTaskRunning(wt.status) ? (
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
                       ) : (
                         <span
@@ -297,7 +300,7 @@ export default function TeamworkDrawer({
                 })}
               </div>
               {activeWorkerTask && (
-                <div className="flex-1 min-h-0">
+                <div className="flex-1 min-h-0 border-t border-white/[0.06]">
                   <TeamworkWorkerStream
                     key={activeWorkerTask.id}
                     task={activeWorkerTask}
@@ -387,7 +390,7 @@ export default function TeamworkDrawer({
                     }}
                     className={cn(
                       "rounded-lg border bg-card/50 p-2.5 space-y-1.5 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
-                      task.status === "in_progress"
+                      isTaskRunning(task.status)
                         ? roleMeta.activeCardClass
                         : "border-border",
                     )}
@@ -415,7 +418,7 @@ export default function TeamworkDrawer({
                           taskStatusPillClass(task.status),
                         )}
                       >
-                        {task.status === "in_progress" && (
+                        {isTaskRunning(task.status) && (
                           <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
                         )}
                         {task.status === "completed" && (
@@ -543,14 +546,14 @@ export default function TeamworkDrawer({
                           }}
                           className={cn(
                             "ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
-                            task.status === "in_progress"
+                            isTaskRunning(task.status)
                               ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
                               : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
                           )}
                         >
                           <Eye className="h-2.5 w-2.5" />
                           <span>
-                            {task.status === "in_progress"
+                            {isTaskRunning(task.status)
                               ? "Watch Live"
                               : "View Output"}
                           </span>
@@ -582,7 +585,7 @@ export default function TeamworkDrawer({
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                             Merge
                           </Button>
-                        ) : task.status === "in_progress" ? (
+                        ) : isTaskRunning(task.status) ? (
                           <span className="text-muted-foreground/80">
                             active branch
                           </span>

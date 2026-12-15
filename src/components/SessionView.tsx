@@ -3067,10 +3067,31 @@ export default function SessionView({
               </div>
             </div>
           ) : (
-            <div className="mt-8 flex flex-col items-center gap-3">
-              <p className="text-center text-neutral-500">
-                Start the conversation.
+            <div className="mt-8 flex flex-col items-center gap-3 px-6 text-center">
+              <p className="text-sm font-medium text-foreground/80">
+                What would you like to work on?
               </p>
+              {!compact && input.trim().length === 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {[
+                    "Explain this codebase",
+                    "Review recent changes",
+                    "Debug an issue",
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => {
+                        setInput(prompt);
+                        composerInputRef.current?.focus();
+                      }}
+                      className="px-2.5 py-1 rounded-full border border-border/70 bg-card/50 hover:bg-accent/60 text-xs text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              )}
               {input.trim().length === 0 && (
                 <button
                   type="button"
@@ -3078,11 +3099,16 @@ export default function SessionView({
                     setTeamworkEnabled(true);
                     setShowTeamworkSetup(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border/70 bg-card/50 hover:bg-accent/60 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/30 bg-violet-500/5 hover:bg-violet-500/10 text-xs text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
                 >
-                  <Users className="h-3.5 w-3.5" />
+                  <Users className="h-3.5 w-3.5 text-violet-400" />
                   <span>Coordinate a multi-agent team</span>
                 </button>
+              )}
+              {!compact && (
+                <p className="text-[11px] text-muted-foreground/70">
+                  Type / for commands · @ to mention files
+                </p>
               )}
             </div>
           )
@@ -4431,7 +4457,7 @@ export default function SessionView({
           {!isInactiveTile && (
           <div
             ref={composerMenuRef}
-            className="flex flex-wrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
+            className="flex flex-nowrap items-center gap-1 sm:gap-1.5 px-2 pb-1.5 pt-1 sm:px-2.5 sm:pb-2 border-t border-border/50 text-[11px] sm:text-xs"
           >
             {teamworkEnabled && (
               <span
@@ -4518,7 +4544,7 @@ export default function SessionView({
                   (c) => c.value === opt.currentValue,
                 );
                 return (
-                  <div key={opt.id} className="relative">
+                  <div key={opt.id} className="relative min-w-0">
                     <button
                       type="button"
                       aria-label={opt.name}

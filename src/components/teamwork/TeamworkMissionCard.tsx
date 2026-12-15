@@ -29,6 +29,7 @@ import {
 } from "../../utils/sessionStats";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { isTaskRunning } from "./TeamworkTaskModal";
 
 export interface PlannerLivePreview {
   streamingText: string;
@@ -103,7 +104,7 @@ export default function TeamworkMissionCard({
   const doneCount = tasks.filter(
     (t) => t.status === "completed" || t.status === "skipped",
   ).length;
-  const activeWorkers = tasks.filter((t) => t.status === "in_progress");
+  const activeWorkers = tasks.filter((t) => isTaskRunning(t.status));
   const worktreeTasks = tasks.filter(
     (t) => Boolean(t.worktree_branch) && (t.status === "completed" || t.worktree_merged),
   );

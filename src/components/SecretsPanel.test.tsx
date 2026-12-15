@@ -166,4 +166,23 @@ describe("SecretsPanel", () => {
       screen.queryByRole("dialog", { name: "Add secret" }),
     ).not.toBeInTheDocument();
   });
+
+  it("shows a single Add CTA in the empty state and hides the header button", async () => {
+    apiMocks.listSecrets.mockResolvedValue([]);
+    render(<SecretsPanel />);
+
+    expect(
+      await screen.findByText(/No secrets stored yet/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Secret" }),
+    ).not.toBeInTheDocument();
+
+    const cta = screen.getByRole("button", { name: "Add your first secret" });
+    expect(cta.className).toContain("bg-primary");
+    fireEvent.click(cta);
+    expect(
+      screen.getByRole("dialog", { name: "Add secret" }),
+    ).toBeInTheDocument();
+  });
 });

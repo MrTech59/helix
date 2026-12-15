@@ -205,7 +205,7 @@ export default function SecretsPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-card/50 px-3.5 py-3">
+      <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] pb-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -240,24 +240,22 @@ export default function SecretsPanel() {
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Stored Secrets ({secrets.length})
           </h4>
-          <Button type="button" size="sm" onClick={openAddModal}>
-            <Plus className="h-3.5 w-3.5" />
-            Add Secret
-          </Button>
+          {secrets.length > 0 && (
+            <Button type="button" size="sm" onClick={openAddModal}>
+              <Plus className="h-3.5 w-3.5" />
+              Add Secret
+            </Button>
+          )}
         </div>
 
         {secrets.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border p-6 text-center space-y-2.5">
+          <div className="py-8 px-4 text-center space-y-2.5">
             <p className="text-xs text-muted-foreground">
-              No secrets stored yet. Add one here or enter credentials directly
-              in an ACP or MCP server form.
+              No secrets stored yet. Store API keys and tokens once, then
+              reference them in any ACP or MCP config instead of pasting raw
+              credentials into agent forms.
             </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={openAddModal}
-            >
+            <Button type="button" size="sm" onClick={openAddModal}>
               <Plus className="h-3.5 w-3.5" />
               Add your first secret
             </Button>

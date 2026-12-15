@@ -137,6 +137,56 @@ describe("ProjectSidebar", () => {
     expect(onToggleDarkMode).toHaveBeenCalledTimes(1);
   });
 
+  it("compacts footer utility buttons so the server pill stays legible", () => {
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sampleSessions}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={["s1"]}
+        focusedSessionId="s1"
+        sessionActivity={{
+          s1: { isLoading: false, hasPendingPermission: false },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenMcpServers={vi.fn()}
+        onOpenMemory={vi.fn()}
+        onOpenUsageReport={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="windows (127.0.0.1)"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const serverBtn = screen.getByRole("button", {
+      name: /Server: windows \(127\.0\.0\.1\)/,
+    });
+    expect(serverBtn.className).toContain("h-7");
+    expect(serverBtn).toHaveTextContent("windows (127.0.0.1)");
+
+    for (const name of [
+      "Toggle theme",
+      "MCP Servers",
+      "Memory",
+      "Usage Report",
+      "Settings",
+    ]) {
+      const btn = screen.getByRole("button", { name });
+      expect(btn.className).toContain("h-7");
+      expect(btn.className).toContain("w-7");
+      expect(btn.className).not.toContain("border");
+    }
+  });
+
   it("supports search and status filtering, rich card metadata, and Working strip", async () => {
     const user = userEvent.setup();
     const onOpenSession = vi.fn();
@@ -281,6 +331,43 @@ describe("ProjectSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
     expect(screen.getByText("Standalone check")).toBeInTheDocument();
+  });
+
+  it("explains Quick Chats and offers an inline start action when empty", async () => {
+    const user = userEvent.setup();
+    const onCreateStandaloneSession = vi.fn();
+
+    render(
+      <ProjectSidebar
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={onCreateStandaloneSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("One-off chats not tied to a project."),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /Start a quick chat/i }),
+    );
+    expect(onCreateStandaloneSession).toHaveBeenCalledTimes(1);
   });
 
   it("supports pinning chats and switching between Grouped and Recent views", async () => {

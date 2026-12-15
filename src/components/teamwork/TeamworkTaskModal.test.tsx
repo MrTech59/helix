@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import TeamworkTaskModal, {
+  isTaskRunning,
+  taskStatusPillClass,
+} from "./TeamworkTaskModal";
+import type { TeamworkTask } from "../../types";
+
+const task: TeamworkTask = {
+  id: "t1",
+  run_id: "run-1",
+  task_key: "T1",
+  title: "Polish projects UI",
+  description: "",
+  acceptance_criteria: "",
+  assigned_role: "ui_polish_implementer",
+  agent_connection_id: null,
+  depends_on_json: "[]",
+  status: "running",
+  use_worktree: false,
+  worker_session_id: "ws1",
+  worktree_branch: null,
+  worktree_merged: false,
+  retry_count: 0,
+  max_retries: 2,
+  result_summary: null,
+  rework_feedback: null,
+  position: 0,
+  created_at: "",
+  updated_at: "",
+};
+
+describe("taskStatusPillClass", () => {
+  it("maps running to the same violet active badge as in_progress", () => {
+    expect(taskStatusPillClass("running")).toBe(
+      taskStatusPillClass("in_progress"),
+    );
+    expect(taskStatusPillClass("running")).toContain("bg-violet-500/15");
+    expect(taskStatusPillClass("completed")).toContain("bg-emerald-500/15");
+    expect(taskStatusPillClass("pending")).toContain("bg-muted");
+  });
+
+  it("isTaskRunning covers both backend active statuses", () => {
+    expect(isTaskRunning("running")).toBe(true);
+    expect(isTaskRunning("in_progress")).toBe(true);
+    expect(isTaskRunning("pending")).toBe(false);
+    expect(isTaskRunning("completed")).toBe(false);
+  });
+});
+
+describe("TeamworkTaskModal", () => {
+  it("renders running tasks with a spinner on an open, hairline-divided canvas", () => {
+    render(
+      <TeamworkTaskModal
+        task={task}
+        allTasks={[task]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "T1 task details" });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText("UI Polish Implementer")).toBeInTheDocument();
+    expect(screen.getByText("running")).toBeInTheDocument();
+
+    // Active status shows the spinning loader.
+    expect(dialog.querySelector(".animate-spin")).toBeTruthy();
+
+    // Hairline-divided body; no nested bordered boxes inside the modal.
+    expect(dialog.querySelector('[class*="divide-y"]')).toBeTruthy();
+    expect(
+      dialog.querySelector('[class*="rounded-lg border border-border/70"]'),
+    ).toBeNull();
+    expect(screen.getByText("Task Brief")).toBeInTheDocument();
+    expect(screen.getByText("Output Summary")).toBeInTheDocument();
+  });
+});

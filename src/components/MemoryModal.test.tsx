@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import MemoryModal from "./MemoryModal";
 import * as api from "../api";
@@ -131,5 +131,39 @@ describe("MemoryModal", () => {
       projectId: null,
       bankId: null,
     });
+  });
+
+  it("closes on Escape and backdrop click", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(<MemoryModal projects={[]} onClose={onClose} />);
+
+    const dialog = screen.getByRole("dialog", { name: "Memory Explorer" });
+
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseDown(dialog);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("collapses and expands the reflect section", async () => {
+    const user = userEvent.setup();
+    render(<MemoryModal projects={[]} onClose={vi.fn()} />);
+
+    const toggle = screen.getByRole("button", {
+      name: /Reflect over memories/i,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(toggle);
+    expect(
+      screen.queryByPlaceholderText(/Ask what Helix remembers/i),
+    ).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(
+      screen.getByPlaceholderText(/Ask what Helix remembers/i),
+    ).toBeInTheDocument();
   });
 });
