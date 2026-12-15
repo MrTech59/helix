@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
-    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
-    PromptContentBlock, SessionConfigOption, SessionUpdate,
+    normalize_subagent_status, AcpListedSession, AvailableCommand, PermissionOption,
+    PermissionRequestParams, PlanEntry, PromptContentBlock, SessionConfigOption, SessionUpdate,
+    SubagentStateSnapshot,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
@@ -1018,6 +1019,10 @@ enum PromptUpdate {
         kind: Option<String>,
         command: Option<String>,
         output: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SubagentUpdate {
+        subagent: PersistedSubagent,
     },
     Usage {
         usage: Value,
@@ -2334,6 +2339,121 @@ async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedTo
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedSubagent {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
+
+fn find_or_insert_subagent<'a>(
+    subagents: &'a mut Vec<PersistedSubagent>,
+    session_id: &str,
+    parent_session_id: Option<String>,
+) -> &'a mut PersistedSubagent {
+    if let Some(idx) = subagents.iter().position(|s| s.session_id == session_id) {
+        if subagents[idx].parent_session_id.is_none() && parent_session_id.is_some() {
+            subagents[idx].parent_session_id = parent_session_id;
+        }
+        return &mut subagents[idx];
+    }
+    subagents.push(PersistedSubagent {
+        session_id: session_id.to_string(),
+        parent_session_id,
+        title: None,
+        description: None,
+        status: "running".to_string(),
+        stop_reason: None,
+        error: None,
+        cwd: None,
+        prompt: None,
+        output: None,
+    });
+    subagents.last_mut().expect("just pushed subagent")
+}
+
+/// Applies an ACP `subagent_update` patch to `subagents` and returns the updated snapshot.
+pub fn apply_subagent_update(
+    subagents: &mut Vec<PersistedSubagent>,
+    session_id: &str,
+    parent_session_id: Option<String>,
+    title: Option<Option<String>>,
+    description: Option<Option<String>>,
+    cwd: Option<Option<String>>,
+    state: Option<Option<SubagentStateSnapshot>>,
+) -> PersistedSubagent {
+    let entry = find_or_insert_subagent(subagents, session_id, parent_session_id);
+    if let Some(t) = title {
+        entry.title = t;
+    }
+    if let Some(d) = description {
+        entry.description = d;
+    }
+    if let Some(c) = cwd {
+        entry.cwd = c;
+    }
+    match state {
+        None => {}
+        Some(None) => {
+            entry.stop_reason = None;
+            entry.error = None;
+        }
+        Some(Some(st)) => {
+            let (status, result) = normalize_subagent_status(&st);
+            entry.status = status.to_string();
+            entry.stop_reason = st.stop_reason;
+            entry.error = result;
+        }
+    }
+    entry.clone()
+}
+
+pub fn apply_subagent_prompt(
+    subagents: &mut Vec<PersistedSubagent>,
+    session_id: &str,
+    parent_session_id: Option<String>,
+    prompt: String,
+) -> PersistedSubagent {
+    let entry = find_or_insert_subagent(subagents, session_id, parent_session_id);
+    entry.prompt = Some(prompt);
+    entry.clone()
+}
+
+pub fn append_subagent_output(
+    subagents: &mut Vec<PersistedSubagent>,
+    session_id: &str,
+    delta: &str,
+) -> PersistedSubagent {
+    let entry = find_or_insert_subagent(subagents, session_id, None);
+    let buf = entry.output.get_or_insert_with(String::new);
+    buf.push_str(delta);
+    entry.clone()
+}
+
+async fn persist_turn_subagents(db: &Db, session_id: &str, subagents: &[PersistedSubagent]) {
+    for sub in subagents {
+        if let Ok(json) = serde_json::to_string(sub) {
+            let _ = create_message_internal(db, session_id, "subagent", &json).await;
+        }
+    }
+}
+
 async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
     if entries.is_empty() {
         return;
@@ -2832,6 +2952,9 @@ pub async fn send_prompt(
     let turn_tool_calls_cb = turn_tool_calls.clone();
     let turn_plan = Arc::new(StdMutex::new(Vec::<PlanEntry>::new()));
     let turn_plan_cb = turn_plan.clone();
+    let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
+    let turn_subagents_cb = turn_subagents.clone();
+    let root_acp_session_id = cached.acp_session_id.clone();
     let acp_title = Arc::new(StdMutex::new(None::<String>));
     let acp_title_cb = acp_title.clone();
     let latest_config_options = Arc::new(StdMutex::new(None::<Vec<SessionConfigOption>>));
@@ -2858,10 +2981,96 @@ pub async fn send_prompt(
 
     let prompt_result = match cached
         .client
-        .prompt_blocks_streaming_with_handlers(
+        .prompt_blocks_streaming_with_envelope_handlers(
             cached.acp_session_id,
             prompt_blocks,
-            move |update| match update {
+            move |envelope| {
+                let is_child_session = envelope
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|sid| sid != root_acp_session_id);
+                if is_child_session {
+                    let child_sid = envelope.session_id.as_deref().unwrap_or("");
+                    match envelope.update {
+                        SessionUpdate::SubagentUpdate {
+                            session_id,
+                            parent_session_id,
+                            title,
+                            description,
+                            cwd,
+                            state,
+                        } => {
+                            if let Ok(mut list) = turn_subagents_cb.lock() {
+                                let subagent = apply_subagent_update(
+                                    &mut list,
+                                    &session_id,
+                                    parent_session_id.or_else(|| Some(child_sid.to_string())),
+                                    title,
+                                    description,
+                                    cwd,
+                                    state,
+                                );
+                                emit_event(
+                                    sink_cb.as_ref(),
+                                    "prompt-update",
+                                    PromptUpdateEvent {
+                                        session_id: session_id_cb.clone(),
+                                        update: PromptUpdate::SubagentUpdate { subagent },
+                                    },
+                                );
+                            }
+                        }
+                        SessionUpdate::SessionMessage {
+                            sender_session_id,
+                            recipient_session_id,
+                            text,
+                            ..
+                        } => {
+                            let is_delegation = !text.trim().is_empty()
+                                && sender_session_id.as_deref() != Some(child_sid)
+                                && (recipient_session_id.is_none()
+                                    || recipient_session_id.as_deref() == Some(child_sid));
+                            if is_delegation {
+                                if let Ok(mut list) = turn_subagents_cb.lock() {
+                                    let subagent = apply_subagent_prompt(
+                                        &mut list,
+                                        child_sid,
+                                        sender_session_id,
+                                        text,
+                                    );
+                                    emit_event(
+                                        sink_cb.as_ref(),
+                                        "prompt-update",
+                                        PromptUpdateEvent {
+                                            session_id: session_id_cb.clone(),
+                                            update: PromptUpdate::SubagentUpdate { subagent },
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        SessionUpdate::TextDelta { delta } => {
+                            if !delta.is_empty() {
+                                if let Ok(mut list) = turn_subagents_cb.lock() {
+                                    let subagent =
+                                        append_subagent_output(&mut list, child_sid, &delta);
+                                    emit_event(
+                                        sink_cb.as_ref(),
+                                        "prompt-update",
+                                        PromptUpdateEvent {
+                                            session_id: session_id_cb.clone(),
+                                            update: PromptUpdate::SubagentUpdate { subagent },
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+
+                match envelope.update {
                 SessionUpdate::TextDelta { delta } => {
                     if !delta.is_empty() {
                         if let Ok(mut tr) = metric_tracker_cb.lock() {
@@ -3058,6 +3267,67 @@ pub async fn send_prompt(
                         },
                     );
                 }
+                SessionUpdate::SubagentUpdate {
+                    session_id,
+                    parent_session_id,
+                    title,
+                    description,
+                    cwd,
+                    state,
+                } => {
+                    let subagent = if let Ok(mut list) = turn_subagents_cb.lock() {
+                        let is_new = !list.iter().any(|s| s.session_id == session_id);
+                        let sub = apply_subagent_update(
+                            &mut list,
+                            &session_id,
+                            parent_session_id,
+                            title,
+                            description,
+                            cwd,
+                            state,
+                        );
+                        if is_new || sub.status != "running" {
+                            let label = sub
+                                .title
+                                .as_deref()
+                                .or(sub.description.as_deref())
+                                .unwrap_or(&sub.session_id);
+                            emit_console(
+                                sink_cb.as_ref(),
+                                &session_id_cb,
+                                if sub.status == "failed" {
+                                    "stderr"
+                                } else {
+                                    "info"
+                                },
+                                Some("subagent".to_string()),
+                                format!("Subagent {} ({})", label, sub.status),
+                            );
+                        }
+                        Some(sub)
+                    } else {
+                        None
+                    };
+                    if let Some(subagent) = subagent {
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::SubagentUpdate { subagent },
+                            },
+                        );
+                    }
+                }
+                SessionUpdate::Unknown { kind, .. } => {
+                    emit_console(
+                        sink_cb.as_ref(),
+                        &session_id_cb,
+                        "info",
+                        Some("acp".to_string()),
+                        format!("Unhandled session/update: {}", kind),
+                    );
+                }
                 SessionUpdate::Error { message } => {
                     emit_console(
                         sink_cb.as_ref(),
@@ -3076,6 +3346,7 @@ pub async fn send_prompt(
                     );
                 }
                 _ => {}
+                }
             },
             Some(server_req_handler),
             Some(traffic_logger),
@@ -3102,6 +3373,11 @@ pub async fn send_prompt(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             persist_turn_plan(db, &session_id, &recorded_plan).await;
+            let recorded_subagents = turn_subagents
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            persist_turn_subagents(db, &session_id, &recorded_subagents).await;
             let _ = create_message_internal(db, &session_id, "error", &err_msg).await;
             if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
@@ -3331,6 +3607,11 @@ pub async fn send_prompt(
         .map(|g| g.clone())
         .unwrap_or_default();
     persist_turn_plan(db, &session_id, &recorded_plan).await;
+    let recorded_subagents = turn_subagents
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    persist_turn_subagents(db, &session_id, &recorded_subagents).await;
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;
@@ -4667,15 +4948,17 @@ pub fn parse_subagent_transcript_jsonl(
     }
 }
 
-pub async fn read_subagent_activity(
-    conversation_id: String,
-) -> Result<SubagentActivitySnapshot, String> {
-    let trimmed = conversation_id.trim();
-    if trimmed.is_empty()
-        || !trimmed
+fn is_valid_antigravity_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+}
+
+fn resolve_antigravity_brain_dir(conversation_id: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = conversation_id.trim();
+    if !is_valid_antigravity_id(trimmed) {
         return Err("Invalid subagent conversationId".to_string());
     }
 
@@ -4683,22 +4966,480 @@ pub async fn read_subagent_activity(
         .or_else(|_| std::env::var("HOME"))
         .map_err(|_| "Could not resolve home directory".to_string())?;
     let home_path = std::path::PathBuf::from(&home);
-    let cli_brain = home_path
-        .join(".gemini")
-        .join("antigravity-cli")
-        .join("brain")
-        .join(trimmed);
+
+    let mut candidates = Vec::new();
+    if let Ok(gemini_home) = std::env::var("GEMINI_HOME") {
+        let gh = gemini_home.trim();
+        if !gh.is_empty() {
+            let gh_path = std::path::PathBuf::from(gh);
+            candidates.push(gh_path.join("antigravity-acp").join("brain").join(trimmed));
+            candidates.push(gh_path.join("antigravity-cli").join("brain").join(trimmed));
+            candidates.push(gh_path.join("antigravity").join("brain").join(trimmed));
+        }
+    }
+    candidates.push(
+        home_path
+            .join(".gemini")
+            .join("antigravity-acp")
+            .join("brain")
+            .join(trimmed),
+    );
+    candidates.push(
+        home_path
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(trimmed),
+    );
     let ide_brain = home_path
         .join(".gemini")
         .join("antigravity")
         .join("brain")
         .join(trimmed);
+    candidates.push(ide_brain.clone());
 
-    let brain_dir = if cli_brain.exists() {
-        cli_brain
-    } else {
-        ide_brain
+    Ok(candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or(ide_brain))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmMemberSnapshot {
+    pub name: String,
+    pub role: String,
+    pub conversation_id: String,
+    pub status: String,
+}
+
+/// Parses Antigravity `.system_generated/swarm/members.json` into normalized worker snapshots.
+pub fn parse_swarm_members_json(root_session_id: &str, raw: &str) -> Vec<SwarmMemberSnapshot> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
     };
+    let Some(members) = v.get("members").and_then(|m| m.as_object()) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (name, member) in members {
+        let Some(conv_id) = member.get("conversation_id").and_then(|s| s.as_str()) else {
+            continue;
+        };
+        let conv_id = conv_id.trim();
+        if conv_id == root_session_id || !is_valid_antigravity_id(conv_id) {
+            continue;
+        }
+        let role = member
+            .get("role")
+            .and_then(|s| s.as_str())
+            .unwrap_or("worker")
+            .trim();
+        if role == "coordinator" {
+            continue;
+        }
+        let killed = member
+            .get("killed")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+            || member.get("desired_state").and_then(|s| s.as_str()) == Some("KILLED")
+            || member.get("phase").and_then(|s| s.as_str()) == Some("KILLED");
+        let stopped = member.get("desired_state").and_then(|s| s.as_str()) == Some("STOPPED")
+            || member.get("phase").and_then(|s| s.as_str()) == Some("STOPPED");
+        let wake_mode = member.get("wake_mode").and_then(|s| s.as_str());
+        let desired_state = member.get("desired_state").and_then(|s| s.as_str());
+        let phase = member.get("phase").and_then(|s| s.as_str());
+
+        let status = if killed {
+            "killed"
+        } else if stopped {
+            "stopped"
+        } else if matches!(wake_mode, Some("mentions" | "anything")) {
+            "waiting"
+        } else if wake_mode == Some("working")
+            && matches!(desired_state, None | Some("RUNNING"))
+            && matches!(phase, None | Some("RUNNING"))
+        {
+            "running"
+        } else {
+            "completed"
+        };
+
+        out.push(SwarmMemberSnapshot {
+            name: name.clone(),
+            role: if role.is_empty() {
+                "worker".to_string()
+            } else {
+                role.to_string()
+            },
+            conversation_id: conv_id.to_string(),
+            status: status.to_string(),
+        });
+    }
+
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Parses Antigravity `.system_generated/subagents/<child_id>.json` into a `SwarmMemberSnapshot`.
+pub fn parse_detached_subagent_json(
+    root_session_id: &str,
+    raw: &str,
+) -> Option<SwarmMemberSnapshot> {
+    let v = serde_json::from_str::<Value>(raw).ok()?;
+    let conv_id = v.get("conversationId").and_then(|s| s.as_str())?.trim();
+    if conv_id == root_session_id || !is_valid_antigravity_id(conv_id) {
+        return None;
+    }
+    let descriptor = v.get("subagentDescriptor");
+    let role_name = descriptor
+        .and_then(|d| d.get("role"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(conv_id);
+    let type_name = descriptor
+        .and_then(|d| d.get("typeName"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("subagent");
+    let state_str = v
+        .get("state")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let status = if state_str.contains("KILLED") {
+        "killed"
+    } else if state_str.contains("STOPPED") || state_str.contains("DEAD") {
+        "stopped"
+    } else {
+        ""
+    };
+
+    Some(SwarmMemberSnapshot {
+        name: role_name.to_string(),
+        role: type_name.to_string(),
+        conversation_id: conv_id.to_string(),
+        status: status.to_string(),
+    })
+}
+
+/// Parses an OMP child session `.jsonl` transcript into a `SubagentActivitySnapshot`.
+pub fn parse_omp_subagent_transcript_jsonl(
+    conversation_id: &str,
+    raw: &str,
+) -> SubagentActivitySnapshot {
+    let mut entries = Vec::new();
+    let mut step_index = 0usize;
+    let mut last_message_is_final = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if v.get("type").and_then(|s| s.as_str()) != Some("message") {
+            continue;
+        }
+        let Some(msg) = v.get("message") else {
+            continue;
+        };
+        let role = msg.get("role").and_then(|s| s.as_str()).unwrap_or("");
+        let timestamp = v
+            .get("timestamp")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if role == "assistant" {
+            let content_blocks = msg
+                .get("content")
+                .and_then(|c| c.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut has_tool_calls = false;
+            let mut has_text = false;
+
+            for block in &content_blocks {
+                let btype = block.get("type").and_then(|s| s.as_str()).unwrap_or("");
+                match btype {
+                    "thinking" => {
+                        let text = block
+                            .get("thinking")
+                            .and_then(|s| s.as_str())
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if !text.is_empty() {
+                            step_index += 1;
+                            entries.push(SubagentTranscriptEntry {
+                                step_index,
+                                kind: "thought".to_string(),
+                                status: "DONE".to_string(),
+                                timestamp: timestamp.clone(),
+                                title: "Thinking".to_string(),
+                                text: text.to_string(),
+                            });
+                        }
+                    }
+                    "toolCall" => {
+                        has_tool_calls = true;
+                        let name = block
+                            .get("name")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("tool");
+                        let args_val = block.get("arguments").or_else(|| block.get("args"));
+                        let args = args_val
+                            .map(|a| {
+                                serde_json::to_string_pretty(a).unwrap_or_else(|_| a.to_string())
+                            })
+                            .unwrap_or_default();
+                        step_index += 1;
+                        entries.push(SubagentTranscriptEntry {
+                            step_index,
+                            kind: "tool".to_string(),
+                            status: "DONE".to_string(),
+                            timestamp: timestamp.clone(),
+                            title: name.to_string(),
+                            text: args,
+                        });
+                    }
+                    "text" => {
+                        let text = block
+                            .get("text")
+                            .and_then(|s| s.as_str())
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if !text.is_empty() {
+                            has_text = true;
+                            step_index += 1;
+                            entries.push(SubagentTranscriptEntry {
+                                step_index,
+                                kind: "response".to_string(),
+                                status: "DONE".to_string(),
+                                timestamp: timestamp.clone(),
+                                title: "Response".to_string(),
+                                text: text.to_string(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            last_message_is_final = has_text && !has_tool_calls;
+        } else if role == "toolResult" {
+            let tool_name = msg
+                .get("toolName")
+                .and_then(|s| s.as_str())
+                .unwrap_or("tool_result");
+            let text_parts: Vec<&str> = msg
+                .get("content")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|b| {
+                    if b.get("type").and_then(|t| t.as_str()) == Some("text") {
+                        b.get("text").and_then(|t| t.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let joined = text_parts.join("\n");
+            let trimmed_text = joined.trim();
+            if !trimmed_text.is_empty() {
+                step_index += 1;
+                entries.push(SubagentTranscriptEntry {
+                    step_index,
+                    kind: "output".to_string(),
+                    status: "DONE".to_string(),
+                    timestamp,
+                    title: tool_name.to_string(),
+                    text: trimmed_text.to_string(),
+                });
+            }
+            last_message_is_final = false;
+        }
+    }
+
+    SubagentActivitySnapshot {
+        conversation_id: conversation_id.to_string(),
+        status: if last_message_is_final {
+            "done".to_string()
+        } else {
+            "running".to_string()
+        },
+        entries,
+    }
+}
+
+fn find_omp_session_dir(root_session_id: &str) -> Option<std::path::PathBuf> {
+    let trimmed = root_session_id.trim();
+    if !is_valid_antigravity_id(trimmed) {
+        return None;
+    }
+    let suffix = format!("_{}", trimmed);
+    let mut session_roots = Vec::new();
+    if let Ok(omp_home) = std::env::var("OMP_HOME") {
+        let oh = omp_home.trim();
+        if !oh.is_empty() {
+            session_roots.push(std::path::PathBuf::from(oh).join("agent").join("sessions"));
+        }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        session_roots.push(
+            std::path::PathBuf::from(home)
+                .join(".omp")
+                .join("agent")
+                .join("sessions"),
+        );
+    }
+
+    for root in session_roots {
+        let Ok(workspaces) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for ws in workspaces.flatten() {
+            let ws_path = ws.path();
+            if !ws_path.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&ws_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.ends_with(&suffix) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn read_swarm_members(
+    root_session_id: String,
+) -> Result<Vec<SwarmMemberSnapshot>, String> {
+    let trimmed = root_session_id.trim();
+    let brain_dir = resolve_antigravity_brain_dir(trimmed)?;
+    let members_path = brain_dir
+        .join(".system_generated")
+        .join("swarm")
+        .join("members.json");
+    let mut out = match tokio::fs::read_to_string(&members_path).await {
+        Ok(raw) => parse_swarm_members_json(trimmed, &raw),
+        Err(_) => Vec::new(),
+    };
+
+    let subagents_dir = brain_dir.join(".system_generated").join("subagents");
+    if let Ok(mut entries) = tokio::fs::read_dir(&subagents_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = tokio::fs::read_to_string(&path).await {
+                if let Some(member) = parse_detached_subagent_json(trimmed, &raw) {
+                    if !out
+                        .iter()
+                        .any(|m| m.conversation_id == member.conversation_id)
+                    {
+                        out.push(member);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(omp_dir) = find_omp_session_dir(trimmed) {
+        if let Ok(mut entries) = tokio::fs::read_dir(&omp_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !is_valid_antigravity_id(stem) {
+                    continue;
+                }
+                let composite_id = format!("omp:{}:{}", trimmed, stem);
+                if !out.iter().any(|m| m.conversation_id == composite_id) {
+                    out.push(SwarmMemberSnapshot {
+                        name: stem.to_string(),
+                        role: "omp".to_string(),
+                        conversation_id: composite_id,
+                        status: String::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Resolves a Helix session ID (or direct ACP root session ID) to the active
+/// `acp_session_id` in SQLite and returns its discovered swarm/subagent members.
+pub async fn read_swarm_members_for_session(
+    db: &Db,
+    session_or_acp_id: String,
+) -> Result<Vec<SwarmMemberSnapshot>, String> {
+    let trimmed = session_or_acp_id.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid subagent conversationId".to_string());
+    }
+    let resolved_acp_id: Option<(Option<String>,)> =
+        query_as("SELECT acp_session_id FROM sessions WHERE id = ?")
+            .bind(trimmed)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let target_id = resolved_acp_id
+        .and_then(|(id,)| id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| trimmed.to_string());
+    read_swarm_members(target_id).await
+}
+
+pub async fn read_subagent_activity(
+    conversation_id: String,
+) -> Result<SubagentActivitySnapshot, String> {
+    let trimmed = conversation_id.trim();
+    if let Some(rest) = trimmed.strip_prefix("omp:") {
+        let mut parts = rest.splitn(2, ':');
+        let root_id = parts.next().unwrap_or("");
+        let worker_name = parts.next().unwrap_or("");
+        if !is_valid_antigravity_id(root_id) || !is_valid_antigravity_id(worker_name) {
+            return Err("Invalid OMP subagent conversationId".to_string());
+        }
+        if let Some(omp_dir) = find_omp_session_dir(root_id) {
+            let jsonl_path = omp_dir.join(format!("{}.jsonl", worker_name));
+            if let Ok(raw) = tokio::fs::read_to_string(&jsonl_path).await {
+                return Ok(parse_omp_subagent_transcript_jsonl(trimmed, &raw));
+            }
+        }
+        return Ok(SubagentActivitySnapshot {
+            conversation_id: trimmed.to_string(),
+            status: "running".to_string(),
+            entries: Vec::new(),
+        });
+    }
+    let brain_dir = resolve_antigravity_brain_dir(trimmed)?;
 
     let transcript_path = brain_dir
         .join(".system_generated")

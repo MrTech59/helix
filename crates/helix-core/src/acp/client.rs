@@ -362,14 +362,15 @@ impl AcpClient {
         }
     }
 
-    pub async fn prompt_blocks_streaming_with_handlers(
+    pub async fn prompt_blocks_streaming_with_envelope_handlers(
         &self,
         session_id: String,
         prompt: Vec<PromptContentBlock>,
-        on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
+        on_update: impl Fn(ParsedSessionUpdate) + Send + Sync + 'static,
         on_server_request: Option<ServerRequestHandler>,
         on_traffic: Option<TrafficLogger>,
     ) -> Result<SessionPromptResult, TransportError> {
+        let root_session_id = session_id.clone();
         let id = self.next_id();
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -384,13 +385,19 @@ impl AcpClient {
             .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
-                    if let Some(u) = parse_session_update_notification(&line) {
-                        if let SessionUpdate::AvailableCommands { ref commands } = u {
-                            if let Ok(mut guard) = cmds_ref.lock() {
-                                *guard = commands.clone();
+                    if let Some(envelope) = parse_session_update_envelope(&line) {
+                        let is_root = envelope.session_id.as_deref() == Some(&root_session_id)
+                            || envelope.session_id.is_none();
+                        if is_root {
+                            if let SessionUpdate::AvailableCommands { ref commands } =
+                                envelope.update
+                            {
+                                if let Ok(mut guard) = cmds_ref.lock() {
+                                    *guard = commands.clone();
+                                }
                             }
                         }
-                        on_update(u);
+                        on_update(envelope);
                     }
                 }),
                 on_server_request,
@@ -403,6 +410,24 @@ impl AcpClient {
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
             _ => Err(TransportError::NoResponse),
         }
+    }
+
+    pub async fn prompt_blocks_streaming_with_handlers(
+        &self,
+        session_id: String,
+        prompt: Vec<PromptContentBlock>,
+        on_update: impl Fn(SessionUpdate) + Send + Sync + 'static,
+        on_server_request: Option<ServerRequestHandler>,
+        on_traffic: Option<TrafficLogger>,
+    ) -> Result<SessionPromptResult, TransportError> {
+        self.prompt_blocks_streaming_with_envelope_handlers(
+            session_id,
+            prompt,
+            move |envelope| on_update(envelope.update),
+            on_server_request,
+            on_traffic,
+        )
+        .await
     }
 
     pub async fn prompt_streaming_with_handlers(

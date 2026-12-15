@@ -78,6 +78,7 @@ vi.mock("../api", () => ({
   listSessionWorkspaceFiles: vi.fn(),
   readSessionWorkspaceFile: vi.fn(),
   readSubagentActivity: vi.fn(),
+  readSwarmMembers: vi.fn().mockResolvedValue([]),
   respondPermission: vi.fn(),
   retainMemory: vi.fn(),
   sendPrompt: vi.fn(),

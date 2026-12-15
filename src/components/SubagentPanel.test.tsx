@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
 import * as api from "../api";
 import type { Message } from "../types";
@@ -172,6 +172,393 @@ describe("extractSubagentRuns", () => {
       prompt: "Review diff",
     });
   });
+
+  it("extracts ACP subagent updates from persisted subagent messages and liveSubagents and merges with tool calls", () => {
+    const messages: Message[] = [
+      {
+        id: "m-tool",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-sub",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "running",
+          command: JSON.stringify({
+            Role: "Subagent",
+            TypeName: "research",
+            Prompt: "Inspect protocol",
+          }),
+          output: JSON.stringify({
+            conversationId: "child-acp-1",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-sub-persisted",
+        session_id: "s1",
+        role: "subagent",
+        content: JSON.stringify({
+          sessionId: "child-acp-2",
+          title: "Persisted Worker",
+          description: "Runs tests",
+          status: "completed",
+          output: "All tests passed",
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, [], [
+      {
+        sessionId: "child-acp-1",
+        title: "Protocol Analyst",
+        description: "Checks ACP v1",
+        status: "failed",
+        error: "Permission denied",
+        cwd: "/repo",
+      },
+    ]);
+
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toMatchObject({
+      toolCallId: "tc-sub",
+      role: "Protocol Analyst",
+      conversationId: "child-acp-1",
+      status: "failed",
+      error: "Permission denied",
+      cwd: "/repo",
+      source: "acp",
+    });
+    expect(runs[1]).toMatchObject({
+      toolCallId: "acp-subagent-child-acp-2",
+      role: "Persisted Worker",
+      typeName: "acp",
+      conversationId: "child-acp-2",
+      status: "completed",
+      output: "All tests passed",
+      source: "acp",
+    });
+  });
+
+  it("extracts Antigravity swarm add tool calls and merges swarmMembers roster snapshots", () => {
+    const messages: Message[] = [
+      {
+        id: "m-swarm-1",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-swarm-1",
+          name: "swarm",
+          title: "Add swarm worker @author",
+          status: "completed",
+          command: JSON.stringify({
+            action: "add",
+            name: "author",
+            brief: "Implement feature",
+          }),
+          output: JSON.stringify({
+            conversation_id: "11111111-1111-1111-1111-111111111111",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-swarm-batch",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-swarm-batch",
+          name: "swarm",
+          title: "Add 2 swarm workers",
+          status: "running",
+          command: JSON.stringify({
+            action: "add",
+            name: "worker",
+            brief: "Audit files",
+            tasks: ["Check a.ts", "Check b.ts"],
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, [], [], [
+      {
+        name: "author",
+        role: "worker",
+        conversationId: "11111111-1111-1111-1111-111111111111",
+        status: "waiting",
+      },
+      {
+        name: "worker-1",
+        role: "worker",
+        conversationId: "22222222-2222-2222-2222-222222222222",
+        status: "running",
+      },
+      {
+        name: "reviewer",
+        role: "worker",
+        conversationId: "33333333-3333-3333-3333-333333333333",
+        status: "running",
+      },
+    ]);
+
+    expect(runs).toHaveLength(4);
+    expect(runs[0]).toMatchObject({
+      role: "@author",
+      typeName: "swarm",
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      status: "waiting",
+    });
+    expect(runs[1]).toMatchObject({
+      role: "@worker-1",
+      typeName: "swarm",
+      prompt: "Audit files\n\nCheck a.ts",
+      conversationId: "22222222-2222-2222-2222-222222222222",
+      status: "running",
+    });
+    expect(runs[2]).toMatchObject({
+      role: "@worker-2",
+      typeName: "swarm",
+      prompt: "Audit files\n\nCheck b.ts",
+      conversationId: null,
+    });
+    expect(runs[3]).toMatchObject({
+      role: "@reviewer",
+      typeName: "swarm",
+      conversationId: "33333333-3333-3333-3333-333333333333",
+      status: "running",
+    });
+  });
+
+  it("links invoke_subagent tool calls lacking output conversationId to detached subagent records by role", () => {
+    const messages: Message[] = [
+      {
+        id: "m-invoke-1",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-backend",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "completed",
+          command: JSON.stringify({
+            Role: "Backend Auditor",
+            TypeName: "research",
+            Prompt: "Inspect protocol.rs",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, [], [], [
+      {
+        name: "Backend Auditor",
+        role: "research",
+        conversationId: "5736c559-a239-4456-a125-9de359599847",
+        status: "",
+      },
+    ]);
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      toolCallId: "tc-backend",
+      role: "Backend Auditor",
+      typeName: "research",
+      conversationId: "5736c559-a239-4456-a125-9de359599847",
+      status: "completed",
+    });
+  });
+
+  it("parses OMP multi-task launches without a duplicate task tab and extracts <task-result> Markdown instead of raw JSON", () => {
+    const messages: Message[] = [
+      {
+        id: "m-omp-task",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "functions.task:0",
+          name: "task",
+          title: "task",
+          status: "completed",
+          command: JSON.stringify({
+            tasks: [
+              {
+                agent: "scout",
+                name: "BackendAuditor",
+                task: "Inspect protocol.rs",
+              },
+              {
+                agent: "scout",
+                name: "FrontendAuditor",
+                task: "Inspect SubagentPanel.tsx",
+              },
+            ],
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-omp-wait-running",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "functions.wait:1",
+          name: "wait",
+          title: "wait",
+          status: "completed",
+          output: JSON.stringify({
+            details: {
+              jobs: [
+                {
+                  agentUrlId: "BackendAuditor",
+                  label: "BackendAuditor",
+                  status: "running",
+                  durationMs: 6180,
+                  requests: 2,
+                  contextTokens: 7277,
+                  contextWindow: 128000,
+                  resolvedModel: "lite/Kimi-K2.7:medium",
+                },
+              ],
+            },
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m-omp-wait-done",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "functions.wait:2",
+          name: "wait",
+          title: "wait",
+          status: "completed",
+          output: JSON.stringify({
+            content: [
+              {
+                type: "text",
+                text: '<task-result id="BackendAuditor" agent="scout" status="completed" model="lite/Kimi-K2.7:medium" duration="34.7s">\n<output>\n- **Streaming** — `TextDelta` and `ThoughtDelta`\n</output>\n</task-result>',
+              },
+            ],
+          }),
+        }),
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, []);
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toMatchObject({
+      toolCallId: "omp-job-BackendAuditor",
+      role: "BackendAuditor",
+      typeName: "scout",
+      prompt: "Inspect protocol.rs",
+      status: "completed",
+      model: "lite/Kimi-K2.7:medium",
+      output: "- **Streaming** — `TextDelta` and `ThoughtDelta`",
+    });
+    expect(runs[0].metrics).toEqual([{ label: "Time", value: "34.7s" }]);
+    expect(runs[1]).toMatchObject({
+      toolCallId: "omp-job-FrontendAuditor",
+      role: "FrontendAuditor",
+      typeName: "scout",
+      prompt: "Inspect SubagentPanel.tsx",
+    });
+  });
+
+  it("extracts Copilot background subagents, Claude Agent run_in_background/model, and OMP live jsonl links", () => {
+    const messages: Message[] = [
+      {
+        id: "m-copilot",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "cp-1",
+          name: "task",
+          title: "Run task",
+          status: "completed",
+          command: JSON.stringify({
+            agent_type: "explore",
+            description: "Copilot Explorer",
+            prompt: "Scan routes",
+            mode: "background",
+            model: "gpt-5.4",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-claude-bg",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "cl-1",
+          name: "Agent",
+          title: "Agent",
+          status: "completed",
+          command: JSON.stringify({
+            description: "Claude BG",
+            subagent_type: "general-purpose",
+            prompt: "Run checks",
+            model: "sonnet",
+            run_in_background: true,
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m-omp-task",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "functions.task:0",
+          name: "task",
+          title: "task",
+          status: "completed",
+          command: JSON.stringify({
+            tasks: [{ agent: "scout", name: "BackendAuditor", task: "Audit" }],
+          }),
+        }),
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, [], [], [
+      {
+        name: "BackendAuditor",
+        role: "omp",
+        conversationId: "omp:root-1:BackendAuditor",
+        status: "",
+      },
+    ]);
+
+    expect(runs).toHaveLength(3);
+    expect(runs[0]).toMatchObject({
+      toolCallId: "cp-1",
+      role: "Copilot Explorer",
+      typeName: "explore",
+      model: "gpt-5.4",
+      conversationId: "copilot-task:cp-1",
+      status: "running",
+    });
+    expect(runs[1]).toMatchObject({
+      toolCallId: "cl-1",
+      role: "Claude BG",
+      typeName: "general-purpose",
+      model: "sonnet",
+      status: "running",
+    });
+    expect(runs[2]).toMatchObject({
+      toolCallId: "omp-job-BackendAuditor",
+      role: "BackendAuditor",
+      conversationId: "omp:root-1:BackendAuditor",
+    });
+  });
 });
 
 describe("SubagentPanel", () => {
@@ -226,6 +613,93 @@ describe("SubagentPanel", () => {
       );
       expect(screen.getByText("Worker A step 1")).toBeInTheDocument();
       expect(screen.getByText("run_command")).toBeInTheDocument();
+    });
+
+    // Collapsible tool card expands on click to reveal full payload
+    fireEvent.click(screen.getByText("run_command"));
+    expect(
+      screen.getByText('{"CommandLine":"echo step 1"}'),
+    ).toBeInTheDocument();
+  });
+
+  it("renders response entries and OMP output as formatted Markdown and displays metrics", async () => {
+    vi.mocked(api.readSubagentActivity).mockResolvedValue({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      status: "done",
+      entries: [
+        {
+          stepIndex: 1,
+          kind: "response",
+          status: "DONE",
+          timestamp: "2026-12-13T03:00:05Z",
+          title: "Response",
+          text: "**Summary**: All checks passed.",
+        },
+      ],
+    });
+
+    render(
+      <SubagentPanel
+        runs={[
+          {
+            toolCallId: "tc-md",
+            role: "Backend Auditor",
+            typeName: "research",
+            prompt: "Audit",
+            conversationId: "11111111-1111-1111-1111-111111111111",
+            status: "completed",
+            model: "lite/Kimi-K2.7",
+            metrics: [{ label: "Time", value: "6.2s" }],
+          },
+        ]}
+        selectedId="tc-md"
+        onSelect={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Summary")).toBeInTheDocument();
+      expect(screen.getByText("lite/Kimi-K2.7")).toBeInTheDocument();
+      expect(screen.getByText("6.2s")).toBeInTheDocument();
+    });
+  });
+
+  it("renders ACP subagent error banner and streamed output when transcript file is empty", async () => {
+    vi.mocked(api.readSubagentActivity).mockResolvedValue({
+      conversationId: "child-acp-err",
+      status: "running",
+      entries: [],
+    });
+
+    render(
+      <SubagentPanel
+        runs={[
+          {
+            toolCallId: "acp-subagent-child-acp-err",
+            role: "Failing Worker",
+            typeName: "acp",
+            prompt: "Run check",
+            conversationId: "child-acp-err",
+            status: "failed",
+            error: "The agent stopped because its reply reached the output token limit.",
+            cwd: "/workspace/app",
+            output: "Partial streamed output",
+            source: "acp",
+          },
+        ]}
+        selectedId="acp-subagent-child-acp-err"
+        onSelect={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "The agent stopped because its reply reached the output token limit.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText("/workspace/app")).toBeInTheDocument();
+      expect(screen.getByText("Partial streamed output")).toBeInTheDocument();
     });
   });
 });

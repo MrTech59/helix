@@ -32,6 +32,7 @@ import type {
   Skill,
   StartTeamworkRunInput,
   SubagentActivitySnapshot,
+  SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
   TeamworkNote,
@@ -344,6 +345,11 @@ export const readSubagentActivity = (
   conversationId: string,
 ): Promise<SubagentActivitySnapshot> =>
   invoke("read_subagent_activity", { conversationId });
+
+export const readSwarmMembers = (
+  rootSessionId: string,
+): Promise<SwarmMemberSnapshot[]> =>
+  invoke("read_swarm_members", { rootSessionId });
 
 export const createSessionWorktree = (
   sessionId: string,

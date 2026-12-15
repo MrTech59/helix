@@ -542,6 +542,56 @@ pub struct PlanEntry {
     pub priority: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentStateSnapshot {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Normalizes an ACP `subagent_update` state snapshot into a canonical status
+/// (`"running"`, `"failed"`, `"cancelled"`, or `"completed"`) and optional result/error message.
+pub fn normalize_subagent_status(state: &SubagentStateSnapshot) -> (&'static str, Option<String>) {
+    let unfinished_message = match state.stop_reason.as_deref() {
+        Some("refusal") => Some(
+            "The agent refused this request. The agent's next turn won't include this message or its reply.",
+        ),
+        Some("max_tokens") => {
+            Some("The agent stopped because its reply reached the output token limit.")
+        }
+        Some("max_turn_requests") => {
+            Some("The agent stopped because it reached its request limit for this turn.")
+        }
+        _ => None,
+    };
+
+    let status = if state.state == "running" || state.state == "requires_action" {
+        "running"
+    } else if state.stop_reason.as_deref() == Some("error") || unfinished_message.is_some() {
+        "failed"
+    } else if state.stop_reason.as_deref() == Some("cancelled") || state.state == "unknown" {
+        "cancelled"
+    } else {
+        "completed"
+    };
+
+    let result = state
+        .error
+        .clone()
+        .or_else(|| unfinished_message.map(String::from));
+
+    (status, result)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedSessionUpdate {
+    pub session_id: Option<String>,
+    pub update: SessionUpdate,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionUpdate {
@@ -576,6 +626,23 @@ pub enum SessionUpdate {
         command: Option<String>,
         output: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    SubagentUpdate {
+        session_id: String,
+        parent_session_id: Option<String>,
+        /// Patch semantics: None = omitted/unchanged, Some(None) = null/clear, Some(Some(v)) = set.
+        title: Option<Option<String>>,
+        description: Option<Option<String>>,
+        cwd: Option<Option<String>>,
+        state: Option<Option<SubagentStateSnapshot>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SessionMessage {
+        message_id: String,
+        sender_session_id: Option<String>,
+        recipient_session_id: Option<String>,
+        text: String,
+    },
     Usage {
         usage: Value,
     },
@@ -584,6 +651,10 @@ pub enum SessionUpdate {
     },
     Error {
         message: String,
+    },
+    Unknown {
+        kind: String,
+        raw: Value,
     },
 }
 
@@ -677,18 +748,111 @@ fn extract_tool_output(update: &Value) -> Option<String> {
     None
 }
 
-/// Parses a JSON-RPC `session/update` notification line into a `SessionUpdate`.
-pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
+fn parse_patch_string(obj: &Value, key: &str) -> Option<Option<String>> {
+    match obj.get(key) {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(_) => None,
+    }
+}
+
+fn parse_subagent_state(obj: &Value) -> Option<Option<SubagentStateSnapshot>> {
+    match obj.get("state") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::Object(map)) => {
+            let state = map.get("state").and_then(|v| v.as_str())?.to_string();
+            let stop_reason = map
+                .get("stopReason")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let error = map.get("error").and_then(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .or_else(|| v.get("message").and_then(|m| m.as_str()).map(String::from))
+            });
+            Some(Some(SubagentStateSnapshot {
+                state,
+                stop_reason,
+                error,
+            }))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Parses a JSON-RPC `session/update` notification line into a `ParsedSessionUpdate`
+/// containing both the envelope `params.sessionId` and the `SessionUpdate`.
+pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> {
     let v: Value = serde_json::from_str(line).ok()?;
-    if v.get("method").and_then(|m| m.as_str()) != Some("session/update") {
+    let method = v.get("method").and_then(|m| m.as_str())?;
+
+    if method == "github.com/copilot/sessionEvent" {
+        let params = v.get("params")?;
+        let event_type = params.get("type").and_then(|s| s.as_str())?;
+        if event_type == "subagent.completed" || event_type == "subagent.failed" {
+            let data = params.get("data")?.as_object()?;
+            let tool_call_id = data
+                .get("toolCallId")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let parent_sid = params
+                .get("sessionId")
+                .and_then(|s| s.as_str())
+                .map(String::from);
+            let is_failed = event_type == "subagent.failed";
+            let error = data
+                .get("error")
+                .and_then(|s| s.as_str())
+                .map(String::from);
+            return Some(ParsedSessionUpdate {
+                session_id: parent_sid.clone(),
+                update: SessionUpdate::SubagentUpdate {
+                    session_id: format!("copilot-task:{}", tool_call_id),
+                    parent_session_id: parent_sid,
+                    title: None,
+                    description: None,
+                    cwd: None,
+                    state: Some(Some(SubagentStateSnapshot {
+                        state: "idle".to_string(),
+                        stop_reason: Some(
+                            if is_failed { "error" } else { "end_turn" }.to_string(),
+                        ),
+                        error,
+                    })),
+                },
+            });
+        }
         return None;
     }
 
-    let update = v.get("params")?.get("update")?;
+    if method != "session/update" {
+        return None;
+    }
+
+    let params = v.get("params")?;
+    let mut params_session_id = params
+        .get("sessionId")
+        .and_then(|s| s.as_str())
+        .map(String::from);
+    let update = params.get("update")?;
+
+    if let Some(parent_agent_id) = update
+        .get("_meta")
+        .and_then(|m| m.get("cognition.ai/subagent_context"))
+        .and_then(|c| c.get("parentAgentId"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "root")
+    {
+        params_session_id = Some(parent_agent_id.to_string());
+    }
 
     // Standard ACP format: {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "..."}}
     if let Some(kind) = update.get("sessionUpdate").and_then(|s| s.as_str()) {
-        return match kind {
+        let parsed = match kind {
             "agent_message_chunk" => {
                 let text = update
                     .get("content")
@@ -805,6 +969,61 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                 Some(SessionUpdate::Plan { entries })
             }
             "tool_call" | "tool_call_update" => {
+                if let Some(meta) = update.get("_meta") {
+                    let completed = meta.get("cognition.ai/subagent_completed");
+                    let started = meta.get("cognition.ai/subagent_started");
+                    let data = completed.or(started);
+                    if let Some(agent_id) = data
+                        .and_then(|d| d.get("agentId"))
+                        .and_then(|s| s.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let title = started
+                            .and_then(|d| d.get("title"))
+                            .and_then(|s| s.as_str())
+                            .map(|s| Some(s.to_string()));
+                        let description = started
+                            .and_then(|d| d.get("task"))
+                            .and_then(|s| s.as_str())
+                            .map(|s| Some(s.to_string()));
+                        let state = if let Some(comp) = completed {
+                            let failed = comp.get("success").and_then(|b| b.as_bool()) == Some(false);
+                            let error = if failed {
+                                comp.get("summary")
+                                    .and_then(|s| s.as_str())
+                                    .map(String::from)
+                            } else {
+                                None
+                            };
+                            Some(Some(SubagentStateSnapshot {
+                                state: "idle".to_string(),
+                                stop_reason: Some(
+                                    if failed { "error" } else { "end_turn" }.to_string(),
+                                ),
+                                error,
+                            }))
+                        } else {
+                            Some(Some(SubagentStateSnapshot {
+                                state: "running".to_string(),
+                                stop_reason: None,
+                                error: None,
+                            }))
+                        };
+                        return Some(ParsedSessionUpdate {
+                            session_id: params_session_id.clone(),
+                            update: SessionUpdate::SubagentUpdate {
+                                session_id: agent_id.to_string(),
+                                parent_session_id: params_session_id,
+                                title,
+                                description,
+                                cwd: None,
+                                state,
+                            },
+                        });
+                    }
+                }
+
                 let tool_call_id = update
                     .get("toolCallId")
                     .and_then(|v| v.as_str())
@@ -814,12 +1033,23 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     .get("name")
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                let title = update
+                let mut title = update
                     .get("title")
                     .and_then(|v| v.as_str())
                     .map(String::from)
                     .or_else(|| name.clone())
                     .unwrap_or_else(|| "Tool call".to_string());
+                if title.is_empty() || title == "Tool" {
+                    if let Some(inf_name) = update
+                        .get("_meta")
+                        .and_then(|m| m.get("cognition.ai/inferenceToolName"))
+                        .and_then(|s| s.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        title = inf_name.to_string();
+                    }
+                }
                 let status = update
                     .get("status")
                     .and_then(|v| v.as_str())
@@ -841,13 +1071,96 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     output,
                 })
             }
-            _ => None,
-        };
+            "subagent_update" => {
+                let Some(session_id) = update
+                    .get("sessionId")
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                else {
+                    return Some(ParsedSessionUpdate {
+                        session_id: params_session_id,
+                        update: SessionUpdate::Unknown {
+                            kind: "subagent_update".to_string(),
+                            raw: update.clone(),
+                        },
+                    });
+                };
+                let title = parse_patch_string(update, "title");
+                let description = parse_patch_string(update, "description");
+                let cwd = parse_patch_string(update, "cwd");
+                let state = parse_subagent_state(update);
+                Some(SessionUpdate::SubagentUpdate {
+                    session_id,
+                    parent_session_id: params_session_id.clone(),
+                    title,
+                    description,
+                    cwd,
+                    state,
+                })
+            }
+            "session_message" => {
+                let Some(message_id) = update
+                    .get("messageId")
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                else {
+                    return Some(ParsedSessionUpdate {
+                        session_id: params_session_id,
+                        update: SessionUpdate::Unknown {
+                            kind: "session_message".to_string(),
+                            raw: update.clone(),
+                        },
+                    });
+                };
+                let sender_session_id = update
+                    .get("senderSessionId")
+                    .and_then(|s| s.as_str())
+                    .map(String::from);
+                let recipient_session_id = update
+                    .get("recipientSessionId")
+                    .and_then(|s| s.as_str())
+                    .map(String::from);
+                let text = update
+                    .get("content")
+                    .and_then(|c| c.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                if item.get("type").and_then(|t| t.as_str()) == Some("text") {
+                                    item.get("text").and_then(|t| t.as_str()).map(String::from)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                Some(SessionUpdate::SessionMessage {
+                    message_id,
+                    sender_session_id,
+                    recipient_session_id,
+                    text,
+                })
+            }
+            _ => Some(SessionUpdate::Unknown {
+                kind: kind.to_string(),
+                raw: update.clone(),
+            }),
+        }?;
+        return Some(ParsedSessionUpdate {
+            session_id: params_session_id,
+            update: parsed,
+        });
     }
 
     // Legacy fallback: {"type": "textDelta", "delta": "..."} or {"type": "error", "message": "..."}
     if let Some(kind) = update.get("type").and_then(|s| s.as_str()) {
-        return match kind {
+        let parsed = match kind {
             "textDelta" => {
                 let delta = update.get("delta").and_then(|d| d.as_str())?;
                 Some(SessionUpdate::TextDelta {
@@ -863,11 +1176,23 @@ pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
                     message: message.to_string(),
                 })
             }
-            _ => None,
-        };
+            _ => Some(SessionUpdate::Unknown {
+                kind: kind.to_string(),
+                raw: update.clone(),
+            }),
+        }?;
+        return Some(ParsedSessionUpdate {
+            session_id: params_session_id,
+            update: parsed,
+        });
     }
 
     None
+}
+
+/// Parses a JSON-RPC `session/update` notification line into a `SessionUpdate`.
+pub fn parse_session_update_notification(line: &str) -> Option<SessionUpdate> {
+    parse_session_update_envelope(line).map(|e| e.update)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

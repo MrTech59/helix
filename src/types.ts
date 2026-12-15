@@ -257,6 +257,26 @@ export interface SubagentActivitySnapshot {
   entries: SubagentTranscriptEntry[];
 }
 
+export interface AcpSubagentState {
+  sessionId: string;
+  parentSessionId?: string;
+  title?: string;
+  description?: string;
+  status: "running" | "completed" | "failed" | "cancelled" | string;
+  stopReason?: string;
+  error?: string;
+  cwd?: string;
+  prompt?: string;
+  output?: string;
+}
+
+export interface SwarmMemberSnapshot {
+  name: string;
+  role: string;
+  conversationId: string;
+  status: "running" | "waiting" | "killed" | "stopped" | "completed" | string;
+}
+
 export interface MemoryScope {
   scope: "global" | "project" | string;
   projectId?: string | null;

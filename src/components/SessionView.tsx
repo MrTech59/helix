@@ -27,6 +27,7 @@ import {
   Globe,
   GripVertical,
   LayoutGrid,
+  Loader2,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
@@ -46,6 +47,7 @@ import type {
   AcpConsoleEntry,
   AcpListedSession,
   AcpLogEntry,
+  AcpSubagentState,
   AgentConnection,
   AvailableCommand,
   BrowserState,
@@ -59,6 +61,7 @@ import type {
   PromptAttachment,
   Session,
   SessionConfigOption,
+  SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
   TeamworkNote,
@@ -156,6 +159,7 @@ import {
   listAgentAcpSessions,
   importAcpSession,
   listMcpServers,
+  readSwarmMembers,
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
   listTeamPresets,
@@ -241,6 +245,7 @@ interface PromptUpdatePayload {
     | "availableCommands"
     | "configOptions"
     | "toolCall"
+    | "subagentUpdate"
     | "plan"
     | "usage"
     | "stop"
@@ -249,6 +254,7 @@ interface PromptUpdatePayload {
   commands?: AvailableCommand[];
   configOptions?: SessionConfigOption[];
   entries?: PlanEntry[];
+  subagent?: AcpSubagentState;
   usage?: Record<string, unknown>;
   steps?: number;
   llmMs?: number;
@@ -431,6 +437,8 @@ export default function SessionView({
     PermissionRequestEvent[]
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
+  const [liveSubagents, setLiveSubagents] = useState<AcpSubagentState[]>([]);
+  const [swarmMembers, setSwarmMembers] = useState<SwarmMemberSnapshot[]>([]);
   const [planEntries, setPlanEntries] = useState<PlanEntry[]>([]);
   const [expandedToolCalls, setExpandedToolCalls] = useState<
     Record<string, boolean>
@@ -569,6 +577,8 @@ export default function SessionView({
     let liveStatsUpdated = false;
     setResponseDurations({});
     setPlanEntries([]);
+    setLiveSubagents([]);
+    setSwarmMembers([]);
     loadMessages();
     loadAgents();
     setSessionStats(createEmptySessionStats());
@@ -733,6 +743,20 @@ export default function SessionView({
             return copy;
           }
           return [...prev, merged];
+        });
+      } else if (
+        event.payload.type === "subagentUpdate" &&
+        event.payload.subagent
+      ) {
+        const incoming = event.payload.subagent;
+        setLiveSubagents((prev) => {
+          const idx = prev.findIndex((s) => s.sessionId === incoming.sessionId);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = incoming;
+            return copy;
+          }
+          return [...prev, incoming];
         });
       } else if (event.payload.type === "plan" && event.payload.entries) {
         setPlanEntries(event.payload.entries);
@@ -1628,6 +1652,7 @@ export default function SessionView({
 
     setIsLoading(true);
     setToolCalls([]);
+    setLiveSubagents([]);
     setPlanEntries([]);
     setExpandedToolCalls({});
     turnTimingRef.current = {
@@ -1660,6 +1685,7 @@ export default function SessionView({
         }
       }
       setToolCalls([]);
+      setLiveSubagents([]);
       setPlanEntries([]);
     } catch (e) {
       try {
@@ -1668,6 +1694,7 @@ export default function SessionView({
         const last = refreshed[refreshed.length - 1];
         if (last && last.role === "error") {
           setToolCalls([]);
+          setLiveSubagents([]);
           setPlanEntries([]);
           setError(null);
         } else {
@@ -2216,8 +2243,70 @@ export default function SessionView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectionAction, agentHasBtw, onBtwQuestion]);
+  const hasChildWorkHint =
+    swarmMembers.length > 0 ||
+    toolCalls.some((tc) => {
+      const n = (tc.name ?? "").toLowerCase();
+      return (
+        n === "swarm" ||
+        n === "task" ||
+        n === "wait" ||
+        n.includes("invoke_subagent")
+      );
+    }) ||
+    messages.some(
+      (m) =>
+        m.role === "tool" &&
+        (m.content.includes('"swarm"') ||
+          m.content.includes('"name":"swarm"') ||
+          m.content.includes('"name":"task"') ||
+          m.content.includes('"name":"wait"') ||
+          m.content.includes("invoke_subagent")),
+    );
+  const hasActiveSwarmMembers = swarmMembers.some(
+    (m) => m.status === "running" || m.status === "waiting",
+  );
+
+  useEffect(() => {
+    const rootAcpId = session.acp_session_id || session.id;
+    if (!rootAcpId) return;
+    if (!isLoading && !hasChildWorkHint) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      try {
+        const next = await readSwarmMembers(rootAcpId);
+        if (cancelled) return;
+        setSwarmMembers(next);
+        const stillActive =
+          isLoading ||
+          next.some((m) => m.status === "running" || m.status === "waiting");
+        if (stillActive) {
+          timer = setTimeout(poll, isLoading ? 1500 : 3000);
+        }
+      } catch {
+        // ignore if agent does not use swarm/subagent roster
+      }
+    };
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasActiveSwarmMembers]);
+
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
-  const subagentRuns = extractSubagentRuns(messages, toolCalls);
+  const subagentRuns = extractSubagentRuns(
+    messages,
+    toolCalls,
+    liveSubagents,
+    swarmMembers,
+  );
+  const runningSubagentCount = subagentRuns.filter((r) =>
+    ["running", "pending", "in_progress"].includes(r.status.toLowerCase()),
+  ).length;
 
   const renderToolCallCard = (tc: ToolCallState, key: string) => {
     const isExpanded = !!expandedToolCalls[key];
@@ -3133,6 +3222,9 @@ export default function SessionView({
           )
         )}
         {messages.map((msg, idx) => {
+          if (msg.role === "subagent") {
+            return null;
+          }
           if (msg.role === "tool") {
             if (!activeSettings.showToolCalls) return null;
             const parsedTc = parsePersistedToolCall(msg.content);
@@ -3902,10 +3994,17 @@ export default function SessionView({
               onClick={() => setShowSubagentPopover((v) => !v)}
               className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-border/80 bg-muted/40 hover:bg-muted text-xs text-foreground cursor-pointer"
             >
-              <Bot className="h-3.5 w-3.5 text-primary" />
+              {runningSubagentCount > 0 ? (
+                <Loader2 className="h-3.5 w-3.5 text-primary animate-spin" />
+              ) : (
+                <Bot className="h-3.5 w-3.5 text-primary" />
+              )}
               <span>
                 {subagentRuns.length}{" "}
                 {subagentRuns.length === 1 ? "subagent" : "subagents"}
+                {runningSubagentCount > 0
+                  ? ` · ${runningSubagentCount} running`
+                  : ""}
               </span>
               {showSubagentPopover ? (
                 <ChevronDown className="h-3 w-3 text-muted-foreground" />
@@ -3918,30 +4017,54 @@ export default function SessionView({
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Background Tasks / Subagents
                 </div>
-                {subagentRuns.map((run) => (
-                  <button
-                    key={run.toolCallId}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSubagentId(run.toolCallId);
-                      setSidePanelTab("subagents");
-                      setShowSidePanel(true);
-                      setShowSubagentPopover(false);
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                      <span className="truncate font-medium">{run.role}</span>
-                      <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                        {run.typeName}
+                {subagentRuns.map((run) => {
+                  const st = run.status.toLowerCase();
+                  const statusTone =
+                    st === "running" || st === "pending" || st === "in_progress"
+                      ? "text-blue-400"
+                      : st === "waiting"
+                        ? "text-sky-400"
+                        : st === "failed" || st === "error"
+                          ? "text-red-400"
+                          : st === "cancelled" ||
+                              st === "killed" ||
+                              st === "stopped"
+                            ? "text-amber-400"
+                            : "text-emerald-400";
+                  return (
+                    <button
+                      key={run.toolCallId}
+                      type="button"
+                      onClick={() => {
+                        setSelectedSubagentId(run.toolCallId);
+                        setSidePanelTab("subagents");
+                        setShowSidePanel(true);
+                        setShowSubagentPopover(false);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">
+                            {run.role}
+                          </span>
+                          {run.description && run.description !== run.role && (
+                            <span className="block truncate text-[10px] text-muted-foreground">
+                              {run.description}
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                          {run.typeName}
+                        </span>
                       </span>
-                    </span>
-                    <span className="text-[10px] text-muted-foreground shrink-0">
-                      {run.status}
-                    </span>
-                  </button>
-                ))}
+                      <span className={cn("text-[10px] shrink-0", statusTone)}>
+                        {run.status}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -743,6 +743,12 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::read_subagent_activity(str_arg(args, "conversationId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "read_swarm_members" => {
+            let res =
+                service::read_swarm_members_for_session(db, str_arg(args, "rootSessionId")?)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "create_session_worktree" => {
             let res = service::create_session_worktree(
                 db,

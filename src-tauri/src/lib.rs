@@ -209,6 +209,7 @@ pub fn run() {
             commands::list_agent_acp_sessions,
             commands::import_acp_session,
             commands::read_subagent_activity,
+            commands::read_swarm_members,
             commands::create_session_worktree,
             commands::commit_session_changes,
             commands::get_memory_config,
