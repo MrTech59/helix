@@ -117,6 +117,8 @@ pub struct AcpSessionManager {
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_pool: Arc<crate::browser::BrowserManagerPool>,
     pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
+    pub app_control: Arc<crate::app_control::AppControlManager>,
+    pub app_control_mcp: TokioMutex<Option<Arc<crate::app_control::mcp::AppControlMcpServer>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
     pub teamwork_mcp: TokioMutex<Option<Arc<crate::teamwork::mcp::TeamworkMcpServer>>>,
     pub teamwork_session_bindings:
@@ -1874,6 +1876,13 @@ async fn ensure_acp_session(
         }
     }
 
+    if let Some(descriptor) =
+        resolve_app_control_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
+            .await
+    {
+        mcp_servers.push(descriptor);
+    }
+
     let teamwork_binding = {
         let mut bindings = acp_manager.teamwork_session_bindings.lock().await;
         if let Some(existing) = bindings.get(session_id).cloned() {
@@ -2735,6 +2744,11 @@ pub async fn send_prompt(
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
     let session = fetch_session(db, &session_id).await?;
+    if let Some(ref s) = sink {
+        if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
+            srv.set_event_sink(Some(Arc::clone(s))).await;
+        }
+    }
     let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
     let original_content = content.clone();
 
@@ -6922,6 +6936,80 @@ pub async fn update_browser_config(
     config: crate::browser::BrowserConfig,
 ) -> Result<crate::browser::BrowserConfig, String> {
     crate::browser::save_browser_config(db, config).await
+}
+
+// ---------------------------------------------------------------------------
+// App Shell Control (Opt-in AI Agent UI Control)
+// ---------------------------------------------------------------------------
+
+pub async fn resolve_app_control_mcp_descriptor(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
+    if !app_ctrl_cfg.enabled {
+        return None;
+    }
+
+    let mut acmcp_guard = acp_manager.app_control_mcp.lock().await;
+    if acmcp_guard.is_none() {
+        if let Ok(srv) = crate::app_control::mcp::AppControlMcpServer::start(
+            db.clone(),
+            acp_manager.app_control.clone(),
+            sink.cloned(),
+        )
+        .await
+        {
+            *acmcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *acmcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor(
+            "helix-app",
+            &srv.url_for_session(session_id),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
+pub async fn get_app_control_config(db: &Db) -> crate::app_control::AppControlConfig {
+    crate::app_control::load_app_control_config(db).await
+}
+
+pub async fn update_app_control_config(
+    db: &Db,
+    config: crate::app_control::AppControlConfig,
+) -> Result<crate::app_control::AppControlConfig, String> {
+    crate::app_control::save_app_control_config(db, config).await
+}
+
+pub async fn respond_app_control(
+    acp_manager: &AcpSessionManager,
+    request_id: String,
+    ok: bool,
+    result: Option<Value>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+) -> Result<(), String> {
+    let _ = acp_manager
+        .app_control
+        .respond(
+            &request_id,
+            crate::app_control::AppControlResponse {
+                ok,
+                result,
+                error_code,
+                error_message,
+            },
+        )
+        .await;
+    Ok(())
 }
 
 pub fn detect_browser_executable() -> Option<String> {

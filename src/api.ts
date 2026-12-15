@@ -4,6 +4,7 @@ import type {
   ActiveSessionsSummary,
   AgentConnection,
   AgentTestResult,
+  AppControlConfig,
   AvailableCommand,
   BrowserConfig,
   BrowserState,
@@ -598,6 +599,29 @@ export const updateTerminalConfig = (
 
 export const listAvailableShells = (): Promise<DetectedShell[]> =>
   invoke("list_available_shells");
+
+// App Shell Control (helix-app MCP)
+export const getAppControlConfig = (): Promise<AppControlConfig> =>
+  invoke("get_app_control_config");
+
+export const updateAppControlConfig = (
+  config: AppControlConfig,
+): Promise<AppControlConfig> => invoke("update_app_control_config", { config });
+
+export const respondAppControl = (
+  requestId: string,
+  ok: boolean,
+  result?: unknown,
+  errorCode?: string | null,
+  errorMessage?: string | null,
+): Promise<void> =>
+  invoke("respond_app_control", {
+    requestId,
+    ok,
+    result: result ?? null,
+    errorCode: errorCode ?? null,
+    errorMessage: errorMessage ?? null,
+  });
 
 // Browser
 export const getBrowserConfig = (): Promise<BrowserConfig> =>

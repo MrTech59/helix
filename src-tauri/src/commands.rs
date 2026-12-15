@@ -687,6 +687,34 @@ pub async fn update_browser_config(
     service::update_browser_config(&db, config).await
 }
 
+// App Shell Control
+#[tauri::command]
+pub async fn get_app_control_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::app_control::AppControlConfig, String> {
+    Ok(service::get_app_control_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_app_control_config(
+    db: State<'_, Db>,
+    config: helix_core::app_control::AppControlConfig,
+) -> Result<helix_core::app_control::AppControlConfig, String> {
+    service::update_app_control_config(&db, config).await
+}
+
+#[tauri::command]
+pub async fn respond_app_control(
+    acp: State<'_, Arc<AcpSessionManager>>,
+    request_id: String,
+    ok: bool,
+    result: Option<serde_json::Value>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+) -> Result<(), String> {
+    service::respond_app_control(&acp, request_id, ok, result, error_code, error_message).await
+}
+
 #[tauri::command]
 pub fn detect_browser_executable() -> Option<String> {
     service::detect_browser_executable()

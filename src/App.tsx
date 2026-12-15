@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   Download,
@@ -22,6 +22,7 @@ import {
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
+  respondAppControl,
   sendPrompt,
   updateProject,
   updateProjectMcpServers,
@@ -38,11 +39,20 @@ import {
 } from "./backend";
 import type {
   AgentConnection,
+  AppControlRequestEvent,
   PermissionRequestEvent,
   Project,
   Session,
   TeamworkRun,
 } from "./types";
+import {
+  APP_CONTROL_REQUEST_EVENT,
+  createDefaultAppControlDispatcher,
+  SessionControlRegistry,
+  type AppModalName,
+  type AppShellControlContext,
+  type SessionControlHandle,
+} from "./appControl";
 import { cn } from "./lib/utils";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import AppTooltipLayer from "./components/AppTooltipLayer";
@@ -1202,6 +1212,151 @@ function App() {
     return () => window.removeEventListener("contextmenu", onContextMenu);
   }, []);
 
+  const sessionControlRegistryRef = useRef<SessionControlRegistry>(
+    new SessionControlRegistry(),
+  );
+  const appControlDispatcherRef = useRef(createDefaultAppControlDispatcher());
+  const registerSessionControlHandle = useCallback(
+    (sessionId: string, handle: SessionControlHandle) =>
+      sessionControlRegistryRef.current.register(sessionId, handle),
+    [],
+  );
+
+  const appControlContextRef = useRef<AppShellControlContext | null>(null);
+  appControlContextRef.current = {
+    getDarkMode: () => darkMode,
+    getSidebarOpen: () => sidebarOpen,
+    getSidebarWidth: () => sidebarWidth,
+    getLayoutMode: () => layoutMode,
+    getSplitColRatio: () => splitColRatio,
+    getSplitRowRatio: () => splitRowRatio,
+    getActiveModal: (): AppModalName => {
+      if (showSettings) return "settings";
+      if (showPalette) return "command_palette";
+      if (showMemory) return "memory";
+      if (showUsageReport) return "usage_report";
+      if (showMcpServers) return "mcp_servers";
+      if (showCreateProject) return "create_project";
+      if (showBackends) return "backends";
+      return "none";
+    },
+    getSelectedProjectId: () => selectedProjectId,
+    getFocusedSessionId: () => focusedSessionId,
+    getOpenSessions: () => openSessions,
+    getAllSessions: () => allSessions,
+    getProjects: () => projects,
+    getSettings: () => settings,
+    getSessionHandle: (sessionId: string) =>
+      sessionControlRegistryRef.current.get(sessionId),
+
+    setDarkMode: (dark: boolean) => setDarkMode(dark),
+    setSidebarOpen: (open: boolean) => setSidebarOpen(open),
+    setSidebarWidth: (width: number) => setSidebarWidth(width),
+    setLayoutMode: (mode: LayoutMode) => setLayoutMode(mode),
+    setSplitColRatio: (ratio: number) => setSplitColRatio(ratio),
+    setSplitRowRatio: (ratio: number) => setSplitRowRatio(ratio),
+    openModal: (modal: AppModalName, settingsTab?: SettingsTab) => {
+      setShowSettings(false);
+      setShowPalette(false);
+      setShowMemory(false);
+      setShowUsageReport(false);
+      setShowMcpServers(false);
+      setShowCreateProject(false);
+      setShowBackends(false);
+      if (modal === "settings") {
+        openSettings(settingsTab ?? "chat");
+      } else if (modal === "command_palette") {
+        setShowPalette(true);
+      } else if (modal === "memory") {
+        setShowMemory(true);
+      } else if (modal === "usage_report") {
+        setShowUsageReport(true);
+      } else if (modal === "mcp_servers") {
+        setShowMcpServers(true);
+      } else if (modal === "create_project") {
+        setShowCreateProject(true);
+      } else if (modal === "backends") {
+        setShowBackends(true);
+      }
+    },
+    updateSettings: (patch: Partial<AppSettings>) => {
+      const next = { ...settings, ...patch };
+      setSettings(next);
+      return next;
+    },
+    resetSettings: (patch?: Partial<AppSettings>) => {
+      const next = { ...DEFAULT_SETTINGS, ...patch };
+      setSettings(next);
+      return next;
+    },
+    focusSession: (session: Session) => openSession(session, "focus"),
+    tileSession: (session: Session) => openSession(session, "tile"),
+    closeSession: (sessionId: string) => closeSession(sessionId),
+    selectProject: (projectId: string) => {
+      setSelectedProjectId(projectId);
+      setFocusedSessionId(null);
+      void refreshProjectSessions(projectId);
+    },
+    createQuickChat: async (title?: string) => {
+      const created = await createSession(null, title ?? "Quick chat");
+      if (!title) {
+        setEphemeralQuickChatIds((prev) =>
+          prev.includes(created.id) ? prev : [...prev, created.id],
+        );
+      }
+      try {
+        const standalone = await listStandaloneSessions();
+        setStandaloneSessions(standalone);
+      } catch {
+        setStandaloneSessions((prev) => [created, ...prev]);
+      }
+      openSession(created, "focus");
+      return created;
+    },
+    createProjectSession: async (projectId: string, title?: string) => {
+      const proj = projects.find((p) => p.id === projectId);
+      const created = await createSession(
+        projectId,
+        title ?? "New chat",
+        proj?.default_agent_connection_id ?? undefined,
+      );
+      await refreshProjectSessions(projectId);
+      openSession(created, "focus");
+      return created;
+    },
+    renameSession: async (sessionId: string, title: string) => {
+      const updated = await updateSessionTitle(sessionId, title);
+      handleSessionUpdated(updated);
+      return updated;
+    },
+  };
+
+  useEffect(() => {
+    if (needsWebPairing) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    backendListen<AppControlRequestEvent>(APP_CONTROL_REQUEST_EVENT, (event) => {
+      if (!active || !appControlContextRef.current) return;
+      void appControlDispatcherRef.current.handleEvent(
+        event.payload,
+        appControlContextRef.current,
+        respondAppControl,
+      );
+    })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [activeBackendId, needsWebPairing]);
+
   if (needsWebPairing) {
     return (
       <div className="h-dvh w-screen flex flex-col overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
@@ -1568,6 +1723,7 @@ function App() {
                     onClose={() => closeSession(sess.id)}
                     onDraftActivity={() => markQuickChatActive(sess.id)}
                     onOpenAgents={() => openSettings("agents")}
+                    onRegisterControlHandle={registerSessionControlHandle}
                     initialIsLoading={Boolean(
                       sessionActivity[sess.id]?.isPromptLoading,
                     )}

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
+import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
   AlertTriangle,
   ArrowRight,
@@ -171,6 +172,7 @@ import {
   readSwarmMembers,
   listSessionAvailableCommands,
   listSessionWorkspaceFiles,
+  readSessionWorkspaceFile,
   listTeamPresets,
   listTeamworkRunsForSession,
   mergeTeamworkTaskWorktree,
@@ -248,6 +250,10 @@ interface SessionViewProps {
   onOpenSession?: (sessionId: string) => void;
   onTeamworkStarted?: () => void;
   onDraftActivity?: () => void;
+  onRegisterControlHandle?: (
+    sessionId: string,
+    handle: SessionControlHandle,
+  ) => () => void;
 }
 
 interface PromptUpdatePayload {
@@ -380,6 +386,7 @@ export default function SessionView({
   onOpenSession,
   onTeamworkStarted,
   onDraftActivity,
+  onRegisterControlHandle,
 }: SessionViewProps) {
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
@@ -621,6 +628,137 @@ export default function SessionView({
   const [reviewChanges, setReviewChanges] = useState<FileChangeEntry[]>([]);
   const [focusedDiffPath, setFocusedDiffPath] = useState<string | null>(null);
   const [focusedDiffRequestId, setFocusedDiffRequestId] = useState(0);
+
+  const sessionControlHandleRef = useRef<SessionControlHandle | null>(null);
+  sessionControlHandleRef.current = {
+    getSidePanelState: () => ({
+      sessionId: session.id,
+      open: showSidePanel,
+      activeTab: sidePanelTab,
+      openTabs: [...openSidePanelTabs],
+      width: sidePanelWidth,
+    }),
+    setSidePanel: ({ open, toggle, tab, closeTab, width }) => {
+      let nextOpenTabs = [...openSidePanelTabs];
+      let nextActiveTab: SidePanelTabId | "launcher" = sidePanelTab;
+      let nextOpen = showSidePanel;
+      let nextWidth = sidePanelWidth;
+
+      if (width !== undefined) {
+        nextWidth = width;
+        setSidePanelWidth(width);
+        try {
+          localStorage.setItem("helix_side_panel_width", String(width));
+        } catch {
+          // ignore storage errors
+        }
+      }
+
+      if (closeTab !== undefined) {
+        const idx = nextOpenTabs.indexOf(closeTab);
+        nextOpenTabs = nextOpenTabs.filter((t) => t !== closeTab);
+        if (nextActiveTab === closeTab) {
+          nextActiveTab = nextOpenTabs[Math.max(0, idx - 1)] ?? "launcher";
+        }
+        setOpenSidePanelTabs(nextOpenTabs);
+        setSidePanelTab(nextActiveTab);
+      }
+
+      if (tab !== undefined) {
+        if (tab === "files") {
+          setHasOpenedFilesView(true);
+        }
+        if (tab !== "launcher" && !nextOpenTabs.includes(tab)) {
+          nextOpenTabs = [...nextOpenTabs, tab];
+          setOpenSidePanelTabs(nextOpenTabs);
+        }
+        nextActiveTab = tab;
+        setSidePanelTab(nextActiveTab);
+        if (open === undefined && toggle !== true) {
+          nextOpen = true;
+          setShowSidePanel(true);
+        }
+      }
+
+      if (open !== undefined) {
+        nextOpen = open;
+        setShowSidePanel(open);
+      } else if (toggle === true) {
+        nextOpen = !nextOpen;
+        setShowSidePanel(nextOpen);
+      }
+
+      return {
+        sessionId: session.id,
+        open: nextOpen,
+        activeTab: nextActiveTab,
+        openTabs: nextOpenTabs,
+        width: nextWidth,
+      };
+    },
+    openFile: async ({ path, startLine, endLine }) => {
+      try {
+        await readSessionWorkspaceFile(session.id, path);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new AppControlActionError(
+          "NOT_FOUND",
+          `File '${path}' could not be opened: ${detail}`,
+        );
+      }
+      openWorkspaceFile(
+        path,
+        startLine !== undefined ? { startLine, endLine } : undefined,
+      );
+      return {
+        sessionId: session.id,
+        path,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+      };
+    },
+    openDiff: ({ path }) => {
+      openSidePanelTab("changes");
+      if (path !== undefined) {
+        setFocusedDiffPath(path);
+        setFocusedDiffRequestId((n) => n + 1);
+      }
+      return {
+        sessionId: session.id,
+        ...(path !== undefined ? { path } : {}),
+      };
+    },
+    setTeamworkView: ({ drawerOpen, drawerTab, canvasTab }) => {
+      const nextDrawerOpen =
+        drawerOpen !== undefined ? drawerOpen : showTeamworkDrawer;
+      const nextDrawerTab =
+        drawerTab !== undefined ? drawerTab : teamworkDrawerTab;
+      const nextCanvasTab =
+        canvasTab !== undefined ? canvasTab : teamworkCanvasTab;
+      if (drawerOpen !== undefined) setShowTeamworkDrawer(drawerOpen);
+      if (drawerTab !== undefined) setTeamworkDrawerTab(drawerTab);
+      if (canvasTab !== undefined) setTeamworkCanvasTab(canvasTab);
+      return {
+        sessionId: session.id,
+        drawerOpen: nextDrawerOpen,
+        drawerTab: nextDrawerTab,
+        canvasTab: nextCanvasTab,
+      };
+    },
+  };
+
+  useEffect(() => {
+    if (!onRegisterControlHandle) return;
+    const proxyHandle: SessionControlHandle = {
+      getSidePanelState: () => sessionControlHandleRef.current!.getSidePanelState(),
+      setSidePanel: (params) => sessionControlHandleRef.current!.setSidePanel(params),
+      openFile: (params) => sessionControlHandleRef.current!.openFile(params),
+      openDiff: (params) => sessionControlHandleRef.current!.openDiff(params),
+      setTeamworkView: (params) =>
+        sessionControlHandleRef.current!.setTeamworkView(params),
+    };
+    return onRegisterControlHandle(session.id, proxyHandle);
+  }, [session.id, onRegisterControlHandle]);
   const [expandedChangeCards, setExpandedChangeCards] = useState<
     Record<string, boolean>
   >({});

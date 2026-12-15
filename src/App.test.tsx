@@ -61,6 +61,9 @@ vi.mock("./api", () => ({
   updateQuickChatPermissionPolicy: vi.fn().mockResolvedValue("ask"),
   getTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
   updateTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
+  getAppControlConfig: vi.fn().mockResolvedValue({ enabled: false }),
+  updateAppControlConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  respondAppControl: vi.fn().mockResolvedValue(undefined),
   listAvailableShells: vi.fn().mockResolvedValue([]),
   listMessagesForSession: vi.fn(),
   listMcpServers: vi.fn().mockResolvedValue([]),
@@ -110,6 +113,7 @@ vi.mock("./api", () => ({
   probeAgentConfigOptions: vi.fn(),
   cancelPrompt: vi.fn(),
   listSessionWorkspaceFiles: vi.fn(),
+  readSessionWorkspaceFile: vi.fn(),
   sendPrompt: vi.fn(),
   getSessionStats: vi.fn(),
   getAutostartEnabled: vi.fn(),
@@ -1271,5 +1275,227 @@ describe("App", () => {
     input.dispatchEvent(inputEvt);
     expect(inputEvt.defaultPrevented).toBe(false);
     input.remove();
+  });
+
+  it("dispatches app-control-request events for theme, side panel, file viewer, settings, and invalid params", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {
+        const cur = handlers.get(event) ?? [];
+        handlers.set(
+          event,
+          cur.filter((item) => item !== cb),
+        );
+      };
+    });
+
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+      {
+        id: "s-ctrl",
+        project_id: null,
+        title: "Controlled Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue([
+      "src/App.tsx",
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockImplementation(
+      async (_sessionId, filePath) => {
+        if (filePath === "src/App.tsx") {
+          return {
+            path: "src/App.tsx",
+            relativePath: "src/App.tsx",
+            content: "export default function App() { return null; }\n",
+            sizeBytes: 46,
+            isBinary: false,
+            truncated: false,
+            language: "tsx",
+          };
+        }
+        throw new Error(`No such file: ${filePath}`);
+      },
+    );
+
+    render(<App />);
+    const sidebar = screen.getByRole("complementary");
+    await within(sidebar).findByText("Controlled Chat");
+    await user.click(within(sidebar).getByText("Controlled Chat"));
+    await screen.findByPlaceholderText("Type a message...");
+
+    const emitAppControl = (payload: unknown) => {
+      for (const cb of handlers.get("app-control-request") ?? []) {
+        cb({ payload });
+      }
+    };
+
+    // 1. Switch theme to light
+    emitAppControl({
+      requestId: "req-theme",
+      sessionId: "s-ctrl",
+      action: "app_set_theme",
+      params: { theme: "light" },
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-theme",
+        true,
+        { theme: "light", requested: "light" },
+        null,
+        null,
+      );
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+    });
+
+    // 2. Open side panel to files tab
+    emitAppControl({
+      requestId: "req-panel",
+      sessionId: "s-ctrl",
+      action: "app_set_side_panel",
+      params: { tab: "files", width: 500 },
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-panel",
+        true,
+        expect.objectContaining({
+          sessionId: "s-ctrl",
+          open: true,
+          activeTab: "files",
+          width: 500,
+        }),
+        null,
+        null,
+      );
+    });
+
+    // 3. Open an existing file with line range
+    emitAppControl({
+      requestId: "req-file",
+      sessionId: "s-ctrl",
+      action: "app_open_file",
+      params: { path: "src/App.tsx", startLine: 5, endLine: 15 },
+    });
+    await waitFor(() => {
+      expect(api.readSessionWorkspaceFile).toHaveBeenCalledWith(
+        "s-ctrl",
+        "src/App.tsx",
+      );
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-file",
+        true,
+        {
+          sessionId: "s-ctrl",
+          path: "src/App.tsx",
+          startLine: 5,
+          endLine: 15,
+        },
+        null,
+        null,
+      );
+    });
+
+    // 3b. Missing file returns structured NOT_FOUND error without crashing
+    emitAppControl({
+      requestId: "req-file-missing",
+      sessionId: "s-ctrl",
+      action: "app_open_file",
+      params: { path: "src/does-not-exist.ts" },
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-file-missing",
+        false,
+        null,
+        "NOT_FOUND",
+        expect.stringContaining("src/does-not-exist.ts"),
+      );
+    });
+
+    // 4. Update chat settings, then atomically resetToDefaults + override
+    emitAppControl({
+      requestId: "req-settings",
+      sessionId: "s-ctrl",
+      action: "app_update_settings",
+      params: { showThinking: false },
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-settings",
+        true,
+        expect.objectContaining({
+          settings: expect.objectContaining({ showThinking: false }),
+        }),
+        null,
+        null,
+      );
+    });
+
+    emitAppControl({
+      requestId: "req-settings-reset-override",
+      sessionId: "s-ctrl",
+      action: "app_update_settings",
+      params: { resetToDefaults: true, compactMessages: true },
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-settings-reset-override",
+        true,
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            showThinking: true,
+            compactMessages: true,
+          }),
+        }),
+        null,
+        null,
+      );
+    });
+
+    // Confirm subsequent app_get_settings reflects the atomic reset + override
+    emitAppControl({
+      requestId: "req-settings-check",
+      sessionId: "s-ctrl",
+      action: "app_get_settings",
+      params: {},
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-settings-check",
+        true,
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            showThinking: true,
+            compactMessages: true,
+          }),
+        }),
+        null,
+        null,
+      );
+    });
+
+    // 5. Invalid params return structured error without crashing
+    emitAppControl({
+      requestId: "req-invalid",
+      sessionId: "s-ctrl",
+      action: "app_set_theme",
+      params: { theme: "neon-purple" },
+    });
+    await waitFor(() => {
+      expect(api.respondAppControl).toHaveBeenCalledWith(
+        "req-invalid",
+        false,
+        null,
+        "INVALID_PARAMS",
+        expect.any(String),
+      );
+    });
   });
 });

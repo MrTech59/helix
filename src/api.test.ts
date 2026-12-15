@@ -513,4 +513,32 @@ describe("api Tauri invoke wrappers", () => {
     await api.getSecretStoreInfo();
     expect(mockedInvoke).toHaveBeenCalledWith("get_secret_store_info");
   });
+
+  it("uses camelCase keys for app control config and response commands", async () => {
+    await api.getAppControlConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_app_control_config");
+
+    await api.updateAppControlConfig({ enabled: true });
+    expect(mockedInvoke).toHaveBeenCalledWith("update_app_control_config", {
+      config: { enabled: true },
+    });
+
+    await api.respondAppControl("req-1", true, { theme: "light" });
+    expect(mockedInvoke).toHaveBeenCalledWith("respond_app_control", {
+      requestId: "req-1",
+      ok: true,
+      result: { theme: "light" },
+      errorCode: null,
+      errorMessage: null,
+    });
+
+    await api.respondAppControl("req-2", false, null, "INVALID_PARAMS", "Bad theme");
+    expect(mockedInvoke).toHaveBeenCalledWith("respond_app_control", {
+      requestId: "req-2",
+      ok: false,
+      result: null,
+      errorCode: "INVALID_PARAMS",
+      errorMessage: "Bad theme",
+    });
+  });
 });

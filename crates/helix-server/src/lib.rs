@@ -1036,6 +1036,31 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::update_browser_config(db, json_arg(args, "config")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        // App Shell Control
+        "get_app_control_config" => {
+            let res = service::get_app_control_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_app_control_config" => {
+            let res = service::update_app_control_config(db, json_arg(args, "config")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "respond_app_control" => {
+            let result = args
+                .get("result")
+                .filter(|v| !v.is_null())
+                .cloned();
+            service::respond_app_control(
+                acp,
+                str_arg(args, "requestId")?,
+                bool_arg(args, "ok")?,
+                result,
+                opt_str_arg(args, "errorCode"),
+                opt_str_arg(args, "errorMessage"),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
         "detect_browser_executable" => {
             let res = service::detect_browser_executable();
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

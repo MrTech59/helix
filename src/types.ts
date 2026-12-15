@@ -671,3 +671,24 @@ export interface ActiveSessionsSummary {
   teamworkSessionIds: string[];
   pendingPermissionSessionIds?: string[];
 }
+
+export interface AppControlConfig {
+  enabled: boolean;
+}
+
+export type AppControlErrorCode =
+  | "APP_CONTROL_DISABLED"
+  | "UNKNOWN_TOOL"
+  | "INVALID_PARAMS"
+  | "NO_FRONTEND_CONNECTED"
+  | "FRONTEND_TIMEOUT"
+  | "NOT_FOUND"
+  | "ACTION_FAILED"
+  | "INTERNAL_ERROR";
+
+export interface AppControlRequestEvent {
+  requestId: string;
+  sessionId: string | null;
+  action: string;
+  params: Record<string, unknown>;
+}

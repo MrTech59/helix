@@ -162,4 +162,107 @@ describe("backend transport & device pairing", () => {
     removeRemoteBackend(backend.id);
     vi.useRealTimers();
   });
+
+  it("delivers app-control-request events over WebSocket and sends respond_app_control over HTTP RPC", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          token: "tok-appctrl",
+          os: "linux",
+          version: "0.1.0",
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => "null",
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sockets: Array<{
+      readyState: number;
+      onopen: (() => void) | null;
+      onclose: (() => void) | null;
+      onmessage: ((e: { data: string }) => void) | null;
+      close: () => void;
+    }> = [];
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      constructor(_url: string) {
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    vi.stubGlobal("WebSocket", MockWebSocket);
+
+    const backend = await pairRemoteBackend(
+      "http://100.64.0.10:7878",
+      "ABCD-1234",
+      "Remote Browser",
+    );
+
+    const received: unknown[] = [];
+    const unlisten = await backendListen("app-control-request", (evt) => {
+      received.push(evt.payload);
+    });
+    expect(sockets).toHaveLength(1);
+
+    sockets[0].onmessage?.({
+      data: JSON.stringify({
+        event: "app-control-request",
+        payload: {
+          requestId: "req-ws-1",
+          sessionId: "sess-1",
+          action: "app_set_theme",
+          params: { theme: "light" },
+        },
+      }),
+    });
+
+    expect(received).toEqual([
+      {
+        requestId: "req-ws-1",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { theme: "light" },
+      },
+    ]);
+
+    await backendInvoke("respond_app_control", {
+      requestId: "req-ws-1",
+      ok: true,
+      result: { theme: "light" },
+      errorCode: null,
+      errorMessage: null,
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "http://100.64.0.10:7878/api/rpc/respond_app_control",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          requestId: "req-ws-1",
+          ok: true,
+          result: { theme: "light" },
+          errorCode: null,
+          errorMessage: null,
+        }),
+      }),
+    );
+
+    unlisten();
+    removeRemoteBackend(backend.id);
+  });
 });

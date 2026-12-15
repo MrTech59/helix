@@ -45,6 +45,8 @@ vi.mock("../api", () => ({
   updateQuickChatPermissionPolicy: vi.fn().mockImplementation(async (policy) => policy),
   getTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
   updateTerminalConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  getAppControlConfig: vi.fn().mockResolvedValue({ enabled: false }),
+  updateAppControlConfig: vi.fn().mockImplementation(async (cfg) => cfg),
   listAvailableShells: vi.fn().mockResolvedValue([
     { id: "powershell", name: "Windows PowerShell", executable: "powershell.exe" },
     { id: "cmd", name: "Command Prompt", executable: "cmd.exe" },
@@ -411,5 +413,69 @@ describe("SettingsModal", () => {
       screen.getByRole("button", { name: "Hide Hindsight API Key" }),
     );
     expect(keyInput).toHaveAttribute("type", "password");
+  });
+
+  it("loads and persists the opt-in AI agent app shell control toggle in Chat settings", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getAppControlConfig).mockResolvedValueOnce({ enabled: false });
+
+    const { unmount } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", {
+      name: "Allow AI agents to control app shell",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    await user.click(toggle);
+    expect(api.updateAppControlConfig).toHaveBeenCalledWith({ enabled: true });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    unmount();
+
+    // Remount with backend returning persisted enabled=true
+    vi.mocked(api.getAppControlConfig).mockResolvedValueOnce({ enabled: true });
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", {
+          name: "Allow AI agents to control app shell",
+        }),
+      ).toHaveAttribute("aria-checked", "true");
+    });
+
+    await user.click(
+      screen.getByRole("switch", {
+        name: "Allow AI agents to control app shell",
+      }),
+    );
+    expect(api.updateAppControlConfig).toHaveBeenCalledWith({ enabled: false });
+
+    // Switching to About tab must not render a duplicate Shell Control toggle
+    await user.click(screen.getByRole("tab", { name: "About" }));
+    expect(
+      screen.queryByRole("switch", {
+        name: "Allow AI agents to control app shell",
+      }),
+    ).not.toBeInTheDocument();
+    expect(document.getElementById("setting-app-control-enabled")).toBeNull();
   });
 });

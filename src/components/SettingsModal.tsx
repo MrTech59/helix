@@ -25,6 +25,7 @@ import {
 } from "../updater";
 import {
   detectBrowserExecutable,
+  getAppControlConfig,
   getAutostartEnabled,
   getBrowserConfig,
   getMemoryConfig,
@@ -36,6 +37,7 @@ import {
   pickExecutableFile,
   setAutostartEnabled,
   testMemoryConnection,
+  updateAppControlConfig,
   updateBrowserConfig,
   updateMemoryConfig,
   updateQuickChatPermissionPolicy,
@@ -200,6 +202,7 @@ export default function SettingsModal({
     preferredShell: "auto",
   });
   const [availableShells, setAvailableShells] = useState<DetectedShell[]>([]);
+  const [appControlEnabled, setAppControlEnabled] = useState(false);
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [upToDateMessage, setUpToDateMessage] = useState<string | null>(null);
@@ -308,6 +311,11 @@ export default function SettingsModal({
         if (!cancelled && Array.isArray(shells)) setAvailableShells(shells);
       })
       .catch(() => {});
+    getAppControlConfig()
+      .then((cfg) => {
+        if (!cancelled && cfg) setAppControlEnabled(Boolean(cfg.enabled));
+      })
+      .catch(() => {});
     if (isTauriEnv()) {
       getAutostartEnabled()
         .then((enabled) => {
@@ -344,6 +352,18 @@ export default function SettingsModal({
     setTerminalConfig(next);
     try {
       await updateTerminalConfig(next);
+    } catch {
+      // ignore in mocked/test environments
+    }
+  };
+
+  const patchAppControlEnabled = async (enabled: boolean) => {
+    setAppControlEnabled(enabled);
+    try {
+      const saved = await updateAppControlConfig({ enabled });
+      if (saved && typeof saved.enabled === "boolean") {
+        setAppControlEnabled(saved.enabled);
+      }
     } catch {
       // ignore in mocked/test environments
     }
@@ -583,6 +603,22 @@ export default function SettingsModal({
                       </p>
                     )}
                   </div>
+                </div>
+
+                <div className="pt-3 space-y-2 border-t border-white/[0.06]">
+                  <div>
+                    <h3 className="text-sm font-semibold">Shell Control</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Optionally allow AI agents to control the Helix app shell and safe UI settings.
+                    </p>
+                  </div>
+                  <ToggleRow
+                    id="setting-app-control-enabled"
+                    label="Allow AI agents to control app shell"
+                    description="Expose helix-app tools so agents can change theme, toggle panels, open files, switch views, and adjust chat settings. Disabling blocks tool calls immediately; enabling applies to new or reconnected sessions."
+                    checked={appControlEnabled}
+                    onChange={(v) => void patchAppControlEnabled(v)}
+                  />
                 </div>
 
                 {isTauriEnv() && (
