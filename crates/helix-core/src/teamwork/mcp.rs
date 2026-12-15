@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -9,10 +10,12 @@ use tokio::sync::Mutex as TokioMutex;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::service::AcpSessionManager;
 
 use super::{
     add_teamwork_note, get_teamwork_run, get_teamwork_task,
-    list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks, UpsertTeamworkTaskInput,
+    list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks, TeamworkTask,
+    UpsertTeamworkTaskInput,
 };
 
 #[derive(Debug, Clone)]
@@ -24,6 +27,7 @@ enum McpCaller {
 pub struct TeamworkMcpServer {
     pub port: u16,
     event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
+    acp_manager: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>>,
 }
 
 impl TeamworkMcpServer {
@@ -37,7 +41,10 @@ impl TeamworkMcpServer {
             .port();
         let event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>> =
             Arc::new(TokioMutex::new(None));
+        let acp_manager: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>> =
+            Arc::new(TokioMutex::new(None));
         let sink_clone = Arc::clone(&event_sink);
+        let acp_clone = Arc::clone(&acp_manager);
 
         tokio::spawn(async move {
             loop {
@@ -46,17 +53,26 @@ impl TeamworkMcpServer {
                 };
                 let db_clone = db.clone();
                 let sink_ref = Arc::clone(&sink_clone);
+                let acp_ref = Arc::clone(&acp_clone);
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, db_clone, sink_ref).await;
+                    let _ = handle_connection_boxed(stream, db_clone, sink_ref, acp_ref).await;
                 });
             }
         });
 
-        Ok(Arc::new(Self { port, event_sink }))
+        Ok(Arc::new(Self {
+            port,
+            event_sink,
+            acp_manager,
+        }))
     }
 
     pub async fn set_event_sink(&self, sink: Option<Arc<dyn EventSink>>) {
         *self.event_sink.lock().await = sink;
+    }
+
+    pub async fn set_acp_manager(&self, mgr: &Arc<AcpSessionManager>) {
+        *self.acp_manager.lock().await = Some(Arc::downgrade(mgr));
     }
 
     pub fn url_for_planner(&self, run_id: &str) -> String {
@@ -98,10 +114,20 @@ fn parse_caller_from_path(path: &str) -> Option<McpCaller> {
     }
 }
 
+fn handle_connection_boxed(
+    stream: TcpStream,
+    db: Db,
+    sink_ref: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
+    acp_ref: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+    Box::pin(handle_connection(stream, db, sink_ref, acp_ref))
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     db: Db,
     sink_ref: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
+    acp_ref: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>>,
 ) -> Result<(), String> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -141,8 +167,13 @@ async fn handle_connection(
     }
 
     let sink_opt = sink_ref.lock().await.clone();
+    let acp_opt = acp_ref
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|weak| weak.upgrade());
     let caller = parse_caller_from_path(&path);
-    let response_json = handle_jsonrpc(&db, sink_opt.as_ref(), caller, &body).await;
+    let response_json = handle_jsonrpc(&db, sink_opt.as_ref(), acp_opt, caller, &body).await;
     let resp_bytes = response_json.as_bytes();
     let http_resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -163,6 +194,7 @@ async fn handle_connection(
 async fn handle_jsonrpc(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<Arc<AcpSessionManager>>,
     caller: Option<McpCaller>,
     body: &[u8],
 ) -> String {
@@ -243,6 +275,68 @@ async fn handle_jsonrpc(
                         "required": ["tasks"]
                     }
                 }));
+                tools.push(json!({
+                    "name": "teamwork_retry_task",
+                    "description": "Restart or re-run any task (including an in-progress, completed, failed, or blocked task) with optional new feedback/instructions, role/agent/model override, and optional downstream reset.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "taskKey": { "type": "string", "description": "Task key (e.g. T3) or task id" },
+                            "feedback": { "type": "string", "description": "Optional instructions or steering feedback for the worker" },
+                            "resetDownstream": { "type": "boolean", "description": "If true, also reset downstream dependent tasks back to pending" },
+                            "assignedRole": { "type": "string" },
+                            "agentConnectionId": { "type": "string" },
+                            "model": { "type": "string", "description": "Optional model override (shorthand for configOptions.model)" },
+                            "configOptions": { "type": "object", "additionalProperties": { "type": "string" } }
+                        },
+                        "required": ["taskKey"]
+                    }
+                }));
+                tools.push(json!({
+                    "name": "teamwork_skip_task",
+                    "description": "Mark a task as skipped (aborting its worker if currently in progress) and advance the DAG.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "taskKey": { "type": "string", "description": "Task key (e.g. T3) or task id" },
+                            "reason": { "type": "string" }
+                        },
+                        "required": ["taskKey"]
+                    }
+                }));
+                tools.push(json!({
+                    "name": "teamwork_cancel_run",
+                    "description": "Cancel the active teamwork run and stop any in-progress workers.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "reason": { "type": "string" }
+                        }
+                    }
+                }));
+                tools.push(json!({
+                    "name": "teamwork_update_run_config",
+                    "description": "Update live run configuration such as maxParallelWorkers or maxRetries.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "maxParallelWorkers": { "type": "integer" },
+                            "maxRetries": { "type": "integer" }
+                        }
+                    }
+                }));
+                tools.push(json!({
+                    "name": "teamwork_get_worker_messages",
+                    "description": "Inspect the recent conversation messages of a task's worker session.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "taskKey": { "type": "string", "description": "Task key (e.g. T2) or task id" },
+                            "limit": { "type": "integer", "description": "Number of recent messages to return (default 10, max 50)" }
+                        },
+                        "required": ["taskKey"]
+                    }
+                }));
             }
 
             if !is_planner {
@@ -292,7 +386,7 @@ async fn handle_jsonrpc(
 
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let res = handle_tool_call(db, sink, &caller, name, &args).await;
+            let res = handle_tool_call(db, sink, acp_manager, &caller, name, &args).await;
             match res {
                 Ok(text) => json!({
                     "jsonrpc": "2.0",
@@ -322,9 +416,26 @@ async fn handle_jsonrpc(
     }
 }
 
+async fn resolve_task_by_key_or_id(
+    db: &Db,
+    run_id: &str,
+    key_or_id: &str,
+) -> Result<TeamworkTask, String> {
+    let needle = key_or_id.trim();
+    if needle.is_empty() {
+        return Err("Missing 'taskKey'".to_string());
+    }
+    let tasks = list_teamwork_tasks(db, run_id).await?;
+    tasks
+        .into_iter()
+        .find(|t| t.id == needle || t.task_key.eq_ignore_ascii_case(needle))
+        .ok_or_else(|| format!("Task '{}' not found in run {}", needle, run_id))
+}
+
 async fn handle_tool_call(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<Arc<AcpSessionManager>>,
     caller: &McpCaller,
     name: &str,
     args: &Value,
@@ -360,6 +471,34 @@ async fn handle_tool_call(
             let inputs: Vec<UpsertTeamworkTaskInput> =
                 serde_json::from_value(tasks_val).map_err(|e| format!("Invalid tasks: {}", e))?;
             let saved = upsert_teamwork_tasks(db, sink, run_id.to_string(), inputs).await?;
+            if let Some(mgr) = acp_manager {
+                if let Ok(run) = get_teamwork_run(db, run_id).await {
+                    if run.status == "running" {
+                        let notifier = mgr
+                            .teamwork_run_notifiers
+                            .lock()
+                            .await
+                            .get(run_id)
+                            .cloned();
+                        if let Some(notify) = notifier {
+                            notify.notify_one();
+                        } else {
+                            let sink_bg = sink.cloned();
+                            let db_bg = db.clone();
+                            let run_id_bg = run_id.to_string();
+                            tokio::spawn(async move {
+                                super::engine::execute_teamwork_dag(
+                                    sink_bg,
+                                    db_bg,
+                                    mgr,
+                                    run_id_bg,
+                                )
+                                .await;
+                            });
+                        }
+                    }
+                }
+            }
             Ok(serde_json::to_string_pretty(&json!({
                 "ok": true,
                 "taskCount": saved.len(),
@@ -371,6 +510,229 @@ async fn handle_tool_call(
                     "useWorktree": t.use_worktree,
                     "status": t.status,
                 })).collect::<Vec<_>>(),
+            }))
+            .map_err(|e| e.to_string())?)
+        }
+        "teamwork_retry_task" => {
+            if !matches!(caller, McpCaller::Planner { .. }) {
+                return Err("Only the Planner may retry tasks".to_string());
+            }
+            let mgr = acp_manager
+                .ok_or_else(|| "Orchestrator manager is not attached to Teamwork MCP".to_string())?;
+            let key_or_id = args
+                .get("taskKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let task = resolve_task_by_key_or_id(db, run_id, key_or_id).await?;
+            let feedback = args
+                .get("feedback")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let reset_downstream = args
+                .get("resetDownstream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let assigned_role = args
+                .get("assignedRole")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let agent_connection_id = args
+                .get("agentConnectionId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let mut config_options: Option<HashMap<String, String>> = args
+                .get("configOptions")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| format!("Invalid configOptions: {}", e))?;
+            if let Some(model) = args
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                let mut opts = config_options.unwrap_or_else(|| {
+                    serde_json::from_str::<HashMap<String, String>>(&task.config_options_json)
+                        .unwrap_or_default()
+                });
+                opts.insert("model".to_string(), model);
+                config_options = Some(opts);
+            }
+
+            let updated = super::engine::orchestrator_retry_teamwork_task(
+                sink.cloned(),
+                db.clone(),
+                mgr,
+                task.id,
+                feedback,
+                reset_downstream,
+                assigned_role,
+                agent_connection_id,
+                config_options,
+            )
+            .await?;
+            let run = get_teamwork_run(db, run_id).await?;
+            Ok(serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "taskId": updated.id,
+                "taskKey": updated.task_key,
+                "status": updated.status,
+                "runStatus": run.status,
+            }))
+            .map_err(|e| e.to_string())?)
+        }
+        "teamwork_skip_task" => {
+            if !matches!(caller, McpCaller::Planner { .. }) {
+                return Err("Only the Planner may skip tasks".to_string());
+            }
+            let mgr = acp_manager
+                .ok_or_else(|| "Orchestrator manager is not attached to Teamwork MCP".to_string())?;
+            let key_or_id = args
+                .get("taskKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let task = resolve_task_by_key_or_id(db, run_id, key_or_id).await?;
+            if let Some(reason) = args
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run_id.to_string(),
+                    Some(task.id.clone()),
+                    "planner".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!("Skipped {}: {}", task.task_key, reason),
+                )
+                .await;
+            }
+            let updated = super::engine::skip_teamwork_task(
+                sink.cloned(),
+                db.clone(),
+                mgr,
+                task.id,
+            )
+            .await?;
+            Ok(serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "taskId": updated.id,
+                "taskKey": updated.task_key,
+                "status": updated.status,
+            }))
+            .map_err(|e| e.to_string())?)
+        }
+        "teamwork_cancel_run" => {
+            if !matches!(caller, McpCaller::Planner { .. }) {
+                return Err("Only the Planner may cancel the run".to_string());
+            }
+            let mgr = acp_manager
+                .ok_or_else(|| "Orchestrator manager is not attached to Teamwork MCP".to_string())?;
+            if let Some(reason) = args
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run_id.to_string(),
+                    None,
+                    "planner".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!("Run cancelled: {}", reason),
+                )
+                .await;
+            }
+            let run = super::engine::cancel_teamwork_run(
+                sink.cloned(),
+                db.clone(),
+                mgr,
+                run_id.to_string(),
+            )
+            .await?;
+            Ok(serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "runId": run.id,
+                "status": run.status,
+            }))
+            .map_err(|e| e.to_string())?)
+        }
+        "teamwork_update_run_config" => {
+            if !matches!(caller, McpCaller::Planner { .. }) {
+                return Err("Only the Planner may update run config".to_string());
+            }
+            let mgr = acp_manager
+                .ok_or_else(|| "Orchestrator manager is not attached to Teamwork MCP".to_string())?;
+            let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
+            let max_parallel_workers = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
+            let updated = super::engine::update_teamwork_run_config(
+                sink.cloned(),
+                db.clone(),
+                mgr,
+                run_id.to_string(),
+                max_retries,
+                max_parallel_workers,
+            )
+            .await?;
+            Ok(serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "runId": updated.id,
+                "configJson": updated.config_json,
+            }))
+            .map_err(|e| e.to_string())?)
+        }
+        "teamwork_get_worker_messages" => {
+            if !matches!(caller, McpCaller::Planner { .. }) {
+                return Err("Only the Planner may inspect worker messages".to_string());
+            }
+            let key_or_id = args
+                .get("taskKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let task = resolve_task_by_key_or_id(db, run_id, key_or_id).await?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(10)
+                .clamp(1, 50) as usize;
+            let Some(wsid) = task.worker_session_id else {
+                return Ok(serde_json::to_string_pretty(&json!({
+                    "taskKey": task.task_key,
+                    "status": task.status,
+                    "workerSessionId": Value::Null,
+                    "messages": [],
+                }))
+                .map_err(|e| e.to_string())?);
+            };
+            let msgs = crate::service::list_messages_for_session(db, wsid.clone()).await?;
+            let total = msgs.len();
+            let start = total.saturating_sub(limit);
+            let recent: Vec<Value> = msgs[start..]
+                .iter()
+                .map(|m| {
+                    let truncated: String = m.content.chars().take(2000).collect();
+                    json!({
+                        "role": m.role,
+                        "content": truncated,
+                        "createdAt": m.created_at,
+                    })
+                })
+                .collect();
+            Ok(serde_json::to_string_pretty(&json!({
+                "taskKey": task.task_key,
+                "status": task.status,
+                "workerSessionId": wsid,
+                "messages": recent,
             }))
             .map_err(|e| e.to_string())?)
         }

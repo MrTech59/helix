@@ -711,6 +711,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let db_owned = db.clone();
             let acp_owned = state.acp_manager.clone();
             let handle = tokio::spawn(async move {
+                helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
+                    &db_owned,
+                    sink.as_ref(),
+                    &acp_owned,
+                    &session_id,
+                )
+                .await;
                 service::send_prompt(sink, &db_owned, &acp_owned, session_id, content, attachments)
                     .await
             });

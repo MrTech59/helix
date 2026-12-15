@@ -1874,12 +1874,38 @@ async fn ensure_acp_session(
         }
     }
 
-    let teamwork_binding = acp_manager
-        .teamwork_session_bindings
-        .lock()
-        .await
-        .get(session_id)
-        .cloned();
+    let teamwork_binding = {
+        let mut bindings = acp_manager.teamwork_session_bindings.lock().await;
+        if let Some(existing) = bindings.get(session_id).cloned() {
+            Some(existing)
+        } else if let Ok(runs) =
+            crate::teamwork::list_teamwork_runs_for_session(db, session_id.to_string()).await
+        {
+            if let Some(latest) = runs.first() {
+                if matches!(
+                    latest.status.as_str(),
+                    "planning"
+                        | "awaiting_approval"
+                        | "running"
+                        | "paused"
+                        | "failed"
+                        | "synthesizing"
+                ) {
+                    let binding = crate::teamwork::TeamworkSessionBinding::Planner {
+                        run_id: latest.id.clone(),
+                    };
+                    bindings.insert(session_id.to_string(), binding.clone());
+                    Some(binding)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
     if let Some(binding) = teamwork_binding {
         let mut tmcp_guard = acp_manager.teamwork_mcp.lock().await;
         if tmcp_guard.is_none() {
@@ -2774,6 +2800,36 @@ pub async fn send_prompt(
                 None,
                 format!("Recalled {} memory item(s)", recalled.len()),
             );
+        }
+    }
+
+    if !original_content.starts_with("[Helix Agent Teamwork") {
+        let binding = acp_manager
+            .teamwork_session_bindings
+            .lock()
+            .await
+            .get(&session_id)
+            .cloned();
+        if let Some(crate::teamwork::TeamworkSessionBinding::Planner { run_id }) = binding {
+            if let Ok(run) = crate::teamwork::get_teamwork_run(db, &run_id).await {
+                if matches!(run.status.as_str(), "running" | "paused" | "failed") {
+                    let hint = format!(
+                        "[Helix Agent Teamwork — Live Orchestrator Mode]\n\
+                         An Agent Teamwork run (id: {}, status: {}) is active on this session.\n\
+                         You are the Orchestrator/Planner and can inspect and control the team via the `helix-teamwork` MCP tools:\n\
+                         - `teamwork_get_board`: view all tasks, statuses, dependencies, and recent notes\n\
+                         - `teamwork_get_worker_messages`: inspect a task worker's recent messages\n\
+                         - `teamwork_retry_task`: restart/re-run any task (even `in_progress` or `completed`) with optional `feedback`, `resetDownstream`, `assignedRole`, `agentConnectionId`, or `model`\n\
+                         - `teamwork_skip_task`: skip a task and advance the DAG\n\
+                         - `teamwork_upsert_tasks`: add or edit tasks (newly runnable tasks start automatically)\n\
+                         - `teamwork_update_run_config`: adjust `maxParallelWorkers` or `maxRetries`\n\
+                         - `teamwork_post_note`: post a shared note to the board\n\
+                         - `teamwork_cancel_run`: cancel the active run\n\n",
+                        run.id, run.status
+                    );
+                    memory_prefix = format!("{}{}", hint, memory_prefix);
+                }
+            }
         }
     }
 

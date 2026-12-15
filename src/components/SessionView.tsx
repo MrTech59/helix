@@ -1817,7 +1817,6 @@ export default function SessionView({
     if (
       activeTeamworkRun &&
       (activeTeamworkRun.status === "planning" ||
-        activeTeamworkRun.status === "running" ||
         activeTeamworkRun.status === "synthesizing")
     ) {
       try {
@@ -1834,7 +1833,13 @@ export default function SessionView({
       return;
     }
 
-    if (teamworkEnabled) {
+    if (
+      teamworkEnabled &&
+      (!activeTeamworkRun ||
+        (activeTeamworkRun.status !== "running" &&
+          activeTeamworkRun.status !== "paused" &&
+          activeTeamworkRun.status !== "failed"))
+    ) {
       if (activeTeamworkRun) {
         setPendingTeamworkGoal(promptTextForAgent);
         return;
@@ -4722,10 +4727,14 @@ export default function SessionView({
                     ? "Working…"
                     : `Reply to ${title}...`
                   : activeTeamworkRun &&
-                      (activeTeamworkRun.status === "planning" ||
-                        activeTeamworkRun.status === "running" ||
-                        activeTeamworkRun.status === "synthesizing")
-                    ? "Send steering instruction to active team..."
+                      (activeTeamworkRun.status === "running" ||
+                        activeTeamworkRun.status === "paused" ||
+                        activeTeamworkRun.status === "failed")
+                    ? "Message the orchestrator (e.g. restart QA, adjust tasks, check progress)..."
+                    : activeTeamworkRun &&
+                        (activeTeamworkRun.status === "planning" ||
+                          activeTeamworkRun.status === "synthesizing")
+                      ? "Post a note to the active team..."
                     : isLoading && onBtwQuestion
                       ? agentHasBtw
                         ? "Working… type /helix:btw <question> for a side chat"

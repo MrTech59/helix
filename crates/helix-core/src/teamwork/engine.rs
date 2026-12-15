@@ -481,12 +481,57 @@ async fn apply_role_agent_and_config(
     }
 }
 
+pub async fn ensure_teamwork_mcp_attached(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &Arc<AcpSessionManager>,
+) {
+    let mut tmcp_guard = acp_manager.teamwork_mcp.lock().await;
+    if tmcp_guard.is_none() {
+        if let Ok(srv) = super::mcp::TeamworkMcpServer::start(db.clone()).await {
+            *tmcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *tmcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        srv.set_acp_manager(acp_manager).await;
+    }
+}
+
+pub async fn ensure_teamwork_mcp_attached_for_session(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+) {
+    let has_binding = acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .contains_key(session_id);
+    if has_binding {
+        ensure_teamwork_mcp_attached(db, sink, acp_manager).await;
+        return;
+    }
+    if let Ok(runs) = super::list_teamwork_runs_for_session(db, session_id.to_string()).await {
+        if let Some(latest) = runs.first() {
+            if matches!(
+                latest.status.as_str(),
+                "planning" | "awaiting_approval" | "running" | "paused" | "failed" | "synthesizing"
+            ) {
+                ensure_teamwork_mcp_attached(db, sink, acp_manager).await;
+            }
+        }
+    }
+}
+
 pub async fn start_teamwork_run(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
     acp_manager: Arc<AcpSessionManager>,
     input: StartTeamworkRunInput,
 ) -> Result<TeamworkRun, String> {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let goal = input.goal_prompt.trim().to_string();
     if goal.is_empty() {
         return Err("Goal prompt cannot be empty".to_string());
@@ -613,6 +658,7 @@ pub async fn approve_teamwork_run(
     acp_manager: Arc<AcpSessionManager>,
     run_id: String,
 ) -> Result<TeamworkRun, String> {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let run = get_teamwork_run(&db, &run_id).await?;
     if run.status != "awaiting_approval" && run.status != "paused" {
         return Err(format!(
@@ -654,6 +700,7 @@ pub async fn refine_teamwork_plan(
     run_id: String,
     feedback: String,
 ) -> Result<TeamworkRun, String> {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let feedback_trimmed = feedback.trim().to_string();
     if feedback_trimmed.is_empty() {
         return Err("Feedback cannot be empty".to_string());
@@ -1154,6 +1201,7 @@ pub async fn execute_teamwork_dag(
     acp_manager: Arc<AcpSessionManager>,
     run_id: String,
 ) {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let (cancel_tx, cancel_rx) = watch::channel(false);
     acp_manager
         .teamwork_cancel_tokens
@@ -1168,8 +1216,9 @@ pub async fn execute_teamwork_dag(
         .await
         .insert(run_id.clone(), run_notify.clone());
 
-    let mut join_set: JoinSet<String> = JoinSet::new();
-    let mut active_task_ids: HashSet<String> = HashSet::new();
+    let mut join_set: JoinSet<(String, u64)> = JoinSet::new();
+    let mut active_task_runs: HashMap<String, u64> = HashMap::new();
+    let mut spawn_seq: u64 = 0;
 
     loop {
         if *cancel_rx.borrow() {
@@ -1184,7 +1233,7 @@ pub async fn execute_teamwork_dag(
         let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
         let tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
 
-        if active_task_ids.is_empty()
+        if active_task_runs.is_empty()
             && tasks
                 .iter()
                 .all(|t| t.status == "completed" || t.status == "skipped")
@@ -1195,7 +1244,7 @@ pub async fn execute_teamwork_dag(
 
         let ready = select_ready_tasks(&tasks, cfg.max_parallel_workers.max(1) as usize);
         for task in ready {
-            if active_task_ids.contains(&task.id) {
+            if active_task_runs.contains_key(&task.id) {
                 continue;
             }
             let now = Utc::now();
@@ -1209,13 +1258,18 @@ pub async fn execute_teamwork_dag(
             }
 
             let tid = task.id.clone();
-            active_task_ids.insert(tid.clone());
+            spawn_seq += 1;
+            let seq = spawn_seq;
+            active_task_runs.insert(tid.clone(), seq);
             let s = sink.clone();
             let d = db.clone();
             let m = acp_manager.clone();
             let r = run.clone();
             let c = cfg.clone();
-            let handle = join_set.spawn(async move { run_single_worker_task(s, d, m, r, c, task).await });
+            let handle = join_set.spawn(async move {
+                let id = run_single_worker_task(s, d, m, r, c, task).await;
+                (id, seq)
+            });
             acp_manager
                 .teamwork_task_abort_handles
                 .lock()
@@ -1224,7 +1278,44 @@ pub async fn execute_teamwork_dag(
         }
 
         if join_set.is_empty() {
+            active_task_runs.clear();
+            {
+                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+                if notifiers
+                    .get(&run_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify))
+                {
+                    notifiers.remove(&run_id);
+                }
+            }
+
             let tasks_after = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+            let all_done = tasks_after
+                .iter()
+                .all(|t| t.status == "completed" || t.status == "skipped");
+            let has_ready =
+                !select_ready_tasks(&tasks_after, cfg.max_parallel_workers.max(1) as usize)
+                    .is_empty();
+
+            if all_done || has_ready {
+                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+                if !notifiers.contains_key(&run_id) {
+                    notifiers.insert(run_id.clone(), run_notify.clone());
+                    drop(notifiers);
+                    continue;
+                }
+                break;
+            }
+
+            let newer_loop_active = acp_manager
+                .teamwork_run_notifiers
+                .lock()
+                .await
+                .contains_key(&run_id);
+            if newer_loop_active {
+                break;
+            }
+
             if tasks_after
                 .iter()
                 .any(|t| t.status == "blocked" || t.status == "failed")
@@ -1247,22 +1338,24 @@ pub async fn execute_teamwork_dag(
             res = join_set.join_next() => {
                 if let Some(join_res) = res {
                     match join_res {
-                        Ok(finished_task_id) => {
-                            active_task_ids.remove(&finished_task_id);
-                            acp_manager
-                                .teamwork_task_abort_handles
-                                .lock()
-                                .await
-                                .remove(&finished_task_id);
-                            let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
-                            if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
-                                emit_stats_updated(sink.as_ref(), &stats);
+                        Ok((finished_task_id, seq)) => {
+                            if active_task_runs.get(&finished_task_id) == Some(&seq) {
+                                active_task_runs.remove(&finished_task_id);
+                                acp_manager
+                                    .teamwork_task_abort_handles
+                                    .lock()
+                                    .await
+                                    .remove(&finished_task_id);
+                                let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &finished_task_id).await;
+                                if let Ok(stats) = get_teamwork_run_stats(&db, &run_id).await {
+                                    emit_stats_updated(sink.as_ref(), &stats);
+                                }
                             }
                         }
                         Err(_) => {
-                            // Task was aborted via retry_teamwork_task; reconcile active_task_ids from DB.
+                            // Task was aborted via retry_teamwork_task; reconcile active_task_runs from DB.
                             let latest = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
-                            active_task_ids.retain(|id| {
+                            active_task_runs.retain(|id, _| {
                                 latest.iter().any(|t| &t.id == id && t.status == "in_progress")
                             });
                         }
@@ -1270,25 +1363,34 @@ pub async fn execute_teamwork_dag(
                 }
             }
             _ = run_notify.notified() => {
-                // Reconcile active_task_ids in case a running task was aborted & reset to pending.
+                // Reconcile active_task_runs in case a running task was aborted & reset to pending.
                 let latest = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
-                active_task_ids.retain(|id| {
+                active_task_runs.retain(|id, _| {
                     latest.iter().any(|t| &t.id == id && t.status == "in_progress")
                 });
             }
         }
     }
 
-    acp_manager
-        .teamwork_cancel_tokens
-        .lock()
-        .await
-        .remove(&run_id);
-    acp_manager
-        .teamwork_run_notifiers
-        .lock()
-        .await
-        .remove(&run_id);
+    let removed_own_notifier = {
+        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+        if notifiers
+            .get(&run_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify))
+        {
+            notifiers.remove(&run_id);
+            true
+        } else {
+            !notifiers.contains_key(&run_id)
+        }
+    };
+    if removed_own_notifier {
+        acp_manager
+            .teamwork_cancel_tokens
+            .lock()
+            .await
+            .remove(&run_id);
+    }
 }
 
 async fn run_final_synthesis(
@@ -1413,19 +1515,13 @@ pub async fn retry_teamwork_task(
     agent_connection_id: Option<String>,
     config_options: Option<HashMap<String, String>>,
 ) -> Result<TeamworkTask, String> {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let existing = get_teamwork_task(&db, &task_id).await?;
+    let was_in_progress = existing.status == "in_progress";
+    let old_worker_session_id = existing.worker_session_id.clone();
 
-    if existing.status == "in_progress" {
-        if let Some(handle) = acp_manager
-            .teamwork_task_abort_handles
-            .lock()
-            .await
-            .remove(&task_id)
-        {
-            handle.abort();
-        }
-        if let Some(ref wsid) = existing.worker_session_id {
-            let _ = service::cancel_prompt(sink.clone(), &acp_manager, wsid.clone()).await;
+    if was_in_progress {
+        if let Some(ref wsid) = old_worker_session_id {
             acp_manager
                 .teamwork_session_bindings
                 .lock()
@@ -1448,6 +1544,8 @@ pub async fn retry_teamwork_task(
         None => existing.config_options_json,
     };
 
+    // Update DB to `pending` BEFORE aborting the running worker so `execute_teamwork_dag`
+    // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
     query(
         "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
     )
@@ -1463,6 +1561,25 @@ pub async fn retry_teamwork_task(
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
 
+    if was_in_progress {
+        if let Some(handle) = acp_manager
+            .teamwork_task_abort_handles
+            .lock()
+            .await
+            .remove(&task_id)
+        {
+            handle.abort();
+        }
+        if let Some(wsid) = old_worker_session_id {
+            let cancel_sink = sink.clone();
+            let cancel_mgr = acp_manager.clone();
+            tokio::spawn(async move {
+                let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+                cancel_mgr.browser_pool.close_session(&wsid).await;
+            });
+        }
+    }
+
     let run = get_teamwork_run(&db, &updated.run_id).await?;
     if run.status == "paused" || run.status == "failed" || run.status == "completed" {
         let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
@@ -1471,14 +1588,19 @@ pub async fn retry_teamwork_task(
             execute_teamwork_dag(sink, db, acp_manager, run_id).await;
         });
     } else if run.status == "running" {
-        if let Some(notify) = acp_manager
+        let notifier = acp_manager
             .teamwork_run_notifiers
             .lock()
             .await
             .get(&run.id)
-            .cloned()
-        {
+            .cloned();
+        if let Some(notify) = notifier {
             notify.notify_one();
+        } else {
+            let run_id = run.id.clone();
+            tokio::spawn(async move {
+                execute_teamwork_dag(sink, db, acp_manager, run_id).await;
+            });
         }
     }
 
@@ -1548,12 +1670,132 @@ pub async fn update_teamwork_run_config(
     Ok(updated)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn orchestrator_retry_teamwork_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    task_id: String,
+    feedback: Option<String>,
+    reset_downstream: bool,
+    assigned_role: Option<String>,
+    agent_connection_id: Option<String>,
+    config_options: Option<HashMap<String, String>>,
+) -> Result<TeamworkTask, String> {
+    let existing = get_teamwork_task(&db, &task_id).await?;
+    let now = Utc::now();
+
+    if let Some(fb) = feedback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        query("UPDATE teamwork_tasks SET rework_feedback = ?, updated_at = ? WHERE id = ?")
+            .bind(fb)
+            .bind(&now)
+            .bind(&task_id)
+            .execute(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            existing.run_id.clone(),
+            Some(existing.id.clone()),
+            "planner".to_string(),
+            "Orchestrator".to_string(),
+            "rework_request".to_string(),
+            format!("Restarting {}: {}", existing.task_key, fb),
+        )
+        .await;
+    }
+
+    if reset_downstream {
+        let all_tasks = list_teamwork_tasks(&db, &existing.run_id).await?;
+        let downstream = collect_downstream_keys(&existing.task_key, &all_tasks);
+        for dt in &all_tasks {
+            if dt.id == existing.id || !downstream.contains(&dt.task_key) {
+                continue;
+            }
+            if dt.status == "in_progress" {
+                if let Some(ref wsid) = dt.worker_session_id {
+                    acp_manager
+                        .teamwork_session_bindings
+                        .lock()
+                        .await
+                        .remove(wsid);
+                }
+                query(
+                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&dt.id)
+                .execute(&db)
+                .await
+                .map_err(|e| e.to_string())?;
+                if let Ok(updated) = get_teamwork_task(&db, &dt.id).await {
+                    emit_task_updated(sink.as_ref(), &updated);
+                }
+                if let Some(handle) = acp_manager
+                    .teamwork_task_abort_handles
+                    .lock()
+                    .await
+                    .remove(&dt.id)
+                {
+                    handle.abort();
+                }
+                if let Some(wsid) = dt.worker_session_id.clone() {
+                    let cancel_sink = sink.clone();
+                    let cancel_mgr = acp_manager.clone();
+                    tokio::spawn(async move {
+                        let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+                        cancel_mgr.browser_pool.close_session(&wsid).await;
+                    });
+                }
+            } else if dt.status != "pending" {
+                query(
+                    "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&dt.id)
+                .execute(&db)
+                .await
+                .map_err(|e| e.to_string())?;
+                if let Ok(updated) = get_teamwork_task(&db, &dt.id).await {
+                    emit_task_updated(sink.as_ref(), &updated);
+                }
+            }
+        }
+    }
+
+    retry_teamwork_task(
+        sink,
+        db,
+        acp_manager,
+        task_id,
+        assigned_role,
+        agent_connection_id,
+        config_options,
+    )
+    .await
+}
+
 pub async fn skip_teamwork_task(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
     acp_manager: Arc<AcpSessionManager>,
     task_id: String,
 ) -> Result<TeamworkTask, String> {
+    let existing = get_teamwork_task(&db, &task_id).await?;
+    let was_in_progress = existing.status == "in_progress";
+    let old_worker_session_id = existing.worker_session_id.clone();
+
+    if was_in_progress {
+        if let Some(ref wsid) = old_worker_session_id {
+            acp_manager
+                .teamwork_session_bindings
+                .lock()
+                .await
+                .remove(wsid);
+        }
+    }
+
     query("UPDATE teamwork_tasks SET status = 'skipped', updated_at = ? WHERE id = ?")
         .bind(&Utc::now())
         .bind(&task_id)
@@ -1563,6 +1805,25 @@ pub async fn skip_teamwork_task(
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
 
+    if was_in_progress {
+        if let Some(handle) = acp_manager
+            .teamwork_task_abort_handles
+            .lock()
+            .await
+            .remove(&task_id)
+        {
+            handle.abort();
+        }
+        if let Some(wsid) = old_worker_session_id {
+            let cancel_sink = sink.clone();
+            let cancel_mgr = acp_manager.clone();
+            tokio::spawn(async move {
+                let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+                cancel_mgr.browser_pool.close_session(&wsid).await;
+            });
+        }
+    }
+
     let run = get_teamwork_run(&db, &updated.run_id).await?;
     if run.status == "paused" || run.status == "failed" {
         let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
@@ -1570,6 +1831,21 @@ pub async fn skip_teamwork_task(
         tokio::spawn(async move {
             execute_teamwork_dag(sink, db, acp_manager, run_id).await;
         });
+    } else if run.status == "running" {
+        let notifier = acp_manager
+            .teamwork_run_notifiers
+            .lock()
+            .await
+            .get(&run.id)
+            .cloned();
+        if let Some(notify) = notifier {
+            notify.notify_one();
+        } else {
+            let run_id = run.id.clone();
+            tokio::spawn(async move {
+                execute_teamwork_dag(sink, db, acp_manager, run_id).await;
+            });
+        }
     }
 
     Ok(updated)

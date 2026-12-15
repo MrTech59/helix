@@ -3774,4 +3774,49 @@ describe("SessionView", () => {
       screen.queryByRole("button", { name: "Stop generation" }),
     ).not.toBeInTheDocument();
   });
+
+  it("routes main chat messages to sendPrompt (live orchestrator) when teamwork run is running", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+    const runningRun = {
+      id: "run-live",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build and test app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-15T00:00:00Z",
+      updated_at: "2026-12-15T00:00:00Z",
+    };
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([runningRun]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.connectAcpSession).toHaveBeenCalled();
+    });
+
+    const composer = await screen.findByPlaceholderText(
+      "Message the orchestrator (e.g. restart QA, adjust tasks, check progress)...",
+    );
+    await user.type(composer, "Hey get QA step to start again{Enter}");
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "Hey get QA step to start again",
+        undefined,
+      );
+    });
+    expect(api.addTeamworkNote).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -122,6 +122,11 @@ async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
         .collect();
     assert!(tool_names.contains(&"teamwork_upsert_tasks"));
     assert!(tool_names.contains(&"teamwork_get_board"));
+    assert!(tool_names.contains(&"teamwork_retry_task"));
+    assert!(tool_names.contains(&"teamwork_skip_task"));
+    assert!(tool_names.contains(&"teamwork_cancel_run"));
+    assert!(tool_names.contains(&"teamwork_update_run_config"));
+    assert!(tool_names.contains(&"teamwork_get_worker_messages"));
 
     let upsert = post_mcp(
         srv.port,
@@ -786,4 +791,461 @@ fn build_team_generator_prompt_with_current_includes_roles_and_preserves_binding
         generated.roles[2].agent_connection_id.as_deref(),
         Some("ag-fallback")
     );
+}
+
+#[tokio::test]
+async fn retry_in_progress_task_updates_db_before_aborting_worker() {
+    use std::collections::HashMap;
+    use helix_core::service::AcpSessionManager;
+    use helix_core::teamwork::engine::retry_teamwork_task;
+    use helix_core::teamwork::{get_teamwork_task, TeamworkSessionBinding};
+
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Retry Race Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![UpsertTeamworkTaskInput {
+            task_key: "T1".into(),
+            title: "Active task".into(),
+            description: "Do work".into(),
+            acceptance_criteria: String::new(),
+            assigned_role: "implementer".into(),
+            agent_connection_id: None,
+            depends_on: vec![],
+            use_worktree: false,
+        }],
+    )
+    .await
+    .unwrap();
+    let task = &tasks[0];
+
+    let worker_sess = create_session(&db, None, "Old Worker".into(), None)
+        .await
+        .unwrap();
+    let old_wsid = worker_sess.id.clone();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'in_progress', retry_count = 2, worker_session_id = ? WHERE id = ?",
+    )
+    .bind(&old_wsid)
+    .bind(&task.id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.teamwork_session_bindings.lock().await.insert(
+        old_wsid.clone(),
+        TeamworkSessionBinding::Worker {
+            run_id: run_id.clone(),
+            task_id: task.id.clone(),
+            task_key: task.task_key.clone(),
+            role: task.assigned_role.clone(),
+            parent_session_id: sess.id.clone(),
+        },
+    );
+    let notify = Arc::new(tokio::sync::Notify::new());
+    acp.teamwork_run_notifiers
+        .lock()
+        .await
+        .insert(run_id.clone(), notify);
+
+    let mut join_set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let abort_handle = join_set.spawn(async {
+        std::future::pending::<()>().await;
+    });
+    acp.teamwork_task_abort_handles
+        .lock()
+        .await
+        .insert(task.id.clone(), abort_handle);
+
+    let db_check = db.clone();
+    let task_id_check = task.id.clone();
+    let observer = async move {
+        let res = join_set.join_next().await.expect("join_set should yield");
+        assert!(res.is_err(), "worker should be aborted");
+        // The moment the abort is observed, the DB row MUST already be pending with the new model.
+        let current = get_teamwork_task(&db_check, &task_id_check).await.unwrap();
+        assert_eq!(current.status, "pending");
+        assert_eq!(current.retry_count, 0);
+        let opts: HashMap<String, String> =
+            serde_json::from_str(&current.config_options_json).unwrap();
+        assert_eq!(opts.get("model").map(String::as_str), Some("new-model"));
+    };
+
+    let retrier = retry_teamwork_task(
+        None,
+        db.clone(),
+        acp.clone(),
+        task.id.clone(),
+        None,
+        None,
+        Some(HashMap::from([("model".to_string(), "new-model".to_string())])),
+    );
+
+    let ((), retry_res) = tokio::join!(observer, retrier);
+    let updated = retry_res.unwrap();
+    assert_eq!(updated.status, "pending");
+    assert!(
+        !acp
+            .teamwork_session_bindings
+            .lock()
+            .await
+            .contains_key(&old_wsid),
+        "old worker session binding should be removed"
+    );
+}
+
+#[tokio::test]
+async fn retry_task_on_running_run_without_notifier_restarts_dag() {
+    use std::collections::HashMap;
+    use helix_core::service::AcpSessionManager;
+    use helix_core::teamwork::engine::retry_teamwork_task;
+    use helix_core::teamwork::{get_teamwork_run, get_teamwork_task};
+
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Restart DAG Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Done prereq".into(),
+                description: "Done".into(),
+                acceptance_criteria: String::new(),
+                assigned_role: "planner".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Target task".into(),
+                description: "Work".into(),
+                acceptance_criteria: String::new(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let t1 = &tasks[0];
+    let t2 = &tasks[1];
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&t1.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'in_progress' WHERE id = ?")
+        .bind(&t2.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let acp = Arc::new(AcpSessionManager::default());
+    // Intentionally no entry in `teamwork_run_notifiers` for `run_id`.
+    let retried = retry_teamwork_task(
+        None,
+        db.clone(),
+        acp.clone(),
+        t2.id.clone(),
+        None,
+        None,
+        Some(HashMap::from([("model".to_string(), "new-model".to_string())])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried.status, "pending");
+
+    // The spawned `execute_teamwork_dag` should pick up T2 (not leave it stuck at pending).
+    let mut picked_up = false;
+    for _ in 0..50 {
+        let task_now = get_teamwork_task(&db, &t2.id).await.unwrap();
+        if task_now.status != "pending" {
+            picked_up = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(picked_up, "T2 should be picked up by restarted DAG loop");
+
+    let run_now = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_ne!(
+        run_now.error.as_deref(),
+        Some("No runnable tasks remaining (dependency deadlock).")
+    );
+}
+
+#[tokio::test]
+async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
+    use helix_core::service::{create_message, AcpSessionManager};
+    use helix_core::teamwork::{
+        get_teamwork_run, get_teamwork_task, list_teamwork_notes, TeamworkRunConfig,
+    };
+
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "Orchestrator MCP Test".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_test_run(&db, &sess.id).await;
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Plan".into(),
+                description: "Plan".into(),
+                acceptance_criteria: String::new(),
+                assigned_role: "planner".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "QA".into(),
+                description: "Verify app".into(),
+                acceptance_criteria: String::new(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T3".into(),
+                title: "Review".into(),
+                description: "Review PR".into(),
+                acceptance_criteria: String::new(),
+                assigned_role: "reviewer".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T2".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let t1 = &tasks[0];
+    let t2 = &tasks[1];
+    let t3 = &tasks[2];
+
+    let worker_sess = create_session(&db, None, "T2 Worker".into(), None)
+        .await
+        .unwrap();
+    create_message(
+        &db,
+        worker_sess.id.clone(),
+        "assistant".into(),
+        "Running QA suite now...".into(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&t1.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'in_progress', worker_session_id = ? WHERE id = ?")
+        .bind(&worker_sess.id)
+        .bind(&t2.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&t3.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let acp = Arc::new(AcpSessionManager::default());
+    let notify = Arc::new(tokio::sync::Notify::new());
+    acp.teamwork_run_notifiers
+        .lock()
+        .await
+        .insert(run_id.clone(), notify);
+
+    let mut join_set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let abort_handle = join_set.spawn(async {
+        std::future::pending::<()>().await;
+    });
+    acp.teamwork_task_abort_handles
+        .lock()
+        .await
+        .insert(t2.id.clone(), abort_handle);
+
+    let srv = TeamworkMcpServer::start(db.clone()).await.unwrap();
+    srv.set_acp_manager(&acp).await;
+    let planner_path = format!("/mcp/run/{}/planner", run_id);
+    let worker_path = format!("/mcp/run/{}/task/{}", run_id, t2.id);
+
+    // Worker tools/list must NOT include orchestrator tools
+    let w_tools = post_mcp(
+        srv.port,
+        &worker_path,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let w_names: Vec<&str> = w_tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!w_names.contains(&"teamwork_retry_task"));
+    assert!(!w_names.contains(&"teamwork_cancel_run"));
+
+    // Worker calling orchestrator tool must be rejected
+    let w_retry = post_mcp(
+        srv.port,
+        &worker_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "teamwork_retry_task", "arguments": { "taskKey": "T2" } }
+        }),
+    )
+    .await;
+    assert_eq!(w_retry["result"]["isError"], true);
+
+    // 1) teamwork_get_worker_messages
+    let msgs_resp = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "teamwork_get_worker_messages", "arguments": { "taskKey": "T2", "limit": 5 } }
+        }),
+    )
+    .await;
+    let msgs_text = msgs_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let msgs_val: Value = serde_json::from_str(msgs_text).unwrap();
+    assert_eq!(msgs_val["taskKey"], "T2");
+    assert_eq!(msgs_val["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        msgs_val["messages"][0]["content"],
+        "Running QA suite now..."
+    );
+
+    // 2) teamwork_retry_task with feedback, model, and resetDownstream
+    let retry_resp = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_retry_task",
+                "arguments": {
+                    "taskKey": "T2",
+                    "feedback": "Re-test mobile layout",
+                    "model": "gemini-4-neon",
+                    "resetDownstream": true
+                }
+            }
+        }),
+    )
+    .await;
+    let retry_text = retry_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let retry_val: Value = serde_json::from_str(retry_text).unwrap();
+    assert_eq!(retry_val["ok"], true);
+    assert_eq!(retry_val["status"], "pending");
+
+    let join_res = join_set.join_next().await.unwrap();
+    assert!(join_res.is_err(), "T2 worker should have been aborted");
+
+    let t2_after = get_teamwork_task(&db, &t2.id).await.unwrap();
+    assert_eq!(t2_after.status, "pending");
+    assert_eq!(
+        t2_after.rework_feedback.as_deref(),
+        Some("Re-test mobile layout")
+    );
+    assert!(t2_after.config_options_json.contains("gemini-4-neon"));
+
+    let t3_after = get_teamwork_task(&db, &t3.id).await.unwrap();
+    assert_eq!(t3_after.status, "pending");
+
+    let notes = list_teamwork_notes(&db, &run_id).await.unwrap();
+    assert!(notes
+        .iter()
+        .any(|n| n.author_label == "Orchestrator" && n.content.contains("Re-test mobile layout")));
+
+    // 3) teamwork_update_run_config
+    let cfg_resp = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_update_run_config",
+                "arguments": { "maxParallelWorkers": 4 }
+            }
+        }),
+    )
+    .await;
+    assert_ne!(cfg_resp["result"]["isError"], true);
+    let run_cfg: TeamworkRunConfig =
+        serde_json::from_str(&get_teamwork_run(&db, &run_id).await.unwrap().config_json).unwrap();
+    assert_eq!(run_cfg.max_parallel_workers, 4);
+
+    // 4) teamwork_skip_task
+    let skip_resp = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_skip_task",
+                "arguments": { "taskKey": "T3", "reason": "Not needed" }
+            }
+        }),
+    )
+    .await;
+    assert_ne!(skip_resp["result"]["isError"], true);
+    assert_eq!(get_teamwork_task(&db, &t3.id).await.unwrap().status, "skipped");
+
+    // 5) teamwork_cancel_run
+    let cancel_resp = post_mcp(
+        srv.port,
+        &planner_path,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "teamwork_cancel_run",
+                "arguments": { "reason": "User cancelled" }
+            }
+        }),
+    )
+    .await;
+    assert_ne!(cancel_resp["result"]["isError"], true);
+    assert_eq!(get_teamwork_run(&db, &run_id).await.unwrap().status, "cancelled");
 }

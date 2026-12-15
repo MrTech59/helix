@@ -1181,8 +1181,16 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<service::PromptAttachment>>,
 ) -> Result<(), String> {
+    let sink = Some(sink_for(&app));
+    helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
+        &db,
+        sink.as_ref(),
+        &acp_manager,
+        &session_id,
+    )
+    .await;
     service::send_prompt(
-        Some(sink_for(&app)),
+        sink,
         &db,
         &acp_manager,
         session_id,
