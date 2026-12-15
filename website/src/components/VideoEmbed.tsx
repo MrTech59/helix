@@ -35,6 +35,11 @@ export function VideoEmbed({
           preload="metadata"
           poster={withBase(`media/${posterFilename}`)}
           aria-label={asset?.alt || resolvedCaption}
+          onLoadedMetadata={(event) => {
+            for (const track of Array.from(event.currentTarget.textTracks)) {
+              track.mode = 'disabled';
+            }
+          }}
         >
           <source src={withBase(`media/${videoFilename}`)} type="video/mp4" />
           <track
