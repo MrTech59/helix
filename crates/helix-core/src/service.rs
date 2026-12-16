@@ -2235,9 +2235,9 @@ pub async fn import_acp_session(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .and_then(|p| {
-                    std::path::Path::new(p)
-                        .file_name()
-                        .and_then(|n| n.to_str())
+                    p.trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
                         .filter(|s| !s.is_empty())
                 });
             match base {
