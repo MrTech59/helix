@@ -173,4 +173,95 @@ describe("UnifiedModelPicker", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it("renders as a viewport-anchored mobile bottom sheet with close button and backdrop without auto-focusing search on phone screens", () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const onOpenChange = vi.fn();
+      render(
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          align="right"
+          open={true}
+          onOpenChange={onOpenChange}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />,
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(dialog.className).toContain("fixed");
+      expect(dialog.className).toContain("inset-x-2");
+      expect(dialog.className).toContain("bottom-2");
+      expect(dialog.className).toContain("md:right-0");
+
+      // Avoid popping up virtual keyboard on mobile open
+      const searchInput = screen.getByLabelText("Search models");
+      expect(document.activeElement).not.toBe(searchInput);
+
+      // Mobile close button dismisses picker
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close model selector" }),
+      );
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+
+      // Mobile backdrop tap dismisses picker
+      onOpenChange.mockClear();
+      fireEvent.click(screen.getByTestId("model-picker-backdrop"));
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("auto-focuses search input on desktop viewports when opened", () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      render(
+        <UnifiedModelPicker
+          agents={agents}
+          selectedAgentId="ag-1"
+          configOptions={configOptions}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onChangeConfigOption={vi.fn()}
+          onManageAgents={vi.fn()}
+        />,
+      );
+
+      expect(document.activeElement).toBe(
+        screen.getByLabelText("Search models"),
+      );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });
