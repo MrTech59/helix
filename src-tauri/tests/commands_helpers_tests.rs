@@ -251,7 +251,7 @@ fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
 
     let base_args = vec!["--profile".to_string(), "acp".to_string()];
 
-    // Appends --patch when command is dsh.cmd and --patch is not present
+    // Appends --patch when command is a Windows or POSIX path to dsh and --patch is not present
     let augmented = helix_core::service::augment_stdio_args(
         "C:\\Tools\\dsh.cmd",
         base_args.clone(),
@@ -259,6 +259,20 @@ fn augment_stdio_args_appends_dsh_desktop_patch_when_present() {
     );
     assert_eq!(
         augmented,
+        vec![
+            "--profile",
+            "acp",
+            "--patch",
+            &patch_file.to_string_lossy().to_string(),
+        ]
+    );
+    let augmented_posix = helix_core::service::augment_stdio_args(
+        "/usr/local/bin/dsh",
+        base_args.clone(),
+        Some(patch_file.clone()),
+    );
+    assert_eq!(
+        augmented_posix,
         vec![
             "--profile",
             "acp",

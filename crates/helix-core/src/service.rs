@@ -1361,11 +1361,11 @@ async fn check_devin_needs_auth(agent_config: &str) -> bool {
     let Some(command) = config.get("command").and_then(|v| v.as_str()) else {
         return false;
     };
-    let file_name = std::path::Path::new(command)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let file_name = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .to_ascii_lowercase();
     if !matches!(file_name.as_str(), "devin" | "devin.exe") {
         return false;
     }
@@ -4067,11 +4067,11 @@ pub fn augment_stdio_args(
     mut args: Vec<String>,
     dsh_desktop_patch: Option<std::path::PathBuf>,
 ) -> Vec<String> {
-    let file_name = std::path::Path::new(command)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let file_name = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .to_ascii_lowercase();
     let is_dsh = matches!(file_name.as_str(), "dsh" | "dsh.cmd" | "dsh.exe");
     let has_patch = args.iter().any(|a| a == "--patch");
     if is_dsh && !has_patch {
