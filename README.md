@@ -78,6 +78,18 @@ npm run tauri build
 
 ### Run Standalone Headless Server (`helix-server`)
 
+#### From GitHub Releases (no Rust/Node toolchain required)
+Download the `helix-server-<platform>` archive from the [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest) page (includes both the binary and pre-built `dist/` web UI, auto-detected automatically):
+
+```bash
+# Example for headless Linux (x64):
+curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+tar -xzf helix-server-linux-x64.tar.gz
+cd helix-server-linux-x64
+./helix-server --host 0.0.0.0 --port 7878
+```
+
+#### From Source
 Build the web UI once and start the standalone HTTP/WebSocket server:
 
 ```bash

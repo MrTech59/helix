@@ -116,9 +116,63 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
           releaseName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && format('Helix {0}', startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
-          releaseBody: 'See the assets below to download and install Helix. Existing desktop installations will auto-update.'
+          releaseBody: 'See the assets below to download and install Helix (desktop installers and standalone headless `helix-server` archives). Existing desktop installations will auto-update.'
           releaseDraft: false
           prerelease: false
+
+      - name: Build standalone helix-server binary
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            cargo build --release -p helix-server --target "${{ matrix.target }}"
+          else
+            cargo build --release -p helix-server
+          fi
+
+      - name: Package standalone helix-server archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          STAGE="helix-server-${{ matrix.artifact_suffix }}"
+          ARCHIVE="${STAGE}.tar.gz"
+          rm -rf "$STAGE" "$ARCHIVE"
+          mkdir -p "$STAGE"
+          if [ -n "${{ matrix.target }}" ]; then
+            BIN="target/${{ matrix.target }}/release/helix-server"
+          else
+            BIN="target/release/helix-server"
+          fi
+          cp "$BIN" "$STAGE/helix-server"
+          chmod +x "$STAGE/helix-server"
+          cp -r dist "$STAGE/dist"
+          tar -czf "$ARCHIVE" "$STAGE"
+          echo "SERVER_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Package standalone helix-server archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "helix-server-${{ matrix.artifact_suffix }}"
+          $archive = "$stage.zip"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage, $archive
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/helix-server.exe" "$stage/helix-server.exe"
+          Copy-Item -Recurse "dist" "$stage/dist"
+          Compress-Archive -Path $stage -DestinationPath $archive
+          Add-Content -Path $env:GITHUB_ENV -Value "SERVER_ARCHIVE=$archive"
+
+      - name: Upload helix-server archive to GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release != false
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          gh release upload "$TAG" "$SERVER_ARCHIVE" --clobber
 
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@v4
@@ -134,4 +188,6 @@ jobs:
             target/**/release/bundle/**/*.dmg
             target/**/release/bundle/**/*.msi
             target/**/release/bundle/**/*.exe
+            helix-server-*.tar.gz
+            helix-server-*.zip
           if-no-files-found: warn

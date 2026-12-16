@@ -5,7 +5,7 @@ use std::sync::Arc;
 use helix_core::db::init_db_at;
 use helix_core::secrets::SecretStore;
 use helix_core::service::AcpSessionManager;
-use helix_server::{build_router, render_qr_unicode, ServerState};
+use helix_server::{build_router, render_qr_unicode, resolve_static_dir, ServerState};
 
 fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -19,10 +19,33 @@ fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
     std::env::var(env_key).ok()
 }
 
+fn has_flag(flags: &[&str]) -> bool {
+    std::env::args().skip(1).any(|a| flags.iter().any(|f| a == *f))
+}
+
 #[tokio::main]
 async fn main() {
     if let Some(url) = helix_core::mcp_proxy::parse_stdio_proxy_arg() {
         let _ = helix_core::mcp_proxy::run_stdio_proxy_stdio(&url).await;
+        return;
+    }
+    if has_flag(&["-h", "--help"]) {
+        println!(
+            "Helix ACP Server v{}\n\n\
+             Usage: helix-server [OPTIONS]\n\n\
+             Options:\n  \
+               --host <ADDR>        Bind address (env: HELIX_HOST, default: 127.0.0.1)\n  \
+               --port <PORT>        HTTP & WebSocket port (env: HELIX_PORT, default: 7878)\n  \
+               --db <PATH>          SQLite database path (env: HELIX_DB, default: helix-server.db)\n  \
+               --static-dir <DIR>   Web UI dist directory (env: HELIX_STATIC_DIR, auto-detects ./dist)\n  \
+               -V, --version        Print version\n  \
+               -h, --help           Print help",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
+    if has_flag(&["-V", "--version"]) {
+        println!("helix-server {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     let host = arg_or_env("--host", "HELIX_HOST").unwrap_or_else(|| "127.0.0.1".to_string());
@@ -32,7 +55,14 @@ async fn main() {
     let db_path = PathBuf::from(
         arg_or_env("--db", "HELIX_DB").unwrap_or_else(|| "helix-server.db".to_string()),
     );
-    let static_dir = arg_or_env("--static-dir", "HELIX_STATIC_DIR").map(PathBuf::from);
+    let explicit_static_dir = arg_or_env("--static-dir", "HELIX_STATIC_DIR").map(PathBuf::from);
+    let current_exe = std::env::current_exe().ok();
+    let current_dir = std::env::current_dir().ok();
+    let static_dir = resolve_static_dir(
+        explicit_static_dir,
+        current_exe.as_deref(),
+        current_dir.as_deref(),
+    );
 
     let db = init_db_at(&db_path)
         .await

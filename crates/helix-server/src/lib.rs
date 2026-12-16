@@ -97,6 +97,33 @@ pub fn build_router(state: Arc<ServerState>, static_dir: Option<PathBuf>) -> Rou
     }
 }
 
+/// Resolve the web UI static assets directory for the standalone `helix-server` binary:
+/// 1. Explicit `--static-dir` / `HELIX_STATIC_DIR` when provided and non-empty.
+/// 2. Sibling `dist/` directory next to the `helix-server` executable (when `index.html` exists).
+/// 3. `./dist/` in the current working directory (when `index.html` exists).
+pub fn resolve_static_dir(
+    explicit: Option<PathBuf>,
+    exe_path: Option<&std::path::Path>,
+    cwd: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir);
+    }
+    if let Some(exe_dir) = exe_path.and_then(|p| p.parent()) {
+        let candidate = exe_dir.join("dist");
+        if candidate.join("index.html").is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(cwd_dir) = cwd {
+        let candidate = cwd_dir.join("dist");
+        if candidate.join("index.html").is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 pub fn build_router_with_asset_lookup(state: Arc<ServerState>, asset_lookup: AssetLookup) -> Router {
     build_api_router(state).fallback(move |uri: Uri| {
         let lookup = asset_lookup.clone();
