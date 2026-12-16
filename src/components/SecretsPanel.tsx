@@ -205,7 +205,7 @@ export default function SecretsPanel() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] pb-3">
+      <div className="flex items-start justify-between gap-3 border-b border-border/60 pb-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />

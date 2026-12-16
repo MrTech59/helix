@@ -435,7 +435,7 @@ export default function TeamworkMissionCard({
               type="button"
               title={`${art.path} (${formatBytes(art.sizeBytes)})`}
               onClick={() => onOpenArtifact?.(art.path)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 px-2 py-1 text-[11px] font-mono text-blue-500 dark:text-blue-400 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 hover:bg-primary/20 px-2 py-1 text-[11px] font-mono text-primary  transition-colors cursor-pointer"
             >
               <FileText className="h-3 w-3 shrink-0" />
               <span className="truncate max-w-[220px]">{art.name}</span>

@@ -256,7 +256,7 @@ describe("App", () => {
       .parentElement!;
     const chatTwoTile = headingsBefore[2].closest("[class*='min-h-0']")!
       .parentElement!;
-    expect(chatTwoTile.className).toContain("border-blue-500/45");
+    expect(chatTwoTile.className).toContain("border-primary/45");
     expect(chatOneTile.className).toContain("border-transparent");
 
     // Clicking the unfocused tile's reply bar focuses it and keeps tiles in their original slots
@@ -1394,7 +1394,7 @@ describe("App", () => {
       expect(api.respondAppControl).toHaveBeenCalledWith(
         "req-theme",
         true,
-        { theme: "light", requested: "light" },
+        { theme: "light", requested: "light", colorMode: "light" },
         null,
         null,
       );

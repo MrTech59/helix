@@ -300,7 +300,7 @@ export default function TeamworkComposerControl({
       {showTooltip && !isMenuOpen && (
         <div
           role="tooltip"
-          className="absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg bg-zinc-900 text-zinc-100 px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-zinc-700 z-50 pointer-events-none"
+          className="absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg bg-popover text-popover-foreground px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-border z-50 pointer-events-none"
         >
           Coordinate work and progress across agents with a shared task board
           for better results on complex tasks, with correspondingly higher token

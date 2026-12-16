@@ -36,8 +36,8 @@ describe("AppTooltipLayer", () => {
 
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip).toHaveTextContent("Response time: 7.5s");
-      expect(tooltip.className).toContain("bg-zinc-900");
-      expect(tooltip.className).toContain("border-zinc-700");
+      expect(tooltip.className).toContain("bg-popover");
+      expect(tooltip.className).toContain("border-border");
 
       fireEvent.mouseOut(trigger);
       expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();

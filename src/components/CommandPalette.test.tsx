@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CommandPalette from "./CommandPalette";
 import type { Project, Session } from "../types";
+import { DEFAULT_APPEARANCE } from "../themes";
 
 const project: Project = {
   id: "p1",
@@ -110,5 +111,123 @@ describe("CommandPalette", () => {
     expect(closeBtn.className).toContain("w-9");
     await user.click(closeBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the empty palette calm and reveals theme commands on search", async () => {
+    const user = userEvent.setup();
+    const onUpdateAppearance = vi.fn();
+    const onOpenAppearanceSettings = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <CommandPalette
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        appearance={DEFAULT_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateAppearance={onUpdateAppearance}
+        onOpenAppearanceSettings={onOpenAppearanceSettings}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+
+    // Empty state: appearance entry point only, no theme flood
+    expect(screen.getByText("Open Appearance Settings")).toBeInTheDocument();
+    expect(screen.queryByText("Theme: Nord")).not.toBeInTheDocument();
+    expect(screen.queryByText("Color Mode: System")).not.toBeInTheDocument();
+
+    // Preset name search switches theme + polarity in one patch
+    await user.type(search, "nord");
+    await user.click(screen.getByText("Theme: Nord"));
+    expect(onUpdateAppearance).toHaveBeenCalledWith({
+      colorMode: "dark",
+      darkPreset: "nord",
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Mode search marks the current mode "Active"
+    await user.clear(search);
+    await user.type(search, "mode");
+    expect(screen.getByText("Active")).toBeInTheDocument();
+    await user.click(screen.getByText("Color Mode: Light"));
+    expect(onUpdateAppearance).toHaveBeenCalledWith({ colorMode: "light" });
+
+    // Generic "theme" search reveals the full set
+    await user.clear(search);
+    await user.type(search, "theme");
+    expect(screen.getByText("Theme: Tokyo Night")).toBeInTheDocument();
+    expect(screen.getByText("Color Mode: System")).toBeInTheDocument();
+
+    // Entry point opens Settings on the appearance tab
+    await user.clear(search);
+    await user.click(screen.getByText("Open Appearance Settings"));
+    expect(onOpenAppearanceSettings).toHaveBeenCalled();
+  });
+
+  it("activates a theme command with the keyboard", async () => {
+    const user = userEvent.setup();
+    const onUpdateAppearance = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <CommandPalette
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        appearance={DEFAULT_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateAppearance={onUpdateAppearance}
+        onOpenAppearanceSettings={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(search, "tokyo");
+    await user.keyboard("{Enter}");
+    expect(onUpdateAppearance).toHaveBeenCalledWith({
+      colorMode: "dark",
+      darkPreset: "tokyo-night",
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides theme commands when appearance wiring is absent", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <CommandPalette
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(search, "theme");
+    expect(screen.queryByText("Theme: Nord")).not.toBeInTheDocument();
+    expect(screen.queryByText("Color Mode: System")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Open Appearance Settings"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -861,7 +861,7 @@ export function SubagentPanel({
 
   return (
     <div className="flex flex-col h-full min-h-0 min-w-0 text-xs">
-      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-1 p-2 border-b border-neutral-800 bg-neutral-900/60 overflow-x-auto no-scrollbar">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-1 p-2 border-b border-border bg-muted/40 overflow-x-auto no-scrollbar">
         {runs.map((run) => {
           const isSelected = run.toolCallId === activeRun.toolCallId;
           return (
@@ -873,7 +873,7 @@ export function SubagentPanel({
                 "px-2.5 py-1.5 sm:px-2 sm:py-1 rounded text-[11px] font-medium transition-colors truncate max-w-[160px] shrink-0 cursor-pointer",
                 isSelected
                   ? "bg-primary/20 text-primary border border-primary/40"
-                  : "bg-neutral-800/70 text-neutral-300 hover:bg-neutral-800",
+                  : "bg-muted/70 text-foreground/80 hover:bg-accent",
               )}
             >
               {run.role}
@@ -882,11 +882,11 @@ export function SubagentPanel({
         })}
       </div>
 
-      <div className="p-3 border-b border-neutral-800 space-y-1.5 bg-neutral-950">
+      <div className="p-3 border-b border-border space-y-1.5 bg-background">
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {isRunning ? (
-              <Loader2 className="h-3.5 w-3.5 text-blue-400 animate-spin shrink-0" />
+              <Loader2 className="h-3.5 w-3.5 text-primary animate-spin shrink-0" />
             ) : isWaiting ? (
               <Clock className="h-3.5 w-3.5 text-sky-400 shrink-0" />
             ) : isFailed ? (
@@ -896,14 +896,14 @@ export function SubagentPanel({
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
             )}
-            <span className="font-semibold text-neutral-100 truncate max-w-full">
+            <span className="font-semibold text-foreground truncate max-w-full">
               {activeRun.role}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-300 font-mono text-[10px]">
+            <span className="px-1.5 py-0.5 rounded bg-muted text-foreground/80 font-mono text-[10px]">
               {activeRun.typeName}
             </span>
             {activeRun.model && (
-              <span className="px-1.5 py-0.5 rounded bg-neutral-900 border border-neutral-800 text-neutral-400 font-mono text-[10px] truncate max-w-[180px]">
+              <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border text-muted-foreground font-mono text-[10px] truncate max-w-[180px]">
                 {activeRun.model}
               </span>
             )}
@@ -915,14 +915,14 @@ export function SubagentPanel({
               size="xs"
               aria-label="Refresh subagent output"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="h-9 w-9 sm:h-6 sm:w-auto sm:px-2 shrink-0 text-neutral-400 hover:text-white"
+              className="h-9 w-9 sm:h-6 sm:w-auto sm:px-2 shrink-0 text-muted-foreground hover:text-foreground"
             >
               <RefreshCw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
             </Button>
           )}
         </div>
         {activeRun.prompt && (
-          <p className="text-[11px] text-neutral-400 line-clamp-3">
+          <p className="text-[11px] text-muted-foreground line-clamp-3">
             {activeRun.prompt}
           </p>
         )}
@@ -931,16 +931,16 @@ export function SubagentPanel({
             {activeRun.metrics.map((m, idx) => (
               <span
                 key={`${m.label}-${idx}`}
-                className="inline-flex items-center gap-1 rounded border border-neutral-800 bg-neutral-900/80 px-1.5 py-0.5 text-[10px] text-neutral-300"
+                className="inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] text-foreground/80"
               >
-                <span className="text-neutral-500">{m.label}:</span>
+                <span className="text-muted-foreground">{m.label}:</span>
                 <span className="font-mono">{m.value}</span>
               </span>
             ))}
           </div>
         )}
         {activeRun.cwd && (
-          <p className="text-[10px] font-mono text-neutral-500 truncate">
+          <p className="text-[10px] font-mono text-muted-foreground truncate">
             {activeRun.cwd}
           </p>
         )}
@@ -959,7 +959,7 @@ export function SubagentPanel({
               return (
                 <div
                   key={`${entry.stepIndex}-${entry.kind}-${idx}`}
-                  className="rounded-lg border border-neutral-800/90 bg-neutral-900/50 p-3"
+                  className="rounded-lg border border-border/90 bg-muted/30 p-3"
                 >
                   <MarkdownMessage content={entry.text} />
                 </div>
@@ -982,7 +982,7 @@ export function SubagentPanel({
             return (
               <div
                 key={entryKey}
-                className="rounded-md border border-neutral-800 bg-neutral-900/60 overflow-hidden"
+                className="rounded-md border border-border bg-muted/40 overflow-hidden"
               >
                 <button
                   type="button"
@@ -992,13 +992,13 @@ export function SubagentPanel({
                       [entryKey]: !prev[entryKey],
                     }))
                   }
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] text-neutral-300 hover:bg-neutral-800/50 cursor-pointer text-left"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] text-foreground/80 hover:bg-accent/50 cursor-pointer text-left"
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
                     {isExpanded ? (
-                      <ChevronDown className="h-3 w-3 text-neutral-500 shrink-0" />
+                      <ChevronDown className="h-3 w-3 text-muted-foreground shrink-0" />
                     ) : (
-                      <ChevronRight className="h-3 w-3 text-neutral-500 shrink-0" />
+                      <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
                     )}
                     {entry.kind === "thought" ? (
                       <Brain className="h-3 w-3 text-purple-400 shrink-0" />
@@ -1011,17 +1011,17 @@ export function SubagentPanel({
                       {entry.title}
                     </span>
                     {!isExpanded && firstLine && (
-                      <span className="truncate text-[10px] text-neutral-500 font-mono">
+                      <span className="truncate text-[10px] text-muted-foreground font-mono">
                         {firstLine}
                       </span>
                     )}
                   </span>
-                  <span className="text-[10px] text-neutral-500 shrink-0">
+                  <span className="text-[10px] text-muted-foreground shrink-0">
                     {entry.status}
                   </span>
                 </button>
                 {isExpanded && (
-                  <pre className="border-t border-neutral-800/80 p-2.5 font-mono text-[11px] whitespace-pre-wrap break-words text-neutral-200 max-h-64 overflow-auto">
+                  <pre className="border-t border-border/80 p-2.5 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground/90 max-h-64 overflow-auto">
                     {entry.text}
                   </pre>
                 )}
@@ -1029,11 +1029,11 @@ export function SubagentPanel({
             );
           })
         ) : activeRun.output ? (
-          <div className="rounded-lg border border-neutral-800/90 bg-neutral-900/50 p-3">
+          <div className="rounded-lg border border-border/90 bg-muted/30 p-3">
             <MarkdownMessage content={activeRun.output} />
           </div>
         ) : (
-          <p className="text-neutral-500">
+          <p className="text-muted-foreground">
             {isRunning
               ? "Running… waiting for subagent output."
               : "Subagent finished with no captured output."}

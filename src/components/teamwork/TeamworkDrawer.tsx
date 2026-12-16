@@ -311,7 +311,7 @@ export default function TeamworkDrawer({
                 })}
               </div>
               {activeWorkerTask && (
-                <div className="flex-1 min-h-0 border-t border-white/[0.06]">
+                <div className="flex-1 min-h-0 border-t border-border/60">
                   <TeamworkWorkerStream
                     key={activeWorkerTask.id}
                     task={activeWorkerTask}
@@ -400,7 +400,7 @@ export default function TeamworkDrawer({
                       }
                     }}
                     className={cn(
-                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                      "rounded-lg border bg-card/50 p-2.5 space-y-1.5 cursor-pointer hover:border-border/90 hover:bg-card/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                       isTaskRunning(task.status)
                         ? roleMeta.activeCardClass
                         : "border-border",
@@ -417,7 +417,7 @@ export default function TeamworkDrawer({
                           </span>
                         </div>
                         {task.description && (
-                          <p className="mt-0.5 text-[11px] text-muted-foreground dark:text-zinc-400 line-clamp-2 leading-relaxed">
+                          <p className="mt-0.5 text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
                             {task.description}
                           </p>
                         )}

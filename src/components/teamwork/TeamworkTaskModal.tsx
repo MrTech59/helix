@@ -318,7 +318,7 @@ export default function TeamworkTaskModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 text-sm divide-y divide-white/[0.06]">
+        <div className="flex-1 overflow-y-auto p-5 text-sm divide-y divide-border/60">
           <section className="space-y-1.5 pt-4 first:pt-0">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Task Brief

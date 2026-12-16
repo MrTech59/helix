@@ -9,7 +9,29 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#09090b" />
+    <meta name="theme-color" content="#090a0d" />
+    <script>
+      // FOUC prevention: apply the persisted theme polarity before first paint.
+      (function () {
+        try {
+          var light = false;
+          var raw = localStorage.getItem("helix_appearance");
+          if (raw) {
+            var appearance = JSON.parse(raw);
+            if (appearance && appearance.colorMode === "light") {
+              light = true;
+            } else if (appearance && appearance.colorMode === "system") {
+              light = !window.matchMedia("(prefers-color-scheme: dark)").matches;
+            }
+          } else {
+            light = localStorage.getItem("helix_theme") === "light";
+          }
+          document.documentElement.classList.toggle("dark", !light);
+        } catch (error) {
+          /* keep default dark */
+        }
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Helix" />

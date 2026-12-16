@@ -381,8 +381,8 @@ export default function BrowserPanel({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-neutral-950 text-neutral-100">
-      <div className="px-2 py-1.5 border-b border-neutral-800 space-y-1.5">
+    <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-background text-foreground">
+      <div className="px-2 py-1.5 border-b border-border space-y-1.5">
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-1 min-w-0">
           <Button
             type="button"
@@ -400,7 +400,7 @@ export default function BrowserPanel({
                 void runAction(() => browserBack(sessionId));
               }
             }}
-            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
           >
             <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
@@ -420,7 +420,7 @@ export default function BrowserPanel({
                 void runAction(() => browserForward(sessionId));
               }
             }}
-            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
           >
             <ArrowRight className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
@@ -440,17 +440,17 @@ export default function BrowserPanel({
                 void runAction(() => browserReload(sessionId));
               }
             }}
-            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
           >
             <RotateCw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
 
           <form
             onSubmit={handleNavigate}
-            className="order-first sm:order-none w-full sm:w-auto sm:flex-1 flex items-center gap-1.5 min-w-0 h-9 sm:h-7 px-3 sm:px-2.5 rounded-full bg-neutral-900 border border-neutral-800 focus-within:border-neutral-600 transition-colors"
+            className="order-first sm:order-none w-full sm:w-auto sm:flex-1 flex items-center gap-1.5 min-w-0 h-9 sm:h-7 px-3 sm:px-2.5 rounded-full bg-muted/60 border border-border focus-within:border-primary/50 transition-colors"
           >
             <Globe
-              className="h-3.5 w-3.5 text-neutral-400 shrink-0"
+              className="h-3.5 w-3.5 text-muted-foreground shrink-0"
               aria-hidden="true"
             />
             <input
@@ -463,13 +463,13 @@ export default function BrowserPanel({
               onBlur={() => setIsUrlFocused(false)}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="Search or enter URL (e.g. google.com)"
-              className="flex-1 min-w-0 bg-transparent text-base sm:text-xs text-neutral-100 placeholder:text-neutral-500 focus:outline-none truncate"
+              className="flex-1 min-w-0 bg-transparent text-base sm:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none truncate"
             />
             <button
               type="submit"
               disabled={isBusy}
               aria-label="Go"
-              className="text-xs sm:text-[10px] font-medium text-neutral-400 hover:text-white px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-full hover:bg-neutral-800 transition-colors shrink-0 disabled:opacity-40"
+              className="text-xs sm:text-[10px] font-medium text-muted-foreground hover:text-foreground px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-full hover:bg-accent transition-colors shrink-0 disabled:opacity-40"
             >
               Go
             </button>
@@ -489,8 +489,8 @@ export default function BrowserPanel({
             onClick={handleInspectElement}
             className={
               isPickingElement
-                ? "h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-blue-400 bg-blue-500/15 ml-auto sm:ml-0"
-                : "h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white ml-auto sm:ml-0"
+                ? "h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-primary bg-primary/15 ml-auto sm:ml-0"
+                : "h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground ml-auto sm:ml-0"
             }
           >
             <MousePointerClick className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
@@ -504,7 +504,7 @@ export default function BrowserPanel({
             title="Add screenshot to conversation"
             disabled={isBusy || !(useNativeWebview ? isNativeOpen : state.isOpen)}
             onClick={handleAddScreenshot}
-            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
           >
             <Camera className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
@@ -517,7 +517,7 @@ export default function BrowserPanel({
             title="Open in external browser"
             disabled={!resolvedCurrentUrl}
             onClick={handleOpenExternal}
-            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
           >
             <ExternalLink className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
@@ -536,7 +536,7 @@ export default function BrowserPanel({
                 onClick={() =>
                   void runAction(() => browserScroll("up", 350, sessionId))
                 }
-                className="h-8 w-8 sm:h-6 sm:w-6 text-neutral-300 hover:text-white"
+                className="h-8 w-8 sm:h-6 sm:w-6 text-foreground/80 hover:text-foreground"
               >
                 <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </Button>
@@ -550,7 +550,7 @@ export default function BrowserPanel({
                 onClick={() =>
                   void runAction(() => browserScroll("down", 350, sessionId))
                 }
-                className="h-8 w-8 sm:h-6 sm:w-6 text-neutral-300 hover:text-white"
+                className="h-8 w-8 sm:h-6 sm:w-6 text-foreground/80 hover:text-foreground"
               >
                 <ArrowDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </Button>
@@ -574,7 +574,7 @@ export default function BrowserPanel({
                   })
                   .catch((err) => setError(String(err)));
               }}
-              className="h-8 sm:h-6 px-2.5 sm:px-2 text-xs sm:text-[11px] border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
+              className="h-8 sm:h-6 px-2.5 sm:px-2 text-xs sm:text-[11px] border-border bg-muted/60 text-foreground/90 hover:bg-accent"
             >
               <LogIn className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
               Sign in
@@ -595,7 +595,7 @@ export default function BrowserPanel({
           <button
             type="button"
             onClick={() => setInfoMessage(null)}
-            className="text-sky-300 hover:text-white shrink-0"
+            className="text-sky-300 hover:text-foreground shrink-0"
           >
             ✕
           </button>
@@ -609,7 +609,7 @@ export default function BrowserPanel({
           className="flex-1 relative min-h-0 flex items-center justify-center p-4"
         >
           {!isNativeOpen && (
-            <div className="rounded border border-dashed border-neutral-800 p-6 text-center text-xs text-neutral-500">
+            <div className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
               Enter a URL above to open an isolated Edge WebView2 browser for
               this chat (supports native Windows SSO / Device PRT).
             </div>
@@ -618,7 +618,7 @@ export default function BrowserPanel({
       ) : (
         <div className="flex-1 overflow-auto p-2.5 space-y-2">
         {state.title && (
-          <div className="text-[11px] text-neutral-400 truncate">
+          <div className="text-[11px] text-muted-foreground truncate">
             {state.title}
           </div>
         )}
@@ -684,7 +684,7 @@ export default function BrowserPanel({
                     scrollBusyRef.current = false;
                   });
               }}
-              className="relative w-full overflow-hidden rounded border border-neutral-800 bg-black cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary"
+              className="relative w-full overflow-hidden rounded border border-border bg-black cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <img
                 src={`data:image/png;base64,${state.screenshotBase64}`}
@@ -703,33 +703,33 @@ export default function BrowserPanel({
                     }}
                     className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1.5 transition-all duration-150"
                   >
-                    <span className="h-3.5 w-3.5 rounded-full bg-blue-500 border-2 border-white shadow-[0_0_0_4px_rgba(59,130,246,0.35)] animate-pulse" />
-                    <span className="px-1.5 py-0.5 rounded bg-neutral-900/90 text-white text-[10px] font-semibold border border-blue-500/70 whitespace-nowrap shadow">
+                    <span className="h-3.5 w-3.5 rounded-full bg-primary border-2 border-background shadow-[0_0_0_4px_hsl(var(--primary)/0.35)] animate-pulse" />
+                    <span className="px-1.5 py-0.5 rounded bg-popover text-foreground text-[10px] font-semibold border border-primary/70 whitespace-nowrap shadow">
                       {state.cursor.label}
                     </span>
                   </div>
                 )}
             </div>
-            <p className="text-[10px] text-neutral-500">
+            <p className="text-[10px] text-muted-foreground">
               Click to interact, scroll to pan, type into focused fields. Cookies &amp; logins persist across restarts.
             </p>
           </div>
         ) : (
-          <div className="rounded border border-dashed border-neutral-800 p-6 text-center text-xs text-neutral-500">
+          <div className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             No page loaded yet. Enter a URL above or ask an agent to open a
             webpage.
           </div>
         )}
 
         {state.logs.length > 0 && (
-          <details className="rounded border border-neutral-800 bg-neutral-900/50 p-2 text-[11px]">
-            <summary className="cursor-pointer text-neutral-300 font-medium">
+          <details className="rounded border border-border bg-muted/30 p-2 text-[11px]">
+            <summary className="cursor-pointer text-foreground/80 font-medium">
               Action Log ({state.logs.length})
             </summary>
             <div className="mt-1.5 space-y-1 max-h-40 overflow-auto font-mono">
               {state.logs.map((log, idx) => (
-                <div key={idx} className="text-neutral-400 truncate">
-                  <span className="text-neutral-500">{log.timestamp}</span>{" "}
+                <div key={idx} className="text-muted-foreground truncate">
+                  <span className="text-muted-foreground">{log.timestamp}</span>{" "}
                   <span className="text-sky-400">[{log.action}]</span>{" "}
                   <span>{log.detail}</span>
                 </div>

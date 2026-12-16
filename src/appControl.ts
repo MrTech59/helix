@@ -7,6 +7,20 @@ import type {
   Project,
   Session,
 } from "./types";
+import {
+  ACCENT_COLOR_IDS,
+  ALL_PRESET_IDS,
+  CORNER_RADIUS_IDS,
+  FONT_SIZE_SCALE_IDS,
+  isDarkPresetId,
+  resolvePolarity,
+  type AccentColorId,
+  type AppearanceSettings,
+  type CornerRadiusPreset,
+  type FontSizeScale,
+  type LightThemePresetId,
+  type ThemePresetId,
+} from "./themes";
 
 export const APP_CONTROL_REQUEST_EVENT = "app-control-request";
 
@@ -116,6 +130,7 @@ export class SessionControlRegistry {
 
 export interface AppShellControlContext {
   getDarkMode: () => boolean;
+  getAppearance: () => AppearanceSettings;
   getSidebarOpen: () => boolean;
   getSidebarWidth: () => number;
   getLayoutMode: () => LayoutMode;
@@ -131,6 +146,7 @@ export interface AppShellControlContext {
   getSessionHandle: (sessionId: string) => SessionControlHandle | undefined;
 
   setDarkMode: (dark: boolean) => void;
+  setAppearance: (patch: Partial<AppearanceSettings>) => void;
   setSidebarOpen: (open: boolean) => void;
   setSidebarWidth: (width: number) => void;
   setLayoutMode: (mode: LayoutMode) => void;
@@ -382,12 +398,6 @@ function findSessionById(ctx: AppShellControlContext, sessionId: string): Sessio
   );
 }
 
-function resolveSystemPrefersDark(): boolean {
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  }
-  return true;
-}
 
 export class AppControlDispatcher {
   private readonly handlers = new Map<string, AppControlActionHandler>();
@@ -505,6 +515,7 @@ export function createDefaultAppControlDispatcher(): AppControlDispatcher {
 
     return {
       theme: ctx.getDarkMode() ? "dark" : "light",
+      appearance: ctx.getAppearance(),
       sidebarOpen: ctx.getSidebarOpen(),
       sidebarWidth: ctx.getSidebarWidth(),
       layoutMode: ctx.getLayoutMode(),
@@ -536,21 +547,81 @@ export function createDefaultAppControlDispatcher(): AppControlDispatcher {
       );
     }
 
-    let nextDark: boolean;
+    const patch: Partial<AppearanceSettings> = {};
     if (requested === "dark") {
-      nextDark = true;
+      patch.colorMode = "dark";
     } else if (requested === "light") {
-      nextDark = false;
-    } else if (requested === "toggle") {
-      nextDark = !ctx.getDarkMode();
+      patch.colorMode = "light";
+    } else if (requested === "system") {
+      patch.colorMode = "system";
     } else {
-      nextDark = resolveSystemPrefersDark();
+      patch.colorMode = ctx.getDarkMode() ? "light" : "dark";
     }
 
-    ctx.setDarkMode(nextDark);
+    if (params.preset !== undefined) {
+      if (
+        typeof params.preset !== "string" ||
+        !ALL_PRESET_IDS.includes(params.preset as ThemePresetId)
+      ) {
+        throw new AppControlActionError(
+          "INVALID_PARAMS",
+          `Parameter 'preset' must be one of: ${ALL_PRESET_IDS.join(", ")}.`,
+        );
+      }
+      if (isDarkPresetId(params.preset)) {
+        patch.darkPreset = params.preset;
+        patch.colorMode = "dark";
+      } else {
+        patch.lightPreset = params.preset as LightThemePresetId;
+        patch.colorMode = "light";
+      }
+    }
+
+    if (params.accentColor !== undefined) {
+      if (
+        typeof params.accentColor !== "string" ||
+        !ACCENT_COLOR_IDS.includes(params.accentColor as AccentColorId)
+      ) {
+        throw new AppControlActionError(
+          "INVALID_PARAMS",
+          `Parameter 'accentColor' must be one of: ${ACCENT_COLOR_IDS.join(", ")}.`,
+        );
+      }
+      patch.accentColor = params.accentColor as AccentColorId;
+    }
+
+    if (params.fontSize !== undefined) {
+      if (
+        typeof params.fontSize !== "string" ||
+        !FONT_SIZE_SCALE_IDS.includes(params.fontSize as FontSizeScale)
+      ) {
+        throw new AppControlActionError(
+          "INVALID_PARAMS",
+          `Parameter 'fontSize' must be one of: ${FONT_SIZE_SCALE_IDS.join(", ")}.`,
+        );
+      }
+      patch.fontSize = params.fontSize as FontSizeScale;
+    }
+
+    if (params.cornerRadius !== undefined) {
+      if (
+        typeof params.cornerRadius !== "string" ||
+        !CORNER_RADIUS_IDS.includes(params.cornerRadius as CornerRadiusPreset)
+      ) {
+        throw new AppControlActionError(
+          "INVALID_PARAMS",
+          `Parameter 'cornerRadius' must be one of: ${CORNER_RADIUS_IDS.join(", ")}.`,
+        );
+      }
+      patch.cornerRadius = params.cornerRadius as CornerRadiusPreset;
+    }
+
+    ctx.setAppearance(patch);
+    const next: AppearanceSettings = { ...ctx.getAppearance(), ...patch };
     return {
-      theme: nextDark ? "dark" : "light",
+      theme: resolvePolarity(next),
       requested,
+      colorMode: next.colorMode,
     };
   });
 

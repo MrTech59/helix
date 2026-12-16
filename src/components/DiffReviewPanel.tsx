@@ -175,12 +175,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             </button>
 
             {!isCollapsed && (
-              <div className="overflow-x-auto border-t border-border/60 bg-zinc-950/90 font-mono text-[11px] leading-5">
+              <div className="overflow-x-auto border-t border-border/60 bg-[hsl(var(--code-bg))] font-mono text-[11px] leading-5">
                 {lines.length === 0 ? (
                   <div className="px-3 py-2 text-muted-foreground">No diff preview available.</div>
                 ) : (
                   lines.map((line, idx) => {
-                    let lineClass = "text-zinc-300";
+                    let lineClass = "text-foreground/80";
                     if (line.startsWith("@@")) {
                       lineClass = "bg-sky-500/10 text-sky-400";
                     } else if (line.startsWith("+")) {

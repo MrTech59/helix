@@ -33,6 +33,10 @@ import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import type { WorkspaceFileContent } from "../types";
 import { cn } from "../lib/utils";
 import { highlightCodeToLines } from "../utils/highlightCode";
+import {
+  getThemeRevision,
+  subscribeToThemeChanges,
+} from "../themes";
 import MarkdownMessage from "./MarkdownMessage";
 import { subscribeWorkerStreamStore } from "./teamwork/workerStreamStore";
 
@@ -297,6 +301,12 @@ function ShikiCodeBlock({
 }) {
   const [shikiLines, setShikiLines] = useState<string[] | null>(null);
 
+  const [themeRevision, setThemeRevision] = useState(getThemeRevision);
+
+  useEffect(() => {
+    return subscribeToThemeChanges((revision) => setThemeRevision(revision));
+  }, []);
+
   useEffect(() => {
     let active = true;
     setShikiLines(null);
@@ -306,7 +316,7 @@ function ShikiCodeBlock({
     return () => {
       active = false;
     };
-  }, [code, language]);
+  }, [code, language, themeRevision]);
 
   const rawLines = useMemo(() => code.split(/\r?\n/), [code]);
   const trimmedSearch = searchQuery?.trim() ?? "";

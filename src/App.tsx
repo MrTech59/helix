@@ -53,6 +53,16 @@ import {
   type AppShellControlContext,
   type SessionControlHandle,
 } from "./appControl";
+import {
+  applyThemeToDocument,
+  loadAppearance,
+  resetAppearance,
+  resolvePolarity,
+  saveAppearance,
+  subscribeToSystemTheme,
+  systemPrefersDark,
+  type AppearanceSettings,
+} from "./themes";
 import { cn } from "./lib/utils";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import AppTooltipLayer from "./components/AppTooltipLayer";
@@ -167,10 +177,22 @@ function App() {
     const saved = Number(localStorage.getItem("helix_split_row_ratio"));
     return Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 50;
   });
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    return localStorage.getItem("helix_theme") !== "light";
-  });
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
+    loadAppearance(),
+  );
+  const [systemPrefersDarkState, setSystemPrefersDarkState] =
+    useState<boolean>(() => systemPrefersDark());
+  const darkMode =
+    resolvePolarity(appearance, systemPrefersDarkState) === "dark";
+  const updateAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
+    setAppearance((prev) => ({ ...prev, ...patch }));
+  }, []);
+  const setDarkMode = useCallback(
+    (dark: boolean) => {
+      setAppearance((prev) => ({ ...prev, colorMode: dark ? "dark" : "light" }));
+    },
+    [],
+  );
   const [activeBackendId, setActiveBackendState] = useState<string>(() =>
     getActiveBackendId(),
   );
@@ -350,9 +372,15 @@ function App() {
   };
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", darkMode);
-    localStorage.setItem("helix_theme", darkMode ? "dark" : "light");
-  }, [darkMode]);
+    applyThemeToDocument(appearance, { prefersDark: systemPrefersDarkState });
+    saveAppearance(appearance);
+  }, [appearance, systemPrefersDarkState]);
+
+  useEffect(() => {
+    return subscribeToSystemTheme((prefersDark) =>
+      setSystemPrefersDarkState(prefersDark),
+    );
+  }, []);
 
   useEffect(() => {
     saveSettings(settings);
@@ -1265,6 +1293,7 @@ function App() {
   const appControlContextRef = useRef<AppShellControlContext | null>(null);
   appControlContextRef.current = {
     getDarkMode: () => darkMode,
+    getAppearance: () => appearance,
     getSidebarOpen: () => sidebarOpen,
     getSidebarWidth: () => sidebarWidth,
     getLayoutMode: () => layoutMode,
@@ -1290,6 +1319,7 @@ function App() {
       sessionControlRegistryRef.current.get(sessionId),
 
     setDarkMode: (dark: boolean) => setDarkMode(dark),
+    setAppearance: (patch) => updateAppearance(patch),
     setSidebarOpen: (open: boolean) => setSidebarOpen(open),
     setSidebarWidth: (width: number) => setSidebarWidth(width),
     setLayoutMode: (mode: LayoutMode) => setLayoutMode(mode),
@@ -1510,7 +1540,7 @@ function App() {
       }}
       activeBackendLabel={activeBackendLabel}
       darkMode={darkMode}
-      onToggleDarkMode={() => setDarkMode((d) => !d)}
+      onToggleDarkMode={() => setDarkMode(!darkMode)}
     />
   );
 
@@ -1670,7 +1700,7 @@ function App() {
                     "relative min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
                     visibleSessions.length > 1 &&
                       (isFocused
-                        ? "relative z-10 border border-blue-500/45 shadow-[0_0_0_1px_rgba(59,130,246,0.12),0_0_18px_-4px_rgba(59,130,246,0.22),inset_0_1px_0_0_rgba(147,197,253,0.12)] transition-[border-color,box-shadow] duration-150"
+                        ? "relative z-10 border border-primary/45 shadow-[0_0_0_1px_hsl(var(--primary)/0.12),0_0_18px_-4px_hsl(var(--primary)/0.22),inset_0_1px_0_0_hsl(var(--primary)/0.12)] transition-[border-color,box-shadow] duration-150"
                         : "border border-transparent transition-[border-color,box-shadow] duration-150"),
                     isDraggingThisTile && "opacity-50",
                     extraClass,
@@ -1679,9 +1709,9 @@ function App() {
                   {isTileDropTarget && (
                     <div
                       aria-hidden="true"
-                      className="absolute inset-0 z-30 pointer-events-none bg-blue-500/10 border-2 border-dashed border-blue-500/70 flex items-center justify-center"
+                      className="absolute inset-0 z-30 pointer-events-none bg-primary/10 border-2 border-dashed border-primary/70 flex items-center justify-center"
                     >
-                      <span className="px-3 py-1 rounded-full bg-background/95 border border-blue-500/40 text-xs font-medium text-blue-400 shadow-lg">
+                      <span className="px-3 py-1 rounded-full bg-background/95 border border-primary/40 text-xs font-medium text-primary shadow-lg">
                         Swap with {sess.title}
                       </span>
                     </div>
@@ -1896,7 +1926,7 @@ function App() {
                       left: tileDragCursor.x + 12,
                       top: tileDragCursor.y + 12,
                     }}
-                    className="fixed pointer-events-none z-50 px-3 py-1.5 rounded-lg bg-card/95 border border-blue-500/50 shadow-xl text-xs font-medium text-foreground flex items-center gap-1.5"
+                    className="fixed pointer-events-none z-50 px-3 py-1.5 rounded-lg bg-card/95 border border-primary/50 shadow-xl text-xs font-medium text-foreground flex items-center gap-1.5"
                   >
                     <GripVertical className="h-3.5 w-3.5 text-muted-foreground" />
                     <span className="truncate max-w-[180px]">
@@ -1926,9 +1956,9 @@ function App() {
                     browsing, or coordinating a multi-agent team.
                   </p>
 
-                  <div className="w-full border-y border-white/[0.06] divide-y divide-white/[0.06] text-left mb-5">
+                  <div className="w-full border-y border-border/60 divide-y divide-border/60 text-left mb-5">
                     <div className="flex items-start gap-3 py-3">
-                      <span className="h-5 w-5 rounded-full bg-blue-500/15 border border-blue-500/35 text-blue-400 text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                      <span className="h-5 w-5 rounded-full bg-primary/15 border border-primary/35 text-primary text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                         1
                       </span>
                       <div className="min-w-0">
@@ -2031,10 +2061,10 @@ function App() {
                     <button
                       type="button"
                       onClick={handleCreateStandaloneSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-blue-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-primary/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <div className="w-full flex items-center justify-between gap-2">
-                        <div className="h-8 w-8 rounded-lg bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
+                        <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
                           <MessageSquarePlus className="h-4 w-4" />
                         </div>
                         <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
@@ -2042,7 +2072,7 @@ function App() {
                         </kbd>
                       </div>
                       <div className="w-full text-left">
-                        <div className="text-sm font-semibold text-foreground group-hover:text-blue-400 transition-colors">
+                        <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
                           New Quick Chat
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
@@ -2142,7 +2172,8 @@ function App() {
       {showSettings && (
         <SettingsModal
           settings={settings}
-          darkMode={darkMode}
+          appearance={appearance}
+          systemPrefersDark={systemPrefersDarkState}
           initialTab={settingsInitialTab}
           onAgentsChanged={() => {
             listAgentConnections()
@@ -2153,7 +2184,8 @@ function App() {
             setSettings((prev) => ({ ...prev, ...patch }))
           }
           onResetSettings={() => setSettings({ ...DEFAULT_SETTINGS })}
-          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          onUpdateAppearance={updateAppearance}
+          onResetAppearance={() => setAppearance(resetAppearance())}
           onOpenMemoryExplorer={() => {
             setShowSettings(false);
             setShowMemory(true);
@@ -2224,6 +2256,10 @@ function App() {
           onOpenMemory={() => setShowMemory(true)}
           onOpenMcpServers={() => setShowMcpServers(true)}
           onOpenSettings={() => openSettings("chat")}
+          appearance={appearance}
+          systemPrefersDark={systemPrefersDarkState}
+          onUpdateAppearance={updateAppearance}
+          onOpenAppearanceSettings={() => openSettings("appearance")}
           onClose={() => setShowPalette(false)}
         />
       )}

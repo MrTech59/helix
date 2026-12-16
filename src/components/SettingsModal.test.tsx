@@ -2,9 +2,20 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SettingsModal from "./SettingsModal";
-import { DEFAULT_SETTINGS } from "../settings";
+import {
+  DEFAULT_APPEARANCE,
+  DEFAULT_SETTINGS,
+  type AppearanceSettings,
+} from "../settings";
 import * as api from "../api";
+
 import * as backend from "../backend";
+
+const TEST_APPEARANCE: AppearanceSettings = { ...DEFAULT_APPEARANCE };
+const CUSTOMIZED_APPEARANCE: AppearanceSettings = {
+  ...DEFAULT_APPEARANCE,
+  fontSize: "large",
+};
 
 vi.mock("../backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../backend")>();
@@ -77,16 +88,19 @@ describe("SettingsModal", () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn();
     const onResetSettings = vi.fn();
-    const onToggleDarkMode = vi.fn();
+    const onUpdateAppearance = vi.fn();
+    const onResetAppearance = vi.fn();
     const onClose = vi.fn();
 
     const { rerender } = render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={CUSTOMIZED_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={onUpdateSettings}
         onResetSettings={onResetSettings}
-        onToggleDarkMode={onToggleDarkMode}
+        onUpdateAppearance={onUpdateAppearance}
+        onResetAppearance={onResetAppearance}
         onClose={onClose}
       />,
     );
@@ -113,10 +127,12 @@ describe("SettingsModal", () => {
     rerender(
       <SettingsModal
         settings={{ ...DEFAULT_SETTINGS, showFileDiffs: false }}
-        darkMode={true}
+        appearance={CUSTOMIZED_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={onUpdateSettings}
         onResetSettings={onResetSettings}
-        onToggleDarkMode={onToggleDarkMode}
+        onUpdateAppearance={onUpdateAppearance}
+        onResetAppearance={onResetAppearance}
         onClose={onClose}
       />,
     );
@@ -188,8 +204,8 @@ describe("SettingsModal", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
-    await user.click(screen.getByRole("switch", { name: "Dark theme" }));
-    expect(onToggleDarkMode).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("radio", { name: "Light" }));
+    expect(onUpdateAppearance).toHaveBeenCalledWith({ colorMode: "light" });
 
     await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
     expect(screen.getByText("Ctrl+,")).toBeInTheDocument();
@@ -205,10 +221,11 @@ describe("SettingsModal", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
 
-    // Reset is only offered on preference tabs (Chat / Appearance)
+    // Appearance tab reset is scoped to appearance settings only
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
     await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
-    expect(onResetSettings).toHaveBeenCalledTimes(1);
+    expect(onResetAppearance).toHaveBeenCalledTimes(1);
+    expect(onResetSettings).not.toHaveBeenCalled();
 
     expect(screen.getByText("All changes saved")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
@@ -224,10 +241,12 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -278,10 +297,12 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -304,11 +325,13 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         initialTab="agents"
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -329,10 +352,12 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={onResetSettings}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -387,10 +412,12 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -422,10 +449,12 @@ describe("SettingsModal", () => {
     const { unmount } = render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -446,10 +475,12 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -483,10 +514,12 @@ describe("SettingsModal", () => {
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
-        darkMode={true}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
         onUpdateSettings={vi.fn()}
         onResetSettings={vi.fn()}
-        onToggleDarkMode={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -503,5 +536,48 @@ describe("SettingsModal", () => {
     const chatTab = screen.getByRole("tab", { name: "Chat" });
     expect(chatTab.className).toContain("border-b-2");
     expect(chatTab.className).toContain("sm:border-l-2");
+  });
+
+  it("scopes reset per tab and disables it once the tab equals defaults", async () => {
+    const user = userEvent.setup();
+    const onResetSettings = vi.fn();
+    const onResetAppearance = vi.fn();
+    const baseProps = {
+      systemPrefersDark: true,
+      onUpdateSettings: vi.fn(),
+      onResetSettings,
+      onUpdateAppearance: vi.fn(),
+      onResetAppearance,
+      onClose: vi.fn(),
+    };
+    const { rerender } = render(
+      <SettingsModal {...baseProps} settings={DEFAULT_SETTINGS} appearance={DEFAULT_APPEARANCE} />,
+    );
+
+    // Both tabs at defaults => reset disabled everywhere it is offered
+    expect(
+      screen.getByRole("button", { name: "Reset to defaults" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: "Appearance" }));
+    expect(
+      screen.getByRole("button", { name: "Reset to defaults" }),
+    ).toBeDisabled();
+
+    // Customize both scopes => reset enabled and scoped per tab
+    rerender(
+      <SettingsModal
+        {...baseProps}
+        settings={{ ...DEFAULT_SETTINGS, showThinking: false }}
+        appearance={{ ...DEFAULT_APPEARANCE, colorMode: "light" }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    expect(onResetAppearance).toHaveBeenCalledTimes(1);
+    expect(onResetSettings).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("tab", { name: "Chat" }));
+    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    expect(onResetSettings).toHaveBeenCalledTimes(1);
+    expect(onResetAppearance).toHaveBeenCalledTimes(1);
   });
 });

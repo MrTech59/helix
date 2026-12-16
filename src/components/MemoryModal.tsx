@@ -307,7 +307,7 @@ export default function MemoryModal({
 
           <form
             onSubmit={handleAdd}
-            className="border-b border-white/[0.06] pb-4 space-y-2"
+            className="border-b border-border/60 pb-4 space-y-2"
           >
             <div className="text-xs font-medium text-foreground">
               Add memory
@@ -347,7 +347,7 @@ export default function MemoryModal({
             </div>
           </form>
 
-          <div className="border-b border-white/[0.06] pb-4 space-y-2">
+          <div className="border-b border-border/60 pb-4 space-y-2">
             <button
               type="button"
               aria-expanded={reflectOpen}

@@ -399,7 +399,7 @@ export default function McpServerPanel({
             </div>
 
             {servers.length === 0 ? (
-              <div className="rounded-lg bg-white/[0.02] p-6 text-center space-y-1.5">
+              <div className="rounded-lg bg-muted/30 p-6 text-center space-y-1.5">
                 <Plug className="h-5 w-5 text-muted-foreground/70 mx-auto" />
                 <p className="text-xs font-medium text-foreground">
                   Connect external tools via MCP

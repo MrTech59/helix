@@ -292,12 +292,12 @@ export default function SessionTabBar({
     const statusTone = act?.hasPendingPermission
       ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
       : act?.isLoading
-        ? "bg-blue-500/15 text-blue-400 border-blue-500/30"
+        ? "bg-primary/15 text-primary border-primary/30"
         : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     const dotTone = act?.hasPendingPermission
       ? "bg-amber-500 animate-pulse"
       : act?.isLoading
-        ? "bg-blue-500 animate-pulse"
+        ? "bg-primary animate-pulse"
         : "bg-emerald-500";
 
     return {
@@ -409,7 +409,7 @@ export default function SessionTabBar({
               className={cn(
                 "group relative flex items-center gap-2 pl-3 pr-2 h-full text-xs transition-colors shrink-0 min-w-[110px] max-w-[220px] border-r border-border/50 border-t-2 border-b",
                 isFocused
-                  ? "bg-background text-foreground font-medium border-t-blue-500 border-b-transparent z-10"
+                  ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
                   : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
                 isDraggingThis && "opacity-40",
               )}
@@ -417,13 +417,13 @@ export default function SessionTabBar({
               {showDropBefore && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-0 top-0 bottom-0 w-0.5 bg-blue-500 z-20"
+                  className="pointer-events-none absolute left-0 top-0 bottom-0 w-0.5 bg-primary z-20"
                 />
               )}
               {showDropAfter && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-blue-500 z-20"
+                  className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-primary z-20"
                 />
               )}
               {(act?.hasPendingPermission || act?.isLoading) && (
@@ -433,7 +433,7 @@ export default function SessionTabBar({
                     "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
                     act?.hasPendingPermission
                       ? "bg-amber-500"
-                      : "bg-blue-500",
+                      : "bg-primary",
                   )}
                 />
               )}
@@ -648,7 +648,7 @@ export default function SessionTabBar({
             width: dragGhost.width,
             height: dragGhost.height,
           }}
-          className="fixed pointer-events-none z-50 bg-background/95 border border-blue-500/50 shadow-lg rounded-sm text-xs font-medium text-foreground flex items-center gap-2 pl-3 pr-2"
+          className="fixed pointer-events-none z-50 bg-background/95 border border-primary/50 shadow-lg rounded-sm text-xs font-medium text-foreground flex items-center gap-2 pl-3 pr-2"
         >
           <span className="truncate flex-1 text-left">
             {openSessions[draggedIdx].title}

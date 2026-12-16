@@ -3000,7 +3000,7 @@ export default function SessionView({
       : isFailure
         ? "bg-destructive/15 text-destructive border-destructive/30"
         : isActive
-          ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30 animate-pulse"
+          ? "bg-primary/15 text-primary  border-primary/30 animate-pulse"
           : "bg-muted text-muted-foreground border-border";
     const isTerminal =
       tc.kind === "execute" || tc.name === "terminal" || Boolean(tc.command);
@@ -3164,7 +3164,7 @@ export default function SessionView({
               aria-hidden="true"
               className={cn(
                 "h-1.5 w-1.5 rounded-full shrink-0",
-                isFocused ? "bg-blue-500" : "bg-muted-foreground/30",
+                isFocused ? "bg-primary" : "bg-muted-foreground/30",
               )}
             />
           )}
@@ -3307,7 +3307,7 @@ export default function SessionView({
                         <span>Team Board</span>
                       </span>
                       {activeTeamworkRun.status === "running" && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
+                        <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
                       )}
                     </button>
                   )}
@@ -3368,7 +3368,7 @@ export default function SessionView({
                 >
                   <Users className="h-3.5 w-3.5" />
                   {activeTeamworkRun.status === "running" && (
-                    <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
+                    <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
                   )}
                 </Button>
               )}
@@ -4049,8 +4049,8 @@ export default function SessionView({
                     <div
                       className={
                         isCommentOnly
-                          ? "px-2 py-1 rounded-full bg-zinc-100 border border-zinc-200/80 dark:bg-[#1a1d24] dark:border-white/[0.08]"
-                          : "max-w-[75%] px-4 py-2 rounded-2xl whitespace-pre-wrap rounded-br-none space-y-2 bg-zinc-100 text-zinc-900 border border-zinc-200/80 dark:bg-[#1a1d24] dark:text-zinc-100 dark:border-white/[0.08]"
+                          ? "px-2 py-1 rounded-full bg-secondary border-border/70"
+                          : "max-w-[75%] px-4 py-2 rounded-2xl whitespace-pre-wrap rounded-br-none space-y-2 bg-secondary text-secondary-foreground border-border/70"
                       }
                     >
                       {msgComments.length > 0 && (
@@ -4094,7 +4094,7 @@ export default function SessionView({
                                   onClick={() => setPreviewImage({ src, alt: label })}
                                   title={`Preview ${label}`}
                                   aria-label={`Preview ${label}`}
-                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-zinc-800 dark:text-zinc-100 text-xs border border-zinc-300/70 dark:border-white/10 transition-colors max-w-[200px]"
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[200px]"
                                 >
                                   <img
                                     src={src}
@@ -4112,7 +4112,7 @@ export default function SessionView({
                                 onClick={() => downloadAttachment(att)}
                                 title={`Download ${label}`}
                                 aria-label={`Download ${label}`}
-                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-zinc-800 dark:text-zinc-100 text-xs border border-zinc-300/70 dark:border-white/10 transition-colors max-w-[240px]"
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[240px]"
                               >
                                 <FileText className="h-4 w-4 shrink-0" />
                                 <span className="truncate">{label}</span>
@@ -4150,7 +4150,7 @@ export default function SessionView({
                 ).length;
 
                 const tooltipClass =
-                  "pointer-events-none absolute bottom-full right-0 mb-1.5 whitespace-nowrap rounded-lg bg-zinc-900 text-zinc-100 px-2.5 py-1 text-[11px] font-medium shadow-xl border border-zinc-700 opacity-0 group-hover/tip:opacity-100 group-focus-visible/tip:opacity-100 transition-opacity z-50";
+                  "pointer-events-none absolute bottom-full right-0 mb-1.5 whitespace-nowrap rounded-lg bg-popover text-popover-foreground px-2.5 py-1 text-[11px] font-medium shadow-xl border border-border opacity-0 group-hover/tip:opacity-100 group-focus-visible/tip:opacity-100 transition-opacity z-50";
 
                 const actionButtons = (
                   <>
@@ -4232,7 +4232,7 @@ export default function SessionView({
                 return (
                 <div
                   className={cn(
-                    "group relative w-full min-w-0 text-neutral-900 dark:text-neutral-100",
+                    "group relative w-full min-w-0 text-foreground",
                     compact ? "px-1.5 py-1" : "px-1 py-1.5",
                   )}
                 >
@@ -4548,7 +4548,7 @@ export default function SessionView({
                   const st = run.status.toLowerCase();
                   const statusTone =
                     st === "running" || st === "pending" || st === "in_progress"
-                      ? "text-blue-400"
+                      ? "text-primary"
                       : st === "waiting"
                         ? "text-sky-400"
                         : st === "failed" || st === "error"
@@ -5738,14 +5738,14 @@ export default function SessionView({
                   "--side-panel-width": `${sidePanelWidth}px`,
                 } as React.CSSProperties
               }
-              className="fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:w-[var(--side-panel-width)] md:max-w-[75vw] md:border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col shrink-0 min-w-0"
+              className="fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:w-[var(--side-panel-width)] md:max-w-[75vw] md:border-l border-border bg-background text-foreground flex flex-col shrink-0 min-w-0"
             >
-            <div className="flex items-center justify-between gap-2 px-2.5 md:px-3 py-2 border-b border-neutral-800 text-xs shrink-0">
+            <div className="flex items-center justify-between gap-2 px-2.5 md:px-3 py-2 border-b border-border text-xs shrink-0">
               <button
                 type="button"
                 aria-label="Back to chat"
                 onClick={() => setShowSidePanel(false)}
-                className="md:hidden inline-flex items-center gap-1 h-9 px-2.5 rounded-md text-neutral-200 hover:text-white hover:bg-neutral-800 transition-colors shrink-0 font-medium"
+                className="md:hidden inline-flex items-center gap-1 h-9 px-2.5 rounded-md text-foreground/90 hover:text-foreground hover:bg-accent transition-colors shrink-0 font-medium"
               >
                 <ArrowLeft className="h-4 w-4" />
                 <span>Back</span>
@@ -5774,8 +5774,8 @@ export default function SessionView({
                       className={cn(
                         "inline-flex items-center rounded transition-colors shrink-0",
                         isSelected
-                          ? "bg-neutral-800 text-white font-semibold"
-                          : "text-neutral-400 hover:text-white hover:bg-neutral-900",
+                          ? "bg-muted text-foreground font-semibold"
+                          : "text-muted-foreground hover:text-foreground hover:bg-accent",
                       )}
                     >
                       <button
@@ -5792,7 +5792,7 @@ export default function SessionView({
                           e.stopPropagation();
                           closeSidePanelTab(tabId);
                         }}
-                        className="pr-2 pl-1 py-2 md:pr-1.5 md:pl-0.5 md:py-1 text-neutral-500 hover:text-white"
+                        className="pr-2 pl-1 py-2 md:pr-1.5 md:pl-0.5 md:py-1 text-muted-foreground hover:text-foreground"
                       >
                         <X className="h-3.5 w-3.5 md:h-3 md:w-3" />
                       </button>
@@ -5808,8 +5808,8 @@ export default function SessionView({
                     className={cn(
                       "h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded transition-colors shrink-0",
                       sidePanelTab === "launcher"
-                        ? "bg-neutral-800 text-white"
-                        : "text-neutral-400 hover:text-white hover:bg-neutral-900",
+                        ? "bg-muted text-foreground"
+                        : "text-muted-foreground hover:text-foreground hover:bg-accent",
                     )}
                   >
                     <Plus className="h-4 w-4 md:h-3.5 md:w-3.5" />
@@ -5825,7 +5825,7 @@ export default function SessionView({
                         ? setConsoleEntries([])
                         : setAcpLogs([])
                     }
-                    className="h-9 md:h-auto px-2.5 md:px-1.5 py-1.5 md:py-0.5 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
+                    className="h-9 md:h-auto px-2.5 md:px-1.5 py-1.5 md:py-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                   >
                     Clear
                   </button>
@@ -5834,7 +5834,7 @@ export default function SessionView({
                   type="button"
                   onClick={() => setShowSidePanel(false)}
                   aria-label="Close console panel"
-                  className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
+                  className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 >
                   <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
                 </button>
@@ -5898,10 +5898,10 @@ export default function SessionView({
                         key={item.id}
                         type="button"
                         onClick={() => openSidePanelTab(item.id)}
-                        className="w-full flex items-center justify-between px-2.5 py-2.5 md:py-2 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                        className="w-full flex items-center justify-between px-2.5 py-2.5 md:py-2 rounded-md text-foreground/80 hover:text-foreground hover:bg-accent transition-colors text-left"
                       >
                         <span className="flex items-center gap-2.5">
-                          <Icon className="h-4 w-4 text-neutral-400" />
+                          <Icon className="h-4 w-4 text-muted-foreground" />
                           <span>{item.label}</span>
                         </span>
                         <span className="flex items-center gap-1.5">
@@ -5909,7 +5909,7 @@ export default function SessionView({
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                           )}
                           {typeof item.count === "number" && item.count > 0 && (
-                            <span className="text-[11px] font-mono text-neutral-500">
+                            <span className="text-[11px] font-mono text-muted-foreground">
                               {item.count}
                             </span>
                           )}
@@ -5920,8 +5920,8 @@ export default function SessionView({
                 </div>
 
                 {subagentRuns.length > 0 && (
-                  <div className="space-y-1.5 pt-2 border-t border-neutral-800/80">
-                    <div className="px-2.5 text-[11px] font-medium text-neutral-500">
+                  <div className="space-y-1.5 pt-2 border-t border-border/80">
+                    <div className="px-2.5 text-[11px] font-medium text-muted-foreground">
                       Subagents {subagentRuns.length}
                     </div>
                     {subagentRuns.slice(0, 5).map((run) => (
@@ -5932,10 +5932,10 @@ export default function SessionView({
                           setSelectedSubagentId(run.toolCallId);
                           openSidePanelTab("subagents");
                         }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-foreground/80 hover:text-foreground hover:bg-accent transition-colors text-left"
                       >
                         <span className="truncate">{run.role}</span>
-                        <span className="text-[10px] text-neutral-500 shrink-0 ml-2">
+                        <span className="text-[10px] text-muted-foreground shrink-0 ml-2">
                           {run.status}
                         </span>
                       </button>
@@ -5944,8 +5944,8 @@ export default function SessionView({
                 )}
 
                 {teamworkArtifacts.length > 0 && (
-                  <div className="space-y-1.5 pt-2 border-t border-neutral-800/80">
-                    <div className="px-2.5 text-[11px] font-medium text-neutral-500">
+                  <div className="space-y-1.5 pt-2 border-t border-border/80">
+                    <div className="px-2.5 text-[11px] font-medium text-muted-foreground">
                       Deliverables {teamworkArtifacts.length}
                     </div>
                     {teamworkArtifacts.map((art) => (
@@ -5953,9 +5953,9 @@ export default function SessionView({
                         key={art.path}
                         type="button"
                         onClick={() => openWorkspaceFile(art.path)}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-foreground/80 hover:text-foreground hover:bg-accent transition-colors text-left"
                       >
-                        <FileText className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
+                        <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         <span className="truncate font-mono text-[11px]">
                           {art.name}
                         </span>
@@ -5992,7 +5992,7 @@ export default function SessionView({
             {sidePanelTab === "files" || sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
               <div className="flex-1 min-w-0 overflow-auto p-3 font-mono text-xs space-y-2">
                 {consoleEntries.length === 0 ? (
-                  <p className="text-neutral-500">
+                  <p className="text-muted-foreground">
                     No console output yet. Tool commands, stdout, and agent
                     stderr will appear here.
                   </p>
@@ -6000,9 +6000,9 @@ export default function SessionView({
                   consoleEntries.map((entry, idx) => (
                     <div
                       key={idx}
-                      className="border-b border-neutral-900 pb-1.5 last:border-b-0"
+                      className="border-b border-border/60 pb-1.5 last:border-b-0"
                     >
-                      <div className="flex items-center gap-2 text-[10px] text-neutral-500 mb-0.5">
+                      <div className="flex items-center gap-2 text-[10px] text-muted-foreground mb-0.5">
                         <span>{entry.timestamp.slice(11, 19)}</span>
                         <span
                           className={
@@ -6020,7 +6020,7 @@ export default function SessionView({
                           [{entry.source}]
                         </span>
                         {entry.title && (
-                          <span className="truncate text-neutral-400">
+                          <span className="truncate text-muted-foreground">
                             {entry.title}
                           </span>
                         )}
@@ -6035,7 +6035,7 @@ export default function SessionView({
                                 ? "text-purple-200 italic"
                                 : entry.source === "info"
                                   ? "text-sky-200"
-                                  : "text-neutral-200"
+                                  : "text-foreground/90"
                         }`}
                       >
                         {entry.text}
@@ -6079,15 +6079,15 @@ export default function SessionView({
             ) : (
               <div className="flex-1 min-w-0 overflow-auto p-2.5 md:p-2 font-mono text-xs space-y-1">
                 {acpLogs.length === 0 ? (
-                  <p className="text-neutral-500">No ACP traffic yet.</p>
+                  <p className="text-muted-foreground">No ACP traffic yet.</p>
                 ) : (
                   acpLogs.map((entry, idx) => (
                     <details
                       key={idx}
-                      className="border-b border-neutral-900 pb-1"
+                      className="border-b border-border/60 pb-1"
                     >
                       <summary className="cursor-pointer select-none py-1.5 md:py-0.5 break-words">
-                        <span className="text-neutral-500 mr-2">
+                        <span className="text-muted-foreground mr-2">
                           {entry.timestamp.slice(11, 19)}
                         </span>
                         <span
@@ -6096,7 +6096,7 @@ export default function SessionView({
                             entry.direction === "stderr"
                               ? "text-red-400 mr-2"
                               : entry.direction === "out"
-                                ? "text-blue-400 mr-2"
+                                ? "text-primary mr-2"
                                 : "text-green-400 mr-2"
                           }
                         >
@@ -6104,7 +6104,7 @@ export default function SessionView({
                         </span>
                         <span>{entry.summary}</span>
                       </summary>
-                      <pre className="mt-1 pl-4 text-neutral-400 whitespace-pre-wrap break-all">
+                      <pre className="mt-1 pl-4 text-muted-foreground whitespace-pre-wrap break-all">
                         {entry.raw}
                       </pre>
                     </details>
@@ -6219,7 +6219,7 @@ export default function SessionView({
             type="button"
             aria-label="Close image preview"
             onClick={() => setPreviewImage(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-black/60 text-white hover:bg-black/80"
+            className="absolute top-4 right-4 p-2 rounded-full bg-black/60 text-foreground hover:bg-black/80"
           >
             <X className="h-5 w-5" />
           </button>
@@ -6243,32 +6243,32 @@ export default function SessionView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl overflow-hidden"
+            className="w-full max-w-md rounded-2xl border border-border bg-card text-foreground shadow-2xl overflow-hidden"
           >
-            <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
               <h3 className="text-sm font-semibold">Comments</h3>
               <button
                 type="button"
                 aria-label="Close comments"
                 onClick={() => setViewingComments(null)}
-                className="p-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800"
+                className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
-              <div className="text-xs font-medium text-neutral-400">
+              <div className="text-xs font-medium text-muted-foreground">
                 Artifact Comments
               </div>
               {viewingComments.comments.map((c) => (
                 <div
                   key={c.id}
-                  className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-2"
+                  className="rounded-xl border border-border bg-muted/40 p-3 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <Globe className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-                      <span className="text-xs font-semibold text-neutral-200 truncate">
+                      <span className="text-xs font-semibold text-foreground/90 truncate">
                         {c.title || c.url || "Browser page"}
                       </span>
                     </div>
@@ -6287,20 +6287,20 @@ export default function SessionView({
                               editable: true,
                             });
                         }}
-                        className="text-[11px] text-neutral-400 hover:text-red-400"
+                        className="text-[11px] text-muted-foreground hover:text-red-400"
                       >
                         Remove
                       </button>
                     )}
                   </div>
-                  <div className="border-l-2 border-neutral-700 pl-2.5 space-y-1.5">
+                  <div className="border-l-2 border-border pl-2.5 space-y-1.5">
                     {c.text && (
-                      <div className="text-xs text-neutral-400 truncate">
+                      <div className="text-xs text-muted-foreground truncate">
                         {c.text}
                       </div>
                     )}
                     {c.screenshotBase64 && (
-                      <div className="rounded-lg border border-neutral-800 bg-neutral-950 p-1.5 inline-block">
+                      <div className="rounded-lg border border-border bg-muted/40 p-1.5 inline-block">
                         <img
                           src={`data:image/png;base64,${c.screenshotBase64}`}
                           alt={c.text || c.selector}
@@ -6308,12 +6308,12 @@ export default function SessionView({
                         />
                       </div>
                     )}
-                    <div className="text-[11px] font-mono text-neutral-500 truncate">
+                    <div className="text-[11px] font-mono text-muted-foreground truncate">
                       {c.selector}
                     </div>
                   </div>
                   {c.comment && (
-                    <div className="text-sm font-medium text-white pt-0.5">
+                    <div className="text-sm font-medium text-foreground pt-0.5">
                       {c.comment}
                     </div>
                   )}

@@ -832,14 +832,14 @@ describe("ProjectSidebar", () => {
     ).toBeInTheDocument();
 
     const filterBtn = screen.getByRole("button", { name: "Filter chats" });
-    expect(filterBtn.className).not.toContain("text-blue-500");
+    expect(filterBtn.className).not.toContain("text-primary");
     await user.click(filterBtn);
     await user.click(screen.getByRole("button", { name: "Working" }));
-    expect(filterBtn.className).toContain("text-blue-500");
+    expect(filterBtn.className).toContain("text-primary");
 
     const newProjBtn = screen.getByRole("button", { name: "New project" });
-    expect(newProjBtn.className).toContain("dark:text-zinc-300");
-    expect(newProjBtn.className).toContain("dark:hover:text-white");
+    expect(newProjBtn.className).toContain("text-foreground/75");
+    expect(newProjBtn.className).toContain("hover:text-foreground");
   });
 
   it("hides orphaned child sessions and deduplicates legacy unlinked worker runs in project lists", async () => {

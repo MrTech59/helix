@@ -119,7 +119,7 @@ function WorkerChangesCard({ entries }: { entries: FileChangeEntry[] }) {
                 </span>
               </button>
               {isOpen && entry.diff && (
-                <pre className="border-t border-border/50 bg-neutral-950 p-2 font-mono text-[10px] max-h-60 overflow-auto leading-relaxed">
+                <pre className="border-t border-border/50 bg-[hsl(var(--code-bg))] p-2 font-mono text-[10px] max-h-60 overflow-auto leading-relaxed">
                   {entry.diff.split("\n").map((line, i) => (
                     <div
                       key={i}
@@ -130,7 +130,7 @@ function WorkerChangesCard({ entries }: { entries: FileChangeEntry[] }) {
                             ? "text-rose-400 bg-rose-500/10"
                             : line.startsWith("@@")
                               ? "text-sky-400"
-                              : "text-neutral-300",
+                              : "text-foreground/80",
                       )}
                     >
                       {line}
@@ -676,16 +676,16 @@ export default function TeamworkWorkerStream({
 
       {/* Collapsible Console Log */}
       {showConsole && (
-        <div className="shrink-0 h-40 border-t border-border bg-neutral-950 text-neutral-200 overflow-auto p-2.5 font-mono text-[11px] space-y-1">
+        <div className="shrink-0 h-40 border-t border-border bg-[hsl(var(--code-bg))] text-foreground/90 overflow-auto p-2.5 font-mono text-[11px] space-y-1">
           {consoleEntries.length === 0 ? (
-            <div className="text-neutral-500">No console output yet.</div>
+            <div className="text-muted-foreground">No console output yet.</div>
           ) : (
             consoleEntries.map((entry, idx) => (
               <div
                 key={`${entry.timestamp}-${idx}`}
-                className="border-b border-neutral-900 pb-1 last:border-b-0"
+                className="border-b border-border/60 pb-1 last:border-b-0"
               >
-                <span className="text-neutral-500 mr-2">
+                <span className="text-muted-foreground mr-2">
                   {entry.timestamp.slice(11, 19)}
                 </span>
                 <span

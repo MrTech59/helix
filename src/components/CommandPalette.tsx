@@ -3,12 +3,24 @@ import {
   Bot,
   FolderKanban,
   MessageSquare,
+  Palette,
   Plus,
   Search,
   Server,
   X,
 } from "lucide-react";
 import type { Project, Session } from "../types";
+import {
+  DARK_PRESET_IDS,
+  DARK_THEME_PRESETS,
+  LIGHT_PRESET_IDS,
+  LIGHT_THEME_PRESETS,
+  resolveActivePreset,
+  type AppearanceSettings,
+  type ColorMode,
+  type ThemePolarity,
+  type ThemePresetId,
+} from "../themes";
 import { cn } from "../lib/utils";
 import { Input } from "./ui/input";
 
@@ -23,16 +35,22 @@ interface CommandPaletteProps {
   onOpenBackends: () => void;
   onOpenMemory?: () => void;
   onOpenSettings?: () => void;
+  /** When provided, quick theme/mode switching commands are searchable. */
+  appearance?: AppearanceSettings;
+  systemPrefersDark?: boolean;
+  onUpdateAppearance?: (patch: Partial<AppearanceSettings>) => void;
+  onOpenAppearanceSettings?: () => void;
   onOpenMcpServers?: () => void;
   onClose: () => void;
 }
 
 interface PaletteItem {
   id: string;
-  group: "Actions" | "Projects" | "Quick Chats" | "Project Chats";
+  group: "Actions" | "Projects" | "Quick Chats" | "Project Chats" | "Appearance";
   label: string;
   subtitle?: string;
-  icon: "action" | "project" | "chat";
+  icon: "action" | "project" | "chat" | "theme";
+  keywords?: string[];
   onSelect: () => void;
 }
 
@@ -47,6 +65,10 @@ export default function CommandPalette({
   onOpenBackends,
   onOpenMemory,
   onOpenSettings,
+  appearance,
+  systemPrefersDark,
+  onUpdateAppearance,
+  onOpenAppearanceSettings,
   onOpenMcpServers,
   onClose,
 }: CommandPaletteProps) {
@@ -133,7 +155,87 @@ export default function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenAppearanceSettings
+        ? [
+            {
+              id: "action-appearance",
+              group: "Actions" as const,
+              label: "Open Appearance Settings",
+              subtitle: "Themes, accent color, font size, radius",
+              icon: "theme" as const,
+              keywords: ["theme", "appearance"],
+              onSelect: () => {
+                onOpenAppearanceSettings();
+                onClose();
+              },
+            },
+          ]
+        : []),
     ];
+
+    // Quick theme switching: revealed only while searching, so the empty
+    // Ctrl+K stays calm (T1 spec §3.3 progressive disclosure).
+    if (query.trim() && appearance && onUpdateAppearance) {
+      const activePresetId = resolveActivePreset(
+        appearance,
+        systemPrefersDark ?? true,
+      ).id;
+      const colorModes: Array<{ id: ColorMode; label: string }> = [
+        { id: "system", label: "System" },
+        { id: "dark", label: "Dark" },
+        { id: "light", label: "Light" },
+      ];
+      for (const mode of colorModes) {
+        list.push({
+          id: `theme-mode-${mode.id}`,
+          group: "Appearance",
+          label: `Color Mode: ${mode.label}`,
+          subtitle: appearance.colorMode === mode.id ? "Active" : undefined,
+          icon: "theme",
+          keywords: ["theme", "appearance", "color mode", mode.id],
+          onSelect: () => {
+            onUpdateAppearance({ colorMode: mode.id });
+            onClose();
+          },
+        });
+      }
+      const addPresetItem = (
+        id: ThemePresetId,
+        presetLabel: string,
+        polarity: ThemePolarity,
+        patch: Partial<AppearanceSettings>,
+      ) => {
+        list.push({
+          id: `theme-preset-${id}`,
+          group: "Appearance",
+          label: `Theme: ${presetLabel}`,
+          subtitle:
+            activePresetId === id
+              ? "Active"
+              : polarity === "dark"
+                ? "Dark"
+                : "Light",
+          icon: "theme",
+          keywords: ["theme", "appearance", polarity, presetLabel.toLowerCase()],
+          onSelect: () => {
+            onUpdateAppearance(patch);
+            onClose();
+          },
+        });
+      };
+      for (const id of DARK_PRESET_IDS) {
+        addPresetItem(id, DARK_THEME_PRESETS[id].label, "dark", {
+          colorMode: "dark",
+          darkPreset: id,
+        });
+      }
+      for (const id of LIGHT_PRESET_IDS) {
+        addPresetItem(id, LIGHT_THEME_PRESETS[id].label, "light", {
+          colorMode: "light",
+          lightPreset: id,
+        });
+      }
+    }
 
     for (const project of projects) {
       list.push({
@@ -185,7 +287,8 @@ export default function CommandPalette({
       (item) =>
         item.label.toLowerCase().includes(q) ||
         (item.subtitle?.toLowerCase().includes(q) ?? false) ||
-        item.group.toLowerCase().includes(q),
+        item.group.toLowerCase().includes(q) ||
+        (item.keywords ?? []).some((keyword) => keyword.includes(q)),
     );
   }, [
     projects,
@@ -198,6 +301,10 @@ export default function CommandPalette({
     onOpenAgents,
     onOpenBackends,
     onClose,
+    appearance,
+    systemPrefersDark,
+    onUpdateAppearance,
+    onOpenAppearanceSettings,
   ]);
 
   useEffect(() => {
@@ -291,6 +398,8 @@ export default function CommandPalette({
                         <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.icon === "chat" ? (
                         <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      ) : item.icon === "theme" ? (
+                        <Palette className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.id === "action-agents" ? (
                         <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.id === "action-backends" ? (

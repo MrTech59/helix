@@ -81,6 +81,40 @@ export function saveSettings(settings: AppSettings): void {
   }
 }
 
+// Appearance/theme settings are persisted under their own versioned storage key
+// ("helix_appearance") with legacy "helix_theme" migration; re-exported here so
+// settings consumers have a single import surface.
+export {
+  APPEARANCE_STORAGE_KEY,
+  LEGACY_THEME_STORAGE_KEY,
+  DEFAULT_APPEARANCE,
+  loadAppearance,
+  saveAppearance,
+  resetAppearance,
+  resolvePolarity,
+  resolveActivePreset,
+  applyThemeToDocument,
+  subscribeToSystemTheme,
+  getActiveShikiTheme,
+  subscribeToThemeChanges,
+  getThemeRevision,
+  type AppearanceSettings,
+  type ColorMode,
+  type ThemePolarity,
+  type ThemePreset,
+  type ThemePresetId,
+  type DarkThemePresetId,
+  type LightThemePresetId,
+  type AccentColorId,
+  type FontSizeScale,
+  type CornerRadiusPreset,
+  DARK_THEME_PRESETS,
+  LIGHT_THEME_PRESETS,
+  ACCENT_COLOR_PRESETS,
+  FONT_SIZE_SCALES,
+  CORNER_RADIUS_PRESETS,
+} from "./themes";
+
 export interface PersistedWorkspaceState {
   openSessionIds: string[];
   focusedSessionId: string | null;

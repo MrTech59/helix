@@ -285,7 +285,7 @@ describe("SessionTabBar", () => {
     const unfocusedTabEl = screen.getByRole("button", {
       name: quickChatSession.title,
     }).parentElement!;
-    expect(focusedTabEl.className).toContain("border-t-blue-500");
+    expect(focusedTabEl.className).toContain("border-t-primary");
     expect(focusedTabEl.className).toContain("border-b-transparent");
     expect(focusedTabEl.className).toContain("bg-background");
     expect(unfocusedTabEl.className).toContain("border-b-border");

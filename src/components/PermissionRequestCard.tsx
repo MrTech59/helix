@@ -87,12 +87,12 @@ export default function PermissionRequestCard({
         )}
       </div>
 
-      <p className="text-xs font-mono break-all text-neutral-800 dark:text-neutral-200">
+      <p className="text-xs font-mono break-all text-foreground">
         {perm.title}
       </p>
 
       {perm.rawInput !== undefined && perm.rawInput !== null && (
-        <pre className="text-xs p-2 rounded bg-white/70 dark:bg-neutral-900 overflow-auto max-h-32">
+        <pre className="text-xs p-2 rounded bg-muted/60 overflow-auto max-h-32">
           {JSON.stringify(perm.rawInput, null, 2)}
         </pre>
       )}
@@ -103,7 +103,7 @@ export default function PermissionRequestCard({
             <button
               type="button"
               onClick={() => chooseAllowScope("once")}
-              className="px-3 py-1.5 text-xs font-medium rounded-l-md bg-blue-600 text-white hover:bg-blue-700 transition-colors cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium rounded-l-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer"
             >
               Allow once
             </button>
@@ -113,7 +113,7 @@ export default function PermissionRequestCard({
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((v) => !v)}
-              className="px-2 py-1.5 rounded-r-md bg-blue-600 text-white hover:bg-blue-700 border-l border-blue-500/60 flex items-center transition-colors cursor-pointer"
+              className="px-2 py-1.5 rounded-r-md bg-primary text-primary-foreground hover:bg-primary/90 border-l border-primary/60 flex items-center transition-colors cursor-pointer"
             >
               <ChevronDown className="h-3.5 w-3.5" />
             </button>
@@ -190,7 +190,7 @@ export default function PermissionRequestCard({
             key={opt.optionId}
             type="button"
             onClick={() => onRespond(perm.requestId, opt.optionId, "once")}
-            className="px-3 py-1.5 text-xs font-medium rounded-md bg-red-600/90 text-white hover:bg-red-600 transition-colors cursor-pointer"
+            className="px-3 py-1.5 text-xs font-medium rounded-md bg-red-600/90 text-foreground hover:bg-red-600 transition-colors cursor-pointer"
           >
             {opt.name}
           </button>

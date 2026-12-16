@@ -52,7 +52,7 @@ const DEFAULT_SECTION_CAP = 5;
 
 const MONOGRAM_PALETTE = [
   "bg-rose-500/20 text-rose-400 border-rose-500/30",
-  "bg-blue-500/20 text-blue-400 border-blue-500/30",
+  "bg-primary/20 text-primary border-primary/30",
   "bg-amber-500/20 text-amber-400 border-amber-500/30",
   "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
   "bg-violet-500/20 text-violet-400 border-violet-500/30",
@@ -459,10 +459,10 @@ export default function ProjectSidebar({
           "group relative rounded-lg px-2.5 py-1.5 transition-colors border-l-2",
           renamingSessionId !== session.id && "cursor-pointer",
           isFocused
-            ? "bg-primary/10 dark:bg-white/[0.08] border-l-blue-500 text-foreground"
+            ? "bg-primary/10 border-l-primary text-foreground"
             : isOpen
-              ? "bg-accent/40 dark:bg-white/[0.03] border-l-transparent text-foreground/90 hover:bg-accent/60 dark:hover:bg-white/[0.06]"
-              : "bg-transparent border-l-transparent text-muted-foreground hover:bg-accent/40 dark:hover:bg-white/[0.04] hover:text-foreground",
+              ? "bg-accent/40 border-l-transparent text-foreground/90 hover:bg-accent/60"
+              : "bg-transparent border-l-transparent text-muted-foreground hover:bg-accent/40 hover:text-foreground",
         )}
       >
         {renamingSessionId === session.id ? (
@@ -502,7 +502,7 @@ export default function ProjectSidebar({
                   needsPerm
                     ? "bg-amber-500 animate-pulse"
                     : isRunning
-                      ? "bg-blue-500 animate-pulse"
+                      ? "bg-primary animate-pulse"
                       : isOpen
                         ? "bg-muted-foreground/45"
                         : "bg-muted-foreground/20",
@@ -540,7 +540,7 @@ export default function ProjectSidebar({
                     needsPerm
                       ? "text-amber-500 font-medium"
                       : isRunning
-                        ? "text-blue-400 font-medium"
+                        ? "text-primary font-medium"
                         : "hidden md:inline text-muted-foreground/75",
                   )}
                 >
@@ -738,13 +738,13 @@ export default function ProjectSidebar({
             aria-label="New chat"
             title="New chat (Ctrl+N)"
             onClick={onCreateStandaloneSession}
-            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-blue-500/25 bg-blue-500/10 hover:bg-blue-500/15 dark:bg-blue-500/12 dark:hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer"
+            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
-              <Plus className="h-4 w-4 text-blue-500 dark:text-blue-400 shrink-0" />
+              <Plus className="h-4 w-4 text-primary shrink-0" />
               <span className="truncate">New chat</span>
             </span>
-            <kbd className="hidden sm:inline-block text-[10px] font-mono text-blue-600/75 dark:text-blue-300/70 px-1.5 py-0.5 rounded bg-blue-500/10 dark:bg-blue-400/10 shrink-0">
+            <kbd className="hidden sm:inline-block text-[10px] font-mono text-primary/75 px-1.5 py-0.5 rounded bg-primary/10 shrink-0">
               Ctrl+N
             </kbd>
           </button>
@@ -754,7 +754,7 @@ export default function ProjectSidebar({
             title="New project"
             onClick={handleOpenCreateProject}
             className={cn(
-              "h-9 w-9 inline-flex items-center justify-center rounded-lg border border-border/80 bg-muted/50 hover:bg-accent text-foreground/75 dark:text-zinc-300 hover:text-foreground dark:hover:text-white transition-colors shrink-0 cursor-pointer",
+              "h-9 w-9 inline-flex items-center justify-center rounded-lg border border-border/80 bg-muted/50 hover:bg-accent text-foreground/75 hover:text-foreground transition-colors shrink-0 cursor-pointer",
               isCreating && "bg-accent text-foreground border-border",
             )}
           >
@@ -796,7 +796,7 @@ export default function ProjectSidebar({
               className={cn(
                 "relative h-6 w-6 inline-flex items-center justify-center rounded transition-colors",
                 statusFilter !== "all"
-                  ? "bg-blue-500/15 text-blue-500 dark:text-blue-400"
+                  ? "bg-primary/15 text-primary"
                   : showFilters
                     ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
@@ -804,7 +804,7 @@ export default function ProjectSidebar({
             >
               <ListFilter className="h-3.5 w-3.5" />
               {statusFilter !== "all" && (
-                <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-blue-500" />
+                <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-primary" />
               )}
             </button>
           </div>
@@ -1073,7 +1073,7 @@ export default function ProjectSidebar({
                   <button
                     type="button"
                     onClick={handleOpenCreateProject}
-                    className="w-full text-left p-3 rounded-lg border border-dashed border-border/70 bg-card/30 hover:bg-white/[0.04] hover:border-border transition-colors space-y-1 cursor-pointer"
+                    className="w-full text-left p-3 rounded-lg border border-dashed border-border/70 bg-card/30 hover:bg-accent/50 hover:border-border transition-colors space-y-1 cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                       <FolderPlus className="h-3.5 w-3.5 text-primary shrink-0" />
@@ -1214,7 +1214,7 @@ export default function ProjectSidebar({
           className="mx-2 mb-2 px-2.5 py-1.5 rounded-lg border border-border/80 bg-muted/60 hover:bg-accent text-xs flex items-center justify-between transition-colors"
         >
           <span className="flex items-center gap-2 font-medium text-foreground">
-            <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+            <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
             Working
           </span>
           <span className="text-[11px] text-muted-foreground tabular-nums">
@@ -1230,7 +1230,7 @@ export default function ProjectSidebar({
             size="sm"
             aria-label={`Server: ${activeBackendLabel}`}
             title={`Server: ${activeBackendLabel}`}
-            className="h-9 md:h-7 flex-1 min-w-0 justify-start gap-1.5 px-2 text-xs hover:bg-white/[0.05]"
+            className="h-9 md:h-7 flex-1 min-w-0 justify-start gap-1.5 px-2 text-xs hover:bg-accent/60"
             onClick={onOpenBackends}
           >
             <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />

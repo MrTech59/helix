@@ -171,7 +171,7 @@ export default function AppTooltipLayer() {
             ? "translate(-50%, -100%)"
             : "translate(-50%, 0)",
       }}
-      className="fixed z-[9999] pointer-events-none rounded-lg bg-zinc-900 text-zinc-100 px-2.5 py-1 text-[11px] font-medium leading-snug shadow-xl border border-zinc-700 max-w-[260px] break-words"
+      className="fixed z-[9999] pointer-events-none rounded-lg bg-popover text-popover-foreground px-2.5 py-1 text-[11px] font-medium leading-snug shadow-xl border border-border max-w-[260px] break-words"
     >
       {tooltip.text}
     </div>

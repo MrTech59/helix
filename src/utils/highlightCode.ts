@@ -1,3 +1,5 @@
+import { getActiveShikiTheme } from "../themes";
+
 const SHIKI_LANG_MAP: Record<string, string> = {
   typescript: "typescript",
   tsx: "tsx",
@@ -27,13 +29,14 @@ export function mapHelixLanguageToShiki(language: string): string | null {
 export async function highlightCodeToHtml(
   code: string,
   language: string,
+  theme: string = getActiveShikiTheme(),
 ): Promise<string | null> {
   const shikiLang = mapHelixLanguageToShiki(language);
   if (!shikiLang || !code || code.length > 200_000) {
     return null;
   }
 
-  const cacheKey = `${shikiLang}:${code}`;
+  const cacheKey = `${theme}:${shikiLang}:${code}`;
   const cached = highlightCache.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -43,7 +46,7 @@ export async function highlightCodeToHtml(
     const { codeToHtml } = await import("shiki/bundle/web");
     const html = await codeToHtml(code, {
       lang: shikiLang,
-      theme: "github-dark-default",
+      theme,
     });
     const transparentHtml = html.replace(
       /background-color:\s*#[0-9a-fA-F]+;?/g,
@@ -65,8 +68,9 @@ export async function highlightCodeToHtml(
 export async function highlightCodeToLines(
   code: string,
   language: string,
+  theme: string = getActiveShikiTheme(),
 ): Promise<string[] | null> {
-  const html = await highlightCodeToHtml(code, language);
+  const html = await highlightCodeToHtml(code, language, theme);
   if (!html) return null;
 
   const lineCount = code.split(/\r?\n/).length;

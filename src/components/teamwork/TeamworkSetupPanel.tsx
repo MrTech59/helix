@@ -1036,11 +1036,11 @@ export default function TeamworkSetupPanel({
                               Skipped
                             </span>
                           )}
-                          <span className="px-1.5 py-0.5 rounded-full bg-white/[0.04] text-[10px] text-muted-foreground">
+                          <span className="px-1.5 py-0.5 rounded-full bg-muted/50 text-[10px] text-muted-foreground">
                             {agentName}
                           </span>
                           {(modelValue || thoughtValue) && (
-                            <span className="px-1.5 py-0.5 rounded-full bg-white/[0.04] text-[10px] text-muted-foreground">
+                            <span className="px-1.5 py-0.5 rounded-full bg-muted/50 text-[10px] text-muted-foreground">
                               Custom
                             </span>
                           )}
@@ -1051,7 +1051,7 @@ export default function TeamworkSetupPanel({
 
                   {/* Expanded Inline Editor (replaces read-only body seamlessly) */}
                   {isExpanded && (
-                    <div className="px-2.5 pb-2.5 pt-2 border-t border-white/[0.06] space-y-2">
+                    <div className="px-2.5 pb-2.5 pt-2 border-t border-border/60 space-y-2">
                       <div className="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-center gap-1.5">
                         <input
                           type="text"

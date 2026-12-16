@@ -43,7 +43,8 @@ import {
   updateQuickChatPermissionPolicy,
   updateTerminalConfig,
 } from "../api";
-import type { AppSettings } from "../settings";
+import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
+import { DEFAULT_APPEARANCE, type AppearanceSettings } from "../themes";
 import type {
   BrowserConfig,
   DetectedShell,
@@ -58,6 +59,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import SecretsPanel from "./SecretsPanel";
+import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 
 export type SettingsTab =
   | "chat"
@@ -71,12 +73,14 @@ export type SettingsTab =
 
 interface SettingsModalProps {
   settings: AppSettings;
-  darkMode: boolean;
+  appearance: AppearanceSettings;
+  systemPrefersDark: boolean;
   initialTab?: SettingsTab;
   onAgentsChanged?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onResetSettings: () => void;
-  onToggleDarkMode: () => void;
+  onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
+  onResetAppearance: () => void;
   onOpenMemoryExplorer?: () => void;
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
@@ -154,12 +158,14 @@ const SHORTCUTS: Array<{ keys: string; description: string }> = [
 
 export default function SettingsModal({
   settings,
-  darkMode,
+  appearance,
+  systemPrefersDark,
   initialTab = "chat",
   onAgentsChanged,
   onUpdateSettings,
   onResetSettings,
-  onToggleDarkMode,
+  onUpdateAppearance,
+  onResetAppearance,
   onOpenMemoryExplorer,
   availableUpdate = null,
   isInstallingUpdate = false,
@@ -229,6 +235,15 @@ export default function SettingsModal({
         : activeTab === "memory" || activeTab === "browser"
           ? "Changes apply immediately"
           : null;
+
+  // Scoped reset: each preference tab resets only its own settings, and the
+  // footer button disables once that tab already equals its defaults.
+  const appearanceAtDefaults = (
+    Object.keys(DEFAULT_APPEARANCE) as Array<keyof AppearanceSettings>
+  ).every((key) => appearance[key] === DEFAULT_APPEARANCE[key]);
+  const chatSettingsAtDefaults = (
+    Object.keys(DEFAULT_SETTINGS) as Array<keyof AppSettings>
+  ).every((key) => settings[key] === DEFAULT_SETTINGS[key]);
 
   useEffect(() => {
     if (memConfig.provider !== "hindsight") {
@@ -435,7 +450,7 @@ export default function SettingsModal({
                   className={cn(
                     "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
                     selected
-                      ? "border-blue-500 bg-white/[0.06] text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
+                      ? "border-primary bg-primary/10 text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                   )}
                 >
@@ -463,7 +478,7 @@ export default function SettingsModal({
                   </p>
                 </div>
 
-                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+                <div className="border-t border-border/60 divide-y divide-border/60">
                 <ToggleRow
                   id="setting-show-thinking"
                   label="Show thinking process"
@@ -520,7 +535,7 @@ export default function SettingsModal({
                 />
                 </div>
 
-                <div className="pt-3 space-y-2 border-t border-white/[0.06]">
+                <div className="pt-3 space-y-2 border-t border-border/60">
                   <div>
                     <h3 className="text-sm font-semibold">Quick Chats</h3>
                     <p className="text-xs text-muted-foreground">
@@ -557,7 +572,7 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="pt-3 space-y-2 border-t border-white/[0.06]">
+                <div className="pt-3 space-y-2 border-t border-border/60">
                   <div>
                     <h3 className="text-sm font-semibold">Terminal</h3>
                     <p className="text-xs text-muted-foreground">
@@ -605,7 +620,7 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="pt-3 space-y-2 border-t border-white/[0.06]">
+                <div className="pt-3 space-y-2 border-t border-border/60">
                   <div>
                     <h3 className="text-sm font-semibold">Shell Control</h3>
                     <p className="text-xs text-muted-foreground">
@@ -622,7 +637,7 @@ export default function SettingsModal({
                 </div>
 
                 {isTauriEnv() && (
-                  <div className="pt-3 space-y-2 border-t border-white/[0.06]">
+                  <div className="pt-3 space-y-2 border-t border-border/60">
                     <div>
                       <h3 className="text-sm font-semibold">Desktop</h3>
                       <p className="text-xs text-muted-foreground">
@@ -721,7 +736,7 @@ export default function SettingsModal({
                 </div>
 
                 {memConfig.provider === "hindsight" && (
-                  <div className="border-l-2 border-white/[0.08] pl-3.5 space-y-2.5">
+                  <div className="border-l-2 border-border/70 pl-3.5 space-y-2.5">
                     <div className="space-y-1">
                       <label className="block font-medium">
                         Hindsight Base URL
@@ -902,7 +917,7 @@ export default function SettingsModal({
                   </div>
                 )}
 
-                <div className="border-t border-white/[0.06]">
+                <div className="border-t border-border/60">
                 <ToggleRow
                   id="setting-auto-retain"
                   label="Auto-retain completed turns"
@@ -970,7 +985,7 @@ export default function SettingsModal({
                     Uses your installed Edge/Chrome/Chromium via CDP (no bundled browser binary).
                   </p>
                 </div>
-                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+                <div className="border-t border-border/60 divide-y divide-border/60">
                 <ToggleRow
                   id="setting-browser-auto-open"
                   label="Auto-open Browser panel"
@@ -993,7 +1008,7 @@ export default function SettingsModal({
                   onChange={(v) => void patchBrowser({ headless: v })}
                 />
                 </div>
-                <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+                <div className="space-y-1.5 border-t border-border/60 pt-3">
                   <label
                     htmlFor="browser-exe-path"
                     className="block text-xs font-medium text-foreground"
@@ -1031,7 +1046,7 @@ export default function SettingsModal({
                     </p>
                   )}
                 </div>
-                <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+                <div className="space-y-1.5 border-t border-border/60 pt-3">
                   <label
                     htmlFor="browser-allowed-domains"
                     className="block text-xs font-medium text-foreground"
@@ -1058,21 +1073,11 @@ export default function SettingsModal({
             )}
 
             {activeTab === "appearance" && (
-              <div className="space-y-2.5">
-                <div className="mb-1">
-                  <h3 className="text-sm font-semibold">Appearance</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Customize the look and theme of Helix.
-                  </p>
-                </div>
-                <ToggleRow
-                  id="setting-dark-mode"
-                  label="Dark theme"
-                  description="Use dark colors across the workspace and chrome."
-                  checked={darkMode}
-                  onChange={() => onToggleDarkMode()}
-                />
-              </div>
+              <AppearanceSettingsPanel
+                appearance={appearance}
+                systemPrefersDark={systemPrefersDark}
+                onUpdateAppearance={onUpdateAppearance}
+              />
             )}
 
             {activeTab === "shortcuts" && (
@@ -1083,7 +1088,7 @@ export default function SettingsModal({
                     Quick navigation and editing shortcuts.
                   </p>
                 </div>
-                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+                <div className="border-t border-border/60 divide-y divide-border/60">
                   {SHORTCUTS.map((item) => (
                     <div
                       key={item.keys}
@@ -1108,7 +1113,7 @@ export default function SettingsModal({
                   </p>
                 </div>
 
-                <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+                <div className="border-t border-border/60 divide-y divide-border/60">
                   <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
                     <span className="text-muted-foreground">Application</span>
                     <span className="font-medium text-foreground">Helix</span>
@@ -1127,7 +1132,7 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="border-t border-white/[0.06] pt-4 space-y-2.5">
+                <div className="border-t border-border/60 pt-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
@@ -1229,7 +1234,12 @@ export default function SettingsModal({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={onResetSettings}
+                disabled={
+                  activeTab === "chat"
+                    ? chatSettingsAtDefaults
+                    : appearanceAtDefaults
+                }
+                onClick={activeTab === "chat" ? onResetSettings : onResetAppearance}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset to defaults

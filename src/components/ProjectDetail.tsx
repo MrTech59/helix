@@ -467,7 +467,7 @@ export default function ProjectDetail({
         <div className="space-y-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex flex-1 min-w-0 items-start gap-3">
-              <div className="h-10 w-10 rounded-xl bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center text-sm font-bold shrink-0">
+              <div className="h-10 w-10 rounded-xl bg-primary/15 border border-primary/30 text-primary flex items-center justify-center text-sm font-bold shrink-0">
                 {projectInitials(name || project.name)}
               </div>
               <div className="min-w-0 space-y-1">
@@ -517,7 +517,7 @@ export default function ProjectDetail({
                     title="Click to change working directory"
                     className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border/80 bg-card/50 hover:bg-accent text-xs font-mono text-muted-foreground hover:text-foreground transition-colors max-w-full"
                   >
-                    <FolderOpen className="h-3 w-3 shrink-0 text-blue-400" />
+                    <FolderOpen className="h-3 w-3 shrink-0 text-primary" />
                     <span className="truncate">
                       {workingDir || "Set working directory…"}
                     </span>
@@ -729,7 +729,7 @@ export default function ProjectDetail({
                 className={cn(
                   "px-3.5 py-2.5 sm:py-2 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap shrink-0",
                   selected
-                    ? "border-blue-500 text-foreground"
+                    ? "border-primary text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -783,7 +783,7 @@ export default function ProjectDetail({
                         {isMultiAgent ? (
                           <Users className="h-3 w-3 text-violet-400" />
                         ) : (
-                          <Sparkles className="h-3 w-3 text-blue-400" />
+                          <Sparkles className="h-3 w-3 text-primary" />
                         )}
                         <span>{prompt}</span>
                       </button>
@@ -997,7 +997,7 @@ export default function ProjectDetail({
                               setSkillContent(sk.content);
                               setShowSkillForm(true);
                             }}
-                            className="text-blue-400 hover:underline"
+                            className="text-primary hover:underline"
                           >
                             Edit
                           </button>
@@ -1023,7 +1023,7 @@ export default function ProjectDetail({
 
         {/* Tab 3: Configuration */}
         {activeTab === "config" && (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-border/60">
               <div className="space-y-1.5 py-4 first:pt-0">
                 <label
                   htmlFor="project-config-description"

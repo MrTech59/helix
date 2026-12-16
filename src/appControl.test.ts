@@ -11,6 +11,11 @@ import {
 } from "./appControl";
 import { DEFAULT_SETTINGS, type AppSettings } from "./settings";
 import type { Project, Session } from "./types";
+import {
+  DEFAULT_APPEARANCE,
+  resolvePolarity,
+  type AppearanceSettings,
+} from "./themes";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -43,6 +48,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
 
 function createMockShellContext() {
   let darkMode = true;
+  let appearance: AppearanceSettings = { ...DEFAULT_APPEARANCE };
   let sidebarOpen = true;
   let sidebarWidth = 288;
   let layoutMode: "single" | "split" | "grid" = "single";
@@ -111,6 +117,7 @@ function createMockShellContext() {
 
   const ctx: AppShellControlContext = {
     getDarkMode: () => darkMode,
+    getAppearance: () => appearance,
     getSidebarOpen: () => sidebarOpen,
     getSidebarWidth: () => sidebarWidth,
     getLayoutMode: () => layoutMode,
@@ -127,6 +134,10 @@ function createMockShellContext() {
 
     setDarkMode: vi.fn((d) => {
       darkMode = d;
+    }),
+    setAppearance: vi.fn((patch: Partial<AppearanceSettings>) => {
+      appearance = { ...appearance, ...patch };
+      darkMode = resolvePolarity(appearance) === "dark";
     }),
     setSidebarOpen: vi.fn((o) => {
       sidebarOpen = o;
@@ -263,7 +274,7 @@ describe("appControl dispatcher & registry", () => {
     );
     expect(lightRes).toEqual({
       ok: true,
-      result: { theme: "light", requested: "light" },
+      result: { theme: "light", requested: "light", colorMode: "light" },
       errorCode: null,
       errorMessage: null,
     });
@@ -279,7 +290,11 @@ describe("appControl dispatcher & registry", () => {
       ctx,
     );
     expect(toggleRes.ok).toBe(true);
-    expect(toggleRes.result).toEqual({ theme: "dark", requested: "toggle" });
+    expect(toggleRes.result).toEqual({
+      theme: "dark",
+      requested: "toggle",
+      colorMode: "dark",
+    });
 
     const invalidRes = await dispatcher.execute(
       {
@@ -292,6 +307,91 @@ describe("appControl dispatcher & registry", () => {
     );
     expect(invalidRes.ok).toBe(false);
     expect(invalidRes.errorCode).toBe("INVALID_PARAMS");
+  });
+
+  it("app_set_theme persists system mode and accepts preset/accent/font/radius params", async () => {
+    const dispatcher = createDefaultAppControlDispatcher();
+    const { ctx } = createMockShellContext();
+
+    const systemRes = await dispatcher.execute(
+      {
+        requestId: "s1",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { theme: "system" },
+      },
+      ctx,
+    );
+    expect(systemRes.ok).toBe(true);
+    expect(systemRes.result).toMatchObject({
+      requested: "system",
+      colorMode: "system",
+    });
+    expect(ctx.getAppearance().colorMode).toBe("system");
+
+    const presetRes = await dispatcher.execute(
+      {
+        requestId: "s2",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: {
+          theme: "dark",
+          preset: "tokyo-night",
+          accentColor: "violet",
+          fontSize: "comfortable",
+          cornerRadius: "sharp",
+        },
+      },
+      ctx,
+    );
+    expect(presetRes.ok).toBe(true);
+    expect(presetRes.result).toMatchObject({
+      theme: "dark",
+      colorMode: "dark",
+    });
+    expect(ctx.getAppearance()).toMatchObject({
+      darkPreset: "tokyo-night",
+      accentColor: "violet",
+      fontSize: "comfortable",
+      cornerRadius: "sharp",
+    });
+
+    const lightPresetRes = await dispatcher.execute(
+      {
+        requestId: "s3",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { theme: "light", preset: "warm-alabaster" },
+      },
+      ctx,
+    );
+    expect(lightPresetRes.ok).toBe(true);
+    expect(lightPresetRes.result).toMatchObject({
+      theme: "light",
+      colorMode: "light",
+    });
+    expect(ctx.getAppearance()).toMatchObject({
+      lightPreset: "warm-alabaster",
+    });
+
+    for (const badParams of [
+      { theme: "dark", preset: "gruvbox" },
+      { theme: "dark", accentColor: "chartreuse" },
+      { theme: "dark", fontSize: "huge" },
+      { theme: "dark", cornerRadius: "pill" },
+    ]) {
+      const badRes = await dispatcher.execute(
+        {
+          requestId: "s4",
+          sessionId: "sess-1",
+          action: "app_set_theme",
+          params: badParams,
+        },
+        ctx,
+      );
+      expect(badRes.ok).toBe(false);
+      expect(badRes.errorCode).toBe("INVALID_PARAMS");
+    }
   });
 
   it("handles app_set_sidebar and app_set_layout with range validation", async () => {

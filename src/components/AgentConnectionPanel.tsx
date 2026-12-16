@@ -695,7 +695,7 @@ export default function AgentConnectionPanel({
                           onClick={() => handlePresetChange(chip.id)}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
                             active
-                              ? "border-blue-500/40 bg-blue-500/15 text-blue-400"
+                              ? "border-primary/40 bg-primary/15 text-primary"
                               : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-accent/60"
                           }`}
                         >
@@ -1261,7 +1261,7 @@ export default function AgentConnectionPanel({
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           {conn.is_default ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 border border-blue-500/30 text-[10px] font-medium">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 text-[10px] font-medium">
                               <Star className="h-2.5 w-2.5 fill-current" />
                               Default
                             </span>

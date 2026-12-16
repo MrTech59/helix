@@ -196,7 +196,7 @@ export default function TeamworkDagGraph({
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-background">
       {/* Run summary bar */}
-      <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3 text-xs">
+      <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3 text-xs">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-semibold text-foreground">
             Execution Graph (DAG)
@@ -460,7 +460,7 @@ export default function TeamworkDagGraph({
                       }
                     }}
                     className={cn(
-                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 dark:hover:border-white/15 hover:bg-card/80 dark:hover:bg-zinc-900/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 hover:bg-card/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                       isTaskRunning(task.status)
                         ? roleMeta.activeCardClass
                         : "border-border/80",
@@ -510,7 +510,7 @@ export default function TeamworkDagGraph({
 
                     {/* Description (2-line clamp; click card to open Task Inspector Modal) */}
                     {task.description && (
-                      <p className="text-[11px] text-muted-foreground dark:text-zinc-400 line-clamp-2 leading-relaxed">
+                      <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
                         {task.description}
                       </p>
                     )}

@@ -264,14 +264,14 @@ export default function BackendSwitcherPanel({
       aria-modal="true"
       aria-label="Backends & Paired Devices"
     >
-      <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] overflow-auto bg-white dark:bg-neutral-900 rounded-xl shadow-xl p-4 sm:p-6 space-y-5 sm:space-y-6">
+      <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] overflow-auto bg-card rounded-xl shadow-xl p-4 sm:p-6 space-y-5 sm:space-y-6">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg sm:text-xl font-bold truncate">Backends & Paired Devices</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close backends modal"
-            className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 shrink-0"
+            className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
           >
             ✕
           </button>
@@ -289,20 +289,20 @@ export default function BackendSwitcherPanel({
             <div
               className={`flex items-center justify-between p-3 rounded border ${
                 activeId === "local"
-                  ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40"
-                  : "border-neutral-200 dark:border-neutral-800"
+                  ? "border-primary bg-primary/10"
+                  : "border-border"
               }`}
             >
               <div>
                 <div className="font-medium text-sm">Local (This machine)</div>
-                <div className="text-xs text-neutral-500">
+                <div className="text-xs text-muted-foreground">
                   Embedded Tauri SQLite & local ACP processes
                 </div>
               </div>
               <button
                 onClick={() => selectBackend("local")}
                 disabled={activeId === "local"}
-                className="px-3 py-1 text-xs rounded bg-blue-600 text-white disabled:opacity-50"
+                className="px-3 py-1 text-xs rounded bg-primary text-primary-foreground disabled:opacity-50"
               >
                 {activeId === "local" ? "Active" : "Switch"}
               </button>
@@ -314,20 +314,20 @@ export default function BackendSwitcherPanel({
               key={r.id}
               className={`flex items-center justify-between p-3 rounded border ${
                 activeId === r.id
-                  ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40"
-                  : "border-neutral-200 dark:border-neutral-800"
+                  ? "border-primary bg-primary/10"
+                  : "border-border"
               }`}
             >
               <div className="min-w-0 mr-2">
                 <div className="font-medium text-sm truncate">
                   {r.name}{" "}
                   {r.os && (
-                    <span className="text-xs font-normal text-neutral-500">
+                    <span className="text-xs font-normal text-muted-foreground">
                       ({r.os})
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-neutral-500 font-mono truncate">
+                <div className="text-xs text-muted-foreground font-mono truncate">
                   {r.url}
                 </div>
               </div>
@@ -335,7 +335,7 @@ export default function BackendSwitcherPanel({
                 <button
                   onClick={() => selectBackend(r.id)}
                   disabled={activeId === r.id}
-                  className="px-3 py-1 text-xs rounded bg-blue-600 text-white disabled:opacity-50"
+                  className="px-3 py-1 text-xs rounded bg-primary text-primary-foreground disabled:opacity-50"
                 >
                   {activeId === r.id ? "Active" : "Switch"}
                 </button>
@@ -355,7 +355,7 @@ export default function BackendSwitcherPanel({
         </div>
 
         {isTauriEnv() && (
-          <div className="space-y-3 border-t border-neutral-200 dark:border-neutral-800 pt-4">
+          <div className="space-y-3 border-t border-border pt-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
@@ -366,13 +366,13 @@ export default function BackendSwitcherPanel({
                     className={`px-2 py-0.5 text-[11px] rounded-full font-medium ${
                       embeddedStatus?.running
                         ? "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
-                        : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
+                        : "bg-muted text-muted-foreground"
                     }`}
                   >
                     {embeddedStatus?.running ? "Running" : "Stopped"}
                   </span>
                 </div>
-                <p className="text-xs text-neutral-500">
+                <p className="text-xs text-muted-foreground">
                   Serve the Helix web UI & API directly from this desktop app for
                   browser or mobile access.
                 </p>
@@ -386,8 +386,8 @@ export default function BackendSwitcherPanel({
                 onClick={handleToggleEmbeddedServer}
                 className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
                   embeddedStatus?.enabled
-                    ? "bg-blue-600 border-blue-600"
-                    : "bg-neutral-200 dark:bg-neutral-700 border-neutral-300 dark:border-neutral-600"
+                    ? "bg-primary border-primary"
+                    : "bg-muted border-border"
                 }`}
               >
                 <span
@@ -424,24 +424,24 @@ export default function BackendSwitcherPanel({
                 aria-label="Remote server port"
                 value={embeddedPort}
                 onChange={(e) => setEmbeddedPort(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+                className="px-2.5 py-1.5 text-xs font-mono rounded border border-border bg-background"
                 placeholder="7878"
               />
               <button
                 type="button"
                 disabled={embeddedBusy}
                 onClick={handleApplyEmbeddedConfig}
-                className="px-3 py-1.5 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-50"
+                className="px-3 py-1.5 text-xs rounded border border-border hover:bg-accent disabled:opacity-50"
               >
                 Apply bind & port
               </button>
             </div>
 
             {embeddedStatus?.running && (
-              <div className="p-3 rounded bg-neutral-100 dark:bg-neutral-800/70 space-y-2.5">
+              <div className="p-3 rounded bg-muted/70 space-y-2.5">
                 <div className="space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-neutral-500 shrink-0">Local URL:</span>
+                    <span className="text-muted-foreground shrink-0">Local URL:</span>
                     <span className="font-mono truncate flex-1">
                       {embeddedStatus.localUrl}
                     </span>
@@ -450,14 +450,14 @@ export default function BackendSwitcherPanel({
                       onClick={() =>
                         copyEmbeddedText("local", embeddedStatus.localUrl)
                       }
-                      className="px-2 py-0.5 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                      className="px-2 py-0.5 rounded border border-border hover:bg-accent shrink-0"
                     >
                       {copiedEmbeddedKey === "local" ? "Copied" : "Copy"}
                     </button>
                   </div>
                   {embeddedStatus.lanUrl && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-neutral-500 shrink-0">LAN URL:</span>
+                      <span className="text-muted-foreground shrink-0">LAN URL:</span>
                       <span className="font-mono truncate flex-1">
                         {embeddedStatus.lanUrl}
                       </span>
@@ -466,7 +466,7 @@ export default function BackendSwitcherPanel({
                         onClick={() =>
                           copyEmbeddedText("lan", embeddedStatus.lanUrl!)
                         }
-                        className="px-2 py-0.5 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                        className="px-2 py-0.5 rounded border border-border hover:bg-accent shrink-0"
                       >
                         {copiedEmbeddedKey === "lan" ? "Copied" : "Copy"}
                       </button>
@@ -481,14 +481,14 @@ export default function BackendSwitcherPanel({
                   <button
                     type="button"
                     onClick={handleGenerateEmbeddedPairing}
-                    className="px-3 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700"
+                    className="px-3 py-1 text-xs rounded bg-primary text-primary-foreground hover:bg-primary/90"
                   >
                     Generate pairing code
                   </button>
                 </div>
 
                 {embeddedPairing && (
-                  <div className="p-2.5 rounded bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 space-y-2">
+                  <div className="p-2.5 rounded bg-card border border-border space-y-2">
                     <div className="text-xs font-mono">
                       Pairing code (10 min):{" "}
                       <strong>{embeddedPairing.code}</strong>
@@ -498,20 +498,20 @@ export default function BackendSwitcherPanel({
                         readOnly
                         value={embeddedPairing.pairingUrl}
                         aria-label="Embedded pairing URL"
-                        className="flex-1 px-2 py-1 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800"
+                        className="flex-1 px-2 py-1 text-xs font-mono rounded border border-border bg-muted/50"
                       />
                       <button
                         type="button"
                         onClick={() =>
                           copyEmbeddedText("pair", embeddedPairing.pairingUrl)
                         }
-                        className="px-2.5 py-1 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                        className="px-2.5 py-1 text-xs rounded border border-border hover:bg-accent shrink-0"
                       >
                         {copiedEmbeddedKey === "pair" ? "Copied" : "Copy link"}
                       </button>
                     </div>
                     {embeddedPairing.qrSvg && (
-                      <div className="flex justify-center p-2 bg-white rounded border border-neutral-200 w-fit">
+                      <div className="flex justify-center p-2 bg-white rounded border border-border w-fit">
                         <img
                           alt="Embedded pairing QR code"
                           src={`data:image/svg+xml;utf8,${encodeURIComponent(embeddedPairing.qrSvg)}`}
@@ -524,17 +524,17 @@ export default function BackendSwitcherPanel({
 
                 {embeddedDevices.length > 0 && (
                   <div className="space-y-1 pt-1">
-                    <div className="text-[11px] font-medium text-neutral-500">
+                    <div className="text-[11px] font-medium text-muted-foreground">
                       Paired devices
                     </div>
                     {embeddedDevices.map((d) => (
                       <div
                         key={d.id}
-                        className="flex items-center justify-between text-xs p-1.5 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900"
+                        className="flex items-center justify-between text-xs p-1.5 rounded border border-border bg-card"
                       >
                         <div>
                           <span className="font-medium">{d.device_name}</span>{" "}
-                          <span className="text-neutral-500 font-mono">
+                          <span className="text-muted-foreground font-mono">
                             ({d.device_id.slice(0, 8)}…)
                           </span>
                         </div>
@@ -554,29 +554,29 @@ export default function BackendSwitcherPanel({
           </div>
         )}
 
-        <form onSubmit={handlePair} className="space-y-3 border-t border-neutral-200 dark:border-neutral-800 pt-4">
+        <form onSubmit={handlePair} className="space-y-3 border-t border-border pt-4">
           <h3 className="text-sm font-semibold">Pair a remote Helix server</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <input
-              className="px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono"
+              className="px-3 py-2 text-sm rounded border border-border bg-background font-mono"
               placeholder="Server URL (e.g. http://100.x.y.z:7878)"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
             <input
-              className="px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono uppercase"
+              className="px-3 py-2 text-sm rounded border border-border bg-background font-mono uppercase"
               placeholder="Pairing code (e.g. ABCD-1234)"
               value={code}
               onChange={(e) => setCode(e.target.value)}
             />
             <input
-              className="px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+              className="px-3 py-2 text-sm rounded border border-border bg-background"
               placeholder="Server label (optional)"
               value={serverName}
               onChange={(e) => setServerName(e.target.value)}
             />
             <input
-              className="px-3 py-2 text-sm rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800"
+              className="px-3 py-2 text-sm rounded border border-border bg-background"
               placeholder="This device name"
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
@@ -585,14 +585,14 @@ export default function BackendSwitcherPanel({
           <button
             type="submit"
             disabled={isPairing}
-            className="px-4 py-2 text-sm rounded bg-green-600 text-white hover:bg-green-700 disabled:opacity-50"
+            className="px-4 py-2 text-sm rounded bg-green-600 text-foreground hover:bg-green-700 disabled:opacity-50"
           >
             {isPairing ? "Pairing…" : "Pair & Connect"}
           </button>
         </form>
 
         {activeRemote && (
-          <div className="space-y-3 border-t border-neutral-200 dark:border-neutral-800 pt-4">
+          <div className="space-y-3 border-t border-border pt-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">
                 Devices paired to {activeRemote.name}
@@ -600,13 +600,13 @@ export default function BackendSwitcherPanel({
               <button
                 type="button"
                 onClick={handleGenerateCode}
-                className="px-3 py-1 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="px-3 py-1 text-xs rounded border border-border hover:bg-accent"
               >
                 Generate pairing code
               </button>
             </div>
             {pairingInfo && (
-              <div className="p-3 rounded bg-neutral-100 dark:bg-neutral-800 space-y-3">
+              <div className="p-3 rounded bg-muted space-y-3">
                 <div className="text-sm font-mono">
                   New pairing code (10 min): <strong>{pairingInfo.code}</strong>
                 </div>
@@ -616,19 +616,19 @@ export default function BackendSwitcherPanel({
                       readOnly
                       value={pairingInfo.pairingUrl}
                       aria-label="Pairing URL"
-                      className="flex-1 px-2 py-1 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900"
+                      className="flex-1 px-2 py-1 text-xs font-mono rounded border border-border bg-card"
                     />
                     <button
                       type="button"
                       onClick={handleCopyPairingUrl}
-                      className="px-2.5 py-1 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-700 shrink-0"
+                      className="px-2.5 py-1 text-xs rounded border border-border hover:bg-accent shrink-0"
                     >
                       {copiedUrl ? "Copied" : "Copy link"}
                     </button>
                   </div>
                 )}
                 {pairingInfo.qrSvg && (
-                  <div className="flex justify-center p-2 bg-white rounded border border-neutral-200 w-fit">
+                  <div className="flex justify-center p-2 bg-white rounded border border-border w-fit">
                     <img
                       alt="Pairing QR code"
                       src={`data:image/svg+xml;utf8,${encodeURIComponent(pairingInfo.qrSvg)}`}
@@ -642,11 +642,11 @@ export default function BackendSwitcherPanel({
               {devices.map((d) => (
                 <div
                   key={d.id}
-                  className="flex items-center justify-between text-xs p-2 rounded border border-neutral-200 dark:border-neutral-800"
+                  className="flex items-center justify-between text-xs p-2 rounded border border-border"
                 >
                   <div>
                     <span className="font-medium">{d.device_name}</span>{" "}
-                    <span className="text-neutral-500 font-mono">
+                    <span className="text-muted-foreground font-mono">
                       ({d.device_id.slice(0, 8)}…)
                     </span>
                   </div>

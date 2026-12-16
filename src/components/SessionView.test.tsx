@@ -2040,7 +2040,7 @@ describe("SessionView", () => {
 
     const userPromptEl = await screen.findByText("Hello");
     const userBubble = userPromptEl.parentElement!;
-    expect(userBubble.className).toContain("dark:bg-[#1a1d24]");
+    expect(userBubble.className).toContain("bg-secondary");
     expect(userBubble.className).not.toContain("bg-blue-600");
 
     expect(screen.getByTestId("reading-column").className).toContain(
@@ -2060,8 +2060,8 @@ describe("SessionView", () => {
     expect(rememberBtn).not.toHaveAttribute("title");
     const rememberTooltip = rememberBtn.querySelector('[role="tooltip"]')!;
     expect(rememberTooltip).toHaveTextContent("Save to memory");
-    expect(rememberTooltip.className).toContain("bg-zinc-900");
-    expect(rememberTooltip.className).toContain("border-zinc-700");
+    expect(rememberTooltip.className).toContain("bg-popover");
+    expect(rememberTooltip.className).toContain("border-border");
 
     const input = screen.getByPlaceholderText("Type a message...");
     await user.type(input, "Next question");
@@ -2969,7 +2969,7 @@ describe("SessionView", () => {
       const msgText = screen.getByText("Flat tiled response");
       const msgWrapper = msgText.closest(".group");
       expect(msgWrapper).not.toBeNull();
-      expect(msgWrapper!.className).not.toContain("border-neutral-800");
+      expect(msgWrapper!.className).not.toContain("border-border");
       expect(screen.getByLabelText("Response time: 5.0s")).toHaveAttribute(
         "title",
         "Response time: 5.0s",
