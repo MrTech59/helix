@@ -194,6 +194,22 @@ export default function TeamworkSetupPanel({
   );
   const inFlightProbesRef = useRef<Set<string>>(new Set());
 
+  const teamworkSupportedAgents = useMemo(
+    () => agents.filter((a) => a.transport !== "hermes-gateway"),
+    [agents],
+  );
+  const unsupportedRoleOrDefault = useMemo(() => {
+    const isUnsupported = (id?: string | null) =>
+      Boolean(
+        id &&
+          agents.some((a) => a.id === id && a.transport === "hermes-gateway"),
+      );
+    return (
+      isUnsupported(defaultAgentId) ||
+      config.roles.some((r) => isUnsupported(r.agentConnectionId))
+    );
+  }, [agents, config.roles, defaultAgentId]);
+
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
 
   const isPresetDirty = useMemo(() => {
@@ -587,6 +603,17 @@ export default function TeamworkSetupPanel({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto">
+
+      {unsupportedRoleOrDefault && (
+        <div
+          role="alert"
+          className="mx-3.5 mt-2.5 px-2.5 py-2 rounded-md border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-200 leading-relaxed"
+        >
+          Hermes Remote HTTP Gateway does not support Teamwork MCP tools and
+          cannot be used in a team. Select a local or SSH ACP agent for each
+          role.
+        </div>
+      )}
 
       {/* Preset Bar */}
       <div className="px-3.5 py-2.5 border-b border-border/60 space-y-2">
@@ -1070,12 +1097,25 @@ export default function TeamworkSetupPanel({
                         <SearchableConfigSelect
                           ariaLabel={`Agent for ${role.label}`}
                           optionName="Agent"
-                          choices={agents.map((a) => ({
+                          choices={teamworkSupportedAgents.map((a) => ({
                             value: a.id,
                             name: a.name,
                           }))}
-                          value={role.agentConnectionId ?? ""}
-                          emptyOptionLabel="Session default agent"
+                          value={
+                            teamworkSupportedAgents.some(
+                              (a) => a.id === role.agentConnectionId,
+                            )
+                              ? (role.agentConnectionId ?? "")
+                              : ""
+                          }
+                          emptyOptionLabel={
+                            defaultAgentId &&
+                            !teamworkSupportedAgents.some(
+                              (a) => a.id === defaultAgentId,
+                            )
+                              ? "Select a supported agent…"
+                              : "Session default agent"
+                          }
                           variant="compact"
                           triggerClassName="min-w-0 w-full h-7 px-2 text-xs"
                           onChange={(val) =>

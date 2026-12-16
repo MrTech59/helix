@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -630,7 +631,7 @@ export default function SessionView({
   const [sidePanelTab, setSidePanelTab] = useState<
     SidePanelTabId | "launcher"
   >("launcher");
-  const openSidePanelTab = (tab: SidePanelTabId) => {
+  const openSidePanelTab = useCallback((tab: SidePanelTabId) => {
     if (tab === "files") {
       setHasOpenedFilesView(true);
     }
@@ -639,7 +640,7 @@ export default function SessionView({
     );
     setSidePanelTab(tab);
     setShowSidePanel(true);
-  };
+  }, []);
   const closeSidePanelTab = (tab: SidePanelTabId) => {
     setOpenSidePanelTabs((prev) => {
       const idx = prev.indexOf(tab);
@@ -651,18 +652,21 @@ export default function SessionView({
       return next;
     });
   };
-  const openWorkspaceFile = (
-    filePath: string,
-    range?: { startLine: number; endLine?: number },
-  ) => {
-    setWorkspaceFileRequest({
-      path: filePath,
-      startLine: range?.startLine,
-      endLine: range?.endLine,
-      nonce: Date.now(),
-    });
-    openSidePanelTab("files");
-  };
+  const openWorkspaceFile = useCallback(
+    (
+      filePath: string,
+      range?: { startLine: number; endLine?: number },
+    ) => {
+      setWorkspaceFileRequest({
+        path: filePath,
+        startLine: range?.startLine,
+        endLine: range?.endLine,
+        nonce: Date.now(),
+      });
+      openSidePanelTab("files");
+    },
+    [openSidePanelTab],
+  );
   const [browserState, setBrowserState] = useState<BrowserState>({
     url: "",
     title: "",
@@ -815,6 +819,51 @@ export default function SessionView({
   >({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const consoleBottomRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const hasInitialScrolledRef = useRef(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
+  const INITIAL_VISIBLE_MESSAGES = 80;
+  const [visibleMessageCount, setVisibleMessageCount] = useState(
+    INITIAL_VISIBLE_MESSAGES,
+  );
+
+  const scrollToBottomInstant = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (el && el.scrollHeight > el.clientHeight) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      bottomRef.current?.scrollIntoView({ behavior: "auto" });
+    }
+  }, []);
+
+  const handleJumpToLatest = useCallback(() => {
+    isNearBottomRef.current = true;
+    setShowJumpToLatest(false);
+    setHasUnreadBelow(false);
+    const el = messagesContainerRef.current;
+    if (el && typeof el.scrollTo === "function" && el.scrollHeight > el.clientHeight) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else if (el && el.scrollHeight > el.clientHeight) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    setSelectionAction(null);
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 96;
+    isNearBottomRef.current = nearBottom;
+    const hasOverflow = el.scrollHeight - el.clientHeight > 120;
+    setShowJumpToLatest(!nearBottom && hasOverflow);
+    if (nearBottom) {
+      setHasUnreadBelow(false);
+    }
+  }, []);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const [selectionAction, setSelectionAction] = useState<{
     text: string;
@@ -846,6 +895,11 @@ export default function SessionView({
     setPlanEntries([]);
     setLiveSubagents([]);
     setSwarmMembers([]);
+    isNearBottomRef.current = true;
+    hasInitialScrolledRef.current = false;
+    setShowJumpToLatest(false);
+    setHasUnreadBelow(false);
+    setVisibleMessageCount(INITIAL_VISIBLE_MESSAGES);
 
     const applyHydratedLiveState = (
       liveState: Awaited<ReturnType<typeof getSessionLiveState>> | undefined,
@@ -1510,10 +1564,37 @@ export default function SessionView({
   }, [isLoading]);
 
   useEffect(() => {
-    if (activeSettings.autoScrollChat) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (messages.length === 0) return;
+
+    if (!hasInitialScrolledRef.current) {
+      hasInitialScrolledRef.current = true;
+      if (activeSettings.autoScrollChat) {
+        scrollToBottomInstant();
+        window.requestAnimationFrame(() => {
+          if (isNearBottomRef.current) {
+            scrollToBottomInstant();
+          }
+        });
+      }
+      return;
     }
-  }, [messages, activeSettings.autoScrollChat]);
+
+    if (activeSettings.autoScrollChat && isNearBottomRef.current) {
+      scrollToBottomInstant();
+    } else if (!isNearBottomRef.current) {
+      setHasUnreadBelow(true);
+      const el = messagesContainerRef.current;
+      if (!el || el.scrollHeight - el.clientHeight > 120) {
+        setShowJumpToLatest(true);
+      }
+    }
+  }, [
+    messages,
+    streamingThought,
+    toolCalls.length,
+    activeSettings.autoScrollChat,
+    scrollToBottomInstant,
+  ]);
 
   useEffect(() => {
     const resolveConfigLabel = (key: "mode" | "model"): string | null => {
@@ -1752,6 +1833,9 @@ export default function SessionView({
     if (!usingOverride && isConnectingAgent) return;
     if (!fromQueue) {
       onDraftActivity?.();
+      isNearBottomRef.current = true;
+      setShowJumpToLatest(false);
+      setHasUnreadBelow(false);
     }
     const text =
       stringOverride !== null
@@ -3656,7 +3740,7 @@ export default function SessionView({
             viewportRef={messagesContainerRef}
             onMouseUp={updateSelectionAction}
             onKeyUp={updateSelectionAction}
-            onScroll={() => setSelectionAction(null)}
+            onScroll={handleMessagesScroll}
             className={isCenteredEmptyChat ? "flex-none mt-auto" : "flex-1 min-h-0"}
             viewportClassName={cn(
               "overscroll-contain",
@@ -3875,9 +3959,46 @@ export default function SessionView({
               }}
             />
           ) : null;
+          const hiddenMessageCount = Math.max(
+            0,
+            messages.length - visibleMessageCount,
+          );
+          const visibleStartIdx = hiddenMessageCount;
+          const visibleMessages =
+            hiddenMessageCount > 0
+              ? messages.slice(visibleStartIdx)
+              : messages;
+          const handleLoadEarlierMessages = () => {
+            const el = messagesContainerRef.current;
+            const prevScrollHeight = el?.scrollHeight ?? 0;
+            const prevScrollTop = el?.scrollTop ?? 0;
+            setVisibleMessageCount((prev) => prev + INITIAL_VISIBLE_MESSAGES);
+            if (el) {
+              window.requestAnimationFrame(() => {
+                const delta = el.scrollHeight - prevScrollHeight;
+                if (delta > 0) {
+                  el.scrollTop = prevScrollTop + delta;
+                }
+              });
+            }
+          };
           return (
             <>
-              {messages.map((msg, idx) => {
+              {hiddenMessageCount > 0 && (
+                <div className="flex justify-center pb-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleLoadEarlierMessages}
+                    className="h-7 rounded-full px-3 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    Show earlier messages ({hiddenMessageCount} hidden)
+                  </Button>
+                </div>
+              )}
+              {visibleMessages.map((msg, visibleOffset) => {
+                const idx = visibleStartIdx + visibleOffset;
                 const renderedMsg = (() => {
           if (msg.role === "subagent") {
             return null;
@@ -4514,6 +4635,26 @@ export default function SessionView({
             }
           }}
         >
+        {showJumpToLatest &&
+          !isCenteredEmptyChat &&
+          !(activeTeamworkRun && teamworkCanvasTab === "dag") && (
+            <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 z-20 flex justify-center">
+              <button
+                type="button"
+                aria-label="Jump to latest messages"
+                onClick={handleJumpToLatest}
+                className={cn(
+                  "pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-md transition-all cursor-pointer",
+                  hasUnreadBelow
+                    ? "border-primary/60 bg-primary text-primary-foreground hover:bg-primary/90"
+                    : "border-border bg-card/95 text-foreground hover:bg-accent",
+                )}
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+                <span>{hasUnreadBelow ? "New messages" : "Jump to latest"}</span>
+              </button>
+            </div>
+          )}
         {subagentRuns.length > 0 && (
           <div className="relative mb-2 flex items-center justify-between">
             <button

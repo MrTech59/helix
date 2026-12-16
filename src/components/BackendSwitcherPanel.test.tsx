@@ -61,6 +61,12 @@ describe("BackendSwitcherPanel", () => {
     );
 
     expect(screen.getByText("Local (This machine)")).toBeInTheDocument();
+    // Pairing form is not shown inline by default
+    expect(
+      screen.queryByPlaceholderText("Pairing code (e.g. ABCD-1234)"),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Add Server/i }));
 
     await user.type(
       screen.getByPlaceholderText("Pairing code (e.g. ABCD-1234)"),

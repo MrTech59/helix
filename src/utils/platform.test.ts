@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatShortcut, isMacOs } from "./platform";
+import {
+  detectDesktopOs,
+  formatShortcut,
+  getAutostartLabel,
+  isMacOs,
+} from "./platform";
 
 describe("platform utilities", () => {
   it("detects macOS from navigator.platform or userAgent", () => {
@@ -27,5 +32,14 @@ describe("platform utilities", () => {
     expect(formatShortcut("K", { platform: "MacIntel" })).toBe("⌘K");
     expect(formatShortcut("K", { platform: "Win32" })).toBe("Ctrl+K");
     expect(formatShortcut("K", { platform: "Linux x86_64" })).toBe("Ctrl+K");
+  });
+
+  it("returns platform-appropriate autostart labels", () => {
+    expect(detectDesktopOs({ platform: "Win32" })).toBe("windows");
+    expect(detectDesktopOs({ platform: "MacIntel" })).toBe("macos");
+    expect(detectDesktopOs({ platform: "Linux x86_64" })).toBe("linux");
+    expect(getAutostartLabel({ platform: "Win32" })).toBe("Start with Windows");
+    expect(getAutostartLabel({ platform: "MacIntel" })).toBe("Start with macOS");
+    expect(getAutostartLabel({ platform: "Linux x86_64" })).toBe("Start on login");
   });
 });

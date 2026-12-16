@@ -1,4 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Check,
+  Copy,
+  Laptop,
+  Plus,
+  QrCode,
+  Server,
+  Settings2,
+  Smartphone,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   generateRemotePairingCode,
   getActiveBackendId,
@@ -22,6 +35,9 @@ import {
   setEmbeddedServerConfig,
 } from "../api";
 import SearchableConfigSelect from "./SearchableConfigSelect";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import type {
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
@@ -40,6 +56,9 @@ export default function BackendSwitcherPanel({
     listRemoteBackends(),
   );
   const [activeId, setActiveId] = useState<string>(() => getActiveBackendId());
+
+  // Add / Pair Remote Server modal state
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [url, setUrl] = useState(() =>
     isTauriEnv() ? "http://127.0.0.1:7878" : window.location.origin,
   );
@@ -48,15 +67,23 @@ export default function BackendSwitcherPanel({
     isTauriEnv() ? "Helix Desktop" : "Mobile / Web Browser",
   );
   const [serverName, setServerName] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [isPairing, setIsPairing] = useState(false);
 
-  const [pairingInfo, setPairingInfo] = useState<PairingCodeResponse | null>(null);
+  // Main panel error
+  const [error, setError] = useState<string | null>(null);
+
+  // Active remote paired devices & pairing modal
+  const [pairingInfo, setPairingInfo] = useState<PairingCodeResponse | null>(
+    null,
+  );
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [devices, setDevices] = useState<PairedDeviceInfo[]>([]);
 
+  // Embedded server (Tauri desktop)
   const [embeddedStatus, setEmbeddedStatus] =
     useState<EmbeddedServerStatus | null>(null);
+  const [isEmbeddedConfigOpen, setIsEmbeddedConfigOpen] = useState(false);
   const [embeddedHost, setEmbeddedHost] = useState("0.0.0.0");
   const [embeddedPort, setEmbeddedPort] = useState("7878");
   const [embeddedBusy, setEmbeddedBusy] = useState(false);
@@ -70,6 +97,54 @@ export default function BackendSwitcherPanel({
   );
 
   const activeRemote = getActiveRemoteBackend();
+
+  const closeAddModal = useCallback(() => {
+    setCode("");
+    setServerName("");
+    setModalError(null);
+    setIsAddModalOpen(false);
+  }, []);
+
+  const hasSubModal =
+    isAddModalOpen ||
+    isEmbeddedConfigOpen ||
+    pairingInfo !== null ||
+    embeddedPairing !== null;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (isAddModalOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAddModal();
+      } else if (isEmbeddedConfigOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsEmbeddedConfigOpen(false);
+      } else if (pairingInfo) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPairingInfo(null);
+      } else if (embeddedPairing) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEmbeddedPairing(null);
+      } else {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    closeAddModal,
+    embeddedPairing,
+    isAddModalOpen,
+    isEmbeddedConfigOpen,
+    onClose,
+    pairingInfo,
+  ]);
 
   const refreshEmbeddedServer = async () => {
     if (!isTauriEnv()) return;
@@ -118,20 +193,19 @@ export default function BackendSwitcherPanel({
 
   const handlePair = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setModalError(null);
     if (!url.trim() || !code.trim()) {
-      setError("Server URL and pairing code are required.");
+      setModalError("Server URL and pairing code are required.");
       return;
     }
     setIsPairing(true);
     try {
       await pairRemoteBackend(url, code, deviceName, serverName);
-      setCode("");
-      setServerName("");
+      closeAddModal();
       refresh();
       onBackendChanged();
     } catch (err) {
-      setError(String(err));
+      setModalError(String(err));
     } finally {
       setIsPairing(false);
     }
@@ -203,7 +277,8 @@ export default function BackendSwitcherPanel({
     }
   };
 
-  const handleApplyEmbeddedConfig = async () => {
+  const handleApplyEmbeddedConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!isTauriEnv() || embeddedBusy) return;
     setError(null);
     setEmbeddedBusy(true);
@@ -221,6 +296,7 @@ export default function BackendSwitcherPanel({
       setEmbeddedStatus(st);
       setEmbeddedHost(st.host);
       setEmbeddedPort(String(st.port));
+      setIsEmbeddedConfigOpen(false);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -257,411 +333,816 @@ export default function BackendSwitcherPanel({
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Backends & Paired Devices"
-    >
-      <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] overflow-auto bg-card rounded-xl shadow-xl p-4 sm:p-6 space-y-5 sm:space-y-6">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-lg sm:text-xl font-bold truncate">Backends & Paired Devices</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close backends modal"
-            className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
+  const addServerModal = isAddModalOpen
+    ? createPortal(
+        <div
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pair a remote Helix server"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeAddModal();
+          }}
+        >
+          <form
+            onSubmit={handlePair}
+            className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
           >
-            ✕
-          </button>
-        </div>
-
-        {error && (
-          <div className="p-2.5 text-sm rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100">
-            {error}
-          </div>
-        )}
-
-        <div className="space-y-2">
-          <h3 className="text-sm font-semibold">Available backends</h3>
-          {isTauriEnv() && (
-            <div
-              className={`flex items-center justify-between p-3 rounded border ${
-                activeId === "local"
-                  ? "border-primary bg-primary/10"
-                  : "border-border"
-              }`}
-            >
-              <div>
-                <div className="font-medium text-sm">Local (This machine)</div>
-                <div className="text-xs text-muted-foreground">
-                  Embedded Tauri SQLite & local ACP processes
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-border bg-card/60">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                  <Server className="h-4 w-4" />
                 </div>
-              </div>
-              <button
-                onClick={() => selectBackend("local")}
-                disabled={activeId === "local"}
-                className="px-3 py-1 text-xs rounded bg-primary text-primary-foreground disabled:opacity-50"
-              >
-                {activeId === "local" ? "Active" : "Switch"}
-              </button>
-            </div>
-          )}
-
-          {remotes.map((r) => (
-            <div
-              key={r.id}
-              className={`flex items-center justify-between p-3 rounded border ${
-                activeId === r.id
-                  ? "border-primary bg-primary/10"
-                  : "border-border"
-              }`}
-            >
-              <div className="min-w-0 mr-2">
-                <div className="font-medium text-sm truncate">
-                  {r.name}{" "}
-                  {r.os && (
-                    <span className="text-xs font-normal text-muted-foreground">
-                      ({r.os})
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs text-muted-foreground font-mono truncate">
-                  {r.url}
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => selectBackend(r.id)}
-                  disabled={activeId === r.id}
-                  className="px-3 py-1 text-xs rounded bg-primary text-primary-foreground disabled:opacity-50"
-                >
-                  {activeId === r.id ? "Active" : "Switch"}
-                </button>
-                <button
-                  onClick={() => {
-                    removeRemoteBackend(r.id);
-                    refresh();
-                    onBackendChanged();
-                  }}
-                  className="px-2 py-1 text-xs text-red-600 hover:underline"
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {isTauriEnv() && (
-          <div className="space-y-3 border-t border-border pt-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-semibold">
-                    Remote Access (This Machine)
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Pair Remote Server
                   </h3>
-                  <span
-                    className={`px-2 py-0.5 text-[11px] rounded-full font-medium ${
-                      embeddedStatus?.running
-                        ? "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
-                        : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {embeddedStatus?.running ? "Running" : "Stopped"}
-                  </span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Connect to a headless Helix server using a pairing code.
+                  </p>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  Serve the Helix web UI & API directly from this desktop app for
-                  browser or mobile access.
-                </p>
               </div>
-              <button
+              <Button
                 type="button"
-                role="switch"
-                aria-label="Enable remote access server"
-                aria-checked={Boolean(embeddedStatus?.enabled)}
-                disabled={embeddedBusy}
-                onClick={handleToggleEmbeddedServer}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
-                  embeddedStatus?.enabled
-                    ? "bg-primary border-primary"
-                    : "bg-muted border-border"
-                }`}
+                variant="ghost"
+                size="icon"
+                aria-label="Close pair server modal"
+                onClick={closeAddModal}
+                className="h-8 w-8 shrink-0"
               >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                    embeddedStatus?.enabled ? "translate-x-4" : "translate-x-1"
-                  }`}
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {modalError && (
+                <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+                  {modalError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Server URL
+                </label>
+                <Input
+                  autoFocus
+                  className="font-mono text-xs"
+                  placeholder="Server URL (e.g. http://100.x.y.z:7878)"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
                 />
-              </button>
-            </div>
-
-            {embeddedStatus?.error && (
-              <div className="p-2 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200">
-                {embeddedStatus.error}
               </div>
-            )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-              <SearchableConfigSelect
-                ariaLabel="Remote server bind address"
-                optionName="Bind address"
-                choices={[
-                  { value: "0.0.0.0", name: "All interfaces / LAN (0.0.0.0)" },
-                  { value: "127.0.0.1", name: "Localhost only (127.0.0.1)" },
-                ]}
-                value={embeddedHost}
-                variant="compact"
-                triggerClassName="h-8 px-2.5 text-xs"
-                onChange={setEmbeddedHost}
-              />
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                aria-label="Remote server port"
-                value={embeddedPort}
-                onChange={(e) => setEmbeddedPort(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-mono rounded border border-border bg-background"
-                placeholder="7878"
-              />
-              <button
-                type="button"
-                disabled={embeddedBusy}
-                onClick={handleApplyEmbeddedConfig}
-                className="px-3 py-1.5 text-xs rounded border border-border hover:bg-accent disabled:opacity-50"
-              >
-                Apply bind & port
-              </button>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Pairing code
+                </label>
+                <Input
+                  className="font-mono text-xs uppercase"
+                  placeholder="Pairing code (e.g. ABCD-1234)"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-muted-foreground">
+                    Server label
+                  </label>
+                  <Input
+                    className="text-xs"
+                    placeholder="Server label (optional)"
+                    value={serverName}
+                    onChange={(e) => setServerName(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-muted-foreground">
+                    This device name
+                  </label>
+                  <Input
+                    className="text-xs"
+                    placeholder="This device name"
+                    value={deviceName}
+                    onChange={(e) => setDeviceName(e.target.value)}
+                  />
+                </div>
+              </div>
             </div>
 
-            {embeddedStatus?.running && (
-              <div className="p-3 rounded bg-muted/70 space-y-2.5">
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground shrink-0">Local URL:</span>
-                    <span className="font-mono truncate flex-1">
-                      {embeddedStatus.localUrl}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyEmbeddedText("local", embeddedStatus.localUrl)
-                      }
-                      className="px-2 py-0.5 rounded border border-border hover:bg-accent shrink-0"
-                    >
-                      {copiedEmbeddedKey === "local" ? "Copied" : "Copy"}
-                    </button>
+            <div className="flex items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-border bg-card/40">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={closeAddModal}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={isPairing}>
+                {isPairing ? "Pairing…" : "Pair & Connect"}
+              </Button>
+            </div>
+          </form>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const embeddedConfigModal = isEmbeddedConfigOpen
+    ? createPortal(
+        <div
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Configure remote access server"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsEmbeddedConfigOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleApplyEmbeddedConfig}
+            className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-border bg-card/60">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                  <Settings2 className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Configure Remote Access
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Choose the bind interface and port for this desktop&apos;s
+                    embedded server.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close remote access configuration"
+                onClick={() => setIsEmbeddedConfigOpen(false)}
+                className="h-8 w-8 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Bind address
+                </label>
+                <SearchableConfigSelect
+                  ariaLabel="Remote server bind address"
+                  optionName="Bind address"
+                  choices={[
+                    { value: "0.0.0.0", name: "All interfaces / LAN (0.0.0.0)" },
+                    { value: "127.0.0.1", name: "Localhost only (127.0.0.1)" },
+                  ]}
+                  value={embeddedHost}
+                  variant="form"
+                  onChange={setEmbeddedHost}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Port
+                </label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  aria-label="Remote server port"
+                  value={embeddedPort}
+                  onChange={(e) => setEmbeddedPort(e.target.value)}
+                  className="font-mono text-xs"
+                  placeholder="7878"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-border bg-card/40">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsEmbeddedConfigOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={embeddedBusy}>
+                Apply bind &amp; port
+              </Button>
+            </div>
+          </form>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const activePairingModal =
+    pairingInfo || embeddedPairing
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pairing code"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setPairingInfo(null);
+                setEmbeddedPairing(null);
+              }
+            }}
+          >
+            <div className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+              <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-border bg-card/60">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <QrCode className="h-4 w-4" />
                   </div>
-                  {embeddedStatus.lanUrl && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-muted-foreground shrink-0">LAN URL:</span>
-                      <span className="font-mono truncate flex-1">
-                        {embeddedStatus.lanUrl}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          copyEmbeddedText("lan", embeddedStatus.lanUrl!)
-                        }
-                        className="px-2 py-0.5 rounded border border-border hover:bg-accent shrink-0"
-                      >
-                        {copiedEmbeddedKey === "lan" ? "Copied" : "Copy"}
-                      </button>
-                    </div>
-                  )}
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      {embeddedPairing
+                        ? "Pair a Browser or Phone"
+                        : `Pair a Device to ${activeRemote?.name ?? "Remote Server"}`}
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Scan the QR code or enter the one-time code (valid 10
+                      minutes).
+                    </p>
+                  </div>
                 </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close pairing code modal"
+                  onClick={() => {
+                    setPairingInfo(null);
+                    setEmbeddedPairing(null);
+                  }}
+                  className="h-8 w-8 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
 
-                <div className="flex items-center justify-between pt-1">
-                  <span className="text-xs font-medium">
-                    Pair a browser or phone
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleGenerateEmbeddedPairing}
-                    className="px-3 py-1 text-xs rounded bg-primary text-primary-foreground hover:bg-primary/90"
-                  >
-                    Generate pairing code
-                  </button>
-                </div>
-
-                {embeddedPairing && (
-                  <div className="p-2.5 rounded bg-card border border-border space-y-2">
-                    <div className="text-xs font-mono">
-                      Pairing code (10 min):{" "}
-                      <strong>{embeddedPairing.code}</strong>
+              <div className="p-4 sm:p-5 space-y-4">
+                {embeddedPairing ? (
+                  <>
+                    <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-center">
+                      <div className="text-[11px] text-muted-foreground">
+                        Pairing code (10 min)
+                      </div>
+                      <div className="text-xl font-bold font-mono tracking-wider mt-0.5">
+                        {embeddedPairing.code}
+                      </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <input
+                      <Input
                         readOnly
                         value={embeddedPairing.pairingUrl}
                         aria-label="Embedded pairing URL"
-                        className="flex-1 px-2 py-1 text-xs font-mono rounded border border-border bg-muted/50"
+                        className="flex-1 text-xs font-mono"
                       />
-                      <button
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="sm"
                         onClick={() =>
                           copyEmbeddedText("pair", embeddedPairing.pairingUrl)
                         }
-                        className="px-2.5 py-1 text-xs rounded border border-border hover:bg-accent shrink-0"
+                        className="shrink-0 gap-1"
                       >
+                        {copiedEmbeddedKey === "pair" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
                         {copiedEmbeddedKey === "pair" ? "Copied" : "Copy link"}
-                      </button>
+                      </Button>
                     </div>
                     {embeddedPairing.qrSvg && (
-                      <div className="flex justify-center p-2 bg-white rounded border border-border w-fit">
-                        <img
-                          alt="Embedded pairing QR code"
-                          src={`data:image/svg+xml;utf8,${encodeURIComponent(embeddedPairing.qrSvg)}`}
-                          className="w-36 h-36"
+                      <div className="flex justify-center">
+                        <div className="p-2.5 bg-white rounded-lg border border-border">
+                          <img
+                            alt="Embedded pairing QR code"
+                            src={`data:image/svg+xml;utf8,${encodeURIComponent(embeddedPairing.qrSvg)}`}
+                            className="w-40 h-40"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : pairingInfo ? (
+                  <>
+                    <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-center">
+                      <div className="text-[11px] text-muted-foreground">
+                        New pairing code (10 min)
+                      </div>
+                      <div className="text-xl font-bold font-mono tracking-wider mt-0.5">
+                        {pairingInfo.code}
+                      </div>
+                    </div>
+                    {pairingInfo.pairingUrl && (
+                      <div className="flex items-center gap-2">
+                        <Input
+                          readOnly
+                          value={pairingInfo.pairingUrl}
+                          aria-label="Pairing URL"
+                          className="flex-1 text-xs font-mono"
                         />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleCopyPairingUrl}
+                          className="shrink-0 gap-1"
+                        >
+                          {copiedUrl ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedUrl ? "Copied" : "Copy link"}
+                        </Button>
+                      </div>
+                    )}
+                    {pairingInfo.qrSvg && (
+                      <div className="flex justify-center">
+                        <div className="p-2.5 bg-white rounded-lg border border-border">
+                          <img
+                            alt="Pairing QR code"
+                            src={`data:image/svg+xml;utf8,${encodeURIComponent(pairingInfo.qrSvg)}`}
+                            className="w-40 h-40"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+
+              <div className="flex items-center justify-end px-4 sm:px-5 py-3 border-t border-border bg-card/40">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setPairingInfo(null);
+                    setEmbeddedPairing(null);
+                  }}
+                >
+                  Done
+                </Button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Backends & Paired Devices"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !hasSubModal) onClose();
+      }}
+    >
+      <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border bg-card/60 shrink-0">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+              <Server className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-foreground truncate">
+                Backends &amp; Paired Devices
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Switch between local and remote Helix servers or manage paired
+                devices.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setModalError(null);
+                setIsAddModalOpen(true);
+              }}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add Server</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={onClose}
+              aria-label="Close backends modal"
+              className="h-8 w-8 shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+          {error && (
+            <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+              {error}
+            </div>
+          )}
+
+          {/* Available backends list */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Available Backends
+              </h3>
+              <span className="text-[11px] text-muted-foreground">
+                {(isTauriEnv() ? 1 : 0) + remotes.length} configured
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {isTauriEnv() && (
+                <div
+                  className={`flex items-center justify-between gap-3 p-3 rounded-lg border transition-colors ${
+                    activeId === "local"
+                      ? "border-primary/60 bg-primary/8"
+                      : "border-border bg-card/40"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0 text-muted-foreground">
+                      <Laptop className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-sm truncate">
+                          Local (This machine)
+                        </span>
+                        {activeId === "local" && (
+                          <Badge variant="default" className="text-[10px] h-4.5">
+                            Active
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-muted-foreground truncate">
+                        Embedded Tauri SQLite &amp; local ACP processes
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeId === "local" ? "secondary" : "default"}
+                    onClick={() => selectBackend("local")}
+                    disabled={activeId === "local"}
+                    className="h-7 px-3 text-xs shrink-0"
+                  >
+                    {activeId === "local" ? "Active" : "Switch"}
+                  </Button>
+                </div>
+              )}
+
+              {remotes.map((r) => (
+                <div
+                  key={r.id}
+                  className={`flex items-center justify-between gap-3 p-3 rounded-lg border transition-colors ${
+                    activeId === r.id
+                      ? "border-primary/60 bg-primary/8"
+                      : "border-border bg-card/40"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0 text-muted-foreground">
+                      <Server className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-sm truncate">
+                          {r.name}
+                        </span>
+                        {r.os && (
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] h-4.5 font-normal"
+                          >
+                            {r.os}
+                          </Badge>
+                        )}
+                        {activeId === r.id && (
+                          <Badge variant="default" className="text-[10px] h-4.5">
+                            Active
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-muted-foreground font-mono truncate">
+                        {r.url}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={activeId === r.id ? "secondary" : "default"}
+                      onClick={() => selectBackend(r.id)}
+                      disabled={activeId === r.id}
+                      className="h-7 px-3 text-xs"
+                    >
+                      {activeId === r.id ? "Active" : "Switch"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Remove ${r.name}`}
+                      title={`Remove ${r.name}`}
+                      onClick={() => {
+                        removeRemoteBackend(r.id);
+                        refresh();
+                        onBackendChanged();
+                      }}
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+
+              {!isTauriEnv() && remotes.length === 0 && (
+                <div className="p-6 rounded-lg border border-dashed border-border text-center space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    No remote Helix servers paired yet.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setModalError(null);
+                      setIsAddModalOpen(true);
+                    }}
+                    className="gap-1.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Pair Remote Server
+                  </Button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Embedded Remote Access (Tauri desktop) */}
+          {isTauriEnv() && (
+            <section className="space-y-3 border-t border-border pt-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Remote Access (This Machine)
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] rounded-full font-medium ${
+                        embeddedStatus?.running
+                          ? "bg-emerald-500/15 text-emerald-500 border border-emerald-500/30"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {embeddedStatus?.running ? "Running" : "Stopped"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Serve the Helix web UI &amp; API directly from this desktop
+                    app for browser or mobile access.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="Configure remote access"
+                    onClick={() => setIsEmbeddedConfigOpen(true)}
+                    className="h-7 px-2.5 text-xs gap-1"
+                  >
+                    <Settings2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Configure</span>
+                  </Button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Enable remote access server"
+                    aria-checked={Boolean(embeddedStatus?.enabled)}
+                    disabled={embeddedBusy}
+                    onClick={handleToggleEmbeddedServer}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                      embeddedStatus?.enabled
+                        ? "bg-primary border-primary"
+                        : "bg-muted border-border"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        embeddedStatus?.enabled
+                          ? "translate-x-4"
+                          : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {embeddedStatus?.error && (
+                <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+                  {embeddedStatus.error}
+                </div>
+              )}
+
+              {embeddedStatus?.running && (
+                <div className="p-3 rounded-lg border border-border bg-card/50 space-y-3">
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground shrink-0">
+                        Local URL:
+                      </span>
+                      <span className="font-mono truncate flex-1">
+                        {embeddedStatus.localUrl}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          copyEmbeddedText("local", embeddedStatus.localUrl)
+                        }
+                        className="h-6 px-2 text-xs gap-1 shrink-0"
+                      >
+                        {copiedEmbeddedKey === "local" ? (
+                          <Check className="h-3 w-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        {copiedEmbeddedKey === "local" ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                    {embeddedStatus.lanUrl && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground shrink-0">
+                          LAN URL:
+                        </span>
+                        <span className="font-mono truncate flex-1">
+                          {embeddedStatus.lanUrl}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            copyEmbeddedText("lan", embeddedStatus.lanUrl!)
+                          }
+                          className="h-6 px-2 text-xs gap-1 shrink-0"
+                        >
+                          {copiedEmbeddedKey === "lan" ? (
+                            <Check className="h-3 w-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedEmbeddedKey === "lan" ? "Copied" : "Copy"}
+                        </Button>
                       </div>
                     )}
                   </div>
-                )}
 
-                {embeddedDevices.length > 0 && (
-                  <div className="space-y-1 pt-1">
-                    <div className="text-[11px] font-medium text-muted-foreground">
-                      Paired devices
-                    </div>
-                    {embeddedDevices.map((d) => (
-                      <div
-                        key={d.id}
-                        className="flex items-center justify-between text-xs p-1.5 rounded border border-border bg-card"
-                      >
-                        <div>
-                          <span className="font-medium">{d.device_name}</span>{" "}
-                          <span className="text-muted-foreground font-mono">
-                            ({d.device_id.slice(0, 8)}…)
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRevokeEmbeddedDevice(d.id)}
-                          className="text-red-600 hover:underline"
-                        >
-                          Revoke
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        <form onSubmit={handlePair} className="space-y-3 border-t border-border pt-4">
-          <h3 className="text-sm font-semibold">Pair a remote Helix server</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input
-              className="px-3 py-2 text-sm rounded border border-border bg-background font-mono"
-              placeholder="Server URL (e.g. http://100.x.y.z:7878)"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
-            <input
-              className="px-3 py-2 text-sm rounded border border-border bg-background font-mono uppercase"
-              placeholder="Pairing code (e.g. ABCD-1234)"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-            <input
-              className="px-3 py-2 text-sm rounded border border-border bg-background"
-              placeholder="Server label (optional)"
-              value={serverName}
-              onChange={(e) => setServerName(e.target.value)}
-            />
-            <input
-              className="px-3 py-2 text-sm rounded border border-border bg-background"
-              placeholder="This device name"
-              value={deviceName}
-              onChange={(e) => setDeviceName(e.target.value)}
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={isPairing}
-            className="px-4 py-2 text-sm rounded bg-green-600 text-foreground hover:bg-green-700 disabled:opacity-50"
-          >
-            {isPairing ? "Pairing…" : "Pair & Connect"}
-          </button>
-        </form>
-
-        {activeRemote && (
-          <div className="space-y-3 border-t border-border pt-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
-                Devices paired to {activeRemote.name}
-              </h3>
-              <button
-                type="button"
-                onClick={handleGenerateCode}
-                className="px-3 py-1 text-xs rounded border border-border hover:bg-accent"
-              >
-                Generate pairing code
-              </button>
-            </div>
-            {pairingInfo && (
-              <div className="p-3 rounded bg-muted space-y-3">
-                <div className="text-sm font-mono">
-                  New pairing code (10 min): <strong>{pairingInfo.code}</strong>
-                </div>
-                {pairingInfo.pairingUrl && (
-                  <div className="flex items-center gap-2">
-                    <input
-                      readOnly
-                      value={pairingInfo.pairingUrl}
-                      aria-label="Pairing URL"
-                      className="flex-1 px-2 py-1 text-xs font-mono rounded border border-border bg-card"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCopyPairingUrl}
-                      className="px-2.5 py-1 text-xs rounded border border-border hover:bg-accent shrink-0"
-                    >
-                      {copiedUrl ? "Copied" : "Copy link"}
-                    </button>
-                  </div>
-                )}
-                {pairingInfo.qrSvg && (
-                  <div className="flex justify-center p-2 bg-white rounded border border-border w-fit">
-                    <img
-                      alt="Pairing QR code"
-                      src={`data:image/svg+xml;utf8,${encodeURIComponent(pairingInfo.qrSvg)}`}
-                      className="w-40 h-40"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-            <div className="space-y-1.5">
-              {devices.map((d) => (
-                <div
-                  key={d.id}
-                  className="flex items-center justify-between text-xs p-2 rounded border border-border"
-                >
-                  <div>
-                    <span className="font-medium">{d.device_name}</span>{" "}
-                    <span className="text-muted-foreground font-mono">
-                      ({d.device_id.slice(0, 8)}…)
+                  <div className="flex items-center justify-between pt-2 border-t border-border/60">
+                    <span className="text-xs text-muted-foreground">
+                      Paired devices ({embeddedDevices.length})
                     </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleGenerateEmbeddedPairing}
+                      className="h-7 px-2.5 text-xs gap-1.5"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      Generate pairing code
+                    </Button>
                   </div>
-                  <button
-                    onClick={() => handleRevokeDevice(d.id)}
-                    className="text-red-600 hover:underline"
-                  >
-                    Revoke
-                  </button>
+
+                  {embeddedDevices.length > 0 && (
+                    <div className="space-y-1.5">
+                      {embeddedDevices.map((d) => (
+                        <div
+                          key={d.id}
+                          className="flex items-center justify-between text-xs px-2.5 py-2 rounded-md border border-border bg-background/70"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                            <span className="font-medium truncate">
+                              {d.device_name}
+                            </span>
+                            <span className="text-muted-foreground font-mono text-[11px]">
+                              ({d.device_id.slice(0, 8)}…)
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleRevokeEmbeddedDevice(d.id)}
+                            className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                          >
+                            Revoke
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
+              )}
+            </section>
+          )}
+
+          {/* Devices paired to active remote backend */}
+          {activeRemote && (
+            <section className="space-y-2.5 border-t border-border pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground truncate">
+                  Devices Paired to {activeRemote.name}
+                </h3>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleGenerateCode}
+                  className="h-7 px-2.5 text-xs gap-1.5 shrink-0"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  Generate pairing code
+                </Button>
+              </div>
+
+              {devices.length === 0 ? (
+                <p className="text-xs text-muted-foreground py-2">
+                  No other paired devices listed for this server.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {devices.map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex items-center justify-between text-xs px-3 py-2 rounded-lg border border-border bg-card/40"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        <span className="font-medium truncate">
+                          {d.device_name}
+                        </span>
+                        <span className="text-muted-foreground font-mono text-[11px]">
+                          ({d.device_id.slice(0, 8)}…)
+                        </span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleRevokeDevice(d.id)}
+                        className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                      >
+                        Revoke
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       </div>
+      {addServerModal}
+      {embeddedConfigModal}
+      {activePairingModal}
     </div>
   );
 }

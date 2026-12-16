@@ -527,4 +527,57 @@ describe("TeamworkSetupPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("excludes hermes-gateway agents from role choices and warns when selected as default", () => {
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("gw1"),
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: false,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[
+          {
+            id: "gw1",
+            name: "Hermes Remote HTTP",
+            transport: "hermes-gateway",
+            config: '{"url":"http://192.168.1.189:8080"}',
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+          {
+            id: "a1",
+            name: "Claude Local",
+            transport: "stdio",
+            config: "{}",
+            is_default: false,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        defaultAgentId="gw1"
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Hermes Remote HTTP Gateway does not support Teamwork MCP tools/i,
+    );
+
+    fireEvent.click(screen.getByLabelText("Configure Planner role"));
+    fireEvent.click(screen.getByLabelText("Agent for Planner"));
+
+    expect(
+      screen.getByRole("option", { name: "Claude Local" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: "Hermes Remote HTTP" }),
+    ).not.toBeInTheDocument();
+  });
 });

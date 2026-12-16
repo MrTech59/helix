@@ -1249,3 +1249,68 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     assert_ne!(cancel_resp["result"]["isError"], true);
     assert_eq!(get_teamwork_run(&db, &run_id).await.unwrap().status, "cancelled");
 }
+
+#[tokio::test]
+async fn validate_teamwork_agents_rejects_hermes_gateway_and_allows_stdio() {
+    let db = init_memory_db().await.unwrap();
+    let gw_agent = helix_core::service::create_agent_connection(
+        &db,
+        "Hermes Remote".into(),
+        "hermes-gateway".into(),
+        r#"{"url":"http://192.168.1.189:8080"}"#.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let stdio_agent = helix_core::service::create_agent_connection(
+        &db,
+        "Claude Local".into(),
+        "stdio".into(),
+        r#"{"command":"claude"}"#.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = create_session(&db, None, "Team Session".into(), Some(gw_agent.id.clone()))
+        .await
+        .unwrap();
+
+    // Inheriting session default hermes-gateway agent fails
+    let cfg_inherit = TeamworkRunConfig {
+        roles: vec![helix_core::teamwork::TeamRoleConfig {
+            role: "planner".into(),
+            label: "Planner".into(),
+            agent_connection_id: None,
+            config_options: Default::default(),
+            instructions: String::new(),
+            enabled: true,
+        }],
+        max_parallel_workers: 2,
+        max_retries: 2,
+        auto_run_plan: false,
+        auto_approve_workers: false,
+    };
+    let err = helix_core::teamwork::engine::validate_teamwork_agents(&db, &sess.id, &cfg_inherit)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Hermes Remote HTTP Gateway"));
+
+    // Explicitly assigning stdio agent succeeds
+    let cfg_stdio = TeamworkRunConfig {
+        roles: vec![helix_core::teamwork::TeamRoleConfig {
+            role: "planner".into(),
+            label: "Planner".into(),
+            agent_connection_id: Some(stdio_agent.id.clone()),
+            config_options: Default::default(),
+            instructions: String::new(),
+            enabled: true,
+        }],
+        max_parallel_workers: 2,
+        max_retries: 2,
+        auto_run_plan: false,
+        auto_approve_workers: false,
+    };
+    helix_core::teamwork::engine::validate_teamwork_agents(&db, &sess.id, &cfg_stdio)
+        .await
+        .expect("stdio agent should be allowed");
+}

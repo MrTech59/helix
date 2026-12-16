@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { isLocalBackend, isTauriEnv } from "../backend";
+import { getAutostartLabel } from "../utils/platform";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
@@ -334,7 +335,7 @@ export default function SettingsModal({
         if (!cancelled && cfg) setAppControlEnabled(Boolean(cfg.enabled));
       })
       .catch(() => {});
-    if (isTauriEnv()) {
+    if (isLocalBackend()) {
       getAutostartEnabled()
         .then((enabled) => {
           if (!cancelled) setAutostartEnabledState(Boolean(enabled));
@@ -639,7 +640,7 @@ export default function SettingsModal({
                   />
                 </div>
 
-                {isTauriEnv() && (
+                {isLocalBackend() && (
                   <div className="pt-3 space-y-2 border-t border-border/60">
                     <div>
                       <h3 className="text-sm font-semibold">Desktop</h3>
@@ -649,7 +650,7 @@ export default function SettingsModal({
                     </div>
                     <ToggleRow
                       id="setting-autostart"
-                      label="Start with Windows"
+                      label={getAutostartLabel()}
                       description="Automatically launch Helix when you sign in. Closing the window keeps Helix running in the system tray."
                       checked={autostartEnabled}
                       onChange={async (next) => {

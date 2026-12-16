@@ -525,6 +525,55 @@ pub async fn ensure_teamwork_mcp_attached_for_session(
     }
 }
 
+pub async fn validate_teamwork_agents(
+    db: &Db,
+    session_id: &str,
+    cfg: &TeamworkRunConfig,
+) -> Result<(), String> {
+    let session = service::get_session(db, session_id.to_string()).await?;
+    let mut fallback_agent_id = session.agent_connection_id.clone();
+    if fallback_agent_id.is_none() {
+        if let Some(ref pid) = session.project_id {
+            if let Ok(proj) = service::get_project(db, pid.clone()).await {
+                fallback_agent_id = proj.default_agent_connection_id;
+            }
+        }
+    }
+    if fallback_agent_id.is_none() {
+        if let Ok(all) = service::list_agent_connections(db).await {
+            fallback_agent_id = all
+                .iter()
+                .find(|a| a.is_default)
+                .or_else(|| all.first())
+                .map(|a| a.id.clone());
+        }
+    }
+
+    let mut checked = std::collections::HashSet::new();
+    for role in &cfg.roles {
+        let resolved_id = role
+            .agent_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| fallback_agent_id.clone());
+        if let Some(aid) = resolved_id {
+            if checked.insert(aid.clone()) {
+                if let Ok(agent) = service::get_agent_connection(db, aid).await {
+                    if agent.transport == "hermes-gateway" {
+                        return Err(format!(
+                            "Agent '{}' uses Hermes Remote HTTP Gateway, which does not support Teamwork MCP tools. Select a local or SSH ACP agent instead.",
+                            agent.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn start_teamwork_run(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -538,6 +587,7 @@ pub async fn start_teamwork_run(
     }
     let _ = service::get_session(&db, input.session_id.clone()).await?;
     let cfg = resolve_run_config(&db, &input).await?;
+    validate_teamwork_agents(&db, &input.session_id, &cfg).await?;
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
 
     let run_id = Uuid::new_v4().to_string();

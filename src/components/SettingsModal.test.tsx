@@ -309,7 +309,7 @@ describe("SettingsModal", () => {
     );
 
     const autostartSwitch = await screen.findByRole("switch", {
-      name: "Start with Windows",
+      name: /^Start (with (Windows|macOS)|on login)$/,
     });
     await waitFor(() => {
       expect(autostartSwitch).toHaveAttribute("aria-checked", "true");
@@ -580,5 +580,29 @@ describe("SettingsModal", () => {
     await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
     expect(onResetSettings).toHaveBeenCalledTimes(1);
     expect(onResetAppearance).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides desktop autostart setting when connected to a remote backend", () => {
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.queryByText(/^Start with|^Start on login$/),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    }
   });
 });

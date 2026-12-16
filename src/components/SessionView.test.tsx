@@ -4572,5 +4572,71 @@ describe("SessionView", () => {
         window.matchMedia = originalMatchMedia;
       }
     });
+
+    it("shows Jump to latest button when scrolled up and pauses auto-scroll while reading", async () => {
+      const manyMessages = Array.from({ length: 90 }, (_, i) => ({
+        id: `m-${i}`,
+        session_id: "s1",
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `Message number ${i}`,
+        attachments: "[]",
+        created_at: `2026-01-01T00:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+      }));
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(manyMessages);
+
+      render(<SessionView session={baseSession} />);
+
+      // Progressive windowing hides earliest 10 of 90 messages initially
+      expect(
+        await screen.findByRole("button", {
+          name: /Show earlier messages \(10 hidden\)/i,
+        }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Message number 0")).not.toBeInTheDocument();
+      expect(screen.getByText("Message number 89")).toBeInTheDocument();
+
+      // Simulate scrolling up in the messages viewport
+      const readingCol = screen.getByTestId("reading-column");
+      const viewport = readingCol.parentElement?.parentElement as HTMLDivElement;
+      Object.defineProperty(viewport, "scrollHeight", {
+        value: 2000,
+        configurable: true,
+      });
+      Object.defineProperty(viewport, "clientHeight", {
+        value: 500,
+        configurable: true,
+      });
+      Object.defineProperty(viewport, "scrollTop", {
+        value: 200,
+        writable: true,
+        configurable: true,
+      });
+      viewport.scrollTo = vi.fn();
+
+      fireEvent.scroll(viewport);
+
+      const jumpBtn = await screen.findByRole("button", {
+        name: "Jump to latest messages",
+      });
+      expect(jumpBtn).toHaveTextContent("Jump to latest");
+
+      // Clicking Jump to latest scrolls to bottom and hides the button
+      fireEvent.click(jumpBtn);
+      expect(viewport.scrollTo).toHaveBeenCalledWith({
+        top: 2000,
+        behavior: "smooth",
+      });
+      expect(
+        screen.queryByRole("button", { name: "Jump to latest messages" }),
+      ).not.toBeInTheDocument();
+
+      // Clicking Show earlier messages reveals the hidden messages
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Show earlier messages \(10 hidden\)/i,
+        }),
+      );
+      expect(await screen.findByText("Message number 0")).toBeInTheDocument();
+    });
   });
 });
