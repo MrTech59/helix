@@ -331,10 +331,12 @@ pub async fn list_session_available_commands(
 
 #[tauri::command]
 pub async fn list_agent_acp_sessions(
+    app: AppHandle,
+    db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Vec<AcpListedSession>, String> {
-    service::list_agent_acp_sessions(&acp_manager, session_id).await
+    service::list_agent_acp_sessions(Some(sink_for(&app)), &db, &acp_manager, session_id).await
 }
 
 #[tauri::command]

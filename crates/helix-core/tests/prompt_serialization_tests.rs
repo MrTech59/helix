@@ -192,11 +192,13 @@ async fn setup_session_with_transport(
             supports_embedded_context: false,
             supports_session_list: false,
             supports_session_load: false,
+            supports_session_resume: false,
             working_dir: std::env::temp_dir()
                 .join(format!("helix-prompt-test-{}", session.id))
                 .to_string_lossy()
                 .to_string(),
             last_seen_memory_version: 0,
+            last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
         },
     );
 

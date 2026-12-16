@@ -90,6 +90,7 @@ pub fn run() {
                 let acp_manager = Arc::new(commands::AcpSessionManager::with_secret_store(
                     Arc::new(secret_store),
                 ));
+                acp_manager.start_idle_reaper();
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
                 if cfg.enabled {

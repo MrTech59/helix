@@ -71,6 +71,7 @@ async fn main() {
         .expect("failed to initialize helix-server secret store");
     let secret_backend = secret_store.info().backend;
     let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(secret_store)));
+    acp_manager.start_idle_reaper();
     let state = ServerState::with_shared(db, acp_manager);
 
     let pairing = state.auth.generate_pairing_code().await;

@@ -776,7 +776,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_agent_acp_sessions" => {
-            let res = service::list_agent_acp_sessions(acp, str_arg(args, "sessionId")?).await?;
+            let res = service::list_agent_acp_sessions(
+                sink,
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "import_acp_session" => {

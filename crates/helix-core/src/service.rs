@@ -29,6 +29,10 @@ pub struct PendingPermission {
     pub tx: oneshot::Sender<Option<String>>,
 }
 
+pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+pub const NO_RESUME_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Clone)]
 pub struct CachedAcpSession {
     pub agent_id: String,
@@ -41,8 +45,29 @@ pub struct CachedAcpSession {
     pub supports_embedded_context: bool,
     pub supports_session_list: bool,
     pub supports_session_load: bool,
+    pub supports_session_resume: bool,
     pub working_dir: String,
     pub last_seen_memory_version: u64,
+    pub last_activity: Arc<StdMutex<std::time::Instant>>,
+}
+
+impl CachedAcpSession {
+    pub fn can_resume(&self) -> bool {
+        self.supports_session_resume || self.supports_session_load
+    }
+
+    pub fn touch_activity(&self) {
+        if let Ok(mut guard) = self.last_activity.lock() {
+            *guard = std::time::Instant::now();
+        }
+    }
+
+    pub fn last_activity_instant(&self) -> std::time::Instant {
+        self.last_activity
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_else(|_| std::time::Instant::now())
+    }
 }
 
 #[derive(Clone)]
@@ -83,6 +108,7 @@ struct ActiveTurnGuard {
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     session_id: String,
     streaming_text_ptr: *const StdMutex<String>,
+    last_activity: Arc<StdMutex<std::time::Instant>>,
 }
 
 // SAFETY: `streaming_text_ptr` is only compared for pointer identity in `Drop`, never dereferenced.
@@ -91,6 +117,9 @@ unsafe impl Sync for ActiveTurnGuard {}
 
 impl Drop for ActiveTurnGuard {
     fn drop(&mut self) {
+        if let Ok(mut guard) = self.last_activity.lock() {
+            *guard = std::time::Instant::now();
+        }
         if let Ok(mut map) = self.active_turns.lock() {
             let should_remove = map
                 .get(&self.session_id)
@@ -103,7 +132,6 @@ impl Drop for ActiveTurnGuard {
     }
 }
 
-#[derive(Default)]
 pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
     pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
@@ -111,6 +139,12 @@ pub struct AcpSessionManager {
     pub pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
     pub probed_mcp_http: TokioMutex<HashMap<String, bool>>,
+    pub probed_supports_images: TokioMutex<HashMap<String, bool>>,
+    pub probed_available_commands: TokioMutex<HashMap<String, Vec<AvailableCommand>>>,
+    pub session_agent_ids: TokioMutex<HashMap<String, String>>,
+    pub session_config_overrides: TokioMutex<HashMap<String, HashMap<String, String>>>,
+    pub idle_timeout: std::time::Duration,
+    pub no_resume_idle_timeout: std::time::Duration,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
@@ -133,12 +167,180 @@ pub struct AcpSessionManager {
     pub secret_store: Arc<crate::secrets::SecretStore>,
 }
 
+impl Default for AcpSessionManager {
+    fn default() -> Self {
+        Self {
+            sessions: TokioMutex::new(HashMap::new()),
+            session_connect_locks: TokioMutex::new(HashMap::new()),
+            session_prompt_locks: TokioMutex::new(HashMap::new()),
+            pending_permissions: Arc::new(TokioMutex::new(HashMap::new())),
+            probed_options: TokioMutex::new(HashMap::new()),
+            probed_mcp_http: TokioMutex::new(HashMap::new()),
+            probed_supports_images: TokioMutex::new(HashMap::new()),
+            probed_available_commands: TokioMutex::new(HashMap::new()),
+            session_agent_ids: TokioMutex::new(HashMap::new()),
+            session_config_overrides: TokioMutex::new(HashMap::new()),
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            no_resume_idle_timeout: NO_RESUME_IDLE_TIMEOUT,
+            session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
+            session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
+            active_turns: Arc::new(StdMutex::new(HashMap::new())),
+            memory_mcp: TokioMutex::new(None),
+            browser_manager: Arc::new(crate::browser::BrowserManager::default()),
+            browser_pool: Arc::new(crate::browser::BrowserManagerPool::default()),
+            browser_mcp: TokioMutex::new(None),
+            app_control: Arc::new(crate::app_control::AppControlManager::default()),
+            app_control_mcp: TokioMutex::new(None),
+            terminal_manager: Arc::new(crate::terminal::TerminalManager::default()),
+            teamwork_mcp: TokioMutex::new(None),
+            teamwork_session_bindings: Arc::new(TokioMutex::new(HashMap::new())),
+            teamwork_cancel_tokens: Arc::new(TokioMutex::new(HashMap::new())),
+            teamwork_run_notifiers: Arc::new(TokioMutex::new(HashMap::new())),
+            teamwork_task_abort_handles: Arc::new(TokioMutex::new(HashMap::new())),
+            secret_store: Arc::new(crate::secrets::SecretStore::default()),
+        }
+    }
+}
+
 impl AcpSessionManager {
     pub fn with_secret_store(secret_store: Arc<crate::secrets::SecretStore>) -> Self {
         Self {
             secret_store,
             ..Self::default()
         }
+    }
+
+    pub fn with_idle_timeouts(
+        mut self,
+        idle_timeout: std::time::Duration,
+        no_resume_idle_timeout: std::time::Duration,
+    ) -> Self {
+        self.idle_timeout = idle_timeout;
+        self.no_resume_idle_timeout = no_resume_idle_timeout;
+        self
+    }
+
+    pub async fn evict_idle_sessions(&self) -> usize {
+        self.evict_idle_sessions_at(std::time::Instant::now()).await
+    }
+
+    pub async fn evict_idle_sessions_at(&self, now: std::time::Instant) -> usize {
+        let mut protected_sessions = HashSet::<String>::new();
+
+        if let Ok(active) = self.active_turns.lock() {
+            protected_sessions.extend(active.keys().cloned());
+        }
+
+        {
+            let perms = self.pending_permissions.lock().await;
+            for p in perms.values() {
+                if !p.session_id.is_empty() {
+                    protected_sessions.insert(p.session_id.clone());
+                }
+                if let Some(parent_id) = p
+                    .event_payload
+                    .get("parentSessionId")
+                    .and_then(|v| v.as_str())
+                {
+                    if !parent_id.is_empty() {
+                        protected_sessions.insert(parent_id.to_string());
+                    }
+                }
+            }
+        }
+
+        {
+            let active_runs: HashSet<String> = self
+                .teamwork_cancel_tokens
+                .lock()
+                .await
+                .keys()
+                .cloned()
+                .collect();
+            if !active_runs.is_empty() {
+                let bindings = self.teamwork_session_bindings.lock().await;
+                for (session_id, binding) in bindings.iter() {
+                    let run_id = match binding {
+                        crate::teamwork::TeamworkSessionBinding::Planner { run_id } => run_id,
+                        crate::teamwork::TeamworkSessionBinding::Worker { run_id, .. } => run_id,
+                    };
+                    if active_runs.contains(run_id) {
+                        protected_sessions.insert(session_id.clone());
+                    }
+                }
+            }
+        }
+
+        let prompt_locks: HashMap<String, Arc<TokioMutex<()>>> =
+            self.session_prompt_locks.lock().await.clone();
+        let connect_locks: HashMap<String, Arc<TokioMutex<()>>> =
+            self.session_connect_locks.lock().await.clone();
+
+        let evicted: Vec<(String, CachedAcpSession)> = {
+            let mut map = self.sessions.lock().await;
+            let mut to_evict = Vec::new();
+            for (session_id, cached) in map.iter() {
+                if protected_sessions.contains(session_id) {
+                    continue;
+                }
+                if let Some(lock) = prompt_locks.get(session_id) {
+                    if lock.try_lock().is_err() {
+                        continue;
+                    }
+                }
+                if let Some(lock) = connect_locks.get(session_id) {
+                    if lock.try_lock().is_err() {
+                        continue;
+                    }
+                }
+                let timeout = if cached.can_resume() {
+                    self.idle_timeout
+                } else {
+                    self.no_resume_idle_timeout
+                };
+                if now.saturating_duration_since(cached.last_activity_instant()) >= timeout {
+                    to_evict.push(session_id.clone());
+                }
+            }
+            to_evict
+                .into_iter()
+                .filter_map(|sid| map.remove(&sid).map(|cached| (sid, cached)))
+                .collect()
+        };
+
+        let count = evicted.len();
+        for (session_id, cached) in evicted {
+            eprintln!(
+                "[acp] evicting idle session {} (agent {}, resumable={})",
+                session_id,
+                cached.agent_id,
+                cached.can_resume()
+            );
+            let _ = cached.client.close().await;
+        }
+        count
+    }
+
+    pub fn start_idle_reaper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        self.start_idle_reaper_with_interval(IDLE_REAPER_INTERVAL)
+    }
+
+    pub fn start_idle_reaper_with_interval(
+        self: &Arc<Self>,
+        interval_duration: std::time::Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval_duration);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Some(manager) = weak.upgrade() else {
+                    break;
+                };
+                manager.evict_idle_sessions().await;
+            }
+        })
     }
 }
 
@@ -570,6 +772,9 @@ pub async fn update_session_agent(
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
         let _ = cached.client.close().await;
     }
+    acp_manager.session_config_overrides.lock().await.remove(&id);
+    acp_manager.session_agent_ids.lock().await.remove(&id);
+    acp_manager.session_connect_locks.lock().await.remove(&id);
 
     let now = Utc::now();
     query(
@@ -608,6 +813,9 @@ pub async fn delete_session(
         acp_manager.session_allow_all.lock().await.remove(child_id);
         acp_manager.session_allowed_tools.lock().await.remove(child_id);
         acp_manager.session_prompt_locks.lock().await.remove(child_id);
+        acp_manager.session_config_overrides.lock().await.remove(child_id);
+        acp_manager.session_agent_ids.lock().await.remove(child_id);
+        acp_manager.session_connect_locks.lock().await.remove(child_id);
     }
 
     if !child_ids.is_empty() {
@@ -624,6 +832,9 @@ pub async fn delete_session(
     acp_manager.session_allow_all.lock().await.remove(&id);
     acp_manager.session_allowed_tools.lock().await.remove(&id);
     acp_manager.session_prompt_locks.lock().await.remove(&id);
+    acp_manager.session_config_overrides.lock().await.remove(&id);
+    acp_manager.session_agent_ids.lock().await.remove(&id);
+    acp_manager.session_connect_locks.lock().await.remove(&id);
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
@@ -762,6 +973,8 @@ pub async fn get_agent_connection(db: &Db, id: String) -> Result<AgentConnection
 
 async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
     acp_manager.probed_options.lock().await.remove(agent_id);
+    acp_manager.probed_supports_images.lock().await.remove(agent_id);
+    acp_manager.probed_available_commands.lock().await.remove(agent_id);
     let stale_clients: Vec<Arc<AcpClient>> = {
         let mut map = acp_manager.sessions.lock().await;
         let keys: Vec<String> = map
@@ -1402,6 +1615,16 @@ pub async fn test_agent_connection(
         .lock()
         .await
         .remove(&agent_connection_id);
+    acp_manager
+        .probed_supports_images
+        .lock()
+        .await
+        .remove(&agent_connection_id);
+    acp_manager
+        .probed_available_commands
+        .lock()
+        .await
+        .remove(&agent_connection_id);
     let agent = fetch_agent_connection(db, &agent_connection_id).await?;
     if check_devin_needs_auth(&agent.config).await {
         return Ok(AgentTestResult {
@@ -1533,6 +1756,7 @@ pub async fn probe_agent_config_options_with_timeout(
         }
     };
     let supports_mcp_http = init_res.supports_mcp_http();
+    let supports_images = init_res.supports_image_prompts();
 
     let new_res = match tokio::time::timeout(timeout, client.session_new(cwd)).await {
         Ok(Ok(res)) => res,
@@ -1550,6 +1774,8 @@ pub async fn probe_agent_config_options_with_timeout(
         }
     };
 
+    client.drain_notifications(150).await;
+    let available_commands = client.available_commands();
     let options = new_res.resolved_config_options();
     let _ = client.close().await;
 
@@ -1558,6 +1784,20 @@ pub async fn probe_agent_config_options_with_timeout(
         .lock()
         .await
         .insert(agent_connection_id.clone(), supports_mcp_http);
+
+    acp_manager
+        .probed_supports_images
+        .lock()
+        .await
+        .insert(agent_connection_id.clone(), supports_images);
+
+    if !available_commands.is_empty() {
+        acp_manager
+            .probed_available_commands
+            .lock()
+            .await
+            .insert(agent_connection_id.clone(), available_commands);
+    }
 
     acp_manager
         .probed_options
@@ -1781,6 +2021,11 @@ async fn ensure_acp_session(
         .agent_connection_id
         .clone()
         .ok_or("No agent connection selected for this session")?;
+    acp_manager
+        .session_agent_ids
+        .lock()
+        .await
+        .insert(session_id.to_string(), agent_id.clone());
 
     {
         let mut map = acp_manager.sessions.lock().await;
@@ -1828,6 +2073,11 @@ async fn ensure_acp_session(
         .await
         .insert(agent_id.clone(), supports_mcp_http);
     let supports_images = init_res.supports_image_prompts();
+    acp_manager
+        .probed_supports_images
+        .lock()
+        .await
+        .insert(agent_id.clone(), supports_images);
     let supports_audio = init_res.supports_audio_prompts();
     let supports_embedded_context = init_res.supports_embedded_context();
 
@@ -2062,7 +2312,18 @@ async fn ensure_acp_session(
         &agent.default_config_options,
         project.as_ref().map(|p| p.default_config_options.as_str()),
     );
-    for (config_id, value) in merged_defaults {
+    let session_overrides = acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(session_id)
+        .cloned()
+        .unwrap_or_default();
+    let mut effective_config: HashMap<String, String> = merged_defaults.into_iter().collect();
+    for (k, v) in session_overrides {
+        effective_config.insert(k, v);
+    }
+    for (config_id, value) in effective_config {
         match client
             .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
             .await
@@ -2108,6 +2369,24 @@ async fn ensure_acp_session(
     }
 
     client.drain_notifications(500).await;
+    let available_cmds = client.available_commands();
+    if !available_cmds.is_empty() {
+        acp_manager
+            .probed_available_commands
+            .lock()
+            .await
+            .insert(agent_id.clone(), available_cmds.clone());
+        emit_event(
+            sink,
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id: session_id.to_string(),
+                update: PromptUpdate::AvailableCommands {
+                    commands: available_cmds,
+                },
+            },
+        );
+    }
 
     query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
         .bind(&acp_session_id)
@@ -2127,8 +2406,10 @@ async fn ensure_acp_session(
         supports_embedded_context,
         supports_session_list: init_res.supports_session_list(),
         supports_session_load: init_res.supports_session_load(),
+        supports_session_resume: init_res.supports_session_resume(),
         working_dir: cwd.clone(),
         last_seen_memory_version: crate::memory::current_memory_version(),
+        last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
     };
 
     let previous = acp_manager
@@ -2143,25 +2424,102 @@ async fn ensure_acp_session(
     Ok(cached)
 }
 
+fn apply_config_option_values(
+    options: &mut [SessionConfigOption],
+    values: &HashMap<String, String>,
+) {
+    for opt in options.iter_mut() {
+        if let Some(value) = values.get(&opt.id) {
+            opt.current_value = value.clone();
+        }
+    }
+}
+
 pub async fn connect_acp_session(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
-    let cmds = cached.client.available_commands();
-    if !cmds.is_empty() {
-        emit_event(
-            sink.as_ref(),
-            "prompt-update",
-            PromptUpdateEvent {
-                session_id,
-                update: PromptUpdate::AvailableCommands { commands: cmds },
-            },
-        );
+    let session = fetch_session(db, &session_id).await?;
+    let agent_id = session
+        .agent_connection_id
+        .clone()
+        .ok_or("No agent connection selected for this session")?;
+    acp_manager
+        .session_agent_ids
+        .lock()
+        .await
+        .insert(session_id.clone(), agent_id.clone());
+
+    if let Some(cached) = acp_manager
+        .sessions
+        .lock()
+        .await
+        .get(&session_id)
+        .filter(|c| c.agent_id == agent_id)
+        .cloned()
+    {
+        let cmds = cached.client.available_commands();
+        if !cmds.is_empty() {
+            emit_event(
+                sink.as_ref(),
+                "prompt-update",
+                PromptUpdateEvent {
+                    session_id,
+                    update: PromptUpdate::AvailableCommands { commands: cmds },
+                },
+            );
+        }
+        return Ok(cached.config_options);
     }
-    Ok(cached.config_options)
+
+    let agent = fetch_agent_connection(db, &agent_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
+
+    let mut options = probe_agent_config_options(db, acp_manager, agent_id.clone(), Some(cwd)).await?;
+    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+        &agent.default_config_options,
+        project.as_ref().map(|p| p.default_config_options.as_str()),
+    )
+    .into_iter()
+    .collect();
+    apply_config_option_values(&mut options, &merged_defaults);
+
+    if let Some(overrides) = acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned()
+    {
+        apply_config_option_values(&mut options, &overrides);
+    }
+
+    if let Some(cmds) = acp_manager
+        .probed_available_commands
+        .lock()
+        .await
+        .get(&agent_id)
+        .cloned()
+    {
+        if !cmds.is_empty() {
+            emit_event(
+                sink.as_ref(),
+                "prompt-update",
+                PromptUpdateEvent {
+                    session_id,
+                    update: PromptUpdate::AvailableCommands { commands: cmds },
+                },
+            );
+        }
+    }
+
+    Ok(options)
 }
 
 pub async fn list_session_available_commands(
@@ -2172,16 +2530,38 @@ pub async fn list_session_available_commands(
         let map = acp_manager.sessions.lock().await;
         map.get(&session_id).map(|entry| entry.client.clone())
     };
-    let Some(client) = client else {
-        return Ok(Vec::new());
-    };
-    if client.available_commands().is_empty() {
-        client.drain_notifications(150).await;
+    if let Some(client) = client {
+        if client.available_commands().is_empty() {
+            client.drain_notifications(150).await;
+        }
+        let cmds = client.available_commands();
+        if !cmds.is_empty() {
+            return Ok(cmds);
+        }
     }
-    Ok(client.available_commands())
+    let agent_id = acp_manager
+        .session_agent_ids
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned();
+    if let Some(aid) = agent_id {
+        if let Some(cmds) = acp_manager
+            .probed_available_commands
+            .lock()
+            .await
+            .get(&aid)
+            .cloned()
+        {
+            return Ok(cmds);
+        }
+    }
+    Ok(Vec::new())
 }
 
 pub async fn list_agent_acp_sessions(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<Vec<AcpListedSession>, String> {
@@ -2189,8 +2569,28 @@ pub async fn list_agent_acp_sessions(
         let map = acp_manager.sessions.lock().await;
         map.get(&session_id).cloned()
     };
-    let Some(cached) = cached else {
-        return Ok(Vec::new());
+    let cached = if let Some(c) = cached {
+        c
+    } else {
+        let agent_id = acp_manager
+            .session_agent_ids
+            .lock()
+            .await
+            .get(&session_id)
+            .cloned();
+        let sibling = if let Some(ref aid) = agent_id {
+            let map = acp_manager.sessions.lock().await;
+            map.values()
+                .find(|entry| entry.agent_id == *aid && entry.supports_session_list)
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(s) = sibling {
+            s
+        } else {
+            ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?
+        }
     };
     if !cached.supports_session_list {
         return Ok(Vec::new());
@@ -2320,35 +2720,79 @@ pub async fn import_acp_session(
 }
 
 pub async fn set_session_config_option(
-    sink: Option<Arc<dyn EventSink>>,
+    _sink: Option<Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
     config_id: String,
     value: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
-    let updated = cached
-        .client
-        .set_config_option(cached.acp_session_id.clone(), config_id.clone(), value.clone())
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut map = acp_manager.sessions.lock().await;
-    if let Some(entry) = map.get_mut(&session_id) {
-        if !updated.is_empty() {
-            entry.config_options = updated;
-        } else {
-            for opt in &mut entry.config_options {
-                if opt.id == config_id {
-                    opt.current_value = value.clone();
-                }
-            }
-        }
-        return Ok(entry.config_options.clone());
+    {
+        let mut overrides = acp_manager.session_config_overrides.lock().await;
+        overrides
+            .entry(session_id.clone())
+            .or_default()
+            .insert(config_id.clone(), value.clone());
     }
 
-    Ok(updated)
+    let live_cached = acp_manager.sessions.lock().await.get(&session_id).cloned();
+    if let Some(cached) = live_cached {
+        cached.touch_activity();
+        let updated = cached
+            .client
+            .set_config_option(cached.acp_session_id.clone(), config_id.clone(), value.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut map = acp_manager.sessions.lock().await;
+        if let Some(entry) = map.get_mut(&session_id) {
+            if !updated.is_empty() {
+                entry.config_options = updated;
+            } else {
+                for opt in &mut entry.config_options {
+                    if opt.id == config_id {
+                        opt.current_value = value.clone();
+                    }
+                }
+            }
+            return Ok(entry.config_options.clone());
+        }
+
+        return Ok(updated);
+    }
+
+    let session = fetch_session(db, &session_id).await?;
+    let agent_id = session
+        .agent_connection_id
+        .clone()
+        .ok_or("No agent connection selected for this session")?;
+    let agent = fetch_agent_connection(db, &agent_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
+
+    let mut options = probe_agent_config_options(db, acp_manager, agent_id, Some(cwd)).await?;
+    let merged_defaults: HashMap<String, String> = merge_default_config_options(
+        &agent.default_config_options,
+        project.as_ref().map(|p| p.default_config_options.as_str()),
+    )
+    .into_iter()
+    .collect();
+    apply_config_option_values(&mut options, &merged_defaults);
+
+    if let Some(overrides) = acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned()
+    {
+        apply_config_option_values(&mut options, &overrides);
+    }
+
+    Ok(options)
 }
 
 pub fn pick_allow_option_id(options: &[PermissionOption]) -> Option<String> {
@@ -2536,11 +2980,33 @@ pub async fn session_supports_images(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<bool, String> {
-    let map = acp_manager.sessions.lock().await;
-    Ok(map
+    if let Some(supported) = acp_manager
+        .sessions
+        .lock()
+        .await
         .get(&session_id)
         .map(|c| c.supports_images)
-        .unwrap_or(true))
+    {
+        return Ok(supported);
+    }
+    let agent_id = acp_manager
+        .session_agent_ids
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned();
+    if let Some(aid) = agent_id {
+        if let Some(supported) = acp_manager
+            .probed_supports_images
+            .lock()
+            .await
+            .get(&aid)
+            .copied()
+        {
+            return Ok(supported);
+        }
+    }
+    Ok(true)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2765,6 +3231,7 @@ pub async fn send_prompt(
         }
     }
     let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
+    cached.touch_activity();
     let original_content = content.clone();
 
     let mem_cfg = crate::memory::load_memory_config(db).await;
@@ -2913,6 +3380,7 @@ pub async fn send_prompt(
         active_turns: acp_manager.active_turns.clone(),
         session_id: session_id.clone(),
         streaming_text_ptr: Arc::as_ptr(&assistant_content),
+        last_activity: cached.last_activity.clone(),
     };
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
@@ -3874,6 +4342,16 @@ pub async fn send_prompt(
     if original_content.trim().starts_with("/login") {
         acp_manager
             .probed_options
+            .lock()
+            .await
+            .remove(&cached.agent_id);
+        acp_manager
+            .probed_supports_images
+            .lock()
+            .await
+            .remove(&cached.agent_id);
+        acp_manager
+            .probed_available_commands
             .lock()
             .await
             .remove(&cached.agent_id);
