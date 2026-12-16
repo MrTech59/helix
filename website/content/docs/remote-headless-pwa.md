@@ -24,14 +24,24 @@ You can view and revoke **Paired devices** at any time from the same panel.
 
 ## Option 2: Standalone Headless Server (`helix-server`)
 
-For always-on workstations, home servers, or cloud VMs, run the precompiled `helix-server` binary pointed at your bundled web UI directory (`./dist`):
+For headless Linux boxes, home servers, or cloud VMs (no GUI libraries, Rust, or Node toolchain required), download the standalone archive from [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest):
+
+- **Linux (x64)**: `helix-server-linux-x64.tar.gz`
+- **macOS (Apple Silicon)**: `helix-server-macos-arm64.tar.gz`
+- **macOS (Intel)**: `helix-server-macos-x64.tar.gz`
+- **Windows (x64)**: `helix-server-windows-x64.zip`
+
+Each archive includes the `helix-server` binary and the pre-built `dist/` web UI. `helix-server` automatically detects `./dist` next to the binary (or in the current working directory), so no `--static-dir` flag is needed:
 
 ```bash
-# Start the precompiled headless server on all interfaces (LAN / Tailscale)
-helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
+# Quick start on a headless Linux box
+curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+tar -xzf helix-server-linux-x64.tar.gz
+cd helix-server-linux-x64
+./helix-server --host 0.0.0.0 --port 7878
 
 # Or configure via environment variables
-HELIX_HOST=0.0.0.0 HELIX_PORT=7878 HELIX_DB=/var/lib/helix/helix-server.db HELIX_STATIC_DIR=./dist helix-server
+HELIX_HOST=0.0.0.0 HELIX_PORT=7878 HELIX_DB=/var/lib/helix/helix-server.db ./helix-server
 ```
 
 On startup, `helix-server` prints the listening URL, database path, secret store backend, a one-time **Pairing code**, a **Pairing URL** (`http://<host>:7878/?pair=<CODE>`), and a **terminal QR code**.
@@ -43,7 +53,9 @@ On startup, `helix-server` prints the listening URL, database path, secret store
 | `--host` | `HELIX_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for LAN / Tailscale access) |
 | `--port` | `HELIX_PORT` | `7878` | HTTP & WebSocket server port |
 | `--db` | `HELIX_DB` | `helix-server.db` | SQLite database path |
-| `--static-dir` | `HELIX_STATIC_DIR` | *(none)* | Path to built web UI directory (`dist`) |
+| `--static-dir` | `HELIX_STATIC_DIR` | *(auto-detects `dist/`)* | Path to built web UI directory (`dist`) |
+| `-h`, `--help` | — | — | Print CLI help |
+| `-V`, `--version` | — | — | Print `helix-server` version |
 
 ---
 

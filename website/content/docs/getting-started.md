@@ -10,11 +10,13 @@ Helix is a local-first desktop and mobile/web harness for orchestrating **ACP (A
 
 Download the latest precompiled desktop installer from [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest):
 
-1. Choose either the **NSIS installer** (`Helix_<version>_x64-setup.exe`) or the **MSI installer** (`Helix_<version>_x64_en-US.msi`).
-2. Run the installer and launch **Helix** from the Start Menu.
-3. Future releases are delivered automatically through the built-in updater (**Settings → About**).
+- **macOS**: `Helix_<version>_aarch64.dmg` (Apple Silicon) or `Helix_<version>_x64.dmg` (Intel)
+- **Linux**: `Helix_<version>_amd64.deb`, `Helix_<version>_amd64.AppImage`, or `Helix-<version>-1.x86_64.rpm`
+- **Windows**: `Helix_<version>_x64-setup.exe` (NSIS) or `Helix_<version>_x64_en-US.msi` (MSI)
 
-> **Tip:** Want Helix ready when you sign in? Enable **Start with Windows** under **Settings → Chat**.
+Future releases are delivered automatically through the built-in updater (**Settings → About**).
+
+> **Tip:** Want Helix ready when you sign in on Windows? Enable **Start with Windows** under **Settings → Chat**.
 
 ---
 
@@ -23,10 +25,12 @@ Download the latest precompiled desktop installer from [GitHub Releases](https:/
 If you want to access Helix from another browser or phone, you have two options:
 
 1. **Embedded Remote Access (zero CLI setup)**: Inside the desktop app, open **Backends & Paired Devices → Remote Access (This Machine)** and toggle **Enable remote access server** on.
-2. **Standalone `helix-server` Binary**: On an always-on host, run the precompiled `helix-server` binary with the bundled web UI directory:
+2. **Standalone `helix-server` Archive (no GUI or Rust toolchain required)**: Download the prebuilt archive for your platform (`helix-server-linux-x64.tar.gz`, `helix-server-macos-arm64.tar.gz`, `helix-server-macos-x64.tar.gz`, or `helix-server-windows-x64.zip`). It includes the `helix-server` binary and pre-built `dist/` web UI, which is auto-detected automatically:
 
 ```bash
-helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
+curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
+./helix-server --host 0.0.0.0 --port 7878
 ```
 
 See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for pairing instructions, environment variables, and PWA installation.

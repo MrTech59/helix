@@ -113,7 +113,7 @@ Open the printed pairing URL (`http://<host>:7878/?pair=<CODE>`) or scan the ter
 | `--host` | `HELIX_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for LAN/Tailscale access) |
 | `--port` | `HELIX_PORT` | `7878` | HTTP & WebSocket server port |
 | `--db` | `HELIX_DB` | `helix-server.db` | SQLite database path |
-| `--static-dir` | `HELIX_STATIC_DIR` | *(none)* | Path to built web UI directory (`dist`) |
+| `--static-dir` | `HELIX_STATIC_DIR` | *(auto-detects `dist/`)* | Path to built web UI directory (`dist`) |
 
 #### What Headless Mode Supports
 - **Disconnect-Resilient Background Execution**: Chat prompts and Agent Teamwork runs continue executing on the server even if you close the browser tab or put your laptop to sleep, persisting all messages, tool calls, plans, subagent outputs, and Teamwork runs to SQLite.
@@ -141,7 +141,7 @@ cargo test --workspace
 ## CI & Releases
 
 - **CI (`.github/workflows/ci.yml`)**: Runs frontend tests/build and `cargo test --workspace` on pull requests and `main`.
-- **Release Builds (`.github/workflows/build.yml`)**: Triggered on `v*` tags (or manual `workflow_dispatch`), building Windows installers and publishing updater artifacts to GitHub Releases.
+- **Release Builds (`.github/workflows/build.yml`)**: Triggered on `v*` tags (or manual `workflow_dispatch`), building macOS, Linux, and Windows desktop installers, standalone `helix-server` archives, and updater artifacts on GitHub Releases.
 
 ---
 

@@ -86,15 +86,17 @@ Start a job at your desk, close your laptop, and check in from your phone or ano
 
 ## Quickstart
 
-Install the precompiled Helix desktop app from GitHub Releases or start the standalone `helix-server` binary:
+Install the precompiled Helix desktop app from GitHub Releases or run the standalone `helix-server` archive on any headless Linux, macOS, or Windows host:
 
 ```bash
-# Desktop App (Windows Installer)
-# Download Helix_*_x64-setup.exe or .msi from GitHub Releases
+# Desktop App (macOS, Linux, Windows)
+# Download .dmg, .deb / .AppImage / .rpm, or .exe / .msi from GitHub Releases
 # https://github.com/jodendaal/helix-acp-harness/releases/latest
 
-# Standalone Headless Server (precompiled binary + Web/PWA UI)
-helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
+# Standalone Headless Server (Linux x64 — includes pre-built dist/ web UI)
+curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
+./helix-server --host 0.0.0.0 --port 7878
 ```
 
 Open the printed `http://<host>:7878/?pair=<CODE>` URL or scan the QR code in your terminal to pair any browser or phone.

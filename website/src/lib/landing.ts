@@ -232,13 +232,16 @@ export const CAPABILITIES: CapabilityRow[] = [
   },
 ];
 
-export const QUICKSTART_SERVER_CMD = `helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist`;
+export const QUICKSTART_SERVER_CMD = `curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
+./helix-server --host 0.0.0.0 --port 7878`;
 
 export const QUICKSTART_DESKTOP_STEPS = [
   {
     step: '01',
-    title: 'Download the Windows Installer',
-    detail: 'Grab the latest `Helix_*_x64-setup.exe` or `.msi` installer from GitHub Releases.',
+    title: 'Download for macOS, Linux, or Windows',
+    detail:
+      'Grab the latest `.dmg` (Apple Silicon / Intel), `.deb` / `.AppImage` / `.rpm`, or `.exe` / `.msi` installer from GitHub Releases.',
   },
   {
     step: '02',
