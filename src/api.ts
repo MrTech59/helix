@@ -2,12 +2,16 @@ import { backendInvoke as invoke, isTauriEnv } from "./backend";
 import type {
   AcpListedSession,
   ActiveSessionsSummary,
+  AgentAuthMethodInfo,
+  AgentAuthStateEvent,
   AgentConnection,
   AgentTestResult,
   AppControlConfig,
   AvailableCommand,
   BrowserConfig,
   BrowserState,
+  BulkAgentSpec,
+  DetectedAcpAgent,
   DetectedShell,
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
@@ -345,6 +349,41 @@ export const detectAgentExecutable = (
   presetId: string,
 ): Promise<string | null> =>
   invoke("detect_agent_executable", { presetId });
+
+export const detectInstalledAgents = (): Promise<DetectedAcpAgent[]> =>
+  invoke("detect_installed_agents");
+
+export const bulkCreateAgentConnections = (
+  agents: BulkAgentSpec[],
+): Promise<AgentConnection[]> =>
+  invoke("bulk_create_agent_connections", { agents });
+
+export const listAgentAuthMethods = (
+  agentConnectionId: string,
+): Promise<AgentAuthMethodInfo[]> =>
+  invoke("list_agent_auth_methods", { agentConnectionId });
+
+export const startAgentAuth = (
+  agentConnectionId: string,
+  methodId: string,
+  clientMode: "local" | "remote",
+): Promise<AgentAuthStateEvent> =>
+  invoke("start_agent_auth", { agentConnectionId, methodId, clientMode });
+
+export type AuthSubmitPayload =
+  | { type: "code"; code: string }
+  | { type: "callback_url"; url: string }
+  | { type: "terminal_input"; data: string }
+  | { type: "terminal_resize"; cols: number; rows: number }
+  | { type: "credentials"; values: Record<string, string> };
+
+export const submitAgentAuthResponse = (
+  flowId: string,
+  payload: AuthSubmitPayload,
+): Promise<void> => invoke("submit_agent_auth_response", { flowId, payload });
+
+export const cancelAgentAuth = (flowId: string): Promise<void> =>
+  invoke("cancel_agent_auth", { flowId });
 
 export const testAgentConnection = (
   agentConnectionId: string,

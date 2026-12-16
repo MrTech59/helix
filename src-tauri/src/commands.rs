@@ -297,6 +297,67 @@ pub async fn detect_agent_executable(preset_id: String) -> Result<Option<String>
 }
 
 #[tauri::command]
+pub async fn detect_installed_agents(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::acp::discovery::DetectedAcpAgent>, String> {
+    service::detect_installed_agents(&db).await
+}
+
+#[tauri::command]
+pub async fn bulk_create_agent_connections(
+    db: State<'_, Db>,
+    agents: Vec<helix_core::acp::discovery::BulkAgentSpec>,
+) -> Result<Vec<AgentConnection>, String> {
+    service::bulk_create_agent_connections(&db, agents).await
+}
+
+#[tauri::command]
+pub async fn list_agent_auth_methods(
+    db: State<'_, Db>,
+    agent_connection_id: String,
+) -> Result<Vec<helix_core::acp::auth_flow::AgentAuthMethodInfo>, String> {
+    service::list_agent_auth_methods(&db, agent_connection_id).await
+}
+
+#[tauri::command]
+pub async fn start_agent_auth(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    agent_connection_id: String,
+    method_id: String,
+    client_mode: Option<String>,
+) -> Result<helix_core::acp::auth_flow::AgentAuthStateEvent, String> {
+    service::start_agent_auth(
+        &db,
+        &acp_manager,
+        agent_connection_id,
+        method_id,
+        client_mode.unwrap_or_else(|| "local".to_string()),
+        sink_for(&app),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn submit_agent_auth_response(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    flow_id: String,
+    payload: helix_core::acp::auth_flow::AuthSubmitPayload,
+) -> Result<(), String> {
+    service::submit_agent_auth_response(&acp_manager, flow_id, payload).await
+}
+
+#[tauri::command]
+pub async fn cancel_agent_auth(
+    app: AppHandle,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    flow_id: String,
+) -> Result<(), String> {
+    service::cancel_agent_auth(&acp_manager, flow_id, sink_for(&app)).await
+}
+
+#[tauri::command]
 pub async fn test_agent_connection(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

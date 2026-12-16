@@ -25,6 +25,9 @@ fn has_flag(flags: &[&str]) -> bool {
 
 #[tokio::main]
 async fn main() {
+    if helix_core::acp::auth_flow::maybe_run_browser_helper() {
+        return;
+    }
     if let Some(url) = helix_core::mcp_proxy::parse_stdio_proxy_arg() {
         let _ = helix_core::mcp_proxy::run_stdio_proxy_stdio(&url).await;
         return;

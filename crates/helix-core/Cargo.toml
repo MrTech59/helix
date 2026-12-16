@@ -22,3 +22,5 @@ hex = "0.4"
 aes-gcm = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+portable-pty = "0.8"
+url = "2"

@@ -315,17 +315,7 @@ pub fn enriched_process_path(override_path: Option<&str>) -> Option<std::ffi::Os
 }
 
 fn resolve_stdio_command(command: &str) -> String {
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    dirs.extend(platform_extra_search_dirs());
-
-    #[cfg(windows)]
-    let extensions: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
-    #[cfg(not(windows))]
-    let extensions: &[&str] = &[];
-
-    if let Some(found) = resolve_command_in_dirs(command, &dirs, extensions) {
+    if let Some(found) = crate::acp::discovery::resolve_executable_path(command) {
         return found.to_string_lossy().to_string();
     }
 
@@ -537,7 +527,22 @@ impl Transport for StdioTransport {
 
     async fn close(&self) -> Result<()> {
         let mut child = self.child.lock().await;
+        #[cfg(windows)]
+        if let Some(pid) = child.id() {
+            // On Windows, .cmd/.bat shims (e.g. opencode.cmd, dsh.cmd, npx.cmd)
+            // spawn grandchild processes via cmd.exe; child.kill() alone only
+            // terminates cmd.exe and leaves grandchildren orphaned.
+            let mut tk = Command::new("taskkill");
+            tk.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            tk.creation_flags(CREATE_NO_WINDOW);
+            let _ = tk.status().await;
+        }
         let _ = child.kill().await;
+        let _ = child.wait().await;
         Ok(())
     }
 }

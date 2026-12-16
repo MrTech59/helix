@@ -3,12 +3,16 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   FlaskConical,
   FolderOpen,
+  KeyRound,
+  Loader2,
   Pencil,
   Plus,
+  Search,
   Star,
   Trash2,
   X,
@@ -16,16 +20,20 @@ import {
 import type {
   AgentConnection,
   AgentTestResult,
+  DetectedAcpAgent,
   SecretSummary,
   SessionConfigOption,
   Transport,
 } from "../types";
+import AgentAuthModal from "./AgentAuthModal";
 import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
+  bulkCreateAgentConnections,
   createAgentConnection,
   deleteAgentConnection,
   detectAgentExecutable,
+  detectInstalledAgents,
   listAgentConnections,
   listSecrets,
   pickExecutableFile,
@@ -82,7 +90,7 @@ const ACP_PRESETS: AcpPreset[] = [
     id: "codex",
     label: "Codex",
     transport: "stdio",
-    config: { command: "npx", args: ["-y", "@zed-industries/codex-acp"] },
+    config: { command: "npx", args: ["-y", "@agentclientprotocol/codex-acp"] },
   },
   {
     id: "hermes",
@@ -188,6 +196,38 @@ function parseDefaultConfigOptions(raw: string): Record<string, string> {
   return {};
 }
 
+interface CachedAgentTestEntry {
+  config: string;
+  result: AgentTestResult;
+}
+
+function getAgentTestCacheKey(): string {
+  const remote = getActiveRemoteBackend();
+  return `helix:agent-test-results:${remote?.url ?? "local"}`;
+}
+
+function readAgentTestCache(): Record<string, CachedAgentTestEntry> {
+  try {
+    const raw = window.localStorage.getItem(getAgentTestCacheKey());
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, CachedAgentTestEntry>;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+function writeAgentTestCache(cache: Record<string, CachedAgentTestEntry>) {
+  try {
+    window.localStorage.setItem(getAgentTestCacheKey(), JSON.stringify(cache));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function AgentConnectionPanel({
   onClose,
   embedded = false,
@@ -230,6 +270,66 @@ export default function AgentConnectionPanel({
     Record<string, AgentTestResult>
   >({});
   const [error, setError] = useState<string | null>(null);
+  const [detectedAgents, setDetectedAgents] = useState<DetectedAcpAgent[]>([]);
+  const [selectedDetectedIds, setSelectedDetectedIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [isScanningAgents, setIsScanningAgents] = useState(false);
+  const [isAddingDetected, setIsAddingDetected] = useState(false);
+  const [showDetectedPanel, setShowDetectedPanel] = useState(false);
+  const [hasAutoScanned, setHasAutoScanned] = useState(false);
+  const [authenticatingAgent, setAuthenticatingAgent] =
+    useState<AgentConnection | null>(null);
+
+  const scanInstalledAgents = async (openPanel = true) => {
+    setIsScanningAgents(true);
+    if (openPanel) setShowDetectedPanel(true);
+    try {
+      const found = await detectInstalledAgents();
+      setDetectedAgents(found);
+      const initialSelected: Record<string, boolean> = {};
+      for (const item of found) {
+        if (!item.alreadyConfigured) {
+          // Pre-select directly installed binaries/app bundles and companion-CLI npx adapters
+          initialSelected[item.presetId] =
+            item.source === "binary" ||
+            item.source === "app_bundle" ||
+            item.source === "npx_companion";
+        }
+      }
+      setSelectedDetectedIds(initialSelected);
+    } catch {
+      setDetectedAgents([]);
+    } finally {
+      setIsScanningAgents(false);
+    }
+  };
+
+  const addSelectedDetectedAgents = async () => {
+    const toAdd = detectedAgents.filter(
+      (item) => !item.alreadyConfigured && selectedDetectedIds[item.presetId],
+    );
+    if (toAdd.length === 0) return;
+    setIsAddingDetected(true);
+    setError(null);
+    try {
+      await bulkCreateAgentConnections(
+        toAdd.map((item) => ({
+          name: item.label,
+          transport: "stdio",
+          command: item.command,
+          args: item.args,
+        })),
+      );
+      await load();
+      onAgentsChanged?.();
+      setShowDetectedPanel(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setIsAddingDetected(false);
+    }
+  };
 
   useEffect(() => {
     load();
@@ -247,6 +347,21 @@ export default function AgentConnectionPanel({
   const load = async () => {
     const [data] = await Promise.all([listAgentConnections(), loadSecrets()]);
     setConnections(data);
+    const cache = readAgentTestCache();
+    const hydrated: Record<string, AgentTestResult> = {};
+    for (const conn of data) {
+      const entry = cache[conn.id];
+      if (entry && entry.config === conn.config) {
+        hydrated[conn.id] = entry.result;
+      }
+    }
+    if (Object.keys(hydrated).length > 0) {
+      setTestResults((prev) => ({ ...hydrated, ...prev }));
+    }
+    if (data.length === 0 && !hasAutoScanned) {
+      setHasAutoScanned(true);
+      void scanInstalledAgents(true);
+    }
   };
 
   const exampleFor = (t: Transport) => {
@@ -375,6 +490,25 @@ export default function AgentConnectionPanel({
 
     setExecutablePath("");
     setConfig(JSON.stringify(preset.config, null, 2));
+    if (preset.transport === "stdio") {
+      try {
+        const detected = await detectAgentExecutable(preset.id);
+        if (detected) {
+          const defaultArgs = Array.isArray(preset.config.args)
+            ? preset.config.args.filter((a): a is string => typeof a === "string")
+            : [];
+          const nextConfig = {
+            ...preset.config,
+            command: detected,
+            args: defaultArgs,
+          };
+          setExecutablePath(detected);
+          setConfig(JSON.stringify(nextConfig, null, 2));
+        }
+      } catch {
+        // keep preset default command if auto-resolve fails
+      }
+    }
   };
 
   const save = async () => {
@@ -521,22 +655,34 @@ export default function AgentConnectionPanel({
 
   const runAgentTest = async (id: string) => {
     setTestingAgentId(id);
+    const conn = connections.find((c) => c.id === id);
     try {
       const res = await testAgentConnection(id);
       setTestResults((prev) => ({ ...prev, [id]: res }));
+      if (conn) {
+        const cache = readAgentTestCache();
+        cache[id] = { config: conn.config, result: res };
+        writeAgentTestCache(cache);
+      }
       if (res.configOptions.length > 0) {
         setProbedOptionsByAgent((prev) => ({ ...prev, [id]: res.configOptions }));
       }
     } catch (err) {
+      const failed: AgentTestResult = {
+        ok: false,
+        needsAuth: false,
+        message: String(err),
+        configOptions: [],
+      };
       setTestResults((prev) => ({
         ...prev,
-        [id]: {
-          ok: false,
-          needsAuth: false,
-          message: String(err),
-          configOptions: [],
-        },
+        [id]: failed,
       }));
+      if (conn) {
+        const cache = readAgentTestCache();
+        cache[id] = { config: conn.config, result: failed };
+        writeAgentTestCache(cache);
+      }
     } finally {
       setTestingAgentId(null);
     }
@@ -1207,13 +1353,190 @@ export default function AgentConnectionPanel({
             </p>
           </div>
           {connections.length > 0 && (
-            <Button type="button" size="sm" onClick={openAddModal}>
-              <Plus className="h-3.5 w-3.5" />
-              Add Agent
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isScanningAgents}
+                onClick={() => scanInstalledAgents(true)}
+              >
+                {isScanningAgents ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Search className="h-3.5 w-3.5" />
+                )}
+                Scan Installed
+              </Button>
+              <Button type="button" size="sm" onClick={openAddModal}>
+                <Plus className="h-3.5 w-3.5" />
+                Add Agent
+              </Button>
+            </div>
           )}
         </div>
       )}
+
+          {showDetectedPanel && (
+            <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-semibold flex items-center gap-1.5">
+                    <Search className="h-3.5 w-3.5 text-primary" />
+                    Detected ACP Agents
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Full executable paths resolved automatically so agents work reliably without PATH issues.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={isScanningAgents}
+                    onClick={() => scanInstalledAgents(true)}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    {isScanningAgents ? "Scanning…" : "Rescan"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Close detected agents"
+                    onClick={() => setShowDetectedPanel(false)}
+                    className="h-6 w-6"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+
+              {isScanningAgents ? (
+                <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Scanning installed ACP clients…
+                </div>
+              ) : detectedAgents.length === 0 ? (
+                <p className="text-xs text-muted-foreground py-1">
+                  No installed ACP CLIs were detected automatically. You can add one manually below.
+                </p>
+              ) : (
+                <>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                    {detectedAgents.map((item) => {
+                      const checked = !!selectedDetectedIds[item.presetId];
+                      return (
+                        <label
+                          key={item.presetId}
+                          className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                            item.alreadyConfigured
+                              ? "border-border/50 bg-background/40 opacity-65 cursor-default"
+                              : checked
+                                ? "border-primary/40 bg-background/90 cursor-pointer"
+                                : "border-border/70 bg-background/60 hover:bg-background/80 cursor-pointer"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 rounded border-border"
+                            disabled={item.alreadyConfigured}
+                            checked={item.alreadyConfigured || checked}
+                            onChange={(e) =>
+                              setSelectedDetectedIds((prev) => ({
+                                ...prev,
+                                [item.presetId]: e.target.checked,
+                              }))
+                            }
+                          />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <AgentIcon
+                                presetId={item.presetId}
+                                className="h-3.5 w-3.5 shrink-0"
+                              />
+                              <span className="font-medium">{item.label}</span>
+                              {item.version && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-muted text-muted-foreground">
+                                  {item.version}
+                                </span>
+                              )}
+                              {item.source === "npx" && (
+                                <span className="text-[10px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground">
+                                  via npx
+                                </span>
+                              )}
+                              {item.alreadyConfigured && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                  <Check className="h-3 w-3" />
+                                  Added
+                                </span>
+                              )}
+                            </div>
+                            <code
+                              className="block text-[10px] font-mono text-muted-foreground truncate"
+                              title={`${item.command} ${item.args.join(" ")}`.trim()}
+                            >
+                              {item.command} {item.args.join(" ")}
+                            </code>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {detectedAgents.some((a) => !a.alreadyConfigured) && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        className="text-[11px] text-muted-foreground hover:text-foreground underline"
+                        onClick={() => {
+                          const next: Record<string, boolean> = {};
+                          for (const item of detectedAgents) {
+                            if (!item.alreadyConfigured) {
+                              next[item.presetId] = true;
+                            }
+                          }
+                          setSelectedDetectedIds(next);
+                        }}
+                      >
+                        Select all
+                      </button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          isAddingDetected ||
+                          detectedAgents.filter(
+                            (a) =>
+                              !a.alreadyConfigured &&
+                              selectedDetectedIds[a.presetId],
+                          ).length === 0
+                        }
+                        onClick={addSelectedDetectedAgents}
+                      >
+                        {isAddingDetected ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
+                        )}
+                        Add Selected (
+                        {
+                          detectedAgents.filter(
+                            (a) =>
+                              !a.alreadyConfigured &&
+                              selectedDetectedIds[a.presetId],
+                          ).length
+                        }
+                        )
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -1230,10 +1553,26 @@ export default function AgentConnectionPanel({
                   No agents configured yet. Connect Antigravity, Claude Code,
                   Devin, or a custom ACP agent to start chatting.
                 </p>
-                <Button type="button" size="sm" onClick={openAddModal}>
-                  <Plus className="h-3.5 w-3.5" />
-                  Add your first agent
-                </Button>
+                <div className="flex items-center justify-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isScanningAgents}
+                    onClick={() => scanInstalledAgents(true)}
+                  >
+                    {isScanningAgents ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Search className="h-3.5 w-3.5" />
+                    )}
+                    Scan Installed Agents
+                  </Button>
+                  <Button type="button" size="sm" onClick={openAddModal}>
+                    <Plus className="h-3.5 w-3.5" />
+                    Add your first agent
+                  </Button>
+                </div>
               </div>
             ) : (
               <div className="space-y-2">
@@ -1273,6 +1612,37 @@ export default function AgentConnectionPanel({
                               className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                             >
                               Set default
+                            </Button>
+                          )}
+                          {conn.transport === "stdio" && (
+                            <Button
+                              size="xs"
+                              variant={
+                                lastTest?.needsAuth
+                                  ? "default"
+                                  : lastTest && !lastTest.ok
+                                    ? "outline"
+                                    : "ghost"
+                              }
+                              aria-label={`Sign in ${conn.name}`}
+                              title={
+                                lastTest?.ok
+                                  ? "Already authenticated — click to re-authenticate or update credentials"
+                                  : "Sign in or configure credentials"
+                              }
+                              onClick={() => setAuthenticatingAgent(conn)}
+                              className={
+                                lastTest?.needsAuth || (lastTest && !lastTest.ok)
+                                  ? "h-6 px-2 text-[11px]"
+                                  : "h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                              }
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              {lastTest?.ok
+                                ? "Re-auth"
+                                : lastTest && !lastTest.ok
+                                  ? "Sign In"
+                                  : "Auth"}
                             </Button>
                           )}
                           <Button
@@ -1329,11 +1699,17 @@ export default function AgentConnectionPanel({
                                     : lastTest.needsAuth
                                       ? "bg-amber-500"
                                       : "bg-destructive"
-                                  : "bg-emerald-500/70"
+                                  : "bg-muted-foreground/50"
                               }`}
                             />
                             <span>
-                              {lastTest?.ok ? "Last tested: OK" : "Ready"}
+                              {lastTest
+                                ? lastTest.ok
+                                  ? "Authenticated"
+                                  : lastTest.needsAuth
+                                    ? "Sign-in required"
+                                    : "Connection error"
+                                : "Not tested"}
                             </span>
                           </span>
                         </div>
@@ -1379,11 +1755,25 @@ export default function AgentConnectionPanel({
         </div>
   );
 
+  const authModal = authenticatingAgent ? (
+    <AgentAuthModal
+      agent={authenticatingAgent}
+      onClose={() => setAuthenticatingAgent(null)}
+      onAuthenticated={() => {
+        const id = authenticatingAgent.id;
+        void load();
+        void runAgentTest(id);
+        onAgentsChanged?.();
+      }}
+    />
+  ) : null;
+
   if (embedded) {
     return (
       <>
         {content}
         {formModal}
+        {authModal}
       </>
     );
   }
@@ -1406,10 +1796,26 @@ export default function AgentConnectionPanel({
             </div>
             <div className="flex items-center gap-2">
             {connections.length > 0 && (
-              <Button type="button" size="sm" onClick={openAddModal}>
-                <Plus className="h-3.5 w-3.5" />
-                Add Agent
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isScanningAgents}
+                  onClick={() => scanInstalledAgents(true)}
+                >
+                  {isScanningAgents ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
+                  )}
+                  Scan Installed
+                </Button>
+                <Button type="button" size="sm" onClick={openAddModal}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Agent
+                </Button>
+              </>
             )}
               {onClose && (
                 <Button
@@ -1428,6 +1834,7 @@ export default function AgentConnectionPanel({
         </div>
       </div>
       {formModal}
+      {authModal}
     </>
   );
 }

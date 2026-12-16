@@ -6,9 +6,11 @@ import * as api from "../api";
 import type { AgentConnection } from "../types";
 
 vi.mock("../api", () => ({
+  bulkCreateAgentConnections: vi.fn(),
   createAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
+  detectInstalledAgents: vi.fn(),
   listAgentConnections: vi.fn(),
   listSecrets: vi.fn(),
   pickExecutableFile: vi.fn(),
@@ -51,6 +53,7 @@ const secondaryAgent: AgentConnection = {
 describe("AgentConnectionPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       savedAgent,
       secondaryAgent,
@@ -64,6 +67,9 @@ describe("AgentConnectionPanel", () => {
       updated_at: "2026-01-01T00:00:00Z",
     });
     vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([]);
+    vi.mocked(api.detectAgentExecutable).mockResolvedValue(null);
+    vi.mocked(api.detectInstalledAgents).mockResolvedValue([]);
+    vi.mocked(api.bulkCreateAgentConnections).mockResolvedValue([]);
   });
 
   it("uses preset pills with collapsed JSON config by default and validates expanded JSON", async () => {
@@ -609,5 +615,161 @@ describe("AgentConnectionPanel", () => {
     expect(
       screen.getByRole("dialog", { name: "Add agent connection" }),
     ).toBeInTheDocument();
+  });
+
+  it("auto-detects installed ACP agents on fresh setup and bulk-adds them with full paths", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAgentConnections)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([savedAgent]);
+    vi.mocked(api.detectInstalledAgents).mockResolvedValue([
+      {
+        presetId: "antigravity",
+        label: "Antigravity",
+        command: "/usr/local/bin/agy",
+        args: ["acp"],
+        source: "binary",
+        version: "1.5.30",
+        alreadyConfigured: false,
+        authHint: "google_oauth",
+      },
+      {
+        presetId: "omp",
+        label: "Oh My Pi (OMP)",
+        command: "C:\\Users\\alice\\AppData\\Roaming\\npm\\omp.cmd",
+        args: ["acp"],
+        source: "binary",
+        version: "0.9.0",
+        alreadyConfigured: false,
+        authHint: "cli_login",
+      },
+      {
+        presetId: "codex",
+        label: "Codex",
+        command: "C:\\Program Files\\nodejs\\npx.cmd",
+        args: ["-y", "@zed-industries/codex-acp"],
+        source: "npx",
+        version: null,
+        alreadyConfigured: false,
+        authHint: "codex_login",
+      },
+    ]);
+    vi.mocked(api.bulkCreateAgentConnections).mockResolvedValue([savedAgent]);
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Detected ACP Agents")).toBeInTheDocument();
+      expect(screen.getByText("Oh My Pi (OMP)")).toBeInTheDocument();
+    });
+
+    // Direct binaries pre-selected (2), npx-only not pre-selected
+    const addBtn = screen.getByRole("button", { name: /Add Selected \(2\)/i });
+    await user.click(addBtn);
+
+    await waitFor(() => {
+      expect(api.bulkCreateAgentConnections).toHaveBeenCalledWith([
+        {
+          name: "Antigravity",
+          transport: "stdio",
+          command: "/usr/local/bin/agy",
+          args: ["acp"],
+        },
+        {
+          name: "Oh My Pi (OMP)",
+          transport: "stdio",
+          command: "C:\\Users\\alice\\AppData\\Roaming\\npm\\omp.cmd",
+          args: ["acp"],
+        },
+      ]);
+    });
+  });
+
+  it("shows Authenticated with Re-auth after passing test, and Sign-in required when needsAuth is true", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.testAgentConnection)
+      .mockResolvedValueOnce({
+        ok: true,
+        needsAuth: false,
+        message: "Connected (3 option(s) available)",
+        configOptions: [],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        needsAuth: true,
+        message: "Authentication required",
+        configOptions: [],
+      });
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+      expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    });
+
+    // Test Antigravity -> passes -> shows Authenticated and demotes Sign In to Re-auth
+    await user.click(screen.getByRole("button", { name: "Test Antigravity" }));
+    await waitFor(() => {
+      expect(screen.getByText("Authenticated")).toBeInTheDocument();
+    });
+    const agyAuthBtn = screen.getByRole("button", {
+      name: "Sign in Antigravity",
+    });
+    expect(agyAuthBtn).toHaveTextContent("Re-auth");
+
+    // Test Claude Code -> needsAuth -> shows Sign-in required and prominent Sign In CTA
+    await user.click(screen.getByRole("button", { name: "Test Claude Code" }));
+    await waitFor(() => {
+      expect(screen.getByText("Sign-in required")).toBeInTheDocument();
+    });
+    const claudeAuthBtn = screen.getByRole("button", {
+      name: "Sign in Claude Code",
+    });
+    expect(claudeAuthBtn).toHaveTextContent("Sign In");
+    expect(claudeAuthBtn.className).toContain("bg-primary");
+  });
+
+  it("shows Not tested with subtle Auth before testing and persists Authenticated across remounts", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.testAgentConnection).mockResolvedValueOnce({
+      ok: true,
+      needsAuth: false,
+      message: "Connected (3 option(s) available)",
+      configOptions: [],
+    });
+
+    const { unmount } = render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    // Before testing: neutral "Not tested" badge and subtle "Auth" button
+    expect(screen.getAllByText("Not tested")).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: "Sign in Antigravity" }),
+    ).toHaveTextContent("Auth");
+
+    // Click Test on Antigravity -> passes -> shows Authenticated & Re-auth
+    await user.click(screen.getByRole("button", { name: "Test Antigravity" }));
+    await waitFor(() => {
+      expect(screen.getByText("Authenticated")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Sign in Antigravity" }),
+    ).toHaveTextContent("Re-auth");
+
+    // Close and reopen Settings (unmount & remount) -> Authenticated & Re-auth persist
+    unmount();
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Authenticated")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Sign in Antigravity" }),
+    ).toHaveTextContent("Re-auth");
+    expect(screen.getByText("Not tested")).toBeInTheDocument();
   });
 });

@@ -141,6 +141,24 @@ impl AcpClient {
         }
     }
 
+    pub async fn authenticate(&self, method_id: String) -> Result<serde_json::Value, TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: "authenticate".to_string(),
+            params: Some(AuthenticateParams { method_id }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let response = self.transport.request_response(request).await?;
+        let resp: JsonRpcResponse<serde_json::Value> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(r), _) => Ok(r),
+            (None, None) => Ok(serde_json::Value::Null),
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+        }
+    }
+
     pub async fn session_new(&self, cwd: String) -> Result<SessionNewResult, TransportError> {
         self.session_new_with_mcp(cwd, vec![]).await
     }

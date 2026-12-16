@@ -630,6 +630,52 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::detect_agent_executable(&str_arg(args, "presetId")?);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "detect_installed_agents" => {
+            let res = service::detect_installed_agents(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "bulk_create_agent_connections" => {
+            let specs_val = args
+                .get("agents")
+                .cloned()
+                .ok_or_else(|| "missing agents".to_string())?;
+            let specs: Vec<helix_core::acp::discovery::BulkAgentSpec> =
+                serde_json::from_value(specs_val).map_err(|e| e.to_string())?;
+            let res = service::bulk_create_agent_connections(db, specs).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_agent_auth_methods" => {
+            let res = service::list_agent_auth_methods(db, str_arg(args, "agentConnectionId")?)
+                .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "start_agent_auth" => {
+            let res = service::start_agent_auth(
+                db,
+                acp,
+                str_arg(args, "agentConnectionId")?,
+                str_arg(args, "methodId")?,
+                opt_str_arg(args, "clientMode").unwrap_or_else(|| "remote".to_string()),
+                state.event_sink.clone(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "submit_agent_auth_response" => {
+            let payload_val = args
+                .get("payload")
+                .cloned()
+                .ok_or_else(|| "missing payload".to_string())?;
+            let payload: helix_core::acp::auth_flow::AuthSubmitPayload =
+                serde_json::from_value(payload_val).map_err(|e| e.to_string())?;
+            service::submit_agent_auth_response(acp, str_arg(args, "flowId")?, payload).await?;
+            Ok(Value::Null)
+        }
+        "cancel_agent_auth" => {
+            service::cancel_agent_auth(acp, str_arg(args, "flowId")?, state.event_sink.clone())
+                .await?;
+            Ok(Value::Null)
+        }
         "test_agent_connection" => {
             let res = service::test_agent_connection(
                 db,

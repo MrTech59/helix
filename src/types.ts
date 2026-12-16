@@ -151,6 +151,65 @@ export interface AgentTestResult {
   configOptions: SessionConfigOption[];
 }
 
+export interface DetectedAcpAgent {
+  presetId: string;
+  label: string;
+  command: string;
+  args: string[];
+  source: "binary" | "app_bundle" | "npx" | "npx_companion" | string;
+  version?: string | null;
+  alreadyConfigured: boolean;
+  authHint?: string | null;
+}
+
+export interface BulkAgentSpec {
+  name: string;
+  transport: string;
+  command: string;
+  args: string[];
+}
+
+export interface AgentAuthMethodInfo {
+  id: string;
+  name: string;
+  description?: string | null;
+  kind: "oauth_code" | "oauth_loopback" | "acp_agent" | "terminal" | "credentials" | string;
+}
+
+export interface AuthCredentialField {
+  key: string;
+  label: string;
+  placeholder?: string | null;
+  secret: boolean;
+  required: boolean;
+}
+
+export type AgentAuthInteraction =
+  | {
+      type: "browser_url";
+      url: string;
+      mode: "auto_callback" | "paste_code" | "paste_callback_url";
+      prompt: string;
+    }
+  | {
+      type: "terminal";
+      outputChunk: string;
+      transcript: string;
+      detectedUrls: string[];
+    }
+  | {
+      type: "credentials";
+      fields: AuthCredentialField[];
+    };
+
+export interface AgentAuthStateEvent {
+  flowId: string;
+  agentConnectionId: string;
+  phase: "idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  message?: string | null;
+  interaction?: AgentAuthInteraction | null;
+}
+
 export interface ConfigOptionChoice {
   value: string;
   name: string;

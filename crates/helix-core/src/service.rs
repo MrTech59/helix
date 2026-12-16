@@ -165,6 +165,7 @@ pub struct AcpSessionManager {
     pub teamwork_task_abort_handles:
         Arc<TokioMutex<HashMap<String, tokio::task::AbortHandle>>>,
     pub secret_store: Arc<crate::secrets::SecretStore>,
+    pub auth_manager: Arc<crate::acp::auth_flow::AgentAuthManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -198,6 +199,7 @@ impl Default for AcpSessionManager {
             teamwork_run_notifiers: Arc::new(TokioMutex::new(HashMap::new())),
             teamwork_task_abort_handles: Arc::new(TokioMutex::new(HashMap::new())),
             secret_store: Arc::new(crate::secrets::SecretStore::default()),
+            auth_manager: Arc::new(crate::acp::auth_flow::AgentAuthManager::default()),
         }
     }
 }
@@ -1605,6 +1607,34 @@ async fn check_devin_needs_auth(agent_config: &str) -> bool {
     }
 }
 
+/// Heuristic check for ACP / CLI connection errors that indicate missing, expired,
+/// or unsupported authentication rather than a generic transport or binary failure.
+pub fn error_indicates_needs_auth(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "not logged in",
+        "not authenticated",
+        "unauthenticated",
+        "unauthorized",
+        "authentication required",
+        "auth required",
+        "login required",
+        "please sign in",
+        "please log in",
+        "sign in required",
+        "invalid api key",
+        "missing api key",
+        "api key not found",
+        "api key is required",
+        "no api key",
+        "ineligibletiererror",
+        "no longer supported for gemini code assist",
+        "credential",
+        "401",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
 pub async fn test_agent_connection(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -1641,12 +1671,15 @@ pub async fn test_agent_connection(
             message: format!("Connected ({} option(s) available)", opts.len()),
             config_options: opts,
         }),
-        Err(err) => Ok(AgentTestResult {
-            ok: false,
-            needs_auth: false,
-            message: err,
-            config_options: Vec::new(),
-        }),
+        Err(err) => {
+            let needs_auth = error_indicates_needs_auth(&err);
+            Ok(AgentTestResult {
+                ok: false,
+                needs_auth,
+                message: err,
+                config_options: Vec::new(),
+            })
+        }
     }
 }
 
@@ -1670,7 +1703,7 @@ pub async fn probe_agent_config_options(
         acp_manager,
         agent_connection_id,
         working_dir,
-        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(30),
     )
     .await
 }
@@ -4734,116 +4767,106 @@ pub fn detect_executable_from_candidates(candidates: &[std::path::PathBuf]) -> O
 }
 
 pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if preset_id == "deepseek-harness" {
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            candidates.push(
-                std::path::PathBuf::from(local_app_data)
-                    .join("Programs")
-                    .join("DeepSeek Harness")
-                    .join("resources")
-                    .join("runtime")
-                    .join("cli")
-                    .join("bin")
-                    .join("dsh.cmd"),
-            );
+    crate::acp::discovery::detect_agent_executable(preset_id)
+}
+
+pub async fn detect_installed_agents(
+    db: &Db,
+) -> Result<Vec<crate::acp::discovery::DetectedAcpAgent>, String> {
+    let existing = list_agent_connections(db).await?;
+    Ok(crate::acp::discovery::detect_installed_agents(&existing).await)
+}
+
+pub async fn bulk_create_agent_connections(
+    db: &Db,
+    agents: Vec<crate::acp::discovery::BulkAgentSpec>,
+) -> Result<Vec<AgentConnection>, String> {
+    let mut created = Vec::new();
+    for spec in agents {
+        let name = spec.name.trim().to_string();
+        let command = spec.command.trim().to_string();
+        if name.is_empty() || command.is_empty() {
+            continue;
         }
-        if let Ok(program_files) = std::env::var("PROGRAMFILES") {
-            candidates.push(
-                std::path::PathBuf::from(program_files)
-                    .join("DeepSeek Harness")
-                    .join("resources")
-                    .join("runtime")
-                    .join("cli")
-                    .join("bin")
-                    .join("dsh.cmd"),
-            );
-        }
-        candidates.push(std::path::PathBuf::from(
-            "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-        ));
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                #[cfg(windows)]
-                {
-                    candidates.push(dir.join("dsh.cmd"));
-                    candidates.push(dir.join("dsh.exe"));
-                }
-                candidates.push(dir.join("dsh"));
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-            for dir in crate::acp::transports::default_posix_search_dirs(home.as_deref()) {
-                candidates.push(dir.join("dsh"));
-            }
-        }
-    } else if preset_id == "devin-desktop" {
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            candidates.push(
-                std::path::PathBuf::from(local_app_data)
-                    .join("Programs")
-                    .join("Devin")
-                    .join("resources")
-                    .join("app")
-                    .join("extensions")
-                    .join("windsurf")
-                    .join("devin")
-                    .join("bin")
-                    .join("devin.exe"),
-            );
-        }
-        if let Ok(program_files) = std::env::var("PROGRAMFILES") {
-            candidates.push(
-                std::path::PathBuf::from(program_files)
-                    .join("Devin")
-                    .join("resources")
-                    .join("app")
-                    .join("extensions")
-                    .join("windsurf")
-                    .join("devin")
-                    .join("bin")
-                    .join("devin.exe"),
-            );
-        }
-        candidates.push(std::path::PathBuf::from(
-            "/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin",
-        ));
-    } else if preset_id == "hermes" {
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                #[cfg(windows)]
-                {
-                    candidates.push(dir.join("hermes.exe"));
-                    candidates.push(dir.join("hermes.cmd"));
-                }
-                candidates.push(dir.join("hermes"));
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-            for dir in crate::acp::transports::default_posix_search_dirs(home.as_deref()) {
-                candidates.push(dir.join("hermes"));
-            }
-        }
-        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-            let local_bin = std::path::PathBuf::from(&home).join(".local").join("bin");
-            #[cfg(windows)]
-            candidates.push(local_bin.join("hermes.exe"));
-            candidates.push(local_bin.join("hermes"));
-        }
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            candidates.push(
-                std::path::PathBuf::from(local_app_data)
-                    .join("Programs")
-                    .join("hermes")
-                    .join("hermes.exe"),
-            );
+        let resolved_cmd = crate::acp::discovery::resolve_executable_path(&command)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(command);
+        let config_json = serde_json::json!({
+            "command": resolved_cmd,
+            "args": spec.args,
+        })
+        .to_string();
+        let transport = if spec.transport.trim().is_empty() {
+            "stdio".to_string()
+        } else {
+            spec.transport.trim().to_string()
+        };
+        let conn = create_agent_connection(db, name, transport, config_json, None).await?;
+        created.push(conn);
+    }
+    Ok(created)
+}
+
+pub async fn list_agent_auth_methods(
+    db: &Db,
+    agent_connection_id: String,
+) -> Result<Vec<crate::acp::auth_flow::AgentAuthMethodInfo>, String> {
+    let conn = fetch_agent_connection(db, &agent_connection_id).await?;
+    Ok(crate::acp::auth_flow::list_auth_methods_for_agent(&conn).await)
+}
+
+pub async fn start_agent_auth(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    agent_connection_id: String,
+    method_id: String,
+    client_mode: String,
+    sink: Arc<dyn EventSink>,
+) -> Result<crate::acp::auth_flow::AgentAuthStateEvent, String> {
+    let conn = fetch_agent_connection(db, &agent_connection_id).await?;
+    // Evict cached sessions for this agent so new sessions pick up updated credentials.
+    {
+        let mut sessions = acp_manager.sessions.lock().await;
+        let agent_ids = acp_manager.session_agent_ids.lock().await;
+        let to_evict: Vec<String> = agent_ids
+            .iter()
+            .filter(|(_, aid)| *aid == &agent_connection_id)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in to_evict {
+            sessions.remove(&sid);
         }
     }
-    detect_executable_from_candidates(&candidates)
+    acp_manager
+        .auth_manager
+        .start_flow(
+            db.clone(),
+            Some(acp_manager.secret_store.clone()),
+            conn,
+            method_id,
+            client_mode,
+            sink,
+        )
+        .await
+}
+
+pub async fn submit_agent_auth_response(
+    acp_manager: &Arc<AcpSessionManager>,
+    flow_id: String,
+    payload: crate::acp::auth_flow::AuthSubmitPayload,
+) -> Result<(), String> {
+    acp_manager
+        .auth_manager
+        .submit_response(&flow_id, payload)
+        .await
+}
+
+pub async fn cancel_agent_auth(
+    acp_manager: &Arc<AcpSessionManager>,
+    flow_id: String,
+    sink: Arc<dyn EventSink>,
+) -> Result<(), String> {
+    acp_manager.auth_manager.cancel_flow(&flow_id, sink).await
 }
 
 pub fn list_workspace_files(working_dir: &str, query_str: Option<&str>) -> Vec<String> {
