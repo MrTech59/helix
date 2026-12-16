@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Clock,
   Database,
@@ -198,23 +199,32 @@ export default function TeamworkDrawer({
     <aside
       aria-label="Teamwork drawer"
       className={cn(
-        "bg-background flex flex-col h-full min-h-0",
+        "bg-background flex flex-col min-h-0 min-w-0",
         embedded
-          ? "flex-1 w-full"
-          : "w-[380px] xl:w-[420px] max-w-[48vw] border-l border-border shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-20 max-xl:shadow-2xl",
+          ? "flex-1 w-full h-full"
+          : "fixed inset-0 z-[45] h-dvh w-full max-w-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:absolute md:inset-y-0 md:left-auto md:right-0 md:z-20 md:h-full md:p-0 md:w-[380px] md:max-w-[85vw] md:border-l md:border-border md:shadow-2xl xl:static xl:z-auto xl:w-[420px] xl:max-w-[48vw] xl:shadow-none shrink-0",
       )}
     >
       {!embedded && (
-        <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/60">
-          <div className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-violet-400" />
-            <span className="text-xs font-semibold">Teamwork Board</span>
+        <div className="shrink-0 h-12 md:h-10 flex items-center justify-between gap-2 px-2.5 md:px-3.5 border-b border-border bg-card/60">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              aria-label="Back to chat"
+              onClick={onClose}
+              className="md:hidden inline-flex items-center gap-1 h-9 px-2 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Back</span>
+            </button>
+            <Users className="h-4 w-4 text-violet-400 shrink-0" />
+            <span className="text-xs font-semibold truncate">Teamwork Board</span>
           </div>
           <button
             type="button"
             aria-label="Close teamwork drawer"
             onClick={onClose}
-            className="text-muted-foreground hover:text-foreground rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+            className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -224,7 +234,7 @@ export default function TeamworkDrawer({
       <div
         role="tablist"
         aria-label="Teamwork board tabs"
-        className="shrink-0 flex border-b border-border text-xs"
+        className="shrink-0 flex border-b border-border text-xs overflow-x-auto no-scrollbar"
       >
         {(
           [
@@ -240,7 +250,7 @@ export default function TeamworkDrawer({
             aria-selected={tab === id}
             onClick={() => changeTab(id)}
             className={cn(
-              "flex-1 py-2 text-center font-medium border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50",
+              "flex-1 py-2.5 md:py-2 px-2 text-center font-medium border-b-2 whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50",
               tab === id
                 ? "border-violet-500 text-violet-400"
                 : "border-transparent text-muted-foreground hover:text-foreground",

@@ -860,8 +860,8 @@ export function SubagentPanel({
     statusLower === "stopped";
 
   return (
-    <div className="flex flex-col h-full min-h-0 text-xs">
-      <div className="flex flex-wrap items-center gap-1 p-2 border-b border-neutral-800 bg-neutral-900/60">
+    <div className="flex flex-col h-full min-h-0 min-w-0 text-xs">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-1 p-2 border-b border-neutral-800 bg-neutral-900/60 overflow-x-auto no-scrollbar">
         {runs.map((run) => {
           const isSelected = run.toolCallId === activeRun.toolCallId;
           return (
@@ -870,7 +870,7 @@ export function SubagentPanel({
               type="button"
               onClick={() => onSelect(run.toolCallId)}
               className={cn(
-                "px-2 py-1 rounded text-[11px] font-medium transition-colors truncate max-w-[160px] cursor-pointer",
+                "px-2.5 py-1.5 sm:px-2 sm:py-1 rounded text-[11px] font-medium transition-colors truncate max-w-[160px] shrink-0 cursor-pointer",
                 isSelected
                   ? "bg-primary/20 text-primary border border-primary/40"
                   : "bg-neutral-800/70 text-neutral-300 hover:bg-neutral-800",
@@ -883,8 +883,8 @@ export function SubagentPanel({
       </div>
 
       <div className="p-3 border-b border-neutral-800 space-y-1.5 bg-neutral-950">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {isRunning ? (
               <Loader2 className="h-3.5 w-3.5 text-blue-400 animate-spin shrink-0" />
             ) : isWaiting ? (
@@ -896,7 +896,7 @@ export function SubagentPanel({
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
             )}
-            <span className="font-semibold text-neutral-100 truncate">
+            <span className="font-semibold text-neutral-100 truncate max-w-full">
               {activeRun.role}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-300 font-mono text-[10px]">
@@ -915,9 +915,9 @@ export function SubagentPanel({
               size="xs"
               aria-label="Refresh subagent output"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="h-6 px-2 text-neutral-400 hover:text-white"
+              className="h-9 w-9 sm:h-6 sm:w-auto sm:px-2 shrink-0 text-neutral-400 hover:text-white"
             >
-              <RefreshCw className="h-3 w-3" />
+              <RefreshCw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
             </Button>
           )}
         </div>

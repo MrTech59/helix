@@ -607,13 +607,14 @@ describe("TeamworkDrawer", () => {
       onAddNote: vi.fn(),
     };
     const { container } = render(<TeamworkDrawer {...props} />);
-    expect(container.querySelector("aside")?.className).toContain(
-      "max-xl:absolute",
-    );
+    const asideClass = container.querySelector("aside")?.className ?? "";
+    expect(asideClass).toContain("fixed");
+    expect(asideClass).toContain("md:absolute");
+    expect(asideClass).toContain("xl:static");
     const embedded = render(<TeamworkDrawer {...props} embedded />);
-    expect(embedded.container.querySelector("aside")?.className).not.toContain(
-      "max-xl:absolute",
-    );
+    const embeddedClass = embedded.container.querySelector("aside")?.className ?? "";
+    expect(embeddedClass).not.toContain("fixed");
+    expect(embeddedClass).not.toContain("md:absolute");
   });
 
   it("gates Merge on completed tasks, wraps worker pills, ambers needs_rework, and strips markdown headings in Feed", () => {
@@ -776,5 +777,36 @@ describe("TeamworkDrawer", () => {
       name: /app_auditor \(T1\) status note/i,
     });
     expect(within(dialog).getByText("UPDATE")).toBeInTheDocument();
+  });
+
+  it("renders full-page mobile overlay classes and Back-to-chat navigation when not embedded", () => {
+    const onClose = vi.fn();
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={tasks}
+        notes={[]}
+        agents={[]}
+        onClose={onClose}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    const aside = screen.getByRole("complementary", { name: "Teamwork drawer" });
+    expect(aside.className).toContain("fixed");
+    expect(aside.className).toContain("inset-0");
+    expect(aside.className).toContain("h-dvh");
+    expect(aside.className).toContain("max-w-none");
+    expect(aside.className).toContain("pt-[env(safe-area-inset-top)]");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

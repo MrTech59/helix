@@ -132,4 +132,30 @@ describe("DiffReviewPanel", () => {
       window.cancelAnimationFrame = originalCancelRaf;
     }
   });
+
+  it("uses touch-friendly accordion rows and stacks file name and directory on narrow screens", () => {
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/components/nested/VeryLongFileName.tsx",
+            status: "modified",
+            added: 4,
+            removed: 2,
+            diff: "@@ -1 +1 @@\n-old\n+new",
+          },
+        ]}
+        onCommit={vi.fn()}
+      />,
+    );
+
+    const fileBtn = screen.getByRole("button", { name: /VeryLongFileName\.tsx/i });
+    expect(fileBtn.className).toContain("py-2.5");
+    const nameEl = screen.getByText("VeryLongFileName.tsx");
+    expect(nameEl.parentElement?.className).toContain("flex-col");
+    expect(nameEl.parentElement?.className).toContain("sm:flex-row");
+
+    const commitInput = screen.getByPlaceholderText("Commit message...");
+    expect(commitInput.className).toContain("h-9");
+  });
 });

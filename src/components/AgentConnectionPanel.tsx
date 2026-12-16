@@ -625,7 +625,7 @@ export default function AgentConnectionPanel({
   const formModal = isFormModalOpen
     ? createPortal(
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) reset();
           }}
@@ -634,9 +634,9 @@ export default function AgentConnectionPanel({
             role="dialog"
             aria-modal="true"
             aria-label={editing ? "Edit agent connection" : "Add agent connection"}
-            className="w-full max-w-xl max-h-[85vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden"
+            className="w-full max-w-xl max-h-[92dvh] sm:max-h-[85dvh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden"
           >
-            <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
                   <Bot className="h-4 w-4" />
@@ -658,13 +658,13 @@ export default function AgentConnectionPanel({
                 size="icon"
                 aria-label="Close agent form"
                 onClick={reset}
-                className="h-7 w-7 shrink-0"
+                className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
               >
                 <X className="h-4 w-4" />
               </Button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {!editing && (
                 <div className="space-y-1.5">
                   <span className="block text-[11px] font-medium text-muted-foreground">
@@ -1390,9 +1390,9 @@ export default function AgentConnectionPanel({
 
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-        <div className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex items-center justify-between shrink-0">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4">
+        <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2.5">
               <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
                 <Bot className="h-4 w-4" />
@@ -1417,6 +1417,7 @@ export default function AgentConnectionPanel({
                   size="icon"
                   aria-label="Close ACP Agents"
                   onClick={onClose}
+                  className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </Button>

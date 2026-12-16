@@ -53,13 +53,13 @@ export default function UsageReportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Usage & Statistics"
     >
-      <div className="w-full max-w-4xl max-h-[88vh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-border">
+      <div className="w-full max-w-4xl max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3.5 sm:px-5 py-3 border-b border-border">
           <div className="flex items-center gap-2">
             <BarChart3 className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold">Usage &amp; Statistics</h2>
@@ -93,13 +93,14 @@ export default function UsageReportModal({
               size="icon"
               aria-label="Close usage report"
               onClick={onClose}
+              className="h-9 w-9 sm:h-7 sm:w-7"
             >
               <X className="h-4 w-4" />
             </Button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-5">
           {error && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {error}

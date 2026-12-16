@@ -159,16 +159,16 @@ export default function ProjectCreateModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Create project"
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-xl max-h-[88vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-xl max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
       >
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-border bg-card/60 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border bg-card/60 shrink-0">
           <div className="flex items-start gap-2.5 min-w-0">
             <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
               <FolderPlus className="h-4 w-4" />
@@ -190,13 +190,13 @@ export default function ProjectCreateModal({
             size="icon"
             aria-label="Close create project"
             onClick={onClose}
-            className="h-7 w-7 shrink-0"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
           >
             <X className="h-4 w-4" />
           </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {error && (
             <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
               {error}

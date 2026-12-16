@@ -348,4 +348,44 @@ describe("SessionTabBar", () => {
     expect(onReorderSessions).toHaveBeenCalledWith(0, 1);
     expect(onSelectSession).not.toHaveBeenCalled();
   });
+
+  it("ignores touch pointer drag-reorder so touch swiping scrolls tabs and keeps close buttons touch-accessible", () => {
+    const onReorderSessions = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onReorderSessions={onReorderSessions}
+      />,
+    );
+
+    const firstTab = screen.getByRole("button", {
+      name: projectSession.title,
+    }).parentElement!;
+
+    fireEvent.pointerDown(firstTab, {
+      button: 0,
+      clientX: 50,
+      clientY: 18,
+      pointerType: "touch",
+    });
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 18 });
+    fireEvent.pointerUp(window, { clientX: 200, clientY: 18 });
+
+    expect(onReorderSessions).not.toHaveBeenCalled();
+
+    const closeBtn = screen.getByRole("button", {
+      name: `Close tab ${quickChatSession.title}`,
+    });
+    expect(closeBtn.className).toContain("h-7");
+    expect(closeBtn.className).toContain("w-7");
+    expect(closeBtn.className).toContain("opacity-70");
+    expect(closeBtn.className).toContain("md:opacity-0");
+  });
 });

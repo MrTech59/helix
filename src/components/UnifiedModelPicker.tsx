@@ -202,7 +202,7 @@ export default function UnifiedModelPicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[260px] sm:max-w-[320px]"
+        className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[165px] sm:max-w-[320px]"
         title={
           activeAgent
             ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
@@ -232,13 +232,13 @@ export default function UnifiedModelPicker({
           role="dialog"
           aria-label="Agent and model selector"
           className={cn(
-            "absolute bottom-full mb-2 z-50 rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col max-w-[calc(100vw-2rem)]",
+            "absolute bottom-full mb-2 z-50 rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col w-[min(calc(100vw-1.5rem),540px)] sm:w-auto max-w-[calc(100vw-1.5rem)] max-h-[65dvh] sm:max-h-none",
             align === "right" ? "right-0" : "left-0",
           )}
         >
-          <div className="flex min-h-[240px] max-h-[340px]">
+          <div className="flex flex-col sm:flex-row min-h-0 sm:min-h-[240px] sm:max-h-[340px] overflow-y-auto sm:overflow-hidden">
             {/* Left Rail: Favorites + ACP Agents + Manage */}
-            <div className="w-32 sm:w-36 shrink-0 border-r border-border/70 bg-muted/25 flex flex-col py-2 px-1.5 gap-1">
+            <div className="w-full sm:w-36 shrink-0 border-b sm:border-b-0 sm:border-r border-border/70 bg-muted/25 flex flex-row sm:flex-col items-center sm:items-stretch py-1.5 sm:py-2 px-1.5 gap-1 overflow-x-auto sm:overflow-x-visible no-scrollbar">
               <button
                 type="button"
                 aria-label="Filter favorite models"
@@ -246,7 +246,7 @@ export default function UnifiedModelPicker({
                 title="Starred models"
                 onClick={() => setFavoritesOnly((v) => !v)}
                 className={cn(
-                  "w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-xs transition-colors",
+                  "shrink-0 w-auto sm:w-full h-8 sm:h-7 px-2 rounded-md flex items-center gap-1.5 text-xs transition-colors",
                   favoritesOnly
                     ? "bg-amber-500/15 text-amber-400 font-medium"
                     : "text-muted-foreground hover:text-foreground hover:bg-accent",
@@ -261,9 +261,9 @@ export default function UnifiedModelPicker({
                 <span className="truncate">Starred</span>
               </button>
 
-              <div className="h-px bg-border/60 my-0.5 mx-1" />
+              <div className="w-px h-4 sm:w-auto sm:h-px bg-border/60 sm:my-0.5 sm:mx-1 shrink-0" />
 
-              <div className="flex-1 overflow-y-auto flex flex-col gap-0.5">
+              <div className="flex flex-row sm:flex-col sm:flex-1 sm:overflow-y-auto gap-1 sm:gap-0.5 shrink-0 sm:shrink">
                 {agents.map((conn) => {
                   const isActive = selectedAgentId === conn.id;
                   return (
@@ -277,17 +277,17 @@ export default function UnifiedModelPicker({
                         onSelectAgent(conn.id);
                       }}
                       className={cn(
-                        "relative w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                        "relative w-auto sm:w-full h-8 sm:h-7 px-2 rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
                         isActive
                           ? "bg-accent text-foreground font-medium"
                           : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
                       )}
                     >
                       {isActive && (
-                        <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                        <span className="hidden sm:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
                       )}
                       <AgentIcon agent={conn} className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{conn.name}</span>
+                      <span className="truncate max-w-[120px] sm:max-w-none">{conn.name}</span>
                     </button>
                   );
                 })}
@@ -297,21 +297,21 @@ export default function UnifiedModelPicker({
                   title="Local only (no ACP agent)"
                   onClick={() => onSelectAgent("")}
                   className={cn(
-                    "relative w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                    "relative w-auto sm:w-full h-8 sm:h-7 px-2 rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
                     !selectedAgentId
                       ? "bg-accent text-foreground font-medium"
                       : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
                   )}
                 >
                   {!selectedAgentId && (
-                    <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                    <span className="hidden sm:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
                   )}
                   <Bot className="h-3 w-3 shrink-0 opacity-75" />
                   <span className="truncate">Local only</span>
                 </button>
               </div>
 
-              <div className="h-px bg-border/60 my-0.5 mx-1" />
+              <div className="w-px h-4 sm:w-auto sm:h-px bg-border/60 sm:my-0.5 sm:mx-1 shrink-0" />
 
               <button
                 type="button"
@@ -321,7 +321,7 @@ export default function UnifiedModelPicker({
                   onOpenChange(false);
                   onManageAgents();
                 }}
-                className="w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                className="shrink-0 w-auto sm:w-full h-8 sm:h-7 px-2 rounded-md flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
               >
                 <Plus className="h-3 w-3 shrink-0" />
                 <span className="truncate">Manage agents</span>
@@ -329,7 +329,7 @@ export default function UnifiedModelPicker({
             </div>
 
             {/* Middle Pane: Searchable Models */}
-            <div className="w-60 sm:w-64 flex flex-col min-w-0">
+            <div className="w-full sm:w-64 flex flex-col min-w-0 min-h-[140px] max-h-[34dvh] sm:max-h-none">
               <div className="p-2 border-b border-border/60 shrink-0">
                 <div className="relative">
                   <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -357,7 +357,7 @@ export default function UnifiedModelPicker({
                         onOpenChange(false);
                       }
                     }}
-                    className="w-full h-7 pl-7 pr-2 rounded-md border border-border bg-background text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    className="w-full h-8 sm:h-7 pl-7 pr-2 rounded-md border border-border bg-background text-sm sm:text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 </div>
               </div>
@@ -437,10 +437,10 @@ export default function UnifiedModelPicker({
                               toggleFavorite(choice.value);
                             }}
                             className={cn(
-                              "p-1 rounded transition-opacity shrink-0",
+                              "p-1.5 sm:p-1 rounded transition-opacity shrink-0",
                               isFav
                                 ? "text-amber-400 opacity-100"
-                                : "text-muted-foreground opacity-0 group-hover/row:opacity-100 hover:text-foreground",
+                                : "text-muted-foreground opacity-75 sm:opacity-0 sm:group-hover/row:opacity-100 hover:text-foreground",
                             )}
                           >
                             <Star
@@ -460,8 +460,8 @@ export default function UnifiedModelPicker({
 
             {/* Right Pane: Reasoning / Thinking Level */}
             {reasoningOpt && reasoningOpt.options.length > 0 && (
-              <div className="w-40 sm:w-44 border-l border-border/70 flex flex-col min-w-0">
-                <div className="px-3 py-2 border-b border-border/60 flex items-center justify-between gap-1.5 shrink-0">
+              <div className="w-full sm:w-44 border-t sm:border-t-0 sm:border-l border-border/70 flex flex-col min-w-0 shrink-0">
+                <div className="px-3 py-1.5 sm:py-2 border-b border-border/60 flex items-center justify-between gap-1.5 shrink-0">
                   <span className="text-xs font-medium text-foreground truncate">
                     {reasoningOpt.name}
                   </span>
@@ -471,7 +471,7 @@ export default function UnifiedModelPicker({
                     </span>
                   )}
                 </div>
-                <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+                <div className="flex flex-row flex-wrap sm:flex-col gap-1 sm:gap-0 sm:space-y-0.5 p-1.5 sm:flex-1 sm:overflow-y-auto">
                   {reasoningOpt.options.map((choice) => {
                     const isSelected =
                       reasoningOpt.currentValue === choice.value;
@@ -484,7 +484,7 @@ export default function UnifiedModelPicker({
                           onOpenChange(false);
                         }}
                         className={cn(
-                          "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors",
+                          "w-auto sm:w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors",
                           isSelected
                             ? "bg-accent text-foreground font-medium"
                             : "text-muted-foreground hover:text-foreground hover:bg-accent/70",

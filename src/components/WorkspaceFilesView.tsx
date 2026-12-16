@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -918,7 +919,7 @@ export default function WorkspaceFilesView({
             setCopiedPath(filePath);
             setTimeout(() => setCopiedPath(null), 1200);
           }}
-          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity"
+          className="opacity-70 md:opacity-0 md:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring p-1.5 md:p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity"
         >
           {copiedPath === filePath ? (
             <Check className="h-3 w-3 text-emerald-500" />
@@ -956,7 +957,7 @@ export default function WorkspaceFilesView({
                 });
               }}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
-              className="w-full flex items-center gap-1.5 py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground"
+              className="w-full flex items-center gap-1.5 py-2 md:py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground"
             >
               {isOpen ? (
                 <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -1000,7 +1001,7 @@ export default function WorkspaceFilesView({
             }
           }}
           style={{ paddingLeft: `${26 + depth * 14}px` }}
-          className="group w-full flex items-center gap-1.5 py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground/90 cursor-pointer"
+          className="group w-full flex items-center gap-1.5 py-2 md:py-1 pr-2 rounded hover:bg-accent/60 text-left text-xs text-foreground/90 cursor-pointer"
         >
           <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
           <span className="truncate">{node.name}</span>
@@ -1022,7 +1023,7 @@ export default function WorkspaceFilesView({
           type="button"
           onClick={() => setActiveTab("__files__")}
           className={cn(
-            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium shrink-0 transition-colors",
+            "inline-flex items-center gap-1.5 px-2.5 py-2 md:py-1 rounded-md font-medium shrink-0 transition-colors",
             activeTab === "__files__"
               ? "bg-card text-foreground shadow-xs border border-border/70"
               : "text-muted-foreground hover:text-foreground",
@@ -1055,7 +1056,7 @@ export default function WorkspaceFilesView({
                 });
               }}
               className={cn(
-                "inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-md shrink-0 transition-colors",
+                "inline-flex items-center gap-1 pl-2.5 pr-1 py-1.5 md:py-1 rounded-md shrink-0 transition-colors",
                 activeTab === t.key
                   ? "bg-card text-foreground shadow-xs border border-border/70"
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/40",
@@ -1074,7 +1075,7 @@ export default function WorkspaceFilesView({
                 type="button"
                 aria-label={`Close ${t.label}`}
                 onClick={() => closeTab(t.key)}
-                className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+                className="p-1.5 md:p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1109,7 +1110,7 @@ export default function WorkspaceFilesView({
                 placeholder="Filter files by path..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full h-7 pl-7 pr-2 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                className="w-full h-9 md:h-7 pl-7 pr-2 rounded-md border border-input bg-background text-base md:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
               />
             </div>
             <button
@@ -1117,7 +1118,7 @@ export default function WorkspaceFilesView({
               aria-label="Refresh workspace files"
               onClick={() => void loadFiles()}
               disabled={loadingList}
-              className="p-1.5 rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50"
+              className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
             >
               <RefreshCw
                 className={cn("h-3.5 w-3.5", loadingList && "animate-spin")}
@@ -1165,7 +1166,7 @@ export default function WorkspaceFilesView({
                           void openFile(filePath);
                         }
                       }}
-                      className="group w-full flex items-center gap-2 px-2.5 py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90 cursor-pointer"
+                      className="group w-full flex items-center gap-2 px-2.5 py-2 md:py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90 cursor-pointer"
                     >
                       <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
                       <span className="truncate">{filePath}</span>
@@ -1179,8 +1180,16 @@ export default function WorkspaceFilesView({
       ) : activeFileTab ? (
         <div className="flex-1 flex flex-col min-h-0">
           {/* File Viewer Sub-header */}
-          <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-border/60 bg-card/20 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-1.5 border-b border-border/60 bg-card/20 text-xs">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                aria-label="Back to files"
+                onClick={() => setActiveTab("__files__")}
+                className="md:hidden h-8 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
               <span
                 title={activeFileTab.data?.path ?? activeFileTab.key}
                 className="font-mono text-[11px] text-muted-foreground truncate"
@@ -1188,15 +1197,15 @@ export default function WorkspaceFilesView({
                 {activeFileTab.data?.relativePath ?? activeFileTab.key}
               </span>
               {activeFileTab.data && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium shrink-0">
+                <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium shrink-0">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                   {justUpdatedKey === activeFileTab.key ? "Updated" : "Synced"}
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {activeFileTab.data?.language && (
-                <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground capitalize">
+                <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground capitalize">
                   {activeFileTab.data.language}
                 </span>
               )}
@@ -1215,7 +1224,7 @@ export default function WorkspaceFilesView({
                       )
                     }
                     className={cn(
-                      "inline-flex items-center gap-1 px-2 py-0.5 text-[10px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex items-center gap-1 px-2.5 py-1 sm:px-2 sm:py-0.5 text-[11px] sm:text-[10px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                       activeFileTab.viewMode === "preview"
                         ? "bg-primary/15 text-primary font-medium"
                         : "text-muted-foreground hover:text-foreground",
@@ -1245,7 +1254,7 @@ export default function WorkspaceFilesView({
                       )
                     }
                     className={cn(
-                      "inline-flex items-center gap-1 px-2 py-0.5 text-[10px] border-l border-border/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex items-center gap-1 px-2.5 py-1 sm:px-2 sm:py-0.5 text-[11px] sm:text-[10px] border-l border-border/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                       activeFileTab.viewMode === "code"
                         ? "bg-primary/15 text-primary font-medium"
                         : "text-muted-foreground hover:text-foreground",
@@ -1260,7 +1269,7 @@ export default function WorkspaceFilesView({
                 type="button"
                 aria-label="Reload file from disk"
                 onClick={() => void openFile(activeFileTab.key)}
-                className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground"
               >
                 <RefreshCw
                   className={cn(
@@ -1288,7 +1297,7 @@ export default function WorkspaceFilesView({
                       });
                     }}
                     className={cn(
-                      "p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground",
+                      "h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground",
                       showFileSearch && "bg-primary/15 text-primary",
                     )}
                   >
@@ -1304,7 +1313,7 @@ export default function WorkspaceFilesView({
                       setCopiedPath(activeFileTab.key);
                       setTimeout(() => setCopiedPath(null), 1500);
                     }}
-                    className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                    className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                   >
                     {copiedPath === activeFileTab.key ? (
                       <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -1321,7 +1330,7 @@ export default function WorkspaceFilesView({
                   aria-haspopup="menu"
                   aria-expanded={showHeaderActionsMenu}
                   onClick={() => setShowHeaderActionsMenu((v) => !v)}
-                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                  className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                 >
                   <MoreVertical className="h-3.5 w-3.5" />
                 </button>
@@ -1409,7 +1418,7 @@ export default function WorkspaceFilesView({
           {showFileSearch &&
             activeFileTab.data &&
             !activeFileTab.data.isBinary && (
-              <div className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 border-b border-border/60 bg-muted/30 text-xs">
+              <div className="shrink-0 flex flex-wrap sm:flex-nowrap items-center gap-1.5 px-2.5 sm:px-3 py-1.5 border-b border-border/60 bg-muted/30 text-xs">
                 <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <input
                   ref={fileSearchInputRef}
@@ -1429,7 +1438,7 @@ export default function WorkspaceFilesView({
                       );
                     }
                   }}
-                  className="flex-1 min-w-0 h-6 px-2 rounded border border-input bg-background text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                  className="flex-1 min-w-[120px] h-8 sm:h-6 px-2 rounded border border-input bg-background text-base sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
                 />
                 <span className="text-[11px] text-muted-foreground tabular-nums shrink-0 min-w-[54px] text-right">
                   {fileSearchQuery.trim()
@@ -1443,7 +1452,7 @@ export default function WorkspaceFilesView({
                   aria-label="Previous match"
                   disabled={fileSearchMatches.length === 0}
                   onClick={() => setFileSearchIndex((prev) => prev - 1)}
-                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
+                  className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
                 >
                   <ChevronUp className="h-3.5 w-3.5" />
                 </button>
@@ -1452,7 +1461,7 @@ export default function WorkspaceFilesView({
                   aria-label="Next match"
                   disabled={fileSearchMatches.length === 0}
                   onClick={() => setFileSearchIndex((prev) => prev + 1)}
-                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
+                  className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
                 >
                   <ChevronDown className="h-3.5 w-3.5" />
                 </button>
@@ -1460,7 +1469,7 @@ export default function WorkspaceFilesView({
                   type="button"
                   aria-label="Close file search"
                   onClick={() => setShowFileSearch(false)}
-                  className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                  className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>

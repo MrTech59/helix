@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Bot,
   ChevronDown,
@@ -556,11 +557,20 @@ export default function TeamworkSetupPanel({
   return (
     <aside
       aria-label="Team Setup & Guardrails"
-      className="w-[400px] max-w-[46vw] shrink-0 border-r border-border bg-card/30 flex flex-col min-h-0 max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-20 max-xl:w-[380px] max-xl:max-w-full max-xl:bg-card max-xl:shadow-2xl"
+      className="fixed inset-0 z-[45] h-dvh w-full max-w-none bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col min-h-0 min-w-0 shrink-0 md:absolute md:inset-y-0 md:left-0 md:right-auto md:z-20 md:h-auto md:p-0 md:w-[380px] md:max-w-[85vw] md:border-r md:border-border md:bg-card md:shadow-2xl xl:static xl:z-auto xl:w-[400px] xl:max-w-[46vw] xl:bg-card/30 xl:shadow-none"
     >
-      {/* Panel Header (40px height to align with workspace tab bar) */}
-      <div className="shrink-0 h-10 flex items-center justify-between px-3.5 border-b border-border bg-card/60">
+      {/* Panel Header (40px height to align with workspace tab bar on desktop) */}
+      <div className="shrink-0 h-12 md:h-10 flex items-center justify-between gap-2 px-2.5 md:px-3.5 border-b border-border bg-card/60">
         <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            aria-label="Back to chat"
+            onClick={onClose}
+            className="md:hidden inline-flex items-center gap-1 h-9 px-2 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back</span>
+          </button>
           <Users className="h-4 w-4 text-violet-400 shrink-0" />
           <span className="font-semibold text-xs truncate">
             Team Setup &amp; Guardrails
@@ -570,7 +580,7 @@ export default function TeamworkSetupPanel({
           type="button"
           aria-label="Close team setup"
           onClick={onClose}
-          className="text-muted-foreground hover:text-foreground p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+          className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 shrink-0"
         >
           <X className="h-4 w-4" />
         </button>

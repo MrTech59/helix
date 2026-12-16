@@ -104,16 +104,16 @@ export default function TitleBar({
           runWindowAction("maximize");
         }
       }}
-      className="sticky top-0 z-30 h-10 px-2 border-b border-border bg-card/95 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0 select-none"
+      className="sticky top-0 z-30 h-11 md:h-10 px-2 border-b border-border bg-card/95 backdrop-blur-sm flex items-center justify-between gap-2 md:gap-3 shrink-0 select-none"
     >
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
         {showWorkspaceControls && onToggleSidebar && (
           <Button
             variant="ghost"
             size="icon"
             aria-label="Toggle sidebar"
             onClick={onToggleSidebar}
-            className="h-7 w-7"
+            className="h-9 w-9 md:h-7 md:w-7"
           >
             <Menu className="h-4 w-4" />
           </Button>
@@ -139,11 +139,12 @@ export default function TitleBar({
             aria-label="Command palette"
             title="Search projects, chats, or commands (Ctrl+K)"
             onClick={onOpenCommandPalette}
-            className="w-full max-w-md h-7 px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-between gap-2 transition-colors"
+            className="w-full max-w-md h-9 md:h-7 px-2.5 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-between gap-2 transition-colors min-w-0"
           >
-            <span className="flex items-center gap-2 truncate">
+            <span className="flex items-center gap-2 min-w-0 truncate">
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
+              <span className="truncate sm:hidden">Search…</span>
+              <span className="truncate hidden sm:inline">
                 Search projects, chats, or commands…
               </span>
             </span>
@@ -161,7 +162,7 @@ export default function TitleBar({
             aria-label="Install Helix app"
             title="Install Helix as an app"
             onClick={onInstallPwa}
-            className="h-7 px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="h-9 md:h-7 px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
             <span>Install</span>

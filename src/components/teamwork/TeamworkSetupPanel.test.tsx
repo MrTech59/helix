@@ -450,9 +450,10 @@ describe("TeamworkSetupPanel", () => {
       screen.getByLabelText("Instructions for Reviewer"),
     ).toBeInTheDocument();
 
-    expect(container.querySelector("aside")?.className).toContain(
-      "max-xl:absolute",
-    );
+    const asideClass = container.querySelector("aside")?.className ?? "";
+    expect(asideClass).toContain("fixed");
+    expect(asideClass).toContain("md:absolute");
+    expect(asideClass).toContain("xl:static");
   });
 
   it("toggles unlimited retries (-1) in guardrails", () => {
@@ -486,5 +487,44 @@ describe("TeamworkSetupPanel", () => {
     expect(onChangeConfig).toHaveBeenCalledWith(
       expect.objectContaining({ maxRetries: -1 }),
     );
+  });
+
+  it("renders full-page mobile overlay classes and Back-to-chat button", () => {
+    const onClose = vi.fn();
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles: [
+            {
+              role: "planner",
+              label: "Planner",
+              configOptions: {},
+              instructions: "Plan",
+              enabled: true,
+            },
+          ],
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[]}
+        onClose={onClose}
+      />,
+    );
+
+    const aside = screen.getByRole("complementary", {
+      name: "Team Setup & Guardrails",
+    });
+    expect(aside.className).toContain("fixed");
+    expect(aside.className).toContain("inset-0");
+    expect(aside.className).toContain("h-dvh");
+    expect(aside.className).toContain("max-w-none");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

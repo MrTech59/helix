@@ -4,6 +4,7 @@ import { backendListen as listen } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   ArrowUp,
   Bot,
@@ -409,11 +410,34 @@ export default function SessionView({
   const [draftTitle, setDraftTitle] = useState(session.title);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const composerMenuRef = useRef<HTMLDivElement>(null);
+  const composerColumnRef = useRef<HTMLDivElement>(null);
   const paneRootRef = useRef<HTMLDivElement>(null);
   const [isNarrowPane, setIsNarrowPane] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(max-width: 767px)").matches;
+  });
+  const [isMobileComposerExpanded, setIsMobileComposerExpanded] = useState(false);
   const [showHeaderOverflowMenu, setShowHeaderOverflowMenu] = useState(false);
   const headerOverflowRef = useRef<HTMLDivElement>(null);
   const isInactiveTile = Boolean(compact && !isFocused);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 767px)");
+    setIsMobileViewport(mq.matches);
+    const handler = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", handler);
+      return () => mq.removeEventListener("change", handler);
+    }
+    mq.addListener(handler);
+    return () => mq.removeListener(handler);
+  }, []);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     session.agent_connection_id,
@@ -423,6 +447,7 @@ export default function SessionView({
   const sessionIdRef = useRef(session.id);
   sessionIdRef.current = session.id;
   const mountedRef = useRef(true);
+  const sidePanelResizingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -797,6 +822,18 @@ export default function SessionView({
     top: number;
   } | null>(null);
   const [quotedSnippets, setQuotedSnippets] = useState<string[]>([]);
+  const hasComposerDraft = Boolean(
+    input.trim() ||
+      attachments.length > 0 ||
+      quotedSnippets.length > 0 ||
+      browserComments.length > 0,
+  );
+  const isMobileCompactComposer =
+    isMobileViewport &&
+    !isInactiveTile &&
+    !isMobileComposerExpanded &&
+    !hasComposerDraft &&
+    openMenu === null;
   const [pendingParentContext, setPendingParentContext] = useState<{
     title: string;
     context: string;
@@ -1691,9 +1728,10 @@ export default function SessionView({
     const el = composerInputRef.current;
     if (!el) return;
     el.style.height = "auto";
+    if (isMobileCompactComposer) return;
     const maxHeight = isInactiveTile ? 96 : 200;
     el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
-  }, [input, isInactiveTile]);
+  }, [input, isInactiveTile, isMobileCompactComposer]);
 
   type SendOverride =
     | string
@@ -1969,6 +2007,11 @@ export default function SessionView({
       setQuotedSnippets([]);
       setBrowserComments([]);
       setFileResults([]);
+      if (isMobileViewport) {
+        setOpenMenu(null);
+        setIsMobileComposerExpanded(false);
+        composerInputRef.current?.blur();
+      }
     }
     setError(null);
     setStreamingThought("");
@@ -2634,6 +2677,7 @@ export default function SessionView({
   useEffect(() => {
     setTitle(session.title);
     setDraftTitle(session.title);
+    setIsMobileComposerExpanded(false);
   }, [session.id, session.title]);
 
   useEffect(() => {
@@ -3138,7 +3182,7 @@ export default function SessionView({
                 title={`Open ${projectName} settings`}
               >
                 <FolderKanban className="h-3 w-3" />
-                <span className="truncate max-w-[110px]">{projectName}</span>
+                <span className="truncate max-w-[84px] sm:max-w-[110px]">{projectName}</span>
               </button>
               <span className="text-muted-foreground text-xs">/</span>
             </>
@@ -3178,7 +3222,7 @@ export default function SessionView({
                   setIsEditingTitle(true);
                 }}
                 className={cn(
-                  "group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
+                  "group-hover:opacity-100 focus:opacity-100 p-2 md:p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
                   compact ? "opacity-0" : "opacity-60",
                 )}
               >
@@ -3191,13 +3235,13 @@ export default function SessionView({
           {session.worktree_branch && (
             <span
               title={`Worktree: ${session.worktree_path ?? session.worktree_branch}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[11px] font-mono max-w-[140px] truncate"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[11px] font-mono max-w-[96px] sm:max-w-[140px] truncate"
             >
               <GitBranch className="h-3 w-3 shrink-0" />
               <span className="truncate">{session.worktree_branch}</span>
             </span>
           )}
-          {isNarrowPane ? (
+          {isNarrowPane || isMobileViewport ? (
             <div ref={headerOverflowRef} className="relative">
               <Button
                 type="button"
@@ -3207,7 +3251,7 @@ export default function SessionView({
                 aria-expanded={showHeaderOverflowMenu}
                 title="More actions"
                 onClick={() => setShowHeaderOverflowMenu((v) => !v)}
-                className="h-6 w-6 relative"
+                className="h-9 w-9 md:h-6 md:w-6 relative"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
                 {browserState.isOpen && (
@@ -3416,7 +3460,7 @@ export default function SessionView({
               size="icon"
               aria-label="Close session"
               onClick={onClose}
-              className={compact ? "h-6 w-6" : "h-7 w-7"}
+              className={compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7"}
             >
               <X className="h-3.5 w-3.5" />
             </Button>
@@ -3618,13 +3662,13 @@ export default function SessionView({
               "overscroll-contain",
               compact || activeSettings.compactMessages
                 ? "px-3"
-                : "px-4 sm:px-6",
+                : "px-3 sm:px-6",
             )}
           >
             <div
               data-testid="reading-column"
               className={cn(
-                "mx-auto flex w-full max-w-[840px] flex-col",
+                "mx-auto flex w-full min-w-0 max-w-[840px] flex-col",
                 compact || activeSettings.compactMessages
                   ? "gap-3 py-3"
                   : "gap-5 py-5",
@@ -4188,7 +4232,7 @@ export default function SessionView({
                 return (
                 <div
                   className={cn(
-                    "group relative w-full text-neutral-900 dark:text-neutral-100",
+                    "group relative w-full min-w-0 text-neutral-900 dark:text-neutral-100",
                     compact ? "px-1.5 py-1" : "px-1 py-1.5",
                   )}
                 >
@@ -4444,15 +4488,31 @@ export default function SessionView({
           "bg-background shrink-0",
           isInactiveTile
             ? "px-2 py-1.5"
-            : compact
-              ? "px-3 py-2"
-              : "px-4 sm:px-6 py-2.5 sm:py-3",
+            : isMobileCompactComposer
+              ? "px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+              : compact
+                ? "px-3 py-2"
+                : "px-2.5 sm:px-6 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:py-3",
           isCenteredEmptyChat && "mb-auto pb-8",
         )}
       >
         <div
+          ref={composerColumnRef}
           data-testid="composer-column"
           className="mx-auto w-full max-w-[840px] relative"
+          onBlur={(e) => {
+            if (!isMobileViewport) return;
+            const nextFocused = e.relatedTarget as Node | null;
+            if (
+              nextFocused &&
+              composerColumnRef.current?.contains(nextFocused)
+            ) {
+              return;
+            }
+            if (!hasComposerDraft && openMenu === null) {
+              setIsMobileComposerExpanded(false);
+            }
+          }}
         >
         {subagentRuns.length > 0 && (
           <div className="relative mb-2 flex items-center justify-between">
@@ -4480,7 +4540,7 @@ export default function SessionView({
               )}
             </button>
             {showSubagentPopover && (
-              <div className="absolute bottom-full left-0 mb-1.5 w-80 rounded-xl border border-border bg-card text-card-foreground shadow-xl p-1.5 z-50 space-y-1">
+              <div className="absolute bottom-full left-0 mb-1.5 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl p-1.5 z-50 space-y-1">
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Background Tasks / Subagents
                 </div>
@@ -4804,14 +4864,17 @@ export default function SessionView({
           onRemove={handleRemovePending}
         />
         <form
+          data-composer-compact={isMobileCompactComposer ? "true" : "false"}
           className={cn(
             "transition-colors",
             isInactiveTile
               ? "rounded-lg border border-border/70 bg-card/60 hover:border-border"
-              : "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring",
+              : isMobileCompactComposer
+                ? "rounded-full border border-input bg-card/90 shadow-sm hover:border-border"
+                : "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring",
             isDraggingFiles
               ? "border-primary ring-2 ring-primary/40"
-              : !isInactiveTile && "border-input",
+              : !isInactiveTile && !isMobileCompactComposer && "border-input",
           )}
           onDragOver={(e) => {
             if (e.dataTransfer?.types?.includes("Files")) {
@@ -4933,12 +4996,19 @@ export default function SessionView({
             </div>
           )}
           <div
-            onClick={() => composerInputRef.current?.focus()}
+            onClick={() => {
+              if (isMobileViewport && !isInactiveTile) {
+                setIsMobileComposerExpanded(true);
+              }
+              composerInputRef.current?.focus();
+            }}
             className={cn(
               "flex items-center gap-2 cursor-text",
               isInactiveTile
                 ? "px-2.5 py-1.5"
-                : "px-3.5 pt-3.5 pb-4 sm:px-4 sm:pt-4 sm:pb-5",
+                : isMobileCompactComposer
+                  ? "px-3.5 py-1.5"
+                  : "px-3.5 pt-3 pb-2 sm:px-4 sm:pt-4 sm:pb-5",
             )}
           >
             <input
@@ -4957,11 +5027,18 @@ export default function SessionView({
               ref={composerInputRef}
               rows={1}
               className={cn(
-                "flex-1 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50 resize-none overflow-y-auto leading-relaxed whitespace-pre-wrap break-words",
+                "flex-1 min-w-0 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50 resize-none overflow-y-auto leading-relaxed whitespace-pre-wrap break-words",
                 isInactiveTile
                   ? "text-xs max-h-24"
-                  : "text-sm min-h-[24px] max-h-[200px]",
+                  : isMobileCompactComposer
+                    ? "text-base sm:text-sm min-h-[24px] max-h-[28px] overflow-hidden"
+                    : "text-base sm:text-sm min-h-[24px] max-h-[200px]",
               )}
+              onFocus={() => {
+                if (isMobileViewport && !isInactiveTile) {
+                  setIsMobileComposerExpanded(true);
+                }
+              }}
               placeholder={
                 isInactiveTile
                   ? isLoading
@@ -5017,6 +5094,39 @@ export default function SessionView({
                 }
               }}
             />
+            {isMobileCompactComposer &&
+              (isLoading ? (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="destructive"
+                  className="h-8 w-8 rounded-full shrink-0"
+                  aria-label="Stop generation"
+                  title="Stop generation"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStop();
+                  }}
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+                  aria-label="Expand composer"
+                  title="Expand composer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsMobileComposerExpanded(true);
+                    composerInputRef.current?.focus();
+                  }}
+                >
+                  <ChevronUp className="h-4 w-4" />
+                </Button>
+              ))}
             {isInactiveTile &&
               Boolean(
                 input.trim() ||
@@ -5037,9 +5147,9 @@ export default function SessionView({
               )}
           </div>
 
-          {!isInactiveTile && (
+          {!isInactiveTile && !isMobileCompactComposer && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1 text-[11px] sm:text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1 text-[11px] sm:text-xs"
           >
             <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
               <button
@@ -5051,7 +5161,7 @@ export default function SessionView({
                     : "Attach files (this agent does not support native image vision)"
                 }
                 onClick={() => fileInputRef.current?.click()}
-                className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 <Paperclip className="h-3.5 w-3.5" />
               </button>
@@ -5109,10 +5219,10 @@ export default function SessionView({
                       setOpenMenu((prev) => (prev === "mcp" ? null : "mcp"))
                     }
                     className={cn(
-                      "inline-flex items-center rounded-md transition-colors",
+                      "inline-flex items-center justify-center rounded-md transition-colors",
                       isMcpActive
-                        ? "gap-1 px-2 py-1 bg-accent/60 hover:bg-accent text-foreground"
-                        : "p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground",
+                        ? "gap-1 px-2 min-h-9 sm:min-h-0 sm:py-1 bg-accent/60 hover:bg-accent text-foreground"
+                        : "h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground",
                     )}
                   >
                     <Plug className="h-3.5 w-3.5 shrink-0" />
@@ -5128,7 +5238,7 @@ export default function SessionView({
                   </button>
 
                   {openMenu === "mcp" && (
-                    <div className="absolute bottom-full left-0 mb-1.5 w-64 rounded-lg border border-border bg-card text-card-foreground shadow-lg p-2 z-50 space-y-1.5">
+                    <div className="absolute bottom-full left-0 mb-1.5 w-64 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-card text-card-foreground shadow-lg p-2 z-50 space-y-1.5">
                       <div className="flex items-center justify-between px-1">
                         <span className="text-[11px] font-medium text-muted-foreground">
                           Chat MCP Servers
@@ -5233,6 +5343,26 @@ export default function SessionView({
             </div>
 
             <div className="flex items-center gap-1.5 ml-auto">
+            {isMobileViewport && (
+              <button
+                type="button"
+                aria-label="Collapse composer"
+                title={
+                  hasComposerDraft
+                    ? "Clear draft to collapse composer"
+                    : "Collapse composer"
+                }
+                disabled={hasComposerDraft}
+                onClick={() => {
+                  setOpenMenu(null);
+                  setIsMobileComposerExpanded(false);
+                  composerInputRef.current?.blur();
+                }}
+                className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0"
+              >
+                <ChevronDown className="h-4 w-4" />
+              </button>
+            )}
             {teamworkEnabled && (
               <span
                 title="Used when a role is set to Inherit session model"
@@ -5359,7 +5489,7 @@ export default function SessionView({
           )}
         </form>
 
-        {!isInactiveTile && (() => {
+        {!isInactiveTile && !isMobileCompactComposer && (() => {
               const hasStats =
                 sessionStats.turns > 0 ||
                 sessionStats.steps > 0 ||
@@ -5529,8 +5659,53 @@ export default function SessionView({
               role="separator"
               aria-orientation="vertical"
               aria-label="Resize side panel"
-              onMouseDown={(e) => {
+              aria-valuenow={sidePanelWidth}
+              aria-valuemin={300}
+              aria-valuemax={960}
+              onPointerDown={(e) => {
+                if (e.pointerType === "mouse" && e.button !== 0) return;
                 e.preventDefault();
+                sidePanelResizingRef.current = true;
+                const handleEl = e.currentTarget;
+                const pointerId = e.pointerId;
+                try {
+                  handleEl.setPointerCapture?.(pointerId);
+                } catch {
+                  // Ignore if pointer capture is unavailable (e.g. synthetic events)
+                }
+                const startX = e.clientX;
+                const startWidth = sidePanelWidth;
+                let latestWidth = startWidth;
+                const onMove = (ev: PointerEvent) => {
+                  latestWidth = Math.min(
+                    960,
+                    Math.max(300, startWidth + (startX - ev.clientX)),
+                  );
+                  setSidePanelWidth(latestWidth);
+                };
+                const onEnd = () => {
+                  sidePanelResizingRef.current = false;
+                  try {
+                    handleEl.releasePointerCapture?.(pointerId);
+                  } catch {
+                    // Ignore
+                  }
+                  localStorage.setItem(
+                    "helix_side_panel_width",
+                    String(latestWidth),
+                  );
+                  window.removeEventListener("pointermove", onMove);
+                  window.removeEventListener("pointerup", onEnd);
+                  window.removeEventListener("pointercancel", onEnd);
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onEnd);
+                window.addEventListener("pointercancel", onEnd);
+              }}
+              onMouseDown={(e) => {
+                if (sidePanelResizingRef.current || e.button !== 0) return;
+                e.preventDefault();
+                sidePanelResizingRef.current = true;
                 const startX = e.clientX;
                 const startWidth = sidePanelWidth;
                 let latestWidth = startWidth;
@@ -5542,6 +5717,7 @@ export default function SessionView({
                   setSidePanelWidth(latestWidth);
                 };
                 const onUp = () => {
+                  sidePanelResizingRef.current = false;
                   localStorage.setItem(
                     "helix_side_panel_width",
                     String(latestWidth),
@@ -5552,18 +5728,29 @@ export default function SessionView({
                 window.addEventListener("mousemove", onMove);
                 window.addEventListener("mouseup", onUp);
               }}
-              className="hidden md:block w-1.5 -ml-0.5 cursor-col-resize hover:bg-primary/50 active:bg-primary transition-colors shrink-0 z-10"
+              className="relative hidden md:block w-1.5 -ml-0.5 cursor-col-resize touch-none select-none hover:bg-primary/50 active:bg-primary transition-colors shrink-0 z-10 before:content-[''] before:absolute before:inset-y-0 before:-left-2.5 before:-right-2.5"
             />
             <aside
+              aria-label="Side panel"
+              data-mobile-fullscreen={isMobileViewport ? "true" : "false"}
               style={
                 {
                   "--side-panel-width": `${sidePanelWidth}px`,
                 } as React.CSSProperties
               }
-              className="fixed inset-y-0 right-0 z-40 w-full sm:w-96 md:static md:w-[var(--side-panel-width)] md:max-w-[75vw] border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col shrink-0"
+              className="fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:w-[var(--side-panel-width)] md:max-w-[75vw] md:border-l border-neutral-200 dark:border-neutral-800 bg-neutral-950 text-neutral-100 flex flex-col shrink-0 min-w-0"
             >
-            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-neutral-800 text-xs">
-              <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap min-w-0">
+            <div className="flex items-center justify-between gap-2 px-2.5 md:px-3 py-2 border-b border-neutral-800 text-xs shrink-0">
+              <button
+                type="button"
+                aria-label="Back to chat"
+                onClick={() => setShowSidePanel(false)}
+                className="md:hidden inline-flex items-center gap-1 h-9 px-2.5 rounded-md text-neutral-200 hover:text-white hover:bg-neutral-800 transition-colors shrink-0 font-medium"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Back</span>
+              </button>
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 flex-1">
                 {openSidePanelTabs.map((tabId) => {
                   const meta: Record<
                     SidePanelTabId,
@@ -5585,7 +5772,7 @@ export default function SessionView({
                     <div
                       key={tabId}
                       className={cn(
-                        "inline-flex items-center rounded transition-colors",
+                        "inline-flex items-center rounded transition-colors shrink-0",
                         isSelected
                           ? "bg-neutral-800 text-white font-semibold"
                           : "text-neutral-400 hover:text-white hover:bg-neutral-900",
@@ -5594,7 +5781,7 @@ export default function SessionView({
                       <button
                         type="button"
                         onClick={() => openSidePanelTab(tabId)}
-                        className="pl-2 pr-1 py-1 text-left"
+                        className="pl-2.5 pr-1.5 py-2 md:pl-2 md:pr-1 md:py-1 text-left"
                       >
                         {meta[tabId].label}
                       </button>
@@ -5605,9 +5792,9 @@ export default function SessionView({
                           e.stopPropagation();
                           closeSidePanelTab(tabId);
                         }}
-                        className="pr-1.5 pl-0.5 py-1 text-neutral-500 hover:text-white"
+                        className="pr-2 pl-1 py-2 md:pr-1.5 md:pl-0.5 md:py-1 text-neutral-500 hover:text-white"
                       >
-                        <X className="h-3 w-3" />
+                        <X className="h-3.5 w-3.5 md:h-3 md:w-3" />
                       </button>
                     </div>
                   );
@@ -5619,35 +5806,37 @@ export default function SessionView({
                     title="New Tab"
                     onClick={() => setSidePanelTab("launcher")}
                     className={cn(
-                      "p-1 rounded transition-colors",
+                      "h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded transition-colors shrink-0",
                       sidePanelTab === "launcher"
                         ? "bg-neutral-800 text-white"
                         : "text-neutral-400 hover:text-white hover:bg-neutral-900",
                     )}
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-4 w-4 md:h-3.5 md:w-3.5" />
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
                 {(sidePanelTab === "console" || sidePanelTab === "log") && (
                   <button
+                    type="button"
                     onClick={() =>
                       sidePanelTab === "console"
                         ? setConsoleEntries([])
                         : setAcpLogs([])
                     }
-                    className="text-neutral-400 hover:text-white"
+                    className="h-9 md:h-auto px-2.5 md:px-1.5 py-1.5 md:py-0.5 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
                   >
                     Clear
                   </button>
                 )}
                 <button
+                  type="button"
                   onClick={() => setShowSidePanel(false)}
                   aria-label="Close console panel"
-                  className="text-neutral-400 hover:text-white"
+                  className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
                 >
-                  ✕
+                  <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
                 </button>
               </div>
             </div>
@@ -5709,7 +5898,7 @@ export default function SessionView({
                         key={item.id}
                         type="button"
                         onClick={() => openSidePanelTab(item.id)}
-                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
+                        className="w-full flex items-center justify-between px-2.5 py-2.5 md:py-2 rounded-md text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors text-left"
                       >
                         <span className="flex items-center gap-2.5">
                           <Icon className="h-4 w-4 text-neutral-400" />
@@ -5801,7 +5990,7 @@ export default function SessionView({
             )}
 
             {sidePanelTab === "files" || sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
-              <div className="flex-1 overflow-auto p-3 font-mono text-xs space-y-2">
+              <div className="flex-1 min-w-0 overflow-auto p-3 font-mono text-xs space-y-2">
                 {consoleEntries.length === 0 ? (
                   <p className="text-neutral-500">
                     No console output yet. Tool commands, stdout, and agent
@@ -5888,7 +6077,7 @@ export default function SessionView({
                 }}
               />
             ) : (
-              <div className="flex-1 overflow-auto p-2 font-mono text-xs space-y-1">
+              <div className="flex-1 min-w-0 overflow-auto p-2.5 md:p-2 font-mono text-xs space-y-1">
                 {acpLogs.length === 0 ? (
                   <p className="text-neutral-500">No ACP traffic yet.</p>
                 ) : (
@@ -5897,7 +6086,7 @@ export default function SessionView({
                       key={idx}
                       className="border-b border-neutral-900 pb-1"
                     >
-                      <summary className="cursor-pointer select-none">
+                      <summary className="cursor-pointer select-none py-1.5 md:py-0.5 break-words">
                         <span className="text-neutral-500 mr-2">
                           {entry.timestamp.slice(11, 19)}
                         </span>

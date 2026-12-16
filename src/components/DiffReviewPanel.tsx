@@ -84,8 +84,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-2.5 p-2.5 text-xs">
-      <div className="flex items-center justify-between rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5">
+    <div className="flex flex-col gap-2.5 p-2.5 text-xs min-w-0">
+      <div className="flex items-center justify-between rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 md:py-1.5">
         <span className="font-medium text-foreground">
           {changes.length} {changes.length === 1 ? "file" : "files"} changed
         </span>
@@ -103,12 +103,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               value={commitMessage}
               onChange={(e) => setCommitMessage(e.target.value)}
               disabled={isCommitting}
-              className="h-7 text-xs flex-1"
+              className="h-9 md:h-7 text-base md:text-xs flex-1 min-w-0"
             />
             <Button
               type="submit"
               size="xs"
               disabled={!commitMessage.trim() || isCommitting}
+              className="h-9 md:h-7 px-3 md:px-2 shrink-0"
             >
               <GitCommitHorizontal className="h-3.5 w-3.5" />
               {isCommitting ? "Committing…" : "Commit"}
@@ -147,23 +148,25 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               onClick={() =>
                 setCollapsed((prev) => ({ ...prev, [entry.path]: !isCollapsed }))
               }
-              className="flex w-full items-center justify-between gap-2 bg-muted/30 px-2.5 py-1.5 text-left hover:bg-muted/50"
+              className="flex w-full items-center justify-between gap-2 bg-muted/30 px-2.5 py-2.5 md:py-1.5 text-left hover:bg-muted/50"
             >
-              <span className="flex min-w-0 items-center gap-1.5">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
                 {isCollapsed ? (
                   <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 ) : (
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 )}
                 <StatusIcon status={entry.status} />
-                <span className="truncate font-mono text-[11px] font-medium text-foreground">
-                  {name}
-                </span>
-                {dir && (
-                  <span className="truncate font-mono text-[10px] text-muted-foreground">
-                    {dir}
+                <span className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:gap-1.5">
+                  <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                    {name}
                   </span>
-                )}
+                  {dir && (
+                    <span className="truncate font-mono text-[10px] text-muted-foreground">
+                      {dir}
+                    </span>
+                  )}
+                </span>
               </span>
               <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
                 <span className="text-emerald-500">+{entry.added}</span>

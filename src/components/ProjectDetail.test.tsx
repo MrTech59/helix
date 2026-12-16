@@ -355,4 +355,26 @@ describe("ProjectDetail", () => {
     expect(screen.getByText("Auth & Session Hardening")).toBeInTheDocument();
     expect(screen.getByText(/2 agent runs/)).toBeInTheDocument();
   });
+
+  it("renders horizontally scrollable sub-tabs and wrapping header actions for narrow viewports", () => {
+    render(
+      <ProjectDetail
+        project={project}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+        onStartTeamwork={vi.fn()}
+      />,
+    );
+
+    const tablist = screen.getByRole("tablist", { name: "Project sections" });
+    expect(tablist.className).toContain("overflow-x-auto");
+    expect(tablist.className).toContain("no-scrollbar");
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab.className).toContain("whitespace-nowrap");
+    }
+
+    const actionsGroup = screen.getByRole("button", { name: "New chat" }).parentElement!;
+    expect(actionsGroup.className).toContain("flex-wrap");
+  });
 });

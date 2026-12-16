@@ -137,4 +137,23 @@ describe("TitleBar", () => {
     await user.click(installBtn);
     expect(onInstallPwa).toHaveBeenCalledTimes(1);
   });
+
+  it("uses touch-friendly mobile sizing and compact search label on small screens", () => {
+    render(
+      <TitleBar
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+      />,
+    );
+
+    const toggleBtn = screen.getByRole("button", { name: "Toggle sidebar" });
+    expect(toggleBtn.className).toContain("h-9");
+    expect(toggleBtn.className).toContain("w-9");
+    expect(toggleBtn.className).toContain("md:h-7");
+
+    const paletteBtn = screen.getByRole("button", { name: "Command palette" });
+    expect(paletteBtn.className).toContain("h-9");
+    expect(paletteBtn).toHaveTextContent("Search…");
+    expect(paletteBtn).toHaveTextContent("Search projects, chats, or commands…");
+  });
 });

@@ -393,12 +393,12 @@ export default function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
     >
-      <div className="w-full max-w-3xl h-[620px] max-h-[88vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-3xl h-[92dvh] sm:h-[620px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
           <div className="flex items-center gap-2">
             <Settings className="h-4 w-4 text-primary" />
@@ -410,7 +410,7 @@ export default function SettingsModal({
             size="icon"
             aria-label="Close settings"
             onClick={onClose}
-            className="h-7 w-7"
+            className="h-9 w-9 sm:h-7 sm:w-7"
           >
             <X className="h-4 w-4" />
           </Button>
@@ -420,7 +420,7 @@ export default function SettingsModal({
           <nav
             role="tablist"
             aria-label="Settings sections"
-            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-visible whitespace-nowrap"
+            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto no-scrollbar sm:overflow-visible whitespace-nowrap"
           >
             {tabs.map((tab) => {
               const Icon = tab.icon;
@@ -433,9 +433,9 @@ export default function SettingsModal({
                   aria-selected={selected}
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-l-2",
+                    "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
                     selected
-                      ? "border-blue-500 bg-white/[0.06] text-foreground rounded-l-none"
+                      ? "border-blue-500 bg-white/[0.06] text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
                       : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                   )}
                 >
@@ -527,7 +527,7 @@ export default function SettingsModal({
                       Default tool approval policy for Quick Chats (chats not linked to a project).
                     </p>
                   </div>
-                  <div className="flex items-center justify-between gap-4 py-1.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-1.5">
                     <div className="min-w-0 space-y-0.5">
                       <label
                         htmlFor="setting-quick-chat-permissions"
@@ -549,7 +549,7 @@ export default function SettingsModal({
                       ]}
                       value={quickChatPermissionPolicy}
                       variant="compact"
-                      triggerClassName="w-auto min-w-[160px] h-8 px-2.5 rounded-md border-border text-xs shrink-0"
+                      triggerClassName="w-full sm:w-auto sm:min-w-[160px] h-9 sm:h-8 px-2.5 rounded-md border-border text-xs shrink-0"
                       onChange={(val) =>
                         patchQuickChatPermissionPolicy(val as PermissionPolicy)
                       }
@@ -565,7 +565,7 @@ export default function SettingsModal({
                     </p>
                   </div>
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
                       <div className="min-w-0 space-y-0.5">
                         <label
                           htmlFor="setting-preferred-shell"
@@ -590,7 +590,7 @@ export default function SettingsModal({
                         ]}
                         value={terminalConfig.preferredShell}
                         variant="compact"
-                        triggerClassName="w-auto min-w-[170px] h-8 px-2.5 rounded-md border-border text-xs shrink-0"
+                        triggerClassName="w-full sm:w-auto sm:min-w-[170px] h-9 sm:h-8 px-2.5 rounded-md border-border text-xs shrink-0"
                         onChange={(val) => patchTerminalConfig(val)}
                       />
                     </div>

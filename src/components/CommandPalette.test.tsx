@@ -81,4 +81,34 @@ describe("CommandPalette", () => {
     await user.click(screen.getByText("Open Settings"));
     expect(onOpenSettings).toHaveBeenCalled();
   });
+
+  it("renders mobile close button and dvh-safe sizing", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Command palette" });
+    expect(dialog.className).toContain("max-h-[90dvh]");
+
+    const closeBtn = screen.getByRole("button", {
+      name: "Close command palette",
+    });
+    expect(closeBtn.className).toContain("h-9");
+    expect(closeBtn.className).toContain("w-9");
+    await user.click(closeBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

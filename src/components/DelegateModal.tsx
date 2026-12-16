@@ -51,13 +51,13 @@ export default function DelegateModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Delegate task to agent"
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
+      <div className="w-full max-w-lg max-h-[92dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60 shrink-0">
           <div className="flex items-center gap-2">
             <GitFork className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold">Delegate to Agent</h2>
@@ -68,13 +68,13 @@ export default function DelegateModal({
             size="icon"
             aria-label="Close delegate modal"
             onClick={onClose}
-            className="h-7 w-7"
+            className="h-9 w-9 sm:h-7 sm:w-7"
           >
             <X className="h-4 w-4" />
           </Button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 space-y-3 text-xs">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
           {error && (
             <div className="p-2.5 rounded-md border border-destructive/40 bg-destructive/15 text-destructive">
               {error}

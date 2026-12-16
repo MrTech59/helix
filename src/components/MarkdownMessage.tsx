@@ -28,7 +28,7 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
         aria-label="Copy code"
         title="Copy code"
         onClick={handleCopy}
-        className="absolute right-2 top-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-neutral-800/90 hover:bg-neutral-700 text-neutral-300 text-[10px] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+        className="absolute right-2 top-2 inline-flex items-center gap-1 px-2 py-1 sm:px-1.5 sm:py-0.5 rounded bg-neutral-800/90 hover:bg-neutral-700 text-neutral-300 text-[10px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
       >
         {copied ? (
           <>
@@ -345,7 +345,7 @@ function createMarkdownComponents(
             onFileContextMenuRef.current?.(e, fileTarget.path, fileTarget.range);
           }
         }}
-        className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+        className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer break-words"
       >
         {children}
       </a>
@@ -377,7 +377,7 @@ function createMarkdownComponents(
             onContextMenu={(e) => {
               onFileContextMenuRef.current?.(e, resolved.path, resolved.range);
             }}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/25 font-mono text-xs cursor-pointer transition-colors align-baseline"
+            className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/25 font-mono text-xs cursor-pointer transition-colors align-baseline break-all text-left"
           >
             <FileText className="h-3 w-3 shrink-0" />
             <span>{children}</span>
@@ -386,7 +386,7 @@ function createMarkdownComponents(
       }
     }
     return (
-      <code className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-700/80 font-mono text-xs">
+      <code className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-700/80 font-mono text-xs break-words">
         {children}
       </code>
     );
@@ -495,7 +495,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
   const canDownload = Boolean(onDownloadFile || sessionId);
 
   return (
-    <div className="space-y-2.5 text-sm leading-relaxed break-words">
+    <div className="space-y-2.5 text-sm leading-relaxed break-words min-w-0">
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         urlTransform={allowSafeAndFileUrls}

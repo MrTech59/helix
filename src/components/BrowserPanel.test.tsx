@@ -311,4 +311,29 @@ describe("BrowserPanel", () => {
     ).toBe("partner.steamgames.com/dashboard");
     expect(screen.getByTestId("native-browser-host")).toBeInTheDocument();
   });
+
+  it("wraps the browser toolbar on narrow viewports with full-width URL bar and touch-sized controls", () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    render(
+      <BrowserPanel
+        sessionId="chat-mobile"
+        state={{
+          ...initialState,
+          isOpen: true,
+          url: "https://example.com",
+        }}
+        onStateChange={vi.fn()}
+      />,
+    );
+
+    const urlInput = screen.getByLabelText("Browser URL");
+    const form = urlInput.closest("form")!;
+    expect(form.className).toContain("w-full");
+    expect(form.className).toContain("order-first");
+    expect(form.parentElement?.className).toContain("flex-wrap");
+
+    const backBtn = screen.getByRole("button", { name: "Browser back" });
+    expect(backBtn.className).toContain("h-9");
+    expect(backBtn.className).toContain("w-9");
+  });
 });

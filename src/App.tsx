@@ -257,20 +257,60 @@ function App() {
     startY: number;
   } | null>(null);
 
-  const startSidebarResize = (e: React.MouseEvent) => {
+  const sidebarResizeActiveRef = useRef(false);
+
+  const startSidebarResize = (
+    e: React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>,
+  ) => {
+    if (sidebarResizeActiveRef.current) return;
+    if ("pointerType" in e) {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+    } else if (e.button !== 0) {
+      return;
+    }
     e.preventDefault();
+    sidebarResizeActiveRef.current = true;
+    const isPointer = "pointerId" in e;
+    const target = e.currentTarget;
+    const pointerId = isPointer ? e.pointerId : null;
+    if (isPointer && pointerId !== null) {
+      try {
+        target.setPointerCapture(pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable (e.g. synthetic events in tests)
+      }
+    }
     const startX = e.clientX;
     const startWidth = sidebarWidth;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent | MouseEvent) => {
       const next = Math.min(480, Math.max(200, startWidth + (ev.clientX - startX)));
       setSidebarWidth(next);
     };
-    const onUp = () => {
+    const onEnd = () => {
+      sidebarResizeActiveRef.current = false;
+      if (isPointer && pointerId !== null) {
+        try {
+          if (target.hasPointerCapture?.(pointerId)) {
+            target.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", onEnd);
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    if (isPointer) {
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    } else {
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onEnd);
+    }
   };
 
   const startSplitColResize = (e: React.MouseEvent) => {
@@ -1359,11 +1399,11 @@ function App() {
 
   if (needsWebPairing) {
     return (
-      <div className="h-dvh w-screen flex flex-col overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
+      <div className="h-dvh w-full flex flex-col overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         <AppTooltipLayer />
         <TitleBar showWorkspaceControls={false} />
-        <div className="flex-1 flex items-center justify-center p-4">
-          <Card className="w-full max-w-md">
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center p-4">
+          <Card className="w-full max-w-md my-auto">
           <CardHeader>
             <CardTitle className="text-2xl">Pair with Helix Server</CardTitle>
             <p className="text-sm text-muted-foreground">
@@ -1432,7 +1472,10 @@ function App() {
         closeSidebarOnMobile();
       }}
       onCreateProject={handleCreateProject}
-      onOpenCreateProject={() => setShowCreateProject(true)}
+      onOpenCreateProject={() => {
+        closeSidebarOnMobile();
+        setShowCreateProject(true);
+      }}
       onCreateSession={handleQuickCreateSession}
       onCreateStandaloneSession={handleCreateStandaloneSession}
       onDeleteSession={handleDeleteSession}
@@ -1472,7 +1515,7 @@ function App() {
   );
 
   return (
-    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pb-[env(safe-area-inset-bottom)]">
+    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <AppTooltipLayer />
       <TitleBar
         layoutMode={layoutMode}
@@ -1528,8 +1571,8 @@ function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {sidebarOpen &&
           (isMobile ? (
-            <div className="fixed inset-0 z-40 flex">
-              <div className="relative z-10 h-full bg-background shadow-2xl">
+            <div className="fixed inset-0 z-40 flex pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+              <div className="relative z-10 h-full max-w-[85vw] bg-background shadow-2xl">
                 {sidebarNode}
               </div>
               <button
@@ -1546,8 +1589,12 @@ function App() {
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize workspace sidebar"
+                aria-valuemin={200}
+                aria-valuemax={480}
+                aria-valuenow={sidebarWidth}
+                onPointerDown={startSidebarResize}
                 onMouseDown={startSidebarResize}
-                className="w-1 cursor-col-resize hover:bg-primary/50 active:bg-primary transition-colors shrink-0"
+                className="relative w-1 cursor-col-resize touch-none select-none hover:bg-primary/50 active:bg-primary transition-colors shrink-0 before:content-[''] before:absolute before:inset-y-0 before:-left-2 before:-right-2"
               />
             </>
           ))}
@@ -1866,8 +1913,8 @@ function App() {
               agentConnections[0] ??
               null;
             return agentConnections.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center p-6 sm:p-8 text-center">
-                <div className="w-full max-w-[560px] flex flex-col items-center">
+              <div className="h-full overflow-y-auto flex flex-col items-center p-4 sm:p-8 text-center">
+                <div className="w-full max-w-[560px] my-auto flex flex-col items-center">
                   <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/25 text-primary flex items-center justify-center text-xl font-bold mb-4">
                     H
                   </div>
@@ -1967,8 +2014,8 @@ function App() {
                 </div>
               </div>
             ) : (
-              <div className="h-full flex flex-col items-center justify-center p-6 sm:p-8">
-                <div className="w-full max-w-[680px] flex flex-col items-center text-center">
+              <div className="h-full overflow-y-auto flex flex-col items-center p-4 sm:p-8">
+                <div className="w-full max-w-[680px] my-auto flex flex-col items-center text-center">
                   <div className="h-12 w-12 rounded-2xl bg-primary/15 border border-primary/25 text-primary flex items-center justify-center text-xl font-bold mb-3">
                     H
                   </div>
@@ -1990,7 +2037,7 @@ function App() {
                         <div className="h-8 w-8 rounded-lg bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
                           <MessageSquarePlus className="h-4 w-4" />
                         </div>
-                        <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
+                        <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
                           Ctrl+N
                         </kbd>
                       </div>
@@ -2013,7 +2060,7 @@ function App() {
                         <div className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
                           <Users className="h-4 w-4" />
                         </div>
-                        <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
+                        <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
                           Ctrl+Shift+N
                         </kbd>
                       </div>
@@ -2036,7 +2083,7 @@ function App() {
                         <div className="h-8 w-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
                           <FolderKanban className="h-4 w-4" />
                         </div>
-                        <kbd className="text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
+                        <kbd className="hidden sm:inline-block text-[10px] font-mono text-muted-foreground/80 px-1.5 py-0.5 rounded bg-muted/60 shrink-0">
                           Ctrl+K
                         </kbd>
                       </div>

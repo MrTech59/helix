@@ -609,4 +609,39 @@ describe("WorkspaceFilesView", () => {
 
     vi.mocked(backend.isLocalBackend).mockReturnValue(false);
   });
+
+  it("provides a Back-to-files button in the file viewer to return cleanly to the file list on mobile", async () => {
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue([
+      "src/App.tsx",
+      "README.md",
+    ]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:\\dev\\proj\\src\\App.tsx",
+      relativePath: "src/App.tsx",
+      content: "export const x = 1;",
+      sizeBytes: 19,
+      truncated: false,
+      isBinary: false,
+      language: "typescript",
+      imageDataUrl: null,
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s1"
+        workspaceDir="C:\\dev\\proj"
+        requestedFile={{ path: "src/App.tsx", nonce: 1 }}
+        isVisible={true}
+      />,
+    );
+
+    await screen.findByText(/export const x = 1;/);
+
+    const backBtn = screen.getByRole("button", { name: "Back to files" });
+    fireEvent.click(backBtn);
+
+    expect(
+      screen.getByRole("textbox", { name: "Filter workspace files" }),
+    ).toBeInTheDocument();
+  });
 });

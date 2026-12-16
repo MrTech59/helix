@@ -4352,4 +4352,225 @@ describe("SessionView", () => {
       );
     });
   });
+
+  describe("mobile compact composer", () => {
+    const originalMatchMedia = window.matchMedia;
+
+    function mockMobileViewport(matches: boolean) {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("767px") ? matches : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    }
+
+    beforeEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    it("starts in compact mode on mobile viewports and expands on tap/focus", async () => {
+      mockMobileViewport(true);
+      try {
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        const textarea = await screen.findByPlaceholderText("Type a message...");
+        const form = textarea.closest("form")!;
+        expect(form).toHaveAttribute("data-composer-compact", "true");
+        expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Collapse composer" })).not.toBeInTheDocument();
+
+        const expandBtn = screen.getByRole("button", { name: "Expand composer" });
+        fireEvent.click(expandBtn);
+
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+        expect(document.activeElement).toBe(textarea);
+        expect(screen.getByRole("button", { name: "Attach files" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Session MCP servers" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Collapse composer" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it("stays expanded with draft content or open popover and collapses when empty", async () => {
+      mockMobileViewport(true);
+      try {
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        const textarea = await screen.findByPlaceholderText("Type a message...");
+        const form = textarea.closest("form")!;
+        expect(form).toHaveAttribute("data-composer-compact", "true");
+
+        // Focusing textarea expands composer
+        fireEvent.focus(textarea);
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+
+        // Typing draft content keeps it expanded even after blur
+        fireEvent.change(textarea, { target: { value: "Draft message" } });
+        fireEvent.blur(textarea, { relatedTarget: document.body });
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+        expect(screen.getByRole("button", { name: "Collapse composer" })).toBeDisabled();
+
+        // Clearing draft and opening MCP menu keeps composer expanded on blur
+        fireEvent.change(textarea, { target: { value: "" } });
+        fireEvent.click(screen.getByRole("button", { name: "Session MCP servers" }));
+        expect(screen.getByText("Chat MCP Servers")).toBeInTheDocument();
+        fireEvent.blur(textarea, { relatedTarget: document.body });
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+
+        // Clicking explicit Collapse button closes menu and collapses back to compact
+        fireEvent.click(screen.getByRole("button", { name: "Collapse composer" }));
+        expect(form).toHaveAttribute("data-composer-compact", "true");
+        expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument();
+
+        // Re-expanding and blurring while empty collapses cleanly
+        fireEvent.focus(textarea);
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+        fireEvent.blur(textarea, { relatedTarget: document.body });
+        expect(form).toHaveAttribute("data-composer-compact", "true");
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it("keeps full composer expanded on desktop and preserves inactive tile behavior", async () => {
+      mockMobileViewport(false);
+      try {
+        const { unmount } = render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        const textarea = await screen.findByPlaceholderText("Type a message...");
+        const form = textarea.closest("form")!;
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+        expect(screen.getByRole("button", { name: "Attach files" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Expand composer" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Collapse composer" })).not.toBeInTheDocument();
+
+        unmount();
+
+        // Split-pane inactive tile remains unaffected
+        render(
+          <SessionView
+            session={baseSession}
+            compact={true}
+            isFocused={false}
+            onBack={vi.fn()}
+          />,
+        );
+        const tileTextarea = await screen.findByPlaceholderText("Reply to New chat...");
+        const tileForm = tileTextarea.closest("form")!;
+        expect(tileForm).toHaveAttribute("data-composer-compact", "false");
+        expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Expand composer" })).not.toBeInTheDocument();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+  });
+
+  describe("mobile full-page side panel and touch/pointer resize", () => {
+    const originalMatchMedia = window.matchMedia;
+
+    function mockMobileViewport(matches: boolean) {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("767px") ? matches : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    }
+
+    beforeEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    it("renders full-page mobile side panel with safe-area classes, scrollable tabs, and Back-to-chat navigation", async () => {
+      mockMobileViewport(true);
+      try {
+        const user = userEvent.setup();
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        // On mobile header, side panel toggle is inside the overflow menu
+        const moreBtn = await screen.findByRole("button", {
+          name: "More tile actions",
+        });
+        await user.click(moreBtn);
+        await user.click(screen.getByRole("menuitem", { name: "Side panel" }));
+
+        const aside = screen.getByRole("complementary", { name: "Side panel" });
+        expect(aside).toHaveAttribute("data-mobile-fullscreen", "true");
+        expect(aside.className).toContain("fixed");
+        expect(aside.className).toContain("inset-0");
+        expect(aside.className).toContain("h-dvh");
+        expect(aside.className).toContain("pt-[env(safe-area-inset-top)]");
+        expect(aside.className).toContain("pb-[env(safe-area-inset-bottom)]");
+
+        // Switch from launcher to Console tab and verify scrollable tab strip
+        await user.click(screen.getByRole("button", { name: "Console" }));
+        const consoleTabBtn = screen.getByRole("button", { name: "Console (0)" });
+        expect(consoleTabBtn.closest(".overflow-x-auto")).not.toBeNull();
+
+        // Back-to-chat button closes the full-page side panel
+        const backBtn = screen.getByRole("button", { name: "Back to chat" });
+        await user.click(backBtn);
+        expect(
+          screen.queryByRole("complementary", { name: "Side panel" }),
+        ).not.toBeInTheDocument();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it("supports touch/pointer dragging on the docked resize separator with touch-action: none", async () => {
+      mockMobileViewport(false);
+      try {
+        const user = userEvent.setup();
+        localStorage.removeItem("helix_side_panel_width");
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        await user.click(
+          await screen.findByRole("button", { name: "Toggle side panel" }),
+        );
+
+        const handle = screen.getByRole("separator", {
+          name: "Resize side panel",
+        });
+        expect(handle.className).toContain("touch-none");
+        expect(handle).toHaveAttribute("aria-valuenow", "420");
+
+        const aside = screen.getByRole("complementary", { name: "Side panel" });
+        expect(aside).toHaveAttribute("data-mobile-fullscreen", "false");
+
+        fireEvent.pointerDown(handle, {
+          clientX: 700,
+          pointerId: 1,
+          pointerType: "touch",
+        });
+        fireEvent.pointerMove(window, {
+          clientX: 550,
+          pointerId: 1,
+          pointerType: "touch",
+        });
+        fireEvent.pointerUp(window, {
+          pointerId: 1,
+          pointerType: "touch",
+        });
+
+        expect(aside.style.getPropertyValue("--side-panel-width")).toBe("570px");
+        expect(localStorage.getItem("helix_side_panel_width")).toBe("570");
+        expect(handle).toHaveAttribute("aria-valuenow", "570");
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+  });
 });

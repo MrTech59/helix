@@ -361,7 +361,7 @@ export default function McpServerPanel({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="MCP Servers"
@@ -369,12 +369,12 @@ export default function McpServerPanel({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border">
-          <div className="flex items-center gap-2">
-            <Plug className="h-4 w-4 text-primary" />
-            <h2 className="text-base font-semibold">MCP Servers</h2>
-            <span className="text-xs text-muted-foreground">
+      <div className="w-full max-w-4xl max-h-[92dvh] sm:max-h-[85dvh] flex flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-border shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Plug className="h-4 w-4 text-primary shrink-0" />
+            <h2 className="text-base font-semibold truncate">MCP Servers</h2>
+            <span className="hidden sm:inline text-xs text-muted-foreground truncate">
               Global registry — enable per project or per chat
             </span>
           </div>
@@ -383,13 +383,14 @@ export default function McpServerPanel({
             size="icon"
             aria-label="Close MCP Servers"
             onClick={onClose}
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
           >
             <X className="h-4 w-4" />
           </Button>
         </div>
 
         <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border">
-          <div className="p-5 space-y-3 overflow-y-auto">
+          <div className="p-4 sm:p-5 space-y-3 md:overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-medium">Configured Servers</h3>
               <span className="text-xs text-muted-foreground">

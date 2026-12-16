@@ -455,7 +455,7 @@ export default function ProjectDetail({
   };
 
   return (
-    <div className="flex-1 h-full overflow-auto p-5 sm:p-6">
+    <div className="flex-1 h-full overflow-auto p-3.5 sm:p-6">
       <div className="max-w-[920px] mx-auto space-y-5">
         {projectError && (
           <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
@@ -475,7 +475,7 @@ export default function ProjectDetail({
                   <Input
                     aria-label="Project name"
                     autoFocus
-                    className="h-8 text-lg font-semibold px-2 w-64"
+                    className="h-8 text-lg font-semibold px-2 w-full max-w-64"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     onBlur={() => void commitTitleRename()}
@@ -503,7 +503,7 @@ export default function ProjectDetail({
                       aria-label="Rename project"
                       title="Rename project"
                       onClick={() => setIsRenamingTitle(true)}
-                      className="opacity-60 group-hover:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
+                      className="opacity-70 sm:opacity-60 group-hover:opacity-100 h-8 w-8 sm:h-auto sm:w-auto sm:p-1 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
@@ -531,7 +531,7 @@ export default function ProjectDetail({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Button size="sm" onClick={() => void startNewSession()}>
                 <MessageSquarePlus className="h-3.5 w-3.5" />
                 New chat
@@ -556,7 +556,7 @@ export default function ProjectDetail({
                   aria-expanded={showOverflowMenu}
                   title="Project actions"
                   onClick={() => setShowOverflowMenu((v) => !v)}
-                  className="h-8 w-8"
+                  className="h-9 w-9 sm:h-8 sm:w-8"
                 >
                   <MoreHorizontal className="h-4 w-4" />
                 </Button>
@@ -705,7 +705,7 @@ export default function ProjectDetail({
         <div
           role="tablist"
           aria-label="Project sections"
-          className="flex items-center gap-1 border-b border-border"
+          className="flex items-center gap-1 border-b border-border overflow-x-auto no-scrollbar"
         >
           {[
             {
@@ -727,7 +727,7 @@ export default function ProjectDetail({
                 aria-selected={selected}
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "px-3.5 py-2 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer",
+                  "px-3.5 py-2.5 sm:py-2 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap shrink-0",
                   selected
                     ? "border-blue-500 text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -830,7 +830,7 @@ export default function ProjectDetail({
                           }}
                           title="Open in side-by-side tile"
                           aria-label={`Tile ${s.title}`}
-                          className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-60 group-hover:opacity-100"
+                          className="hidden md:inline-flex p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground opacity-60 group-hover:opacity-100"
                         >
                           <Columns2 className="h-3.5 w-3.5" />
                         </button>
@@ -840,7 +840,7 @@ export default function ProjectDetail({
                         onClick={(e) => void removeSession(e, s.id)}
                         title="Delete session"
                         aria-label={`Delete ${s.title}`}
-                        className="p-1.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive opacity-60 group-hover:opacity-100"
+                        className="h-8 w-8 sm:h-auto sm:w-auto sm:p-1.5 inline-flex items-center justify-center rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive opacity-80 sm:opacity-60 sm:group-hover:opacity-100"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -856,7 +856,7 @@ export default function ProjectDetail({
         {activeTab === "instructions" && (
           <div className="space-y-6">
             <section className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <label
                     htmlFor="project-system-instructions"
@@ -895,7 +895,7 @@ export default function ProjectDetail({
             </section>
 
             <section className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">
                     Reusable Skills
@@ -924,7 +924,7 @@ export default function ProjectDetail({
 
               {showSkillForm && (
                 <div className="rounded-xl border border-border bg-card/50 p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold">
                       {editingSkill ? "Edit skill" : "New skill"}
                     </span>
@@ -1057,10 +1057,10 @@ export default function ProjectDetail({
                 >
                   Working directory
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap sm:flex-nowrap gap-2">
                   <Input
                     id="project-config-workdir"
-                    className="font-mono text-xs flex-1"
+                    className="font-mono text-xs flex-1 min-w-0"
                     value={workingDir}
                     onChange={(e) => setWorkingDir(e.target.value)}
                     placeholder="C:\path\to\workspace"

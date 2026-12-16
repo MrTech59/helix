@@ -381,9 +381,9 @@ export default function BrowserPanel({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-neutral-950 text-neutral-100">
+    <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-neutral-950 text-neutral-100">
       <div className="px-2 py-1.5 border-b border-neutral-800 space-y-1.5">
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-1 min-w-0">
           <Button
             type="button"
             variant="ghost"
@@ -400,9 +400,9 @@ export default function BrowserPanel({
                 void runAction(() => browserBack(sessionId));
               }
             }}
-            className="h-7 w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
           <Button
             type="button"
@@ -420,9 +420,9 @@ export default function BrowserPanel({
                 void runAction(() => browserForward(sessionId));
               }
             }}
-            className="h-7 w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
           >
-            <ArrowRight className="h-3.5 w-3.5" />
+            <ArrowRight className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
           <Button
             type="button"
@@ -440,14 +440,14 @@ export default function BrowserPanel({
                 void runAction(() => browserReload(sessionId));
               }
             }}
-            className="h-7 w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
           >
-            <RotateCw className="h-3.5 w-3.5" />
+            <RotateCw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
 
           <form
             onSubmit={handleNavigate}
-            className="flex items-center gap-1.5 flex-1 min-w-0 h-7 px-2.5 rounded-full bg-neutral-900 border border-neutral-800 focus-within:border-neutral-600 transition-colors"
+            className="order-first sm:order-none w-full sm:w-auto sm:flex-1 flex items-center gap-1.5 min-w-0 h-9 sm:h-7 px-3 sm:px-2.5 rounded-full bg-neutral-900 border border-neutral-800 focus-within:border-neutral-600 transition-colors"
           >
             <Globe
               className="h-3.5 w-3.5 text-neutral-400 shrink-0"
@@ -463,13 +463,13 @@ export default function BrowserPanel({
               onBlur={() => setIsUrlFocused(false)}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="Search or enter URL (e.g. google.com)"
-              className="flex-1 min-w-0 bg-transparent text-xs text-neutral-100 placeholder:text-neutral-500 focus:outline-none truncate"
+              className="flex-1 min-w-0 bg-transparent text-base sm:text-xs text-neutral-100 placeholder:text-neutral-500 focus:outline-none truncate"
             />
             <button
               type="submit"
               disabled={isBusy}
               aria-label="Go"
-              className="text-[10px] font-medium text-neutral-400 hover:text-white px-1.5 py-0.5 rounded-full hover:bg-neutral-800 transition-colors shrink-0 disabled:opacity-40"
+              className="text-xs sm:text-[10px] font-medium text-neutral-400 hover:text-white px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-full hover:bg-neutral-800 transition-colors shrink-0 disabled:opacity-40"
             >
               Go
             </button>
@@ -489,11 +489,11 @@ export default function BrowserPanel({
             onClick={handleInspectElement}
             className={
               isPickingElement
-                ? "h-7 w-7 shrink-0 text-blue-400 bg-blue-500/15"
-                : "h-7 w-7 shrink-0 text-neutral-300 hover:text-white"
+                ? "h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-blue-400 bg-blue-500/15 ml-auto sm:ml-0"
+                : "h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white ml-auto sm:ml-0"
             }
           >
-            <MousePointerClick className="h-3.5 w-3.5" />
+            <MousePointerClick className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
 
           <Button
@@ -504,9 +504,9 @@ export default function BrowserPanel({
             title="Add screenshot to conversation"
             disabled={isBusy || !(useNativeWebview ? isNativeOpen : state.isOpen)}
             onClick={handleAddScreenshot}
-            className="h-7 w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
           >
-            <Camera className="h-3.5 w-3.5" />
+            <Camera className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
 
           <Button
@@ -517,9 +517,9 @@ export default function BrowserPanel({
             title="Open in external browser"
             disabled={!resolvedCurrentUrl}
             onClick={handleOpenExternal}
-            className="h-7 w-7 shrink-0 text-neutral-300 hover:text-white"
+            className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-neutral-300 hover:text-white"
           >
-            <ExternalLink className="h-3.5 w-3.5" />
+            <ExternalLink className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
         </div>
 
@@ -536,9 +536,9 @@ export default function BrowserPanel({
                 onClick={() =>
                   void runAction(() => browserScroll("up", 350, sessionId))
                 }
-                className="h-6 w-6 text-neutral-300 hover:text-white"
+                className="h-8 w-8 sm:h-6 sm:w-6 text-neutral-300 hover:text-white"
               >
-                <ArrowUp className="h-3.5 w-3.5" />
+                <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </Button>
               <Button
                 type="button"
@@ -550,9 +550,9 @@ export default function BrowserPanel({
                 onClick={() =>
                   void runAction(() => browserScroll("down", 350, sessionId))
                 }
-                className="h-6 w-6 text-neutral-300 hover:text-white"
+                className="h-8 w-8 sm:h-6 sm:w-6 text-neutral-300 hover:text-white"
               >
-                <ArrowDown className="h-3.5 w-3.5" />
+                <ArrowDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </Button>
             </div>
             <Button
@@ -574,9 +574,9 @@ export default function BrowserPanel({
                   })
                   .catch((err) => setError(String(err)));
               }}
-              className="h-6 text-[11px] border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
+              className="h-8 sm:h-6 px-2.5 sm:px-2 text-xs sm:text-[11px] border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
             >
-              <LogIn className="h-3 w-3" />
+              <LogIn className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
               Sign in
             </Button>
           </div>

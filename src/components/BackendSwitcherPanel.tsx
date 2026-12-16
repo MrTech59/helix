@@ -258,14 +258,20 @@ export default function BackendSwitcherPanel({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-auto bg-white dark:bg-neutral-900 rounded-xl shadow-xl p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-bold">Backends & Paired Devices</h2>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Backends & Paired Devices"
+    >
+      <div className="w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] overflow-auto bg-white dark:bg-neutral-900 rounded-xl shadow-xl p-4 sm:p-6 space-y-5 sm:space-y-6">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg sm:text-xl font-bold truncate">Backends & Paired Devices</h2>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close backends modal"
-            className="text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
+            className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 shrink-0"
           >
             ✕
           </button>

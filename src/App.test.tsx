@@ -439,6 +439,10 @@ describe("App", () => {
       const rootEl = container.firstElementChild as HTMLElement;
       expect(rootEl.className).toContain("overflow-hidden");
       expect(rootEl.className).toContain("h-dvh");
+      expect(rootEl.className).toContain("pt-[env(safe-area-inset-top)]");
+      expect(rootEl.className).toContain("pb-[env(safe-area-inset-bottom)]");
+      expect(rootEl.className).toContain("pl-[env(safe-area-inset-left)]");
+      expect(rootEl.className).toContain("pr-[env(safe-area-inset-right)]");
 
       expect(
         screen.queryByRole("button", { name: "Settings" }),
@@ -453,16 +457,59 @@ describe("App", () => {
       });
       const drawerWrapper = backdrop.previousElementSibling as HTMLElement;
       expect(drawerWrapper.className).toContain("bg-background");
+      expect(drawerWrapper.className).toContain("max-w-[85vw]");
       const aside = drawerWrapper.querySelector("aside");
       expect(aside?.className).toContain("bg-card");
 
-      await user.click(backdrop);
+      // Opening Create Project from the mobile sidebar closes the drawer behind the modal
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      expect(
+        screen.getByRole("dialog", { name: "Create project" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Close sidebar backdrop" }),
+      ).not.toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: "Close create project" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Toggle sidebar" }));
+      await user.click(
+        screen.getByRole("button", { name: "Close sidebar backdrop" }),
+      );
       expect(
         screen.queryByRole("button", { name: "Settings" }),
       ).not.toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+
+  it("supports pointer-based resizing of the workspace sidebar separator", async () => {
+    localStorage.removeItem("helix_sidebar_width");
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    const handle = screen.getByRole("separator", {
+      name: "Resize workspace sidebar",
+    });
+    expect(handle.className).toContain("touch-none");
+    const sidebar = handle.previousElementSibling as HTMLElement;
+    expect(sidebar.style.width).toBe("288px");
+
+    fireEvent.pointerDown(handle, {
+      clientX: 288,
+      pointerId: 1,
+      pointerType: "touch",
+    });
+    fireEvent.pointerMove(window, { clientX: 340, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 340, pointerId: 1 });
+
+    expect(sidebar.style.width).toBe("340px");
+    expect(localStorage.getItem("helix_sidebar_width")).toBe("340");
   });
 
   it("auto-pairs once when ?pair=CODE is present in web mode", async () => {

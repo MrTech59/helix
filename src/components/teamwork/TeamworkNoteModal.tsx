@@ -197,7 +197,7 @@ export default function TeamworkNoteModal({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-2 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -205,10 +205,10 @@ export default function TeamworkNoteModal({
         aria-modal="true"
         aria-label={`${note.author_label} ${note.kind} note`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[720px] max-h-[85vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden"
+        className="w-full max-w-[720px] max-h-[92dvh] sm:max-h-[85dvh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden"
       >
         {/* Header */}
-        <div className="shrink-0 px-5 py-4 border-b border-border bg-card/60 space-y-2.5">
+        <div className="shrink-0 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border bg-card/60 space-y-2.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-2 min-w-0">
@@ -236,7 +236,7 @@ export default function TeamworkNoteModal({
               type="button"
               aria-label="Close note details"
               onClick={onClose}
-              className="shrink-0 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+              className="shrink-0 h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
             >
               <X className="h-4 w-4" />
             </button>

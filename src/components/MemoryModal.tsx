@@ -182,7 +182,7 @@ export default function MemoryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Memory Explorer"
@@ -190,7 +190,7 @@ export default function MemoryModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl h-[620px] max-h-[88vh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-3xl h-[92dvh] sm:h-[620px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
           <div className="flex items-center gap-2">
             <Brain className="h-4 w-4 text-primary" />
@@ -220,7 +220,7 @@ export default function MemoryModal({
             size="icon"
             aria-label="Close memory explorer"
             onClick={onClose}
-            className="h-7 w-7"
+            className="h-9 w-9 sm:h-7 sm:w-7"
           >
             <X className="h-4 w-4" />
           </Button>
@@ -237,7 +237,7 @@ export default function MemoryModal({
             value={selectedProjectId}
             emptyOptionLabel="Global memory"
             variant="compact"
-            triggerClassName="w-auto min-w-[140px] h-8 px-2.5 rounded-md text-xs"
+            triggerClassName="w-full sm:w-auto sm:min-w-[140px] h-9 sm:h-8 px-2.5 rounded-md text-xs"
             onChange={setSelectedProjectId}
           />
 
@@ -246,7 +246,7 @@ export default function MemoryModal({
               e.preventDefault();
               void load(searchQuery);
             }}
-            className="flex-1 flex items-center gap-1.5 min-w-[200px]"
+            className="flex-1 flex items-center gap-1.5 min-w-0 sm:min-w-[200px]"
           >
             <div className="relative flex-1">
               <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />

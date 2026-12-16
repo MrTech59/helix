@@ -478,4 +478,30 @@ describe("SettingsModal", () => {
     ).not.toBeInTheDocument();
     expect(document.getElementById("setting-app-control-enabled")).toBeNull();
   });
+
+  it("uses dvh sizing, touch close button, and bottom-bordered mobile tabs", () => {
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        darkMode={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onToggleDarkMode={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialogBackdrop = screen.getByRole("dialog", { name: "Settings" });
+    const modalBox = dialogBackdrop.firstElementChild as HTMLElement;
+    expect(modalBox.className).toContain("h-[92dvh]");
+    expect(modalBox.className).toContain("max-h-[92dvh]");
+
+    const closeBtn = screen.getByRole("button", { name: "Close settings" });
+    expect(closeBtn.className).toContain("h-9");
+    expect(closeBtn.className).toContain("w-9");
+
+    const chatTab = screen.getByRole("tab", { name: "Chat" });
+    expect(chatTab.className).toContain("border-b-2");
+    expect(chatTab.className).toContain("sm:border-l-2");
+  });
 });

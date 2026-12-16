@@ -78,6 +78,7 @@ export default function SessionTabBar({
   } | null>(null);
   const dragOverIdxRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
+  const lastPointerTypeRef = useRef<string>("mouse");
   const pendingDragRef = useRef<{
     index: number;
     startX: number;
@@ -317,7 +318,7 @@ export default function SessionTabBar({
       <header
         ref={headerRef}
         onScroll={() => setHoveredTab(null)}
-        className="h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto no-scrollbar shrink-0 select-none"
+        className="h-10 md:h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto no-scrollbar shrink-0 select-none"
       >
         {openSessions.map((s, idx) => {
           const isFocused = focusedSessionId === s.id;
@@ -333,7 +334,15 @@ export default function SessionTabBar({
             <div
               key={s.id}
               data-tab-index={idx}
+              onPointerEnter={(e) => {
+                lastPointerTypeRef.current = e.pointerType || "mouse";
+              }}
               onPointerDown={(e) => {
+                lastPointerTypeRef.current = e.pointerType || "mouse";
+                if (e.pointerType === "touch") {
+                  setHoveredTab(null);
+                  return;
+                }
                 if (e.button !== 0 || !onReorderSessions || openSessions.length <= 1) {
                   return;
                 }
@@ -376,14 +385,20 @@ export default function SessionTabBar({
                 setContextMenu({ sessionId: s.id, x, y });
               }}
               onMouseEnter={(e) => {
-                if (!contextMenu) showTooltipFor(s.id, e.currentTarget);
+                if (!contextMenu && lastPointerTypeRef.current !== "touch") {
+                  showTooltipFor(s.id, e.currentTarget);
+                }
               }}
               onMouseLeave={() =>
                 setHoveredTab((prev) =>
                   prev?.sessionId === s.id ? null : prev,
                 )
               }
-              onFocus={(e) => showTooltipFor(s.id, e.currentTarget)}
+              onFocus={(e) => {
+                if (lastPointerTypeRef.current !== "touch") {
+                  showTooltipFor(s.id, e.currentTarget);
+                }
+              }}
               onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                   setHoveredTab((prev) =>
@@ -448,10 +463,10 @@ export default function SessionTabBar({
                   onCloseSession(s.id);
                 }}
                 className={cn(
-                  "p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                  "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                   isFocused
-                    ? "opacity-70 hover:opacity-100"
-                    : "opacity-0 group-hover:opacity-100 focus:opacity-100",
+                    ? "opacity-80 md:opacity-70 hover:opacity-100"
+                    : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
                 )}
               >
                 <X className="h-3 w-3" />
@@ -465,7 +480,7 @@ export default function SessionTabBar({
             aria-label="New chat tab"
             title="New chat"
             onClick={onNewTab}
-            className="h-full px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0"
+            className="h-full px-3 md:px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>

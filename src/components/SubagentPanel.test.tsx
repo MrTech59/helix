@@ -758,4 +758,50 @@ describe("SubagentPanel", () => {
       expect(screen.getByText("Partial streamed output")).toBeInTheDocument();
     });
   });
+
+  it("uses horizontally scrollable run pills, wrapping metadata chips, and touch-sized refresh button", async () => {
+    vi.mocked(api.readSubagentActivity).mockResolvedValue({
+      conversationId: "conv-mobile-1",
+      status: "completed",
+      entries: [],
+    });
+
+    render(
+      <SubagentPanel
+        runs={[
+          {
+            toolCallId: "tc-m1",
+            role: "Mobile Researcher",
+            typeName: "research",
+            model: "gemini-2.5-pro",
+            prompt: "Audit layout",
+            conversationId: "conv-mobile-1",
+            status: "completed",
+          },
+          {
+            toolCallId: "tc-m2",
+            role: "Mobile Tester",
+            typeName: "self",
+            prompt: "Verify layout",
+            conversationId: null,
+            status: "running",
+          },
+        ]}
+        selectedId="tc-m1"
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const pillBtn = screen.getByRole("button", { name: "Mobile Researcher" });
+    expect(pillBtn.parentElement?.className).toContain("overflow-x-auto");
+
+    const typeBadge = screen.getByText("research");
+    expect(typeBadge.parentElement?.className).toContain("flex-wrap");
+
+    const refreshBtn = screen.getByRole("button", {
+      name: "Refresh subagent output",
+    });
+    expect(refreshBtn.className).toContain("h-9");
+    expect(refreshBtn.className).toContain("w-9");
+  });
 });
