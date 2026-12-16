@@ -187,40 +187,146 @@ pub fn resolve_command_in_dirs(
     None
 }
 
+pub fn default_posix_search_dirs(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![
+        std::path::PathBuf::from("/opt/homebrew/bin"),
+        std::path::PathBuf::from("/opt/homebrew/sbin"),
+        std::path::PathBuf::from("/usr/local/bin"),
+        std::path::PathBuf::from("/usr/local/sbin"),
+        std::path::PathBuf::from("/usr/bin"),
+        std::path::PathBuf::from("/bin"),
+        std::path::PathBuf::from("/usr/sbin"),
+        std::path::PathBuf::from("/sbin"),
+        std::path::PathBuf::from("/snap/bin"),
+    ];
+
+    if let Some(h) = home {
+        dirs.push(h.join(".local").join("bin"));
+        dirs.push(h.join(".opencode").join("bin"));
+        dirs.push(h.join(".bun").join("bin"));
+        dirs.push(h.join(".cargo").join("bin"));
+        dirs.push(h.join(".volta").join("bin"));
+        dirs.push(h.join(".fnm").join("current").join("bin"));
+        dirs.push(h.join(".asdf").join("shims"));
+        dirs.push(h.join(".mise").join("shims"));
+        dirs.push(h.join(".npm-global").join("bin"));
+        dirs.push(h.join("go").join("bin"));
+
+        let nvm_versions = h.join(".nvm").join("versions").join("node");
+        if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
+            let mut version_bins: Vec<std::path::PathBuf> = entries
+                .filter_map(|e| e.ok().map(|x| x.path().join("bin")))
+                .filter(|p| p.is_dir())
+                .collect();
+            version_bins.sort();
+            if let Some(latest) = version_bins.pop() {
+                dirs.push(latest);
+            }
+        }
+    }
+
+    dirs
+}
+
+pub fn merge_path_dirs(
+    existing_path: Option<&std::ffi::OsStr>,
+    extra_dirs: &[std::path::PathBuf],
+) -> std::ffi::OsString {
+    let mut merged: Vec<std::path::PathBuf> = existing_path
+        .map(|p| std::env::split_paths(p).filter(|d| !d.as_os_str().is_empty()).collect())
+        .unwrap_or_default();
+
+    for dir in extra_dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let already_present = merged.iter().any(|existing| {
+            #[cfg(windows)]
+            {
+                existing
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&dir.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                existing == dir
+            }
+        });
+        if !already_present {
+            merged.push(dir.clone());
+        }
+    }
+
+    std::env::join_paths(&merged)
+        .unwrap_or_else(|_| existing_path.map(|p| p.to_os_string()).unwrap_or_default())
+}
+
+#[cfg(windows)]
+fn platform_extra_search_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let home = std::path::PathBuf::from(profile);
+        dirs.push(home.join(".opencode").join("bin"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join("scoop").join("shims"));
+    }
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(
+            std::path::PathBuf::from(local_app)
+                .join("Programs")
+                .join("opencode"),
+        );
+    }
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        dirs.push(std::path::PathBuf::from(pf).join("nodejs"));
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+fn platform_extra_search_dirs() -> Vec<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    default_posix_search_dirs(home.as_deref())
+}
+
+/// Returns a `PATH` value combining `override_path` (or the current process `PATH`)
+/// with standard platform tool directories that exist on disk. This ensures child
+/// processes spawned from macOS `.app` bundles or Linux desktop launchers can find
+/// tools like `node`, `npx`, `uv`, `git`, and Homebrew/user-local binaries.
+pub fn enriched_process_path(override_path: Option<&str>) -> Option<std::ffi::OsString> {
+    let base: Option<std::ffi::OsString> = override_path
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"));
+    let existing_extras: Vec<std::path::PathBuf> = platform_extra_search_dirs()
+        .into_iter()
+        .filter(|d| d.is_dir())
+        .collect();
+    let merged = merge_path_dirs(base.as_deref(), &existing_extras);
+    if merged.is_empty() {
+        None
+    } else {
+        Some(merged)
+    }
+}
+
 fn resolve_stdio_command(command: &str) -> String {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    dirs.extend(platform_extra_search_dirs());
+
     #[cfg(windows)]
-    {
-        let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
+    let extensions: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+    #[cfg(not(windows))]
+    let extensions: &[&str] = &[];
 
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
-        }
-        if let Some(profile) = std::env::var_os("USERPROFILE") {
-            let home = std::path::PathBuf::from(profile);
-            dirs.push(home.join(".opencode").join("bin"));
-            dirs.push(home.join(".bun").join("bin"));
-            dirs.push(home.join(".local").join("bin"));
-            dirs.push(home.join(".cargo").join("bin"));
-            dirs.push(home.join("scoop").join("shims"));
-        }
-        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(
-                std::path::PathBuf::from(local_app)
-                    .join("Programs")
-                    .join("opencode"),
-            );
-        }
-        if let Some(pf) = std::env::var_os("ProgramFiles") {
-            dirs.push(std::path::PathBuf::from(pf).join("nodejs"));
-        }
-
-        if let Some(found) =
-            resolve_command_in_dirs(command, &dirs, &[".exe", ".cmd", ".bat", ".com"])
-        {
-            return found.to_string_lossy().to_string();
-        }
+    if let Some(found) = resolve_command_in_dirs(command, &dirs, extensions) {
+        return found.to_string_lossy().to_string();
     }
 
     command.to_string()
@@ -252,12 +358,20 @@ impl StdioTransport {
         on_stderr: Option<StderrCallback>,
     ) -> Result<Self> {
         let resolved_command = resolve_stdio_command(&command);
+        let override_path = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.clone());
         let mut cmd = Command::new(resolved_command);
         cmd.args(args)
             .envs(env)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+
+        if let Some(enriched_path) = enriched_process_path(override_path.as_deref()) {
+            cmd.env("PATH", enriched_path);
+        }
 
         if let Some(dir) = working_dir {
             if !dir.trim().is_empty() {

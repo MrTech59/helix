@@ -55,16 +55,20 @@ pub fn run() {
         ));
     }
 
-    builder
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.plugin(
             tauri_plugin_snap_layout::init()
                 .button_id("titlebar-maximize-btn")
                 .cursor(tauri_plugin_snap_layout::SnapCursor::Hand)
                 .build(),
-        )
+        );
+    }
+
+    builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if should_hide_to_tray_on_close(window.label()) {
@@ -122,7 +126,7 @@ pub fn run() {
                 let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                     .tooltip("Helix")
                     .menu(&menu)
-                    .show_menu_on_left_click(false)
+                    .show_menu_on_left_click(cfg!(target_os = "macos"))
                     .on_menu_event(|app, event| {
                         match resolve_tray_menu_action(event.id.as_ref()) {
                             Some(TrayAction::Open) => show_main_window(app),
@@ -143,7 +147,9 @@ pub fn run() {
                 if let Some(icon) = app.default_window_icon() {
                     tray_builder = tray_builder.icon(icon.clone());
                 }
-                tray_builder.build(app)?;
+                if let Err(err) = tray_builder.build(app) {
+                    eprintln!("[helix] Warning: failed to initialize system tray icon: {}", err);
+                }
 
                 #[cfg(not(debug_assertions))]
                 {
@@ -315,6 +321,20 @@ pub fn run() {
             commands::add_teamwork_note,
             commands::merge_teamwork_task_worktree,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if !has_visible_windows {
+                    show_main_window(app);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

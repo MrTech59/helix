@@ -1873,9 +1873,19 @@ pub async fn merge_teamwork_task_worktree(
         None => ".".to_string(),
     };
 
-    let out = Command::new("git")
+    let mut git_cmd = Command::new("git");
+    git_cmd
         .current_dir(&working_dir)
-        .args(["merge", "--no-ff", branch, "-m", &format!("Merge teamwork task {} ({})", task.task_key, branch)])
+        .args(["merge", "--no-ff", branch, "-m", &format!("Merge teamwork task {} ({})", task.task_key, branch)]);
+    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+        git_cmd.env("PATH", enriched_path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git_cmd.creation_flags(0x0800_0000);
+    }
+    let out = git_cmd
         .output()
         .map_err(|e| format!("Failed to run git merge: {}", e))?;
 

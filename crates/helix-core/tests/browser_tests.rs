@@ -585,3 +585,25 @@ async fn browser_pool_mark_headless_only_skips_native_driver_for_worker_sessions
     drop(worker_mgr);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn parse_ps_output_for_profile_matches_posix_main_browser_processes() {
+    let profile = "/Users/dev/Library/Application Support/helix-acp-harness/browser-profile";
+    let ps_output = format!(
+        "  1234 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=51234 --user-data-dir={p} --headless=new\n\
+         1235 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --type=renderer --user-data-dir={p}\n\
+         2345 /usr/bin/chromium --user-data-dir={p} --no-first-run\n\
+         3456 /usr/bin/chromium --user-data-dir=/tmp/other-profile --remote-debugging-port=59999\n",
+        p = profile
+    );
+
+    let procs = helix_core::browser::parse_ps_output_for_profile(&ps_output, profile);
+    assert_eq!(procs.len(), 2);
+    assert_eq!(procs[0].pid, 1234);
+    assert_eq!(procs[0].cdp_port, Some(51234));
+    assert!(procs[0].is_headless);
+
+    assert_eq!(procs[1].pid, 2345);
+    assert_eq!(procs[1].cdp_port, None);
+    assert!(!procs[1].is_headless);
+}

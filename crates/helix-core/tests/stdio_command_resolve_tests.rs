@@ -1,4 +1,7 @@
-use helix_core::acp::transports::resolve_command_in_dirs;
+use helix_core::acp::transports::{
+    default_posix_search_dirs, enriched_process_path, merge_path_dirs, resolve_command_in_dirs,
+};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 
@@ -51,6 +54,62 @@ fn resolves_path_without_extension_to_cmd_and_returns_none_when_missing() {
 
     let missing = resolve_command_in_dirs("nonexistent-bin", &[dir.clone()], &[".exe", ".cmd"]);
     assert_eq!(missing, None);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolves_bare_posix_command_without_extensions() {
+    let dir = temp_dir("posix-bare");
+    let bin = dir.join("opencode");
+    fs::write(&bin, "#!/bin/sh\necho ok\n").unwrap();
+
+    let found = resolve_command_in_dirs("opencode", &[dir.clone()], &[]);
+    assert_eq!(found, Some(bin));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn default_posix_search_dirs_includes_homebrew_user_bins_and_latest_nvm() {
+    let home = temp_dir("posix-home");
+    let nvm_v20 = home.join(".nvm").join("versions").join("node").join("v20.11.0").join("bin");
+    let nvm_v22 = home.join(".nvm").join("versions").join("node").join("v22.5.0").join("bin");
+    fs::create_dir_all(&nvm_v20).unwrap();
+    fs::create_dir_all(&nvm_v22).unwrap();
+
+    let dirs = default_posix_search_dirs(Some(&home));
+    assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+    assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+    assert!(dirs.contains(&PathBuf::from("/snap/bin")));
+    assert!(dirs.contains(&home.join(".local").join("bin")));
+    assert!(dirs.contains(&home.join(".cargo").join("bin")));
+    assert!(dirs.contains(&home.join(".bun").join("bin")));
+    assert!(dirs.contains(&home.join(".opencode").join("bin")));
+    assert!(dirs.contains(&nvm_v22));
+
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn merge_path_dirs_preserves_order_and_deduplicates() {
+    let d1 = PathBuf::from("/custom/bin");
+    let d2 = PathBuf::from("/usr/bin");
+    let d3 = PathBuf::from("/opt/homebrew/bin");
+    let existing = std::env::join_paths([&d1, &d2]).unwrap();
+
+    let merged = merge_path_dirs(Some(OsStr::new(&existing)), &[d2.clone(), d3.clone()]);
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(parts, vec![d1, d2, d3]);
+}
+
+#[test]
+fn enriched_process_path_preserves_override_prefix() {
+    let dir = temp_dir("override-path");
+    let override_str = dir.to_string_lossy().to_string();
+    let enriched = enriched_process_path(Some(&override_str)).expect("should return PATH");
+    let parts: Vec<PathBuf> = std::env::split_paths(&enriched).collect();
+    assert_eq!(parts.first(), Some(&dir));
 
     let _ = fs::remove_dir_all(&dir);
 }

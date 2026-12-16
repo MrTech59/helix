@@ -136,13 +136,40 @@ pub fn detect_available_shells() -> Vec<DetectedShell> {
 
     #[cfg(not(windows))]
     {
-        for (id, name, bins) in [
-            ("zsh", "Zsh", &["zsh"][..]),
-            ("bash", "Bash", &["bash"][..]),
-            ("sh", "POSIX sh", &["sh"][..]),
-            ("pwsh", "PowerShell", &["pwsh"][..]),
+        for (id, name, bins, fallbacks) in [
+            (
+                "zsh",
+                "Zsh",
+                &["zsh"][..],
+                &["/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh"][..],
+            ),
+            (
+                "bash",
+                "Bash",
+                &["bash"][..],
+                &["/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"][..],
+            ),
+            ("sh", "POSIX sh", &["sh"][..], &["/bin/sh", "/usr/bin/sh"][..]),
+            (
+                "fish",
+                "Fish",
+                &["fish"][..],
+                &["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"][..],
+            ),
+            (
+                "pwsh",
+                "PowerShell",
+                &["pwsh"][..],
+                &["/opt/homebrew/bin/pwsh", "/usr/local/bin/pwsh", "/usr/bin/pwsh"][..],
+            ),
         ] {
-            if let Some(p) = find_in_path(bins) {
+            let found = find_in_path(bins).or_else(|| {
+                fallbacks
+                    .iter()
+                    .map(PathBuf::from)
+                    .find(|p| p.is_file())
+            });
+            if let Some(p) = found {
                 shells.push(DetectedShell {
                     id: id.to_string(),
                     name: name.to_string(),
@@ -359,8 +386,17 @@ impl TerminalManager {
                 cmd.current_dir(dir);
             }
         }
+        let override_path = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.clone());
         for (k, v) in env {
             cmd.env(k, v);
+        }
+        if let Some(enriched_path) =
+            crate::acp::transports::enriched_process_path(override_path.as_deref())
+        {
+            cmd.env("PATH", enriched_path);
         }
 
         #[cfg(windows)]
@@ -419,10 +455,19 @@ impl TerminalManager {
                 }
             };
             let exit_status = match status {
-                Some(s) => TerminalExitStatus {
-                    exit_code: s.code(),
-                    signal: None,
-                },
+                Some(s) => {
+                    #[cfg(unix)]
+                    let signal = {
+                        use std::os::unix::process::ExitStatusExt;
+                        s.signal().map(|sig| sig.to_string())
+                    };
+                    #[cfg(not(unix))]
+                    let signal = None;
+                    TerminalExitStatus {
+                        exit_code: s.code(),
+                        signal,
+                    }
+                }
                 None => TerminalExitStatus {
                     exit_code: None,
                     signal: None,

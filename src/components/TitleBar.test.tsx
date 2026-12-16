@@ -181,4 +181,30 @@ describe("TitleBar", () => {
       expect(btn).not.toHaveAttribute("data-tauri-drag-region");
     }
   });
+
+  it("displays Command shortcut hint on macOS and Ctrl elsewhere", () => {
+    const originalPlatform = navigator.platform;
+    try {
+      Object.defineProperty(navigator, "platform", {
+        value: "MacIntel",
+        configurable: true,
+      });
+      const { rerender } = render(
+        <TitleBar onOpenCommandPalette={vi.fn()} />,
+      );
+      expect(screen.getByText("⌘K")).toBeInTheDocument();
+
+      Object.defineProperty(navigator, "platform", {
+        value: "Linux x86_64",
+        configurable: true,
+      });
+      rerender(<TitleBar onOpenCommandPalette={vi.fn()} />);
+      expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "platform", {
+        value: originalPlatform,
+        configurable: true,
+      });
+    }
+  });
 });

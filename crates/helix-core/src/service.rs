@@ -1372,6 +1372,9 @@ async fn check_devin_needs_auth(agent_config: &str) -> bool {
 
     let mut cmd = tokio::process::Command::new(command);
     cmd.args(["auth", "status"]);
+    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+        cmd.env("PATH", enriched_path);
+    }
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -4283,8 +4286,18 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
         ));
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
-                candidates.push(dir.join("dsh.cmd"));
-                candidates.push(dir.join("dsh.exe"));
+                #[cfg(windows)]
+                {
+                    candidates.push(dir.join("dsh.cmd"));
+                    candidates.push(dir.join("dsh.exe"));
+                }
+                candidates.push(dir.join("dsh"));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            for dir in crate::acp::transports::default_posix_search_dirs(home.as_deref()) {
                 candidates.push(dir.join("dsh"));
             }
         }
@@ -4322,13 +4335,24 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
     } else if preset_id == "hermes" {
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
-                candidates.push(dir.join("hermes.exe"));
-                candidates.push(dir.join("hermes.cmd"));
+                #[cfg(windows)]
+                {
+                    candidates.push(dir.join("hermes.exe"));
+                    candidates.push(dir.join("hermes.cmd"));
+                }
+                candidates.push(dir.join("hermes"));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            for dir in crate::acp::transports::default_posix_search_dirs(home.as_deref()) {
                 candidates.push(dir.join("hermes"));
             }
         }
         if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
             let local_bin = std::path::PathBuf::from(&home).join(".local").join("bin");
+            #[cfg(windows)]
             candidates.push(local_bin.join("hermes.exe"));
             candidates.push(local_bin.join("hermes"));
         }
@@ -5070,6 +5094,9 @@ pub struct WorkspaceSnapshot {
 fn git_command(dir: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     cmd.arg("-C").arg(dir);
+    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+        cmd.env("PATH", enriched_path);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -75,11 +75,46 @@ pub fn read_saved_cdp_ports(profile_dir: &std::path::Path) -> Vec<u16> {
     ports
 }
 
-#[derive(Debug, Clone)]
-struct ProfileBrowserProcess {
-    pid: u32,
-    cdp_port: Option<u16>,
-    is_headless: bool,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileBrowserProcess {
+    pub pid: u32,
+    pub cdp_port: Option<u16>,
+    pub is_headless: bool,
+}
+
+pub fn parse_ps_output_for_profile(ps_output: &str, profile_dir: &str) -> Vec<ProfileBrowserProcess> {
+    if profile_dir.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut procs = Vec::new();
+    for line in ps_output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Some(cmdline) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if !cmdline.contains("--user-data-dir=")
+            || !cmdline.contains(profile_dir)
+            || cmdline.contains("--type=")
+        {
+            continue;
+        }
+        procs.push(ProfileBrowserProcess {
+            pid,
+            cdp_port: parse_remote_debugging_port_from_cmdline(cmdline),
+            is_headless: cmdline.to_ascii_lowercase().contains("--headless"),
+        });
+    }
+    procs
 }
 
 #[cfg(target_os = "windows")]
@@ -125,8 +160,18 @@ fn find_profile_browser_processes(profile_dir: &std::path::Path) -> Vec<ProfileB
 }
 
 #[cfg(not(target_os = "windows"))]
-fn find_profile_browser_processes(_profile_dir: &std::path::Path) -> Vec<ProfileBrowserProcess> {
-    Vec::new()
+fn find_profile_browser_processes(profile_dir: &std::path::Path) -> Vec<ProfileBrowserProcess> {
+    let profile_str = profile_dir.to_string_lossy().to_string();
+    let output = match Command::new("ps")
+        .args(["-ax", "-o", "pid=,args="])
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return Vec::new(),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_ps_output_for_profile(&stdout, &profile_str)
 }
 
 #[cfg(target_os = "windows")]
@@ -144,7 +189,14 @@ fn terminate_process_by_pid(pid: u32) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn terminate_process_by_pid(_pid: u32) {}
+fn terminate_process_by_pid(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -304,27 +356,37 @@ pub fn detect_system_browser_executable() -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     {
-        candidates.push(PathBuf::from(
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ));
+        let mac_rel_paths = [
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "Brave Browser.app/Contents/MacOS/Brave Browser",
+            "Chromium.app/Contents/MacOS/Chromium",
+        ];
+        for rel in mac_rel_paths {
+            candidates.push(PathBuf::from("/Applications").join(rel));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                let user_apps = PathBuf::from(home).join("Applications");
+                for rel in mac_rel_paths {
+                    candidates.push(user_apps.join(rel));
+                }
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     {
         for bin in [
             "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
             "/usr/bin/microsoft-edge",
             "/usr/bin/brave-browser",
+            "/usr/local/bin/google-chrome",
+            "/usr/local/bin/chromium",
+            "/snap/bin/chromium",
+            "/snap/bin/brave",
         ] {
             candidates.push(PathBuf::from(bin));
         }

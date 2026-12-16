@@ -13,6 +13,7 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriEnv } from "../backend";
 import type { UpdateInfo } from "../updater";
+import { formatShortcut } from "../utils/platform";
 import { Button } from "./ui/button";
 
 export type LayoutMode = "single" | "split" | "grid";
@@ -45,6 +46,7 @@ export default function TitleBar({
   onInstallPwa,
 }: TitleBarProps) {
   const isTauri = isTauriEnv();
+  const paletteShortcut = formatShortcut("K");
   const [isMaximizeHovered, setIsMaximizeHovered] = useState(false);
 
   useEffect(() => {
@@ -123,7 +125,7 @@ export default function TitleBar({
           <button
             type="button"
             aria-label="Command palette"
-            title="Search projects, chats, or commands (Ctrl+K)"
+            title={`Search projects, chats, or commands (${paletteShortcut})`}
             onClick={onOpenCommandPalette}
             className="w-full max-w-md h-9 md:h-7 px-2.5 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-between gap-2 transition-colors min-w-0"
           >
@@ -135,7 +137,7 @@ export default function TitleBar({
               </span>
             </span>
             <kbd className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded border border-border bg-background/70 text-muted-foreground shrink-0">
-              Ctrl+K
+              {paletteShortcut}
             </kbd>
           </button>
         )}
