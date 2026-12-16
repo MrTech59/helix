@@ -379,7 +379,14 @@ impl SecretStore {
         .map_err(|e| e.to_string())?;
 
         match row {
-            Some((ciphertext, nonce)) => Ok(Some(self.decrypt(&ciphertext, &nonce)?)),
+            Some((ciphertext, nonce)) => Ok(Some(self.decrypt(&ciphertext, &nonce).map_err(|e| {
+                format!(
+                    "{} for secret '{}' (active key backend: {})",
+                    e,
+                    name.trim(),
+                    self.source.label()
+                )
+            })?)),
             None => Ok(None),
         }
     }

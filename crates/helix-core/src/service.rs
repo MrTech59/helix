@@ -1871,6 +1871,7 @@ pub async fn check_agent_supports_mcp_http(
 
 pub async fn run_ephemeral_acp_prompt(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     agent_connection_id: Option<String>,
     working_dir: Option<String>,
     prompt: String,
@@ -1932,10 +1933,9 @@ pub async fn run_ephemeral_acp_prompt(
         }
     };
 
-    let ephemeral_secrets = crate::secrets::SecretStore::default();
     let client = build_acp_client(
         db,
-        &ephemeral_secrets,
+        secret_store,
         &agent,
         Some(cwd.clone()),
         Some(on_stderr),

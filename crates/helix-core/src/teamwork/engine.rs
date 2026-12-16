@@ -1976,6 +1976,7 @@ fn _touch_message(_: &Message) {}
 
 pub async fn generate_team_preset(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     input: GenerateTeamPresetInput,
 ) -> Result<GeneratedTeamPreset, String> {
     let description = input.description.trim();
@@ -2021,6 +2022,7 @@ pub async fn generate_team_preset(
 
     let (reply_text, resolved_agent_id) = service::run_ephemeral_acp_prompt(
         db,
+        secret_store,
         agent_id,
         working_dir,
         prompt,

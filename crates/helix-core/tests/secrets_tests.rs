@@ -6,7 +6,7 @@ use helix_core::secrets::{
 };
 use helix_core::service::{
     build_acp_mcp_server_descriptor_resolved, create_agent_connection, create_mcp_server,
-    list_secrets,
+    list_secrets, run_ephemeral_acp_prompt,
 };
 
 #[test]
@@ -211,4 +211,96 @@ async fn resolve_template_json_redact_and_mcp_descriptor() {
 
     let ctx_summary = summaries.iter().find(|s| s.name == "context7-key").unwrap();
     assert_eq!(ctx_summary.used_by, vec!["MCP: github", "MCP: remote"]);
+}
+
+#[tokio::test]
+async fn decrypt_error_includes_secret_name_and_backend() {
+    let db = init_memory_db().await.unwrap();
+    let writer = SecretStore::with_master_key([1u8; 32], SecretKeySource::OsKeychain);
+    let reader = SecretStore::with_master_key([2u8; 32], SecretKeySource::LocalKeyFile);
+
+    writer
+        .create_secret(&db, "HermesPassword", "super-secret-value", "")
+        .await
+        .unwrap();
+
+    let err = reader
+        .get_secret_value_by_name(&db, "HermesPassword")
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Failed to decrypt secret"),
+        "unexpected error: {}",
+        err
+    );
+    assert!(err.contains("HermesPassword"), "missing secret name: {}", err);
+    assert!(
+        err.contains("local_key_file"),
+        "missing backend label: {}",
+        err
+    );
+    assert!(!err.contains("super-secret-value"));
+}
+
+#[tokio::test]
+async fn ephemeral_acp_prompt_uses_provided_secret_store() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::with_master_key([3u8; 32], SecretKeySource::OsKeychain);
+    let wrong_store = SecretStore::with_master_key([4u8; 32], SecretKeySource::Ephemeral);
+
+    store
+        .create_secret(&db, "hermes-ephemeral-pw", "s3cr3t-pw", "")
+        .await
+        .unwrap();
+
+    let agent = create_agent_connection(
+        &db,
+        "Hermes Ephemeral Test".to_string(),
+        "hermes-gateway".to_string(),
+        json!({
+            "url": "http://127.0.0.1:1",
+            "username": "justim",
+            "password": "{{secret:hermes-ephemeral-pw}}"
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // With the matching store, secret decryption succeeds and execution proceeds past secret
+    // resolution (failing only when connecting to the unreachable test port, never on decrypt).
+    let err_matching = run_ephemeral_acp_prompt(
+        &db,
+        &store,
+        Some(agent.id.clone()),
+        None,
+        "hello".to_string(),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        !err_matching.contains("Failed to decrypt secret"),
+        "matching store should decrypt secret before connecting, got: {}",
+        err_matching
+    );
+    assert!(!err_matching.contains("s3cr3t-pw"));
+
+    // With a mismatched store, secret decryption fails with clear diagnostics.
+    let err_wrong = run_ephemeral_acp_prompt(
+        &db,
+        &wrong_store,
+        Some(agent.id),
+        None,
+        "hello".to_string(),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_wrong.contains("Failed to decrypt secret") && err_wrong.contains("hermes-ephemeral-pw"),
+        "expected decrypt error naming secret, got: {}",
+        err_wrong
+    );
 }
