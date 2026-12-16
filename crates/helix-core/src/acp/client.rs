@@ -75,6 +75,10 @@ impl AcpClient {
         Ok(Self::new(Arc::new(transport)))
     }
 
+    pub fn from_transport(transport: Arc<dyn Transport>) -> Self {
+        Self::new(transport)
+    }
+
     fn new(transport: Arc<dyn Transport>) -> Self {
         Self {
             transport,

@@ -5,6 +5,10 @@ import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
+import {
+  clearPendingMessages,
+  getPendingQueueState,
+} from "../utils/pendingMessages";
 import type { Session, SessionConfigOption } from "../types";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -126,7 +130,16 @@ const sampleOptions: SessionConfigOption[] = [
 describe("SessionView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearPendingMessages();
     vi.mocked(listen).mockResolvedValue(() => {});
+    vi.mocked(api.getSessionLiveState).mockResolvedValue(null);
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-default",
+      session_id: "s1",
+      role: "user",
+      content: "",
+      created_at: "2026-01-01T00:00:00Z",
+    });
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     vi.mocked(api.browserGetState).mockResolvedValue({
@@ -3818,5 +3831,525 @@ describe("SessionView", () => {
     expect(
       screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("queues messages while a turn is in progress, renders above the chat box, and auto-drains FIFO on completion", async () => {
+    const user = userEvent.setup();
+    const resolvers: Array<() => void> = [];
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    vi.mocked(api.createMessage).mockImplementation(async (sessionId, role, content) => ({
+      id: `m-${Math.random()}`,
+      session_id: sessionId,
+      role,
+      content,
+      created_at: "2026-01-01T00:00:00Z",
+    }));
+
+    const { container } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "First task");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop generation" }),
+      ).toBeInTheDocument();
+    });
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(1, "s1", "First task", undefined);
+
+    // Composer and attach button stay enabled while loading
+    const busyInput = screen.getByPlaceholderText(
+      /Working… type a message to queue it/i,
+    );
+    expect(busyInput).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Attach files" })).not.toBeDisabled();
+
+    // Queue two follow-up messages
+    await user.type(busyInput, "Second queued message");
+    await user.click(screen.getByRole("button", { name: "Queue message" }));
+
+    await user.type(busyInput, "Third queued message");
+    await user.keyboard("{Enter}");
+
+    // Active turn is untouched and not cancelled
+    expect(api.cancelPrompt).not.toHaveBeenCalled();
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+    // Pending bar renders directly above the composer <form>
+    const pendingBar = screen.getByTestId("pending-messages-bar");
+    const form = container.querySelector("form");
+    expect(form).not.toBeNull();
+    expect(pendingBar.nextElementSibling).toBe(form);
+    expect(within(pendingBar).getByText("2 pending messages")).toBeInTheDocument();
+    expect(within(pendingBar).getByText("Second queued message")).toBeInTheDocument();
+    expect(within(pendingBar).getByText("Third queued message")).toBeInTheDocument();
+
+    // Complete first turn -> second message auto-drains FIFO
+    await act(async () => {
+      resolvers[0]();
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(
+      2,
+      "s1",
+      "Second queued message",
+      undefined,
+    );
+    expect(
+      within(screen.getByTestId("pending-messages-bar")).getByText("1 pending message"),
+    ).toBeInTheDocument();
+
+    // Complete second turn -> third message auto-drains FIFO
+    await act(async () => {
+      resolvers[1]();
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(3);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(
+      3,
+      "s1",
+      "Third queued message",
+      undefined,
+    );
+    expect(screen.queryByTestId("pending-messages-bar")).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolvers[2]();
+    });
+  });
+
+  it("removes a pending message without affecting the running turn or other queued items", async () => {
+    const user = userEvent.setup();
+    const resolvers: Array<() => void> = [];
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "Initial turn{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Stop generation" })).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    await user.type(busyInput, "Remove me{Enter}");
+    await user.type(busyInput, "Keep me{Enter}");
+
+    const pendingBar = screen.getByTestId("pending-messages-bar");
+    const removeButtons = within(pendingBar).getAllByRole("button", {
+      name: "Remove pending message",
+    });
+    await user.click(removeButtons[0]);
+
+    expect(api.cancelPrompt).not.toHaveBeenCalled();
+    expect(within(pendingBar).queryByText("Remove me")).not.toBeInTheDocument();
+    expect(within(pendingBar).getByText("Keep me")).toBeInTheDocument();
+
+    // Finish initial turn -> only "Keep me" sends
+    await act(async () => {
+      resolvers[0]();
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(2, "s1", "Keep me", undefined);
+
+    await act(async () => {
+      resolvers[1]();
+    });
+  });
+
+  it("supports Send now while running by cancelling cleanly, waiting for settlement, and preserving remaining queue order", async () => {
+    const user = userEvent.setup();
+    const resolvers: Array<() => void> = [];
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "Active turn{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Stop generation" })).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    await user.type(busyInput, "Queued A{Enter}");
+    await user.type(busyInput, "Queued B{Enter}");
+    await user.type(busyInput, "Queued C{Enter}");
+
+    // Click "Send now" on Queued B (index 1)
+    const pendingBar = screen.getByTestId("pending-messages-bar");
+    const sendNowButtons = within(pendingBar).getAllByRole("button", {
+      name: /send now/i,
+    });
+    await user.click(sendNowButtons[1]);
+
+    await waitFor(() => {
+      expect(api.cancelPrompt).toHaveBeenCalledWith("s1");
+    });
+    // Must NOT overlap: sendPrompt still only called once until active turn settles
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+    // Active turn settles cleanly -> Queued B dispatches immediately
+    await act(async () => {
+      resolvers[0]();
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(2, "s1", "Queued B", undefined);
+
+    // Remaining items [Queued A, Queued C] stay in order
+    const items = within(screen.getByTestId("pending-messages-bar")).getAllByTestId(
+      "pending-message-item",
+    );
+    expect(items[0]).toHaveTextContent("Queued A");
+    expect(items[1]).toHaveTextContent("Queued C");
+
+    // When Queued B finishes, Queued A auto-drains next
+    await act(async () => {
+      resolvers[1]();
+    });
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(3);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(3, "s1", "Queued A", undefined);
+
+    await act(async () => {
+      resolvers[2]();
+    });
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(4);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(4, "s1", "Queued C", undefined);
+
+    await act(async () => {
+      resolvers[3]();
+    });
+  });
+
+  it("pauses auto-drain on Stop and resumes when clicking Send now while idle", async () => {
+    const user = userEvent.setup();
+    const resolvers: Array<() => void> = [];
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "Turn 1{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Stop generation" })).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    await user.type(busyInput, "Queued 1{Enter}");
+    await user.type(busyInput, "Queued 2{Enter}");
+
+    // Manual Stop pauses auto-drain
+    await user.click(screen.getByRole("button", { name: "Stop generation" }));
+    expect(api.cancelPrompt).toHaveBeenCalledWith("s1");
+
+    await act(async () => {
+      resolvers[0]();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Stop generation" }),
+      ).not.toBeInTheDocument();
+    });
+    // Neither queued message auto-fired after manual stop
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    const pendingBar = screen.getByTestId("pending-messages-bar");
+    expect(within(pendingBar).getByText("Paused")).toBeInTheDocument();
+
+    // Clicking Send now on Queued 2 sends it immediately and resumes auto-drain
+    const sendNowButtons = within(pendingBar).getAllByRole("button", {
+      name: /send now/i,
+    });
+    await user.click(sendNowButtons[1]);
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(2, "s1", "Queued 2", undefined);
+
+    // Once Queued 2 completes normally, Queued 1 auto-drains
+    await act(async () => {
+      resolvers[1]();
+    });
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(3);
+    });
+    expect(api.sendPrompt).toHaveBeenNthCalledWith(3, "s1", "Queued 1", undefined);
+
+    await act(async () => {
+      resolvers[2]();
+    });
+  });
+
+  it("scopes pending messages per session and preserves them across session switches", async () => {
+    const user = userEvent.setup();
+    let resolveTurn!: () => void;
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveTurn = resolve;
+        }),
+    );
+
+    const session2: Session = {
+      ...baseSession,
+      id: "s2",
+      title: "Second chat",
+    };
+
+    const { rerender } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "Long turn{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Stop generation" })).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    await user.type(busyInput, "Saved for s1{Enter}");
+    expect(screen.getByText("Saved for s1")).toBeInTheDocument();
+
+    // Switch to s2 -> pending bar disappears
+    rerender(<SessionView session={session2} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.queryByTestId("pending-messages-bar")).not.toBeInTheDocument();
+    });
+
+    // Switch back to s1 -> pending message is still there
+    rerender(<SessionView session={baseSession} onBack={vi.fn()} />);
+    expect(await screen.findByText("Saved for s1")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveTurn();
+    });
+  });
+
+  it("auto-drains queued messages when a remote turn finishes with a stop event", async () => {
+    const user = userEvent.setup();
+    let promptUpdateCb:
+      | ((event: { payload: Record<string, unknown> }) => void)
+      | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "prompt-update") {
+        promptUpdateCb = cb as unknown as typeof promptUpdateCb;
+      }
+      return () => {};
+    });
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+      sessionId: "s1",
+      startedAtMs: 1700000000000,
+      isRunning: true,
+      streamingText: "Working remotely...",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      pendingPermissions: [],
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Stop generation" })).toBeInTheDocument();
+    });
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    await user.type(busyInput, "Queued after remote turn{Enter}");
+    expect(screen.getByText("Queued after remote turn")).toBeInTheDocument();
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // Remote turn finishes via "stop" event -> queued message auto-drains
+    await act(async () => {
+      promptUpdateCb?.({
+        payload: { session_id: "s1", type: "stop" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "Queued after remote turn",
+        undefined,
+      );
+    });
+  });
+
+  it("does not drain queued messages from an unmounted SessionView when its in-flight turn resolves", async () => {
+    const user = userEvent.setup();
+    let resolveTurn!: () => void;
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveTurn = resolve;
+        }),
+    );
+
+    const { unmount } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "In-flight turn{Enter}");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop generation" }),
+      ).toBeInTheDocument();
+    });
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    await user.type(busyInput, "Queued before unmount{Enter}");
+    expect(screen.getByText("Queued before unmount")).toBeInTheDocument();
+
+    // Unmount SessionView (simulating switching sessions in App.tsx where tiles are keyed by session id)
+    unmount();
+
+    // Resolve the in-flight turn after unmount and flush microtasks
+    await act(async () => {
+      resolveTurn();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Unmounted instance must NOT drain or dispatch the queued message
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    const remaining = getPendingQueueState("s1");
+    expect(remaining.items).toHaveLength(1);
+    expect(remaining.items[0].text).toBe("Queued before unmount");
+  });
+
+  it("queues a concurrent submit arriving during the async createMessage gap before sendPrompt starts", async () => {
+    const user = userEvent.setup();
+    let resolveFirstCreate!: (msg: {
+      id: string;
+      session_id: string;
+      role: "user";
+      content: string;
+      created_at: string;
+    }) => void;
+    let createCallCount = 0;
+    vi.mocked(api.createMessage).mockImplementation((sessionId, role, content) => {
+      createCallCount += 1;
+      if (createCallCount === 1) {
+        return new Promise((resolve) => {
+          resolveFirstCreate = resolve;
+        });
+      }
+      return Promise.resolve({
+        id: `m-${createCallCount}`,
+        session_id: sessionId,
+        role: role as "user",
+        content,
+        created_at: new Date().toISOString(),
+      });
+    });
+
+    let resolveFirstPrompt!: () => void;
+    let promptCallCount = 0;
+    vi.mocked(api.sendPrompt).mockImplementation(() => {
+      promptCallCount += 1;
+      if (promptCallCount === 1) {
+        return new Promise<void>((resolve) => {
+          resolveFirstPrompt = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("Type a message...");
+    await user.type(input, "First message{Enter}");
+
+    // First send() is currently suspended at await createMessage(...)
+    await waitFor(() => {
+      expect(api.createMessage).toHaveBeenCalledTimes(1);
+    });
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // Submitting a second message during this async gap must queue it instead of overlapping send()
+    await user.type(input, "Second during gap{Enter}");
+    expect(await screen.findByText("Second during gap")).toBeInTheDocument();
+    expect(api.createMessage).toHaveBeenCalledTimes(1);
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+
+    // Now finish the first createMessage -> first sendPrompt starts
+    await act(async () => {
+      resolveFirstCreate({
+        id: "m-1",
+        session_id: "s1",
+        role: "user",
+        content: "First message",
+        created_at: new Date().toISOString(),
+      });
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+      expect(api.sendPrompt).toHaveBeenNthCalledWith(
+        1,
+        "s1",
+        "First message",
+        undefined,
+      );
+    });
+
+    // Complete first turn -> queued second message drains cleanly in order
+    await act(async () => {
+      resolveFirstPrompt();
+    });
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+      expect(api.sendPrompt).toHaveBeenNthCalledWith(
+        2,
+        "s1",
+        "Second during gap",
+        undefined,
+      );
+    });
   });
 });

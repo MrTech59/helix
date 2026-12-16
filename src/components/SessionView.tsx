@@ -94,6 +94,7 @@ import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import PermissionRequestCard from "./PermissionRequestCard";
+import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
 import { OverlayScrollArea } from "./OverlayScrollArea";
 import PlanChecklistCard from "./PlanChecklistCard";
@@ -132,6 +133,16 @@ import {
   parseBrowserCommentsFromMessage,
   type BrowserElementComment,
 } from "../utils/browserComments";
+import {
+  dequeueNextPendingMessage,
+  dequeuePendingMessageById,
+  enqueuePendingMessage,
+  getPendingQueueState,
+  removePendingMessage,
+  setPendingPriorityMessage,
+  setPendingQueuePaused,
+  usePendingMessages,
+} from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
 import {
   buildSlashCommands,
@@ -408,6 +419,21 @@ export default function SessionView({
     session.agent_connection_id,
   );
   const [isLoading, setIsLoading] = useState(initialIsLoading);
+  const pendingQueue = usePendingMessages(session.id);
+  const sessionIdRef = useRef(session.id);
+  sessionIdRef.current = session.id;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isLoadingRef = useRef(isLoading);
+  isLoadingRef.current = isLoading;
+  const drainPendingRef = useRef<(options: { allowAutoDrain: boolean }) => void>(
+    () => {},
+  );
   const [teamworkRunsLoaded, setTeamworkRunsLoaded] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const turnStartedAtRef = useRef<number | null>(null);
@@ -1072,6 +1098,7 @@ export default function SessionView({
         setSessionStats((prev) => applyUsagePayload(prev, usagePayload));
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
+        isLoadingRef.current = false;
         setIsLoading(false);
         if (!isLocalSendInFlightRef.current) {
           void loadMessages();
@@ -1079,6 +1106,16 @@ export default function SessionView({
           setLiveSubagents([]);
           setPlanEntries([]);
           setStreamingThought("");
+          const q = getPendingQueueState(session.id);
+          if (q.priorityId) {
+            queueMicrotask(() => {
+              if (active && sessionIdRef.current === session.id) {
+                drainPendingRef.current({ allowAutoDrain: false });
+              }
+            });
+          } else if (q.items.length > 0) {
+            setPendingQueuePaused(session.id, true);
+          }
         }
       } else if (event.payload.type === "stop") {
         const timing = turnTimingRef.current;
@@ -1139,13 +1176,18 @@ export default function SessionView({
             };
           });
         }
+        isLoadingRef.current = false;
         setIsLoading(false);
         if (!isLocalSendInFlightRef.current) {
-          void loadMessages();
           setToolCalls([]);
           setLiveSubagents([]);
           setPlanEntries([]);
           setStreamingThought("");
+          void loadMessages().finally(() => {
+            if (active && sessionIdRef.current === session.id) {
+              drainPendingRef.current({ allowAutoDrain: true });
+            }
+          });
         }
       }
     }).then((fn) => {
@@ -1653,14 +1695,50 @@ export default function SessionView({
     el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
   }, [input, isInactiveTile]);
 
-  const send = async (overrideText?: string) => {
-    const usingOverride = typeof overrideText === "string";
+  type SendOverride =
+    | string
+    | {
+        text: string;
+        attachments: PromptAttachment[];
+        quotedSnippets: string[];
+        browserComments: BrowserElementComment[];
+        fromQueue?: boolean;
+      };
+
+  const send = async (override?: SendOverride) => {
+    const stringOverride = typeof override === "string" ? override : null;
+    const payloadOverride =
+      override && typeof override === "object" ? override : null;
+    const usingOverride = stringOverride !== null || payloadOverride !== null;
+    const fromQueue = Boolean(payloadOverride?.fromQueue);
     if (!usingOverride && isConnectingAgent) return;
-    onDraftActivity?.();
-    const text = usingOverride ? overrideText.trim() : input.trim();
-    const pendingAttachments = usingOverride ? [] : [...attachments];
-    const pendingQuotes = usingOverride ? [] : [...quotedSnippets];
-    const pendingBrowserComments = usingOverride ? [] : [...browserComments];
+    if (!fromQueue) {
+      onDraftActivity?.();
+    }
+    const text =
+      stringOverride !== null
+        ? stringOverride.trim()
+        : payloadOverride !== null
+          ? payloadOverride.text.trim()
+          : input.trim();
+    const pendingAttachments =
+      stringOverride !== null
+        ? []
+        : payloadOverride !== null
+          ? [...payloadOverride.attachments]
+          : [...attachments];
+    const pendingQuotes =
+      stringOverride !== null
+        ? []
+        : payloadOverride !== null
+          ? [...payloadOverride.quotedSnippets]
+          : [...quotedSnippets];
+    const pendingBrowserComments =
+      stringOverride !== null
+        ? []
+        : payloadOverride !== null
+          ? [...payloadOverride.browserComments]
+          : [...browserComments];
 
     const localBtw = matchLocalBtw(text);
     if (localBtw) {
@@ -1805,14 +1883,86 @@ export default function SessionView({
     }
 
     if (
-      (!text &&
-        pendingAttachments.length === 0 &&
-        pendingQuotes.length === 0 &&
-        pendingBrowserComments.length === 0) ||
-      isLoading
+      !text &&
+      pendingAttachments.length === 0 &&
+      pendingQuotes.length === 0 &&
+      pendingBrowserComments.length === 0
     ) {
       return;
     }
+
+    const configCmdMatch = text.match(/^\/([a-zA-Z0-9:_-]+)(?:\s+([\s\S]+))?$/);
+    if (configCmdMatch) {
+      const [, cmdName, rawArg = ""] = configCmdMatch;
+      const matchedConfigOpt = resolveConfigOptionForCommand(
+        cmdName,
+        configOptions,
+      );
+      if (matchedConfigOpt) {
+        if (!usingOverride) {
+          setInput("");
+          setAttachments([]);
+          setQuotedSnippets([]);
+          setBrowserComments([]);
+          setFileResults([]);
+        }
+        setError(null);
+        const trimmedArg = rawArg.trim();
+        if (!trimmedArg) {
+          setOpenMenu(matchedConfigOpt.id);
+          return;
+        }
+        const choice = matchConfigChoice(matchedConfigOpt, trimmedArg);
+        if (choice) {
+          await changeConfigOption(matchedConfigOpt.id, choice.value);
+          return;
+        }
+        const availableNames = matchedConfigOpt.options
+          .slice(0, 6)
+          .map((c) => c.name)
+          .join(", ");
+        setError(
+          `No ${matchedConfigOpt.name.toLowerCase()} matching "${trimmedArg}".${availableNames ? ` Available: ${availableNames}` : ""}`,
+        );
+        setOpenMenu(matchedConfigOpt.id);
+        return;
+      }
+    }
+
+    const isTeamworkPlanningOrSynthesizing = Boolean(
+      activeTeamworkRun &&
+        (activeTeamworkRun.status === "planning" ||
+          activeTeamworkRun.status === "synthesizing"),
+    );
+
+    if (
+      (isLoadingRef.current || isLocalSendInFlightRef.current) &&
+      !fromQueue &&
+      !isTeamworkPlanningOrSynthesizing
+    ) {
+      enqueuePendingMessage(session.id, {
+        text,
+        attachments: pendingAttachments,
+        quotedSnippets: pendingQuotes,
+        browserComments: pendingBrowserComments,
+      });
+      if (!usingOverride) {
+        setInput("");
+        setAttachments([]);
+        setQuotedSnippets([]);
+        setBrowserComments([]);
+        setFileResults([]);
+        setSlashDismissed(false);
+        setMentionDismissed(false);
+      }
+      setError(null);
+      return;
+    }
+
+    if (!fromQueue) {
+      setPendingQueuePaused(session.id, false);
+    }
+
     if (!usingOverride) {
       setInput("");
       setAttachments([]);
@@ -1864,36 +2014,6 @@ export default function SessionView({
         setError(String(e));
       }
       return;
-    }
-
-    const configCmdMatch = text.match(/^\/([a-zA-Z0-9:_-]+)(?:\s+([\s\S]+))?$/);
-    if (configCmdMatch) {
-      const [, cmdName, rawArg = ""] = configCmdMatch;
-      const matchedConfigOpt = resolveConfigOptionForCommand(
-        cmdName,
-        configOptions,
-      );
-      if (matchedConfigOpt) {
-        const trimmedArg = rawArg.trim();
-        if (!trimmedArg) {
-          setOpenMenu(matchedConfigOpt.id);
-          return;
-        }
-        const choice = matchConfigChoice(matchedConfigOpt, trimmedArg);
-        if (choice) {
-          await changeConfigOption(matchedConfigOpt.id, choice.value);
-          return;
-        }
-        const availableNames = matchedConfigOpt.options
-          .slice(0, 6)
-          .map((c) => c.name)
-          .join(", ");
-        setError(
-          `No ${matchedConfigOpt.name.toLowerCase()} matching "${trimmedArg}".${availableNames ? ` Available: ${availableNames}` : ""}`,
-        );
-        setOpenMenu(matchedConfigOpt.id);
-        return;
-      }
     }
 
     const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
@@ -1999,125 +2119,214 @@ export default function SessionView({
       displayText,
     );
 
-    if (pendingAttachments.length > 0) {
-      await createMessage(
-        session.id,
-        "user",
-        persistedUserContent,
-        pendingAttachments,
-      );
-    } else {
-      await createMessage(session.id, "user", persistedUserContent);
-    }
-    await loadMessages();
-
-    if (!selectedAgentId) {
-      await createMessage(
-        session.id,
-        "assistant",
-        "Select an ACP agent from the dropdown to get a real response.",
-      );
-      await loadMessages();
-      return;
-    }
-
-    setIsLoading(true);
-    setToolCalls([]);
-    setLiveSubagents([]);
-    setPlanEntries([]);
-    setExpandedToolCalls({});
-    turnTimingRef.current = {
-      turnStartMs: Date.now(),
-      firstTokenRecorded: false,
-      turnTtftMs: null,
-      turnSteps: 0,
-      turnToolMs: 0,
-      activeToolStarts: new Map(),
-      seenToolIds: new Set(),
-    };
+    const turnSessionId = session.id;
     isLocalSendInFlightRef.current = true;
+    let startedPromptTurn = false;
     let keepLoadingAfterDrop = false;
+    let turnErrored = false;
     try {
-      await sendPrompt(
-        session.id,
-        promptTextForAgent,
-        pendingAttachments.length > 0 ? pendingAttachments : undefined,
-      );
-      // Streaming updates append live; once stopped we persist happened on the backend.
-      const refreshed = await loadMessages();
-      if (turnStartedAtRef.current !== null) {
-        const duration = Date.now() - turnStartedAtRef.current;
-        const lastAssistant = [...refreshed]
-          .reverse()
-          .find((m) => m.role === "assistant");
-        if (lastAssistant) {
-          setResponseDurations((prev) => ({
-            ...prev,
-            [lastAssistant.id]: duration,
-          }));
-        }
+      if (pendingAttachments.length > 0) {
+        await createMessage(
+          turnSessionId,
+          "user",
+          persistedUserContent,
+          pendingAttachments,
+        );
+      } else {
+        await createMessage(turnSessionId, "user", persistedUserContent);
       }
+      await loadMessages();
+
+      if (!selectedAgentId) {
+        await createMessage(
+          turnSessionId,
+          "assistant",
+          "Select an ACP agent from the dropdown to get a real response.",
+        );
+        await loadMessages();
+        return;
+      }
+
+      startedPromptTurn = true;
+      isLoadingRef.current = true;
+      setIsLoading(true);
       setToolCalls([]);
       setLiveSubagents([]);
       setPlanEntries([]);
-    } catch (e) {
+      setExpandedToolCalls({});
+      turnTimingRef.current = {
+        turnStartMs: Date.now(),
+        firstTokenRecorded: false,
+        turnTtftMs: null,
+        turnSteps: 0,
+        turnToolMs: 0,
+        activeToolStarts: new Map(),
+        seenToolIds: new Set(),
+      };
       try {
-        const live = await getSessionLiveState?.(session.id).catch(() => null);
-        if (live?.isRunning) {
-          keepLoadingAfterDrop = true;
-          setStreamingThought(live.streamingThought ?? "");
-          setToolCalls(live.toolCalls ?? []);
-          setPlanEntries(live.plan ?? []);
-          setLiveSubagents(live.subagents ?? []);
-          setPendingPermissions(live.pendingPermissions ?? []);
-          if (live.streamingText) {
-            setMessages((prev) => {
-              const last = prev[prev.length - 1];
-              if (last && last.id.startsWith("streaming-")) {
-                return [
-                  ...prev.slice(0, -1),
-                  { ...last, content: live.streamingText },
-                ];
-              }
-              return [
-                ...prev,
-                {
-                  id: "streaming-hydrated",
-                  session_id: session.id,
-                  role: "assistant",
-                  content: live.streamingText,
-                  created_at: new Date().toISOString(),
-                },
-              ];
-            });
+        await sendPrompt(
+          turnSessionId,
+          promptTextForAgent,
+          pendingAttachments.length > 0 ? pendingAttachments : undefined,
+        );
+        // Streaming updates append live; once stopped we persist happened on the backend.
+        const refreshed = await loadMessages();
+        if (turnStartedAtRef.current !== null) {
+          const duration = Date.now() - turnStartedAtRef.current;
+          const lastAssistant = [...refreshed]
+            .reverse()
+            .find((m) => m.role === "assistant");
+          if (lastAssistant) {
+            setResponseDurations((prev) => ({
+              ...prev,
+              [lastAssistant.id]: duration,
+            }));
           }
-          setError(null);
-        } else {
-          const refreshed = await listMessagesForSession(session.id);
-          setMessages(refreshed);
-          const last = refreshed[refreshed.length - 1];
-          if (last && (last.role === "error" || last.role === "assistant")) {
-            setToolCalls([]);
-            setLiveSubagents([]);
-            setPlanEntries([]);
+        }
+        setToolCalls([]);
+        setLiveSubagents([]);
+        setPlanEntries([]);
+      } catch (e) {
+        try {
+          const live = await getSessionLiveState?.(turnSessionId).catch(
+            () => null,
+          );
+          if (live?.isRunning) {
+            keepLoadingAfterDrop = true;
+            setStreamingThought(live.streamingThought ?? "");
+            setToolCalls(live.toolCalls ?? []);
+            setPlanEntries(live.plan ?? []);
+            setLiveSubagents(live.subagents ?? []);
+            setPendingPermissions(live.pendingPermissions ?? []);
+            if (live.streamingText) {
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last && last.id.startsWith("streaming-")) {
+                  return [
+                    ...prev.slice(0, -1),
+                    { ...last, content: live.streamingText },
+                  ];
+                }
+                return [
+                  ...prev,
+                  {
+                    id: "streaming-hydrated",
+                    session_id: turnSessionId,
+                    role: "assistant",
+                    content: live.streamingText,
+                    created_at: new Date().toISOString(),
+                  },
+                ];
+              });
+            }
+            setError(null);
+          } else {
+            turnErrored = true;
+            const refreshed = await listMessagesForSession(turnSessionId);
+            setMessages(refreshed);
+            const last = refreshed[refreshed.length - 1];
+            if (
+              (last && (last.role === "error" || last.role === "assistant")) ||
+              Boolean(getPendingQueueState(turnSessionId).priorityId)
+            ) {
+              setToolCalls([]);
+              setLiveSubagents([]);
+              setPlanEntries([]);
+              setError(null);
+            } else {
+              setError(String(e));
+            }
+          }
+        } catch {
+          turnErrored = true;
+          if (getPendingQueueState(turnSessionId).priorityId) {
             setError(null);
           } else {
             setError(String(e));
           }
         }
-      } catch {
-        setError(String(e));
       }
     } finally {
       isLocalSendInFlightRef.current = false;
-      if (!keepLoadingAfterDrop) {
+      if (startedPromptTurn && !keepLoadingAfterDrop) {
+        isLoadingRef.current = false;
         setIsLoading(false);
         setPendingPermissions([]);
+        if (turnErrored) {
+          const q = getPendingQueueState(turnSessionId);
+          if (!q.priorityId && q.items.length > 0) {
+            setPendingQueuePaused(turnSessionId, true);
+          }
+        }
+        if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+          const allowAutoDrain = !turnErrored;
+          queueMicrotask(() => {
+            if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+              drainPendingRef.current({ allowAutoDrain });
+            }
+          });
+        }
       }
     }
   };
 
+  drainPendingRef.current = ({ allowAutoDrain }) => {
+    if (!mountedRef.current) return;
+    if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
+    const next = dequeueNextPendingMessage(session.id, { allowAutoDrain });
+    if (!next) return;
+    void send({
+      text: next.text,
+      attachments: next.attachments,
+      quotedSnippets: next.quotedSnippets,
+      browserComments: next.browserComments,
+      fromQueue: true,
+    });
+  };
+
+  const handleRemovePending = (id: string) => {
+    removePendingMessage(session.id, id);
+  };
+
+  const handleSendNow = async (id: string) => {
+    if (isConnectingAgent) return;
+    const sendNowSessionId = session.id;
+    const currentlyBusy =
+      isLoadingRef.current || isLocalSendInFlightRef.current;
+    if (!currentlyBusy) {
+      const next = dequeuePendingMessageById(sendNowSessionId, id);
+      if (next) {
+        void send({
+          text: next.text,
+          attachments: next.attachments,
+          quotedSnippets: next.quotedSnippets,
+          browserComments: next.browserComments,
+          fromQueue: true,
+        });
+      }
+      return;
+    }
+
+    if (!setPendingPriorityMessage(sendNowSessionId, id)) return;
+    try {
+      await cancelPrompt(sendNowSessionId);
+    } catch (e) {
+      setPendingPriorityMessage(sendNowSessionId, null);
+      setError(String(e));
+      return;
+    }
+    if (
+      mountedRef.current &&
+      sessionIdRef.current === sendNowSessionId &&
+      !isLoadingRef.current &&
+      !isLocalSendInFlightRef.current
+    ) {
+      drainPendingRef.current({ allowAutoDrain: false });
+    }
+  };
+
   const handleStop = async () => {
+    setPendingQueuePaused(session.id, true);
     try {
       await cancelPrompt(session.id);
     } catch (e) {
@@ -4586,6 +4795,14 @@ export default function SessionView({
         )}
 
         <div ref={composerMenuRef}>
+        <PendingMessagesBar
+          messages={pendingQueue.items}
+          paused={pendingQueue.paused}
+          priorityId={pendingQueue.priorityId}
+          compact={isInactiveTile}
+          onSendNow={(id) => void handleSendNow(id)}
+          onRemove={handleRemovePending}
+        />
         <form
           className={cn(
             "transition-colors",
@@ -4763,6 +4980,8 @@ export default function SessionView({
                       ? agentHasBtw
                         ? "Working… type /helix:btw <question> for a side chat"
                         : "Working… type /btw <question> for a side chat"
+                      : isLoading
+                        ? "Working… type a message to queue it"
                       : teamworkEnabled
                         ? activeTeamworkRun
                           ? "Follow up with team (or toggle teamwork off for quick chat)..."
@@ -4797,7 +5016,6 @@ export default function SessionView({
                   handleAttachFiles(files);
                 }
               }}
-              disabled={isLoading && !onBtwQuestion}
             />
             {isInactiveTile &&
               Boolean(
@@ -4833,7 +5051,6 @@ export default function SessionView({
                     : "Attach files (this agent does not support native image vision)"
                 }
                 onClick={() => fileInputRef.current?.click()}
-                disabled={isLoading}
                 className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 <Paperclip className="h-3.5 w-3.5" />
@@ -5057,7 +5274,7 @@ export default function SessionView({
 
             {isLoading ? (
               <div className="flex items-center gap-1.5">
-                {isLocalBtwDraft && (
+                {isLocalBtwDraft ? (
                   <Button
                     type="submit"
                     size="xs"
@@ -5066,6 +5283,28 @@ export default function SessionView({
                     <Send className="h-3 w-3" />
                     Ask BTW
                   </Button>
+                ) : (
+                  Boolean(
+                    input.trim() ||
+                      attachments.length > 0 ||
+                      quotedSnippets.length > 0 ||
+                      browserComments.length > 0,
+                  ) && (
+                    <Button
+                      type="submit"
+                      size="icon"
+                      className="h-8 w-8 rounded-full shrink-0"
+                      aria-label="Queue message"
+                      title={
+                        isConnectingAgent
+                          ? "Connecting to agent…"
+                          : "Queue message"
+                      }
+                      disabled={isConnectingAgent}
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                  )
                 )}
                 <Button
                   type="button"

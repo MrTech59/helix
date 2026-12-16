@@ -107,6 +107,7 @@ impl Drop for ActiveTurnGuard {
 pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
     pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
+    pub session_prompt_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
     pub probed_mcp_http: TokioMutex<HashMap<String, bool>>,
@@ -606,6 +607,7 @@ pub async fn delete_session(
         }
         acp_manager.session_allow_all.lock().await.remove(child_id);
         acp_manager.session_allowed_tools.lock().await.remove(child_id);
+        acp_manager.session_prompt_locks.lock().await.remove(child_id);
     }
 
     if !child_ids.is_empty() {
@@ -621,6 +623,7 @@ pub async fn delete_session(
     }
     acp_manager.session_allow_all.lock().await.remove(&id);
     acp_manager.session_allowed_tools.lock().await.remove(&id);
+    acp_manager.session_prompt_locks.lock().await.remove(&id);
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
@@ -2743,6 +2746,15 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
+    let prompt_lock = {
+        let mut locks = acp_manager.session_prompt_locks.lock().await;
+        locks
+            .entry(session_id.clone())
+            .or_insert_with(|| Arc::new(TokioMutex::new(())))
+            .clone()
+    };
+    let _prompt_guard = prompt_lock.lock().await;
+
     let session = fetch_session(db, &session_id).await?;
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
