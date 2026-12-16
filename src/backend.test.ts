@@ -265,4 +265,50 @@ describe("backend transport & device pairing", () => {
     unlisten();
     removeRemoteBackend(backend.id);
   });
+
+  it("dispatches helix-remote-auth-expired when remote RPC returns 401", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-stale",
+        deviceId: getDeviceId(),
+        deviceName: "Browser",
+        os: "linux",
+        version: "0.1.39",
+      }),
+    });
+
+    const backend = await pairRemoteBackend(
+      "http://192.168.1.189:7878",
+      "AAAA-BBBB",
+      "Browser",
+    );
+
+    const expiredEvents: Array<{ backendId: string; url: string }> = [];
+    const listener = (e: Event) => {
+      expiredEvents.push(
+        (e as CustomEvent<{ backendId: string; url: string }>).detail,
+      );
+    };
+    window.addEventListener("helix-remote-auth-expired", listener);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ error: "unauthorized" }),
+    });
+
+    await expect(backendInvoke("detect_installed_agents")).rejects.toThrow(
+      "Remote authentication failed (401). Re-pair this device.",
+    );
+    expect(expiredEvents).toEqual([
+      { backendId: backend.id, url: "http://192.168.1.189:7878" },
+    ]);
+
+    window.removeEventListener("helix-remote-auth-expired", listener);
+    removeRemoteBackend(backend.id);
+  });
 });

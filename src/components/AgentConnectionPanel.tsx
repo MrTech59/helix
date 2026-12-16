@@ -275,6 +275,7 @@ export default function AgentConnectionPanel({
     Record<string, boolean>
   >({});
   const [isScanningAgents, setIsScanningAgents] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [isAddingDetected, setIsAddingDetected] = useState(false);
   const [showDetectedPanel, setShowDetectedPanel] = useState(false);
   const [hasAutoScanned, setHasAutoScanned] = useState(false);
@@ -283,6 +284,7 @@ export default function AgentConnectionPanel({
 
   const scanInstalledAgents = async (openPanel = true) => {
     setIsScanningAgents(true);
+    setScanError(null);
     if (openPanel) setShowDetectedPanel(true);
     try {
       const found = await detectInstalledAgents();
@@ -298,8 +300,9 @@ export default function AgentConnectionPanel({
         }
       }
       setSelectedDetectedIds(initialSelected);
-    } catch {
+    } catch (err) {
       setDetectedAgents([]);
+      setScanError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsScanningAgents(false);
     }
@@ -1417,6 +1420,10 @@ export default function AgentConnectionPanel({
                 <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   Scanning installed ACP clients…
+                </div>
+              ) : scanError ? (
+                <div className="rounded-md bg-destructive/15 px-3 py-2 text-xs text-destructive">
+                  Failed to scan installed agents: {scanError}
                 </div>
               ) : detectedAgents.length === 0 ? (
                 <p className="text-xs text-muted-foreground py-1">

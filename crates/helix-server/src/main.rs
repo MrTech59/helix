@@ -19,6 +19,35 @@ fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
     std::env::var(env_key).ok()
 }
 
+fn resolve_default_db_path() -> PathBuf {
+    let cwd_db = PathBuf::from("helix-server.db");
+    if cwd_db.exists() {
+        return cwd_db;
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("helix-server").join("helix-server.db");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("helix-server")
+                .join("helix-server.db");
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local_app)
+                .join("helix-server")
+                .join("helix-server.db");
+        }
+    }
+    cwd_db
+}
+
 fn has_flag(flags: &[&str]) -> bool {
     std::env::args().skip(1).any(|a| flags.iter().any(|f| a == *f))
 }
@@ -55,9 +84,9 @@ async fn main() {
     let port: u16 = arg_or_env("--port", "HELIX_PORT")
         .and_then(|p| p.parse().ok())
         .unwrap_or(7878);
-    let db_path = PathBuf::from(
-        arg_or_env("--db", "HELIX_DB").unwrap_or_else(|| "helix-server.db".to_string()),
-    );
+    let db_path = arg_or_env("--db", "HELIX_DB")
+        .map(PathBuf::from)
+        .unwrap_or_else(resolve_default_db_path);
     let explicit_static_dir = arg_or_env("--static-dir", "HELIX_STATIC_DIR").map(PathBuf::from);
     let current_exe = std::env::current_exe().ok();
     let current_dir = std::env::current_dir().ok();

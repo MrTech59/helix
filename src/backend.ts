@@ -214,6 +214,13 @@ export async function backendInvoke<T>(
   });
 
   if (resp.status === 401) {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("helix-remote-auth-expired", {
+          detail: { backendId: remote.id, url: remote.url },
+        }),
+      );
+    }
     throw new Error("Remote authentication failed (401). Re-pair this device.");
   }
 

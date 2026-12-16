@@ -467,6 +467,7 @@ enum ProviderKind {
     Omp,
     Hermes,
     GeminiCli,
+    Devin,
     Generic,
 }
 
@@ -533,6 +534,8 @@ fn classify_agent(conn: &AgentConnection) -> (ProviderKind, String, Vec<String>,
         || name_lower.contains("gemini")
     {
         ProviderKind::GeminiCli
+    } else if stem == "devin" || name_lower.contains("devin") {
+        ProviderKind::Devin
     } else {
         ProviderKind::Generic
     };
@@ -735,6 +738,32 @@ pub async fn list_auth_methods_for_agent(
                 name: "Gemini CLI Interactive Login".to_string(),
                 description: Some("Runs `gemini` in an interactive terminal to complete OAuth sign-in.".to_string()),
                 kind: "terminal".to_string(),
+            },
+        ],
+        ProviderKind::Devin => vec![
+            AgentAuthMethodInfo {
+                id: "acp-verify".to_string(),
+                name: "Verify Existing Local Credentials".to_string(),
+                description: Some(
+                    "Check whether Devin CLI is already authenticated locally via ACP.".to_string(),
+                ),
+                kind: "acp_agent".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "devin-terminal".to_string(),
+                name: "Devin CLI Login".to_string(),
+                description: Some(
+                    "Runs `devin auth login` in an interactive terminal with clickable sign-in URLs.".to_string(),
+                ),
+                kind: "terminal".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "generic-api-key".to_string(),
+                name: "API Key (Environment)".to_string(),
+                description: Some(
+                    "Store a Devin API key in Helix Secrets and bind it to this agent.".to_string(),
+                ),
+                kind: "credentials".to_string(),
             },
         ],
         ProviderKind::Generic => vec![
@@ -1206,6 +1235,7 @@ async fn run_auth_driver(
             (bin, vec!["login".to_string(), "--device-auth".to_string()])
         }
         "opencode-terminal" => (resolved_cmd, vec!["auth".to_string(), "login".to_string()]),
+        "devin-terminal" => (resolved_cmd, vec!["auth".to_string(), "login".to_string()]),
         "omp-terminal" => (resolved_cmd, vec!["login".to_string()]),
         "hermes-terminal" => (resolved_cmd, vec!["setup".to_string()]),
         "gemini-terminal" => {

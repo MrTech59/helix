@@ -1585,7 +1585,10 @@ async fn check_devin_needs_auth(agent_config: &str) -> bool {
         return false;
     }
 
-    let mut cmd = tokio::process::Command::new(command);
+    let resolved_cmd = crate::acp::discovery::resolve_executable_path(command)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| command.to_string());
+    let mut cmd = tokio::process::Command::new(&resolved_cmd);
     cmd.args(["auth", "status"]);
     if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
         cmd.env("PATH", enriched_path);
@@ -1763,10 +1766,9 @@ pub async fn probe_agent_config_options_with_timeout(
         }
     };
 
-    let ephemeral_secrets = crate::secrets::SecretStore::default();
     let client = build_acp_client(
         db,
-        &ephemeral_secrets,
+        acp_manager.secret_store.as_ref(),
         &agent,
         Some(cwd.clone()),
         Some(on_stderr),

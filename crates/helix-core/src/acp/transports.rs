@@ -302,7 +302,9 @@ pub fn enriched_process_path(override_path: Option<&str>) -> Option<std::ffi::Os
     let base: Option<std::ffi::OsString> = override_path
         .map(std::ffi::OsString::from)
         .or_else(|| std::env::var_os("PATH"));
-    let existing_extras: Vec<std::path::PathBuf> = platform_extra_search_dirs()
+    let mut extra_dirs = platform_extra_search_dirs();
+    extra_dirs.extend(crate::acp::discovery::enriched_search_dirs());
+    let existing_extras: Vec<std::path::PathBuf> = extra_dirs
         .into_iter()
         .filter(|d| d.is_dir())
         .collect();

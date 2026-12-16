@@ -36,6 +36,7 @@ import {
   getActiveRemoteBackend,
   isTauriEnv,
   pairRemoteBackend,
+  removeRemoteBackend,
 } from "./backend";
 import type {
   AgentConnection,
@@ -228,7 +229,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!needsWebPairing || autoPairAttemptedRef.current) return;
+    if (isTauriEnv() || autoPairAttemptedRef.current) return;
     const params = extractPairingParams(window.location.search);
     if (!params) return;
     autoPairAttemptedRef.current = true;
@@ -252,6 +253,24 @@ function App() {
         setIsPairing(false);
       });
   }, [needsWebPairing]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || isTauriEnv()) return;
+    const onAuthExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ backendId?: string }>).detail;
+      const targetId = detail?.backendId || getActiveBackendId();
+      if (targetId && targetId !== "local") {
+        removeRemoteBackend(targetId);
+      }
+      setPairError(
+        "Session expired or server database changed (401). Please re-pair this browser with a fresh pairing code.",
+      );
+      setActiveBackendState(getActiveBackendId());
+    };
+    window.addEventListener("helix-remote-auth-expired", onAuthExpired);
+    return () =>
+      window.removeEventListener("helix-remote-auth-expired", onAuthExpired);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("helix_sidebar_width", String(sidebarWidth));
