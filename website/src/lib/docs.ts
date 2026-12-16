@@ -173,13 +173,13 @@ export function getParsedDoc(slug: string): ParsedDoc | undefined {
 
     return `<figure class="doc-figure">
   <img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(altText)}"${widthAttr}${heightAttr} loading="lazy" data-lightbox-src="${escapeHtml(resolvedSrc)}" data-lightbox-alt="${escapeHtml(altText)}" data-lightbox-caption="${escapeHtml(captionText)}" />
-  ${captionText ? `<figcaption><span>${escapeHtml(captionText)}</span><span class="text-slate-500 shrink-0">Click to zoom</span></figcaption>` : ''}
+  ${captionText ? `<figcaption><span>${escapeHtml(captionText)}</span><span class="font-mono text-[11px] text-zinc-400 shrink-0">Click to zoom</span></figcaption>` : ''}
 </figure>\n`;
   };
 
   renderer.table = function (token) {
     const tableHtml = Renderer.prototype.table.call(this, token);
-    return `<div class="my-6 overflow-x-auto rounded-xl border border-slate-800">\n${tableHtml}</div>\n`;
+    return `<div class="my-6 overflow-x-auto rounded-xl border border-white/[0.08]">\n${tableHtml}</div>\n`;
   };
 
   renderer.code = ({ text, lang }) => {
@@ -188,7 +188,7 @@ export function getParsedDoc(slug: string): ParsedDoc | undefined {
     return `<div class="code-block-wrapper" data-code-block="true">
   <div class="code-block-header">
     <span>${escapeHtml(language)}</span>
-    <button type="button" class="copy-code-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors text-[11px] font-sans font-medium" data-copy-code="${encoded}">Copy</button>
+    <button type="button" class="copy-code-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.04] hover:border-white/[0.16] hover:bg-white/[0.08] text-zinc-300 hover:text-white transition-colors duration-150 text-[11px] font-sans font-medium" data-copy-code="${encoded}">Copy</button>
   </div>
   <pre><code class="language-${escapeHtml(language)}">${escapeHtml(text)}</code></pre>
 </div>\n`;

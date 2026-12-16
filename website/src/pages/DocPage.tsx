@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  ChevronRight,
   Clock,
   List,
   Menu,
@@ -60,7 +59,7 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         }
       },
       {
-        rootMargin: '-90px 0px -65% 0px',
+        rootMargin: '-84px 0px -65% 0px',
         threshold: 0,
       }
     );
@@ -94,12 +93,11 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
           document.execCommand('copy');
           document.body.removeChild(ta);
         }
-        const prevText = copyBtn.textContent;
-        copyBtn.textContent = 'Copied!';
-        copyBtn.classList.add('text-emerald-300');
+        copyBtn.textContent = 'Copied';
+        copyBtn.classList.add('text-emerald-300', 'border-emerald-400/25', 'bg-emerald-500/10');
         setTimeout(() => {
-          copyBtn.textContent = prevText || 'Copy';
-          copyBtn.classList.remove('text-emerald-300');
+          copyBtn.textContent = 'Copy';
+          copyBtn.classList.remove('text-emerald-300', 'border-emerald-400/25', 'bg-emerald-500/10');
         }, 1600);
         return;
       }
@@ -134,23 +132,29 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
 
   if (!doc) {
     return (
-      <main className="mx-auto max-w-3xl px-4 py-24 text-center">
-        <h1 className="text-3xl font-bold text-white">Documentation Page Not Found</h1>
-        <p className="mt-3 text-slate-400">
+      <main className="mx-auto max-w-3xl px-4 py-24 text-center sm:px-6">
+        <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
+          404 · Not Found
+        </p>
+        <h1 className="font-display mt-3 text-3xl font-bold tracking-[-0.025em] text-white">
+          Documentation page not found.
+        </h1>
+        <p className="mt-3 text-base text-zinc-400">
           The requested help article could not be found. Choose a guide below to continue.
         </p>
-        <div className="mt-8 flex justify-center gap-3">
+        <div className="mt-8 flex flex-wrap justify-center gap-3">
           <a
             href={withBase('docs/getting-started/')}
             onClick={(e) => handleNav(e, '/docs/getting-started/')}
-            className="rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-all duration-150 hover:bg-white"
           >
             Getting Started
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </a>
           <a
             href={withBase('')}
             onClick={(e) => handleNav(e, '/')}
-            className="rounded-xl border border-slate-700 px-5 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-800"
+            className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.04] px-5 py-2.5 text-sm font-medium text-zinc-100 transition-all duration-150 hover:border-white/[0.22] hover:bg-white/[0.08]"
           >
             Back to Home
           </a>
@@ -160,20 +164,25 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-12">
       {/* Mobile Docs Sidebar Toggle */}
-      <div className="mb-6 flex items-center justify-between rounded-xl border border-slate-800 bg-surface-900/70 px-4 py-3 lg:hidden">
-        <div className="flex items-center gap-2 text-sm font-medium text-white">
-          <BookOpen className="h-4 w-4 text-brand-400" />
-          <span>{doc.title}</span>
+      <div className="surface-card mb-6 flex items-center justify-between gap-3 rounded-xl px-4 py-3 lg:hidden">
+        <div className="flex min-w-0 items-center gap-2.5 text-sm font-medium text-zinc-100">
+          <BookOpen className="h-4 w-4 shrink-0 text-brand-400" aria-hidden="true" />
+          <span className="truncate">{doc.title}</span>
         </div>
         <button
           type="button"
           onClick={() => setMobileSidebarOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/[0.08] hover:text-white"
           aria-expanded={mobileSidebarOpen}
+          aria-controls="docs-sidebar-nav"
         >
-          {mobileSidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          {mobileSidebarOpen ? (
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Menu className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
           Guides
         </button>
       </div>
@@ -181,16 +190,18 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
         {/* Left Sidebar */}
         <aside
-          className={`lg:col-span-3 ${
-            mobileSidebarOpen ? 'block' : 'hidden'
-          } lg:block`}
+          id="docs-sidebar-nav"
+          className={`lg:col-span-3 ${mobileSidebarOpen ? 'block' : 'hidden'} lg:block`}
         >
-          <div className="lg:sticky lg:top-24 space-y-6">
+          <div className="space-y-6 lg:sticky lg:top-20">
             <div>
-              <p className="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-                Help Center Guides
+              <p className="mb-3 px-3 font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                Help Center
               </p>
-              <nav className="space-y-1" aria-label="Documentation navigation">
+              <nav
+                className="space-y-1 border-l border-white/[0.08]"
+                aria-label="Documentation navigation"
+              >
                 {DOC_ARTICLES.map((article) => {
                   const isActive = article.slug === doc.slug;
                   return (
@@ -198,24 +209,16 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
                       key={article.slug}
                       href={withBase(`docs/${article.slug}/`)}
                       onClick={(e) => handleNav(e, `/docs/${article.slug}/`)}
-                      className={`group flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-sm transition-colors ${
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`-ml-px block rounded-r-lg border-l-2 py-2.5 pl-3.5 pr-3 text-sm transition-colors duration-150 ${
                         isActive
-                          ? 'bg-brand-500/15 text-brand-300 font-semibold border border-brand-500/30'
-                          : 'text-slate-300 hover:bg-slate-800/60 hover:text-white border border-transparent'
+                          ? 'border-brand-400 bg-white/[0.06] font-medium text-white'
+                          : 'border-transparent text-zinc-400 hover:bg-white/[0.03] hover:text-zinc-100'
                       }`}
                     >
-                      <ChevronRight
-                        className={`mt-0.5 h-4 w-4 shrink-0 transition-transform ${
-                          isActive
-                            ? 'text-brand-400 translate-x-0.5'
-                            : 'text-slate-600 group-hover:text-slate-400'
-                        }`}
-                      />
-                      <div>
-                        <div>{article.title}</div>
-                        <div className="mt-0.5 text-[11px] font-normal text-slate-500">
-                          {article.category} · {article.readingTime}
-                        </div>
+                      <div className="leading-snug">{article.title}</div>
+                      <div className="mt-0.5 font-mono text-[11px] font-normal tabular-nums text-zinc-400">
+                        {article.category} · {article.readingTime}
                       </div>
                     </a>
                   );
@@ -223,55 +226,61 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
               </nav>
             </div>
 
-            <div className="rounded-xl border border-slate-800/80 bg-surface-900/50 p-4">
-              <p className="text-xs font-semibold text-white">Need a quick overview?</p>
-              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+            <div className="surface-card rounded-xl p-4">
+              <p className="text-xs font-semibold text-zinc-100">Need a quick overview?</p>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-400">
                 Watch all three flagship feature demos on the Helix home page.
               </p>
               <a
                 href={`${withBase('')}#demos`}
-                className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-brand-400 hover:text-brand-300"
+                className="group mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-brand-400 transition-colors hover:text-brand-300"
               >
                 Watch feature demos
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight
+                  className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
               </a>
             </div>
           </div>
         </aside>
 
         {/* Main Article Content */}
-        <main className="lg:col-span-7 min-w-0">
+        <main className="min-w-0 lg:col-span-9 xl:col-span-7">
           {/* Breadcrumb & Header */}
-          <div className="mb-8 border-b border-slate-800/80 pb-6">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-3">
+          <header className="mb-8 border-b border-white/[0.08] pb-6">
+            <nav
+              aria-label="Breadcrumb"
+              className="mb-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-400"
+            >
               <a
                 href={withBase('')}
                 onClick={(e) => handleNav(e, '/')}
-                className="hover:text-white transition-colors"
+                className="transition-colors hover:text-zinc-200"
               >
                 Home
               </a>
-              <span>/</span>
+              <span aria-hidden="true">/</span>
               <span>Docs</span>
-              <span>/</span>
-              <span className="text-brand-400 font-medium">{doc.category}</span>
-            </div>
+              <span aria-hidden="true">/</span>
+              <span className="text-brand-400">{doc.category}</span>
+            </nav>
 
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+            <h1 className="font-display text-3xl font-bold tracking-[-0.025em] text-white sm:text-4xl">
               {doc.title}
             </h1>
-            <p className="mt-3 text-base leading-relaxed text-slate-300">{doc.description}</p>
+            <p className="mt-3 text-base leading-[1.65] text-zinc-400">{doc.description}</p>
 
-            <div className="mt-4 flex items-center gap-4 text-xs text-slate-400">
+            <div className="mt-4 flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-zinc-400">
               <span className="inline-flex items-center gap-1.5">
-                <Clock className="h-3.5 w-3.5 text-brand-400" />
+                <Clock className="h-3.5 w-3.5 text-brand-400" aria-hidden="true" />
                 {doc.readingTime}
               </span>
-              <span className="rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-slate-300">
+              <span className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-zinc-300">
                 {doc.category}
               </span>
             </div>
-          </div>
+          </header>
 
           {/* Rendered Markdown */}
           <article
@@ -282,9 +291,12 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
 
           {/* Embedded Demo Video if present */}
           {doc.demoVideo && (
-            <section className="mt-12 border-t border-slate-800/80 pt-8">
-              <h2 className="text-xl font-semibold text-white mb-4">
-                Demo Video: {doc.demoVideo.title}
+            <section className="mt-12 border-t border-white/[0.08] pt-8">
+              <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-brand-400">
+                Feature Demo
+              </p>
+              <h2 className="font-display mt-2 mb-5 text-xl font-semibold tracking-[-0.015em] text-zinc-100">
+                {doc.demoVideo.title}
               </h2>
               <VideoEmbed
                 videoFilename={doc.demoVideo.filename}
@@ -297,20 +309,23 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
 
           {/* Previous / Next Navigation */}
           <nav
-            className="mt-14 grid grid-cols-1 gap-4 border-t border-slate-800/80 pt-8 sm:grid-cols-2"
+            className="mt-14 grid grid-cols-1 gap-4 border-t border-white/[0.08] pt-8 sm:grid-cols-2"
             aria-label="Adjacent documentation guides"
           >
             {prev ? (
               <a
                 href={withBase(`docs/${prev.slug}/`)}
                 onClick={(e) => handleNav(e, `/docs/${prev.slug}/`)}
-                className="group flex flex-col rounded-xl border border-slate-800 bg-surface-900/50 p-4 hover:border-brand-500/40 hover:bg-surface-900 transition-all"
+                className="surface-card group flex flex-col rounded-xl p-4 transition-all duration-150 hover:border-white/[0.18]"
               >
-                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                  <ArrowLeft className="h-3.5 w-3.5" />
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
+                  <ArrowLeft
+                    className="h-3.5 w-3.5 transition-transform duration-150 group-hover:-translate-x-0.5"
+                    aria-hidden="true"
+                  />
                   Previous
                 </span>
-                <span className="mt-1 text-sm font-semibold text-white group-hover:text-brand-300">
+                <span className="mt-1.5 text-sm font-semibold text-zinc-100 transition-colors group-hover:text-white">
                   {prev.title}
                 </span>
               </a>
@@ -322,13 +337,16 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
               <a
                 href={withBase(`docs/${next.slug}/`)}
                 onClick={(e) => handleNav(e, `/docs/${next.slug}/`)}
-                className="group flex flex-col items-end text-right rounded-xl border border-slate-800 bg-surface-900/50 p-4 hover:border-brand-500/40 hover:bg-surface-900 transition-all"
+                className="surface-card group flex flex-col items-end rounded-xl p-4 text-right transition-all duration-150 hover:border-white/[0.18]"
               >
-                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
                   Next
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <ArrowRight
+                    className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
                 </span>
-                <span className="mt-1 text-sm font-semibold text-white group-hover:text-brand-300">
+                <span className="mt-1.5 text-sm font-semibold text-zinc-100 transition-colors group-hover:text-white">
                   {next.title}
                 </span>
               </a>
@@ -339,26 +357,30 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         </main>
 
         {/* Right In-Page TOC */}
-        <aside className="hidden xl:block xl:col-span-2">
+        <aside className="hidden xl:col-span-2 xl:block">
           {doc.toc.length > 0 && (
-            <div className="sticky top-24">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
-                <List className="h-3.5 w-3.5" />
+            <div className="sticky top-20">
+              <div className="mb-3 flex items-center gap-2 font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                <List className="h-3.5 w-3.5" aria-hidden="true" />
                 On this page
               </div>
-              <nav className="space-y-1.5 border-l border-slate-800" aria-label="Table of contents">
+              <nav
+                className="space-y-1 border-l border-white/[0.08]"
+                aria-label="Table of contents"
+              >
                 {doc.toc.map((item) => {
                   const isActive = activeTocId === item.id;
                   return (
                     <a
                       key={item.id}
                       href={`#${item.id}`}
-                      className={`block border-l-2 -ml-px py-1 text-xs leading-snug transition-colors ${
+                      aria-current={isActive ? 'location' : undefined}
+                      className={`-ml-px block border-l-2 py-1 text-xs leading-snug transition-colors duration-150 ${
                         item.level === 3 ? 'pl-5' : 'pl-3'
                       } ${
                         isActive
-                          ? 'border-brand-400 text-brand-300 font-medium'
-                          : 'border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-600'
+                          ? 'border-brand-400 font-medium text-zinc-100'
+                          : 'border-transparent text-zinc-400 hover:border-white/[0.2] hover:text-zinc-100'
                       }`}
                     >
                       {item.text}

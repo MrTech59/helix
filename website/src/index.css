@@ -11,49 +11,85 @@
   body {
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+
+  :focus-visible {
+    outline: 2px solid rgba(56, 189, 248, 0.75);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Custom scrollbar */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  scrollbar-color: rgba(161, 161, 170, 0.25) transparent;
+}
+
+/* Elevated obsidian card surface with subtle top specular hairline */
+.surface-card {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0.01) 100%),
+    #111218;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Subtle architectural grid backdrop for Hero atmosphere */
+.bg-grid-pattern {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 48px 48px;
 }
 
 /* Documentation Prose Styles */
 .doc-prose {
-  @apply text-slate-300 leading-relaxed text-[15.5px];
+  @apply text-zinc-300 leading-[1.75] text-[15.5px];
 }
 
 .doc-prose h1 {
-  @apply text-3xl sm:text-4xl font-bold tracking-tight text-white mb-4 mt-0;
+  @apply font-display text-3xl sm:text-4xl font-bold tracking-[-0.025em] text-white mb-4 mt-0;
 }
 
 .doc-prose h2 {
-  @apply text-2xl font-semibold tracking-tight text-white mt-10 mb-4 pb-2 border-b border-slate-800/80 scroll-mt-24 flex items-center gap-2;
+  @apply font-display text-2xl font-semibold tracking-[-0.02em] text-zinc-50 mt-12 mb-4 pb-2.5 border-b border-white/[0.08] scroll-mt-24 flex items-center gap-2;
 }
 
 .doc-prose h3 {
-  @apply text-lg font-semibold text-slate-100 mt-7 mb-3 scroll-mt-24;
+  @apply font-display text-lg font-semibold tracking-[-0.015em] text-zinc-100 mt-8 mb-3 scroll-mt-24;
 }
 
 .doc-prose p {
-  @apply my-4 text-slate-300 leading-7;
+  @apply my-4 text-zinc-300 leading-[1.75];
 }
 
 .doc-prose strong {
-  @apply font-semibold text-white;
+  @apply font-semibold text-zinc-50;
 }
 
 .doc-prose a {
-  @apply text-brand-400 hover:text-brand-300 underline decoration-brand-500/40 underline-offset-4 transition-colors;
+  @apply text-brand-400 hover:text-brand-300 underline decoration-brand-400/35 underline-offset-4 transition-colors;
 }
 
 .doc-prose ul {
-  @apply my-4 pl-6 list-disc space-y-2 text-slate-300;
+  @apply my-4 pl-6 list-disc space-y-2 text-zinc-300;
 }
 
 .doc-prose ol {
-  @apply my-4 pl-6 list-decimal space-y-2 text-slate-300;
+  @apply my-4 pl-6 list-decimal space-y-2 text-zinc-300;
 }
 
 .doc-prose li > ul,
@@ -61,40 +97,44 @@
   @apply my-2;
 }
 
+.doc-prose blockquote {
+  @apply my-6 border-l-2 border-brand-400/70 bg-brand-500/[0.05] px-4 py-3 rounded-r-lg text-sm text-zinc-300 [&>p]:my-0;
+}
+
 .doc-prose hr {
-  @apply my-8 border-slate-800/80;
+  @apply my-8 border-white/[0.08];
 }
 
 .doc-prose code:not(pre code) {
-  @apply px-1.5 py-0.5 rounded-md bg-slate-800/90 text-sky-300 font-mono text-[0.85em] border border-slate-700/60;
+  @apply px-1.5 py-0.5 rounded-md bg-white/[0.06] text-brand-300 font-mono text-[0.84em] border border-white/[0.08];
 }
 
 .doc-prose .code-block-wrapper {
-  @apply relative my-5 rounded-xl overflow-hidden border border-slate-800 bg-[#0b0f17] shadow-lg;
+  @apply relative my-5 rounded-xl overflow-hidden border border-white/[0.09] bg-[#0b0c10] shadow-xl;
 }
 
 .doc-prose .code-block-header {
-  @apply flex items-center justify-between px-4 py-2 bg-slate-900/90 border-b border-slate-800/80 text-xs text-slate-400 font-mono;
+  @apply flex items-center justify-between px-4 py-2 bg-white/[0.025] border-b border-white/[0.07] text-xs text-zinc-400 font-mono;
 }
 
 .doc-prose pre {
-  @apply p-4 overflow-x-auto text-sm leading-6 text-slate-200 font-mono m-0;
+  @apply p-4 overflow-x-auto text-sm leading-6 text-zinc-200 font-mono m-0;
 }
 
 .doc-prose table {
-  @apply w-full border-collapse text-sm;
+  @apply w-full border-collapse text-sm bg-surface-900/40;
 }
 
 .doc-prose thead {
-  @apply bg-slate-900/90 text-slate-200;
+  @apply bg-white/[0.03] text-zinc-200 font-mono text-xs uppercase tracking-wider;
 }
 
 .doc-prose th {
-  @apply text-left font-semibold px-4 py-3 border-b border-slate-800;
+  @apply text-left font-semibold px-4 py-3 border-b border-white/[0.08];
 }
 
 .doc-prose td {
-  @apply px-4 py-3 border-b border-slate-800/60 text-slate-300 align-top;
+  @apply px-4 py-3 border-b border-white/[0.06] text-zinc-300 align-top;
 }
 
 .doc-prose tbody tr:last-child td {
@@ -102,21 +142,21 @@
 }
 
 .doc-prose tbody tr:hover {
-  @apply bg-slate-900/40;
+  @apply bg-white/[0.025];
 }
 
 .doc-prose figure.doc-figure {
-  @apply my-6 rounded-xl overflow-hidden border border-slate-800 bg-slate-900/60 shadow-xl;
+  @apply my-6 rounded-xl overflow-hidden border border-white/[0.09] bg-surface-900/70 shadow-2xl;
 }
 
 .doc-prose figure.doc-figure img {
-  @apply w-full h-auto block cursor-zoom-in transition-transform duration-200 hover:opacity-95;
+  @apply w-full h-auto block cursor-zoom-in transition-opacity duration-200 hover:opacity-95;
 }
 
 .doc-prose figure.doc-figure figcaption {
-  @apply px-4 py-2.5 text-xs text-slate-400 border-t border-slate-800/80 bg-slate-900/80 flex items-center justify-between gap-2;
+  @apply px-4 py-2.5 text-xs text-zinc-400 border-t border-white/[0.07] bg-surface-925/90 flex items-center justify-between gap-2;
 }
 
 .doc-prose .heading-anchor {
-  @apply opacity-0 group-hover:opacity-100 text-slate-500 hover:text-brand-400 no-underline text-base transition-opacity ml-1;
+  @apply opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500 hover:text-brand-400 no-underline text-base transition-opacity ml-1;
 }

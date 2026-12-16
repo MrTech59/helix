@@ -81,6 +81,9 @@ for (const htmlFile of htmlFiles) {
     }
     if (!videoTag.includes('poster="')) errors.push(`${relHtml}: <video> missing poster`);
     if (!videoTag.includes('<track')) errors.push(`${relHtml}: <video> missing <track> captions`);
+    if (/<track\b[^>]*\bdefault\b/i.test(videoTag)) {
+      errors.push(`${relHtml}: <video> <track> should not enable captions by default`);
+    }
   }
 
   // Internal src / href / poster resolution

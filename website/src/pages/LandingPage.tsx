@@ -1,30 +1,41 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import {
-  AlertTriangle,
+  Activity,
   ArrowRight,
   BookOpen,
-  CheckCircle2,
+  Check,
   ChevronDown,
+  Cpu,
+  Database,
+  Download,
+  FolderKanban,
+  GitBranch,
   Github,
-  Layers,
-  PlayCircle,
-  Smartphone,
+  Globe,
+  Monitor,
+  Play,
+  Plug,
+  Server,
+  ShieldCheck,
   Terminal,
-  Users,
-  XCircle,
+  WifiOff,
+  type LucideIcon,
 } from 'lucide-react';
 import { CopyButton } from '../components/CopyButton';
 import { VideoEmbed } from '../components/VideoEmbed';
 import { DOC_ARTICLES } from '../lib/docs';
 import {
-  AGITATION_ITEMS,
+  ACP_AGENTS,
   CAPABILITIES,
   FAQS,
   HERO_DATA,
-  PROBLEM_ITEMS,
-  QUICKSTART_CODE,
+  QUICKSTART_DESKTOP_STEPS,
+  QUICKSTART_SERVER_CMD,
   RELEASES_URL,
   SOLUTION_PILLARS,
+  WHY_HELIX_ITEMS,
+  type CapabilityIconKey,
+  type WhyHelixIconKey,
 } from '../lib/landing';
 import { withBase } from '../lib/media';
 
@@ -32,10 +43,43 @@ interface LandingPageProps {
   onNavigate?: (path: string) => void;
 }
 
-const PILLAR_ICONS = [Layers, Users, Smartphone];
+const WHY_HELIX_ICONS: Record<WhyHelixIconKey, LucideIcon> = {
+  terminal: Terminal,
+  cpu: Cpu,
+  'wifi-off': WifiOff,
+};
+
+const CAPABILITY_ICONS: Record<CapabilityIconKey, LucideIcon> = {
+  'folder-kanban': FolderKanban,
+  'git-branch': GitBranch,
+  database: Database,
+  plug: Plug,
+  globe: Globe,
+  'shield-check': ShieldCheck,
+  activity: Activity,
+  monitor: Monitor,
+};
+
+function renderInlineCode(text: string) {
+  const parts = text.split(/(`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[12px] text-brand-300"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
 
 export function LandingPage({ onNavigate }: LandingPageProps) {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [quickstartTab, setQuickstartTab] = useState<'server' | 'desktop'>('server');
 
   const handleNav = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
     if (onNavigate && !path.startsWith('http') && !path.startsWith('#')) {
@@ -47,165 +91,150 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   return (
     <main>
       {/* Hero Section */}
-      <section className="relative overflow-hidden border-b border-slate-800/80 bg-gradient-to-b from-surface-900 via-surface-950 to-surface-950">
+      <section className="relative overflow-hidden border-b border-white/[0.06] bg-surface-950">
+        {/* Subtle architectural grid backdrop */}
         <div
-          className="pointer-events-none absolute inset-x-0 -top-40 h-[500px] bg-[radial-gradient(ellipse_at_top,rgba(59,130,246,0.18),transparent_65%)]"
+          className="bg-grid-pattern pointer-events-none absolute inset-0 [mask-image:radial-gradient(ellipse_75%_60%_at_50%_0%,#000_40%,transparent_100%)]"
           aria-hidden="true"
         />
-        <div className="relative mx-auto max-w-7xl px-4 pt-10 pb-14 sm:px-6 lg:px-8 lg:pt-14 lg:pb-16">
-          <div className="mx-auto max-w-4xl text-center">
-            <div className="inline-flex items-center gap-2 rounded-full border border-brand-500/30 bg-brand-500/10 px-3.5 py-1 text-xs font-medium text-brand-300 mb-6">
-              <span className="h-2 w-2 rounded-full bg-brand-400 animate-pulse" />
-              {HERO_DATA.eyebrow}
+        {/* Helix cobalt/cyan top radial aura */}
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-[radial-gradient(ellipse_60%_45%_at_50%_-10%,rgba(56,189,248,0.16),rgba(59,130,246,0.08)_45%,transparent_75%)]"
+          aria-hidden="true"
+        />
+
+        <div className="relative mx-auto max-w-6xl px-4 pt-12 pb-16 sm:px-6 sm:pt-16 sm:pb-24 lg:px-8">
+          <div className="mx-auto max-w-3xl text-center">
+            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 py-1 font-mono text-xs text-zinc-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-brand-400" aria-hidden="true" />
+              <span>{HERO_DATA.eyebrow}</span>
             </div>
-            <h1 className="text-4xl font-bold tracking-tight text-white sm:text-5xl lg:text-6xl leading-[1.1]">
+
+            <h1 className="font-display bg-gradient-to-b from-white via-white to-zinc-400 bg-clip-text text-4xl font-bold leading-[1.06] tracking-[-0.035em] text-transparent sm:text-5xl lg:text-[3.75rem]">
               {HERO_DATA.headline}
             </h1>
-            <p className="mx-auto mt-6 max-w-3xl text-base sm:text-lg leading-relaxed text-slate-300">
+
+            <p className="mx-auto mt-5 max-w-2xl text-base leading-[1.65] text-zinc-400 sm:text-lg">
               {HERO_DATA.subheadline}
             </p>
 
-            {/* CTAs */}
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
+            {/* Primary / Secondary / Tertiary CTAs */}
+            <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
               <a
                 href={withBase(`docs/${HERO_DATA.primaryCta.slug}/`)}
                 onClick={(e) => handleNav(e, `/docs/${HERO_DATA.primaryCta.slug}/`)}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-3 text-sm sm:text-base font-semibold text-white shadow-lg shadow-brand-600/25 hover:bg-brand-500 transition-all"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-50 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(0,0,0,0.4),0_0_24px_rgba(56,189,248,0.14)] transition-all duration-150 hover:bg-white sm:w-auto"
               >
                 {HERO_DATA.primaryCta.label}
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </a>
+
               <a
                 href={HERO_DATA.secondaryCta.href}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/90 px-6 py-3 text-sm sm:text-base font-semibold text-slate-100 hover:border-slate-600 hover:bg-slate-800 transition-all"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.04] px-5 py-2.5 text-sm font-medium text-zinc-100 transition-all duration-150 hover:border-white/[0.22] hover:bg-white/[0.08] sm:w-auto"
               >
-                <PlayCircle className="h-4 w-4 text-brand-400" />
+                <Play className="h-3.5 w-3.5 fill-current text-brand-400" aria-hidden="true" />
                 {HERO_DATA.secondaryCta.label}
               </a>
+
               <a
                 href={HERO_DATA.tertiaryCta.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-transparent px-5 py-3 text-sm sm:text-base font-medium text-slate-300 hover:border-slate-700 hover:text-white transition-all"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
               >
-                <Github className="h-4 w-4" />
+                <Github className="h-4 w-4" aria-hidden="true" />
                 {HERO_DATA.tertiaryCta.label}
               </a>
             </div>
-
-            {/* Stack pills */}
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-2">
-              {HERO_DATA.stackBadges.map((badge) => (
-                <span
-                  key={badge}
-                  className="rounded-md border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-xs font-mono text-slate-400"
-                >
-                  {badge}
-                </span>
-              ))}
-            </div>
           </div>
 
-          {/* Hero Video */}
-          <div className="mx-auto mt-8 max-w-4xl">
+          {/* Hero Video Showcase with soft cobalt/cyan ambient under-glow */}
+          <div className="relative isolate mx-auto mt-10 max-w-5xl sm:mt-12">
+            <div
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10 rounded-3xl bg-gradient-to-r from-brand-500/20 via-brand-400/15 to-brand-500/20 opacity-60 blur-2xl"
+              aria-hidden="true"
+            />
             <VideoEmbed
               videoFilename={HERO_DATA.videoFilename}
               posterFilename={HERO_DATA.posterFilename}
               caption={HERO_DATA.caption}
-              title="Helix Unified Multi-Harness Workspace Demo"
+              title="helix-workspace — unified-acp-demo.mp4"
             />
           </div>
-        </div>
-      </section>
 
-      {/* Problem Section */}
-      <section className="border-b border-slate-800/80 bg-surface-950 py-16 sm:py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-semibold uppercase tracking-widest text-rose-400">
-              The Problem
+          {/* Supported ACP Agents Strip */}
+          <div className="mx-auto mt-12 max-w-4xl text-center sm:mt-14">
+            <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-zinc-400">
+              Works with any ACP agent — 12 built-in presets
             </p>
-            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Fragmented AI Coding Harnesses
-            </h2>
-            <p className="mt-3 text-base text-slate-400 leading-relaxed">
-              Every AI coding agent ships its own terminal UI, its own config format, its own
-              session history, and its own quirks. When your workflow spans multiple models and
-              harnesses, your tools work against you.
-            </p>
-          </div>
-
-          <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
-            {PROBLEM_ITEMS.map((item) => (
-              <div
-                key={item.title}
-                className="rounded-2xl border border-slate-800/90 bg-surface-900/60 p-6"
-              >
-                <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-400">
-                  <XCircle className="h-5 w-5" />
-                </div>
-                <h3 className="text-lg font-semibold text-white">{item.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-400">{item.description}</p>
-              </div>
-            ))}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {ACP_AGENTS.map((agent) => (
+                <span
+                  key={agent}
+                  className="rounded-lg border border-white/[0.07] bg-surface-900/80 px-3 py-1.5 text-xs font-medium text-zinc-300"
+                >
+                  {agent}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Agitation Section */}
-      <section className="border-b border-slate-800/80 bg-surface-900/40 py-16 sm:py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-semibold uppercase tracking-widest text-amber-400">
-              Why It Matters
+      {/* Consolidated Why Helix Section */}
+      <section className="border-b border-white/[0.06] bg-surface-925 py-20 sm:py-28">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+          <div className="max-w-2xl">
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
+              Why Helix
             </p>
-            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Where Your Time Actually Goes
+            <h2 className="font-display mt-3 text-2xl font-bold leading-[1.15] tracking-[-0.025em] text-zinc-50 sm:text-3xl lg:text-[2.25rem]">
+              Stop fighting fragmented agent tooling.
             </h2>
-            <p className="mt-3 text-base text-slate-400 leading-relaxed">
-              Fragmentation is not just an annoyance—it quietly taxes every engineering task.
+            <p className="mt-3.5 text-base leading-[1.65] text-zinc-400">
+              Every AI coding tool ships its own terminal, config format, and ephemeral session
+              state. Helix eliminates the tax.
             </p>
           </div>
 
-          <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
-            {AGITATION_ITEMS.map((item) => (
-              <div
-                key={item.title}
-                className="rounded-2xl border border-amber-500/20 bg-gradient-to-b from-amber-500/[0.05] to-surface-900/60 p-6"
-              >
-                <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/10 text-amber-400">
-                  <AlertTriangle className="h-5 w-5" />
+          <div className="mt-12 grid grid-cols-1 gap-5 md:grid-cols-3">
+            {WHY_HELIX_ITEMS.map((item) => {
+              const Icon = WHY_HELIX_ICONS[item.icon];
+              return (
+                <div key={item.title} className="surface-card rounded-xl p-6">
+                  <div className="mb-4 inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04] text-zinc-300">
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-100">
+                    {item.title}
+                  </h3>
+                  <p className="mt-2 text-sm leading-[1.65] text-zinc-400">{item.description}</p>
                 </div>
-                <h3 className="text-lg font-semibold text-white">{item.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-300">{item.description}</p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </section>
 
       {/* Solution: Three Core Pillars + Video Demos */}
-      <section id="demos" className="border-b border-slate-800/80 bg-surface-950 py-20 sm:py-24">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-3xl text-center">
-            <p className="text-xs font-semibold uppercase tracking-widest text-brand-400">
-              The Solution
+      <section id="demos" className="border-b border-white/[0.06] bg-surface-950 py-20 sm:py-28">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-2xl text-center">
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
+              The Architecture
             </p>
-            <h2 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-white">
-              Helix’s Three Core Pillars
+            <h2 className="font-display mt-3 text-2xl font-bold leading-[1.15] tracking-[-0.025em] text-zinc-50 sm:text-3xl lg:text-[2.25rem]">
+              Three pillars. One local-first harness.
             </h2>
-            <p className="mt-3 text-base text-slate-400 leading-relaxed">
-              Helix replaces scattered CLIs and one-off wrappers with a{' '}
-              <strong className="text-slate-200">
-                local-first, SQLite-backed ACP (Agent Client Protocol) harness
-              </strong>{' '}
-              built for real engineering workflows.
+            <p className="mt-3.5 text-base leading-[1.65] text-zinc-400">
+              SQLite-backed, ACP-native, and built for real engineering workflows—from solo edits to
+              autonomous teams.
             </p>
           </div>
 
-          <div className="mt-16 space-y-24">
+          <div className="mt-16 space-y-24 lg:mt-20 lg:space-y-32">
             {SOLUTION_PILLARS.map((pillar, idx) => {
-              const Icon = PILLAR_ICONS[idx] || Layers;
               const isReversed = idx % 2 === 1;
 
               return (
@@ -214,23 +243,28 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                   className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12"
                 >
                   <div className={`lg:col-span-5 ${isReversed ? 'lg:order-2' : ''}`}>
-                    <div className="inline-flex items-center gap-2 rounded-full border border-brand-500/30 bg-brand-500/10 px-3 py-1 text-xs font-semibold text-brand-300">
-                      <Icon className="h-3.5 w-3.5" />
+                    <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-brand-400">
                       {pillar.badge}
-                    </div>
-                    <h3 className="mt-4 text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                    </p>
+                    <h3 className="font-display mt-3 text-xl font-semibold tracking-[-0.02em] text-zinc-100 sm:text-2xl">
                       {pillar.title}
                     </h3>
-                    <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-300">
-                      {pillar.intro}
+                    <p className="mt-3 text-sm leading-[1.65] text-zinc-400 sm:text-[15px]">
+                      {renderInlineCode(pillar.intro)}
                     </p>
 
-                    <ul className="mt-6 space-y-4">
+                    <ul className="mt-6 space-y-3.5">
                       {pillar.bullets.map((bullet) => (
                         <li key={bullet.label} className="flex items-start gap-3">
-                          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-brand-400" />
-                          <div className="text-sm leading-relaxed text-slate-300">
-                            <strong className="text-white">{bullet.label}:</strong> {bullet.text}
+                          <span
+                            className="mt-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-brand-400/30 bg-brand-400/10 text-brand-400"
+                            aria-hidden="true"
+                          >
+                            <Check className="h-2.5 w-2.5" />
+                          </span>
+                          <div className="text-sm leading-[1.6] text-zinc-400">
+                            <strong className="font-medium text-zinc-100">{bullet.label}:</strong>{' '}
+                            {renderInlineCode(bullet.text)}
                           </div>
                         </li>
                       ))}
@@ -240,10 +274,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                       <a
                         href={withBase(`docs/${pillar.docSlug}/`)}
                         onClick={(e) => handleNav(e, `/docs/${pillar.docSlug}/`)}
-                        className="inline-flex items-center gap-2 text-sm font-semibold text-brand-400 hover:text-brand-300 transition-colors"
+                        className="group inline-flex items-center gap-1.5 text-sm font-medium text-brand-400 transition-colors duration-150 hover:text-brand-300"
                       >
-                        Read configuration guide
-                        <ArrowRight className="h-4 w-4" />
+                        Explore {pillar.guideLabel} guide
+                        <ArrowRight
+                          className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5"
+                          aria-hidden="true"
+                        />
                       </a>
                     </div>
                   </div>
@@ -262,88 +299,108 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
         </div>
       </section>
 
-      {/* Capabilities Matrix */}
+      {/* Capabilities Architectural Bento Grid */}
       <section
         id="capabilities"
-        className="border-b border-slate-800/80 bg-surface-900/40 py-20 sm:py-24"
+        className="border-b border-white/[0.06] bg-surface-925 py-20 sm:py-28"
       >
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-semibold uppercase tracking-widest text-brand-400">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+          <div className="max-w-2xl">
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
               Complete Harness
             </p>
-            <h2 className="mt-2 text-3xl font-bold tracking-tight text-white">
-              Built for Deep Engineering Workflows
+            <h2 className="font-display mt-3 text-2xl font-bold leading-[1.15] tracking-[-0.025em] text-zinc-50 sm:text-3xl lg:text-[2.25rem]">
+              Built for deep engineering workflows.
             </h2>
-            <p className="mt-3 text-base text-slate-400">
-              Everything you need to configure projects, memory, MCP servers, browser automation,
-              and permissions in one place.
+            <p className="mt-3.5 text-base leading-[1.65] text-zinc-400">
+              Projects, memory, MCP servers, browser automation, and granular permissions—unified
+              out of the box.
             </p>
           </div>
 
-          <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-2">
-            {CAPABILITIES.map((row) => (
-              <div
-                key={row.capability}
-                className="flex flex-col justify-between rounded-xl border border-slate-800/90 bg-surface-950/70 p-5 hover:border-slate-700 transition-colors"
-              >
-                <h3 className="text-base font-semibold text-white">{row.capability}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-400">{row.description}</p>
-              </div>
-            ))}
+          <div className="mt-12 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.07] sm:grid-cols-2 lg:grid-cols-4">
+            {CAPABILITIES.map((row) => {
+              const Icon = CAPABILITY_ICONS[row.icon];
+              return (
+                <div
+                  key={row.capability}
+                  className="bg-surface-950 p-6 transition-colors duration-150 hover:bg-surface-900/90"
+                >
+                  <div className="mb-4 inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-brand-400">
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-100">
+                    {row.capability}
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-zinc-400 sm:text-[13px]">
+                    {row.description}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>
 
-      {/* Help Center Guides Grid */}
-      <section className="border-b border-slate-800/80 bg-surface-950 py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-widest text-brand-400">
+      {/* Help Center Guides (Balanced 6-Column Bento) */}
+      <section className="border-b border-white/[0.06] bg-surface-950 py-20 sm:py-28">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div className="max-w-2xl">
+              <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
                 Help Center
               </p>
-              <h2 className="mt-2 text-3xl font-bold tracking-tight text-white">
-                In-Depth Configuration Guides
+              <h2 className="font-display mt-3 text-2xl font-bold leading-[1.15] tracking-[-0.025em] text-zinc-50 sm:text-3xl lg:text-[2.25rem]">
+                In-depth configuration guides.
               </h2>
-              <p className="mt-2 text-base text-slate-400">
+              <p className="mt-3 text-base leading-[1.65] text-zinc-400">
                 Step-by-step walkthroughs with real screenshots, CLI flags, and embedded demos.
               </p>
             </div>
             <a
               href={withBase('docs/getting-started/')}
               onClick={(e) => handleNav(e, '/docs/getting-started/')}
-              className="inline-flex items-center gap-2 text-sm font-semibold text-brand-400 hover:text-brand-300 shrink-0"
+              className="group inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
             >
-              <BookOpen className="h-4 w-4" />
+              <BookOpen className="h-4 w-4 text-brand-400" aria-hidden="true" />
               Browse all docs
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight
+                className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5"
+                aria-hidden="true"
+              />
             </a>
           </div>
 
-          <div className="mt-10 grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-            {DOC_ARTICLES.map((doc) => (
+          <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-6">
+            {DOC_ARTICLES.map((doc, idx) => (
               <a
                 key={doc.slug}
                 href={withBase(`docs/${doc.slug}/`)}
                 onClick={(e) => handleNav(e, `/docs/${doc.slug}/`)}
-                className="group flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-surface-900/60 p-6 hover:border-brand-500/50 hover:bg-surface-900 transition-all"
+                className={`surface-card group flex flex-col justify-between rounded-xl p-6 transition-all duration-150 hover:border-white/[0.18] ${
+                  idx < 2 ? 'lg:col-span-3' : 'lg:col-span-2'
+                }`}
               >
                 <div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="rounded-md bg-brand-500/10 px-2.5 py-0.5 font-medium text-brand-300 border border-brand-500/20">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-brand-300">
                       {doc.category}
                     </span>
-                    <span className="text-slate-500">{doc.readingTime}</span>
+                    <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                      {doc.readingTime}
+                    </span>
                   </div>
-                  <h3 className="mt-4 text-lg font-semibold text-white group-hover:text-brand-300 transition-colors">
+                  <h3 className="mt-4 text-[16px] font-semibold tracking-[-0.01em] text-zinc-100 transition-colors duration-150 group-hover:text-white">
                     {doc.title}
                   </h3>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-400">{doc.description}</p>
+                  <p className="mt-2 text-sm leading-[1.6] text-zinc-400">{doc.description}</p>
                 </div>
-                <div className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-brand-400">
+                <div className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-brand-400 transition-colors duration-150 group-hover:text-brand-300">
                   Read guide
-                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                  <ArrowRight
+                    className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
                 </div>
               </a>
             ))}
@@ -351,94 +408,202 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
         </div>
       </section>
 
-      {/* Quickstart */}
+      {/* Quickstart Section with Interactive Segmented Tabs */}
       <section
         id="quickstart"
-        className="border-b border-slate-800/80 bg-surface-900/40 py-20 sm:py-24"
+        className="border-b border-white/[0.06] bg-surface-925 py-20 sm:py-28"
       >
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
           <div className="text-center">
-            <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-brand-500/30 bg-brand-500/10 text-brand-400">
-              <Terminal className="h-6 w-6" />
-            </div>
-            <h2 className="text-3xl font-bold tracking-tight text-white">Quickstart</h2>
-            <p className="mt-3 text-base text-slate-300">
-              Install the precompiled Helix desktop app from GitHub Releases or start the standalone{' '}
-              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300 font-mono text-sm">helix-server</code>{' '}
-              binary, then open the printed{' '}
-              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300 font-mono text-sm">http://&lt;host&gt;:7878/?pair=&lt;CODE&gt;</code>{' '}
-              URL or scan the QR code.
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
+              Quickstart
+            </p>
+            <h2 className="font-display mt-3 text-2xl font-bold leading-[1.15] tracking-[-0.025em] text-zinc-50 sm:text-3xl lg:text-[2.25rem]">
+              Up and running in under a minute.
+            </h2>
+            <p className="mt-3 text-base leading-[1.65] text-zinc-400">
+              Launch the standalone headless server or install the native desktop app from GitHub
+              Releases.
             </p>
           </div>
 
-          <div className="mt-8 overflow-hidden rounded-2xl border border-slate-800 bg-[#0b0f17] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
-              <span className="text-xs font-mono text-slate-400">bash</span>
-              <CopyButton text={QUICKSTART_CODE} />
+          {/* Segmented Tab Switcher */}
+          <div className="mt-8 flex justify-center">
+            <div
+              role="tablist"
+              aria-label="Quickstart installation methods"
+              className="grid w-full max-w-sm grid-cols-2 rounded-xl border border-white/[0.08] bg-surface-950 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                id="tab-server"
+                aria-selected={quickstartTab === 'server'}
+                aria-controls="panel-server"
+                onClick={() => setQuickstartTab('server')}
+                className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150 ${
+                  quickstartTab === 'server'
+                    ? 'bg-white/[0.08] text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Server className="h-3.5 w-3.5 text-brand-400" aria-hidden="true" />
+                Headless Server
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-desktop"
+                aria-selected={quickstartTab === 'desktop'}
+                aria-controls="panel-desktop"
+                onClick={() => setQuickstartTab('desktop')}
+                className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150 ${
+                  quickstartTab === 'desktop'
+                    ? 'bg-white/[0.08] text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Download className="h-3.5 w-3.5 text-brand-400" aria-hidden="true" />
+                Desktop App
+              </button>
             </div>
-            <pre className="overflow-x-auto p-5 text-sm leading-7 font-mono text-slate-200">
-              <code>{QUICKSTART_CODE}</code>
-            </pre>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
-            <a
-              href={withBase('docs/getting-started/')}
-              onClick={(e) => handleNav(e, '/docs/getting-started/')}
-              className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-500 transition-colors"
-            >
-              Getting Started & Installation
-              <ArrowRight className="h-4 w-4" />
-            </a>
+          {/* Tab Panels */}
+          <div className="mt-6">
+            {quickstartTab === 'server' ? (
+              <div
+                id="panel-server"
+                role="tabpanel"
+                aria-labelledby="tab-server"
+                className="overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0b0c10] shadow-2xl"
+              >
+                <div className="flex items-center justify-between border-b border-white/[0.07] bg-white/[0.025] px-4 py-2.5">
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-1.5" aria-hidden="true">
+                      <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
+                      <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
+                      <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
+                    </div>
+                    <span className="font-mono text-[11px] text-zinc-400">helix-server · bash</span>
+                  </div>
+                  <CopyButton text={QUICKSTART_SERVER_CMD} />
+                </div>
+                <pre className="overflow-x-auto p-5 font-mono text-sm leading-7 text-zinc-200">
+                  <code>
+                    <span className="select-none text-zinc-600">$ </span>
+                    {QUICKSTART_SERVER_CMD}
+                  </code>
+                </pre>
+                <div className="border-t border-white/[0.07] bg-surface-925/80 px-5 py-3 text-xs leading-relaxed text-zinc-400">
+                  Open the printed{' '}
+                  <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-brand-300">
+                    http://&lt;host&gt;:7878/?pair=&lt;CODE&gt;
+                  </code>{' '}
+                  URL or scan the terminal QR code to pair any browser or phone.
+                </div>
+              </div>
+            ) : (
+              <div
+                id="panel-desktop"
+                role="tabpanel"
+                aria-labelledby="tab-desktop"
+                className="surface-card rounded-2xl p-6"
+              >
+                <div className="space-y-4">
+                  {QUICKSTART_DESKTOP_STEPS.map((item) => (
+                    <div key={item.step} className="flex items-start gap-4">
+                      <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.04] font-mono text-[11px] font-medium text-brand-400">
+                        {item.step}
+                      </span>
+                      <div>
+                        <h3 className="text-sm font-semibold text-zinc-100">{item.title}</h3>
+                        <p className="mt-1 text-xs leading-relaxed text-zinc-400 sm:text-[13px]">
+                          {renderInlineCode(item.detail)}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <a
               href={RELEASES_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-5 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-50 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-[0_1px_2px_rgba(0,0,0,0.4),0_0_24px_rgba(56,189,248,0.14)] transition-all duration-150 hover:bg-white sm:w-auto"
             >
-              <Github className="h-4 w-4" />
+              <Download className="h-4 w-4" aria-hidden="true" />
               Download Latest Release
+            </a>
+            <a
+              href={withBase('docs/getting-started/')}
+              onClick={(e) => handleNav(e, '/docs/getting-started/')}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.04] px-5 py-2.5 text-sm font-medium text-zinc-100 transition-all duration-150 hover:border-white/[0.22] hover:bg-white/[0.08] sm:w-auto"
+            >
+              Getting Started Guide
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </a>
           </div>
         </div>
       </section>
 
       {/* FAQ Section */}
-      <section id="faq" className="bg-surface-950 py-20 sm:py-24">
+      <section id="faq" className="bg-surface-950 py-20 sm:py-28">
         <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
           <div className="text-center">
-            <p className="text-xs font-semibold uppercase tracking-widest text-brand-400">FAQ</p>
-            <h2 className="mt-2 text-3xl font-bold tracking-tight text-white">
-              Frequently Asked Questions
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-brand-400">
+              FAQ
+            </p>
+            <h2 className="font-display mt-3 text-2xl font-bold leading-[1.15] tracking-[-0.025em] text-zinc-50 sm:text-3xl lg:text-[2.25rem]">
+              Frequently asked questions.
             </h2>
           </div>
 
-          <div className="mt-10 space-y-3">
+          <div className="mt-10 divide-y divide-white/[0.07] overflow-hidden rounded-2xl border border-white/[0.08] bg-surface-900/60">
             {FAQS.map((item, idx) => {
               const isOpen = openFaq === idx;
+              const panelId = `faq-panel-${idx}`;
+              const buttonId = `faq-button-${idx}`;
+
               return (
                 <div
                   key={item.question}
-                  className="overflow-hidden rounded-xl border border-slate-800/90 bg-surface-900/60"
+                  className={`transition-colors duration-150 ${isOpen ? 'bg-white/[0.02]' : ''}`}
                 >
                   <button
+                    id={buttonId}
                     type="button"
                     onClick={() => setOpenFaq(isOpen ? null : idx)}
-                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left text-base font-semibold text-white hover:bg-slate-800/40 transition-colors"
+                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left text-[15px] font-medium text-zinc-100 transition-colors duration-150 hover:text-white sm:px-6"
                     aria-expanded={isOpen}
+                    aria-controls={panelId}
                   >
                     <span>{item.question}</span>
                     <ChevronDown
-                      className={`h-5 w-5 shrink-0 text-slate-400 transition-transform duration-200 ${
-                        isOpen ? 'rotate-180 text-brand-400' : ''
+                      className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                        isOpen ? 'rotate-180 text-brand-400' : 'text-zinc-500'
                       }`}
+                      aria-hidden="true"
                     />
                   </button>
-                  {isOpen && (
-                    <div className="border-t border-slate-800/70 px-5 py-4 text-sm leading-relaxed text-slate-300">
-                      {item.answer}
+                  <div
+                    id={panelId}
+                    role="region"
+                    aria-labelledby={buttonId}
+                    className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                      isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                    }`}
+                  >
+                    <div className="overflow-hidden">
+                      <div className="px-5 pb-5 pt-0.5 text-sm leading-[1.7] text-zinc-400 sm:px-6">
+                        {renderInlineCode(item.answer)}
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })}

@@ -1,4 +1,4 @@
-import { Github, BookOpen } from 'lucide-react';
+import { Github } from 'lucide-react';
 import { DOC_ARTICLES } from '../lib/docs';
 import { REPO_URL } from '../lib/landing';
 import { withBase } from '../lib/media';
@@ -16,10 +16,10 @@ export function Footer({ onNavigate }: FooterProps) {
   };
 
   return (
-    <footer className="border-t border-slate-800/80 bg-surface-950">
-      <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+    <footer className="border-t border-white/[0.07] bg-surface-950">
+      <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 md:grid-cols-4">
-          <div className="md:col-span-2 space-y-3">
+          <div className="md:col-span-2 space-y-3.5">
             <div className="flex items-center gap-2.5">
               <img
                 src={withBase('favicon.svg')}
@@ -28,36 +28,41 @@ export function Footer({ onNavigate }: FooterProps) {
                 width={28}
                 height={28}
               />
-              <span className="text-base font-semibold text-white">Helix ACP Harness</span>
+              <span className="font-display text-base font-bold tracking-tight text-white">
+                Helix
+              </span>
+              <span className="inline-flex items-center rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                ACP
+              </span>
             </div>
-            <p className="max-w-md text-sm leading-relaxed text-slate-400">
+            <p className="max-w-md text-sm leading-relaxed text-zinc-400">
               Local-first desktop and headless server harness for orchestrating ACP coding agents,
               multi-model Agent Teamwork, and disconnect-resilient Mobile PWA sessions.
             </p>
-            <div className="flex items-center gap-3 pt-1">
+            <div className="pt-1">
               <a
                 href={REPO_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-sm text-slate-300 hover:text-white transition-colors"
+                className="inline-flex items-center gap-1.5 text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
               >
-                <Github className="h-4 w-4" />
-                jodendaal/helix-acp-harness
+                <Github className="h-4 w-4" aria-hidden="true" />
+                <span className="font-mono text-xs">jodendaal/helix-acp-harness</span>
               </a>
             </div>
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
+            <h3 className="mb-3.5 font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">
               Help Center
             </h3>
-            <ul className="space-y-2">
+            <ul className="space-y-2.5">
               {DOC_ARTICLES.map((doc) => (
                 <li key={doc.slug}>
                   <a
                     href={withBase(`docs/${doc.slug}/`)}
                     onClick={(e) => handleNav(e, `/docs/${doc.slug}/`)}
-                    className="text-sm text-slate-300 hover:text-brand-400 transition-colors"
+                    className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                   >
                     {doc.title}
                   </a>
@@ -67,14 +72,14 @@ export function Footer({ onNavigate }: FooterProps) {
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
+            <h3 className="mb-3.5 font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">
               Resources
             </h3>
-            <ul className="space-y-2">
+            <ul className="space-y-2.5">
               <li>
                 <a
                   href={`${withBase('')}#demos`}
-                  className="text-sm text-slate-300 hover:text-brand-400 transition-colors"
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                 >
                   Feature Demo Videos
                 </a>
@@ -82,7 +87,7 @@ export function Footer({ onNavigate }: FooterProps) {
               <li>
                 <a
                   href={`${withBase('')}#quickstart`}
-                  className="text-sm text-slate-300 hover:text-brand-400 transition-colors"
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                 >
                   Quickstart CLI
                 </a>
@@ -91,9 +96,8 @@ export function Footer({ onNavigate }: FooterProps) {
                 <a
                   href={withBase('docs/getting-started/')}
                   onClick={(e) => handleNav(e, '/docs/getting-started/')}
-                  className="inline-flex items-center gap-1.5 text-sm text-slate-300 hover:text-brand-400 transition-colors"
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                 >
-                  <BookOpen className="h-3.5 w-3.5" />
                   All Documentation
                 </a>
               </li>
@@ -102,7 +106,7 @@ export function Footer({ onNavigate }: FooterProps) {
                   href={`${REPO_URL}/releases`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-sm text-slate-300 hover:text-brand-400 transition-colors"
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
                 >
                   GitHub Releases
                 </a>
@@ -111,9 +115,9 @@ export function Footer({ onNavigate }: FooterProps) {
           </div>
         </div>
 
-        <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-slate-800/80 pt-6 text-xs text-slate-500">
-          <p>Helix — Built with Tauri v2, React 19, TypeScript, Rust, and SQLite.</p>
-          <p>Local-first ACP Agent Harness</p>
+        <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/[0.06] pt-6 font-mono text-[11px] text-zinc-400">
+          <p>Tauri v2 · React 19 · TypeScript · Rust · SQLite</p>
+          <p>Helix — Local-First ACP Agent Harness</p>
         </div>
       </div>
     </footer>

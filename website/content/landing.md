@@ -10,67 +10,60 @@
 
 ## Hero Section
 
-- **Eyebrow**: Local-First Desktop & Headless ACP Agent Harness
-- **Headline**: One Workspace for Every AI Coding Agent—From Solo Edits to Multi-Model Teams
-- **Subheadline**: Connect Antigravity, Claude Code, Codex, Hermes, OpenCode, Gemini CLI, and Oh My Pi (OMP) over ACP in a single desktop or web workspace. Delegate complex goals to specialized multi-model teams, and step away while `helix-server` keeps running—ready to resume on your phone or browser.
+- **Eyebrow**: Local-First Desktop & Headless ACP Harness
+- **Headline**: One workspace for every AI coding agent.
+- **Subheadline**: Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.
 - **Primary CTA**: Get Started (`docs/getting-started`)
 - **Secondary CTA**: Watch Demos (`#demos`)
-- **Tertiary Link**: View on GitHub (`https://github.com/jodendaal/helix-acp-harness`)
+- **Tertiary Link**: Star on GitHub (`https://github.com/jodendaal/helix-acp-harness`)
 
 ### Hero Media
 - **Video**: `media/demo-unified-harness.mp4`
 - **Poster**: `media/demo-unified-harness-poster.png`
 - **Caption**: Switching ACP agents, streaming tool calls, and inspecting live task plans in Helix's unified workspace.
 
----
-
-## The Problem: Fragmented AI Coding Harnesses
-
-Every AI coding agent ships its own terminal UI, its own config format, its own session history, and its own quirks. When your workflow spans multiple models and harnesses, your tools work against you:
-
-- **Incompatible Interfaces**: One agent lives in a raw CLI, another in a custom IDE fork, and another behind a remote SSH or HTTP gateway.
-- **No Shared Workspace**: Projects, instructions, MCP servers, permissions, and memory have to be re-explained and re-configured for every single tool.
-- **Locked to One Terminal**: Kick off a long refactor on your workstation and you are tethered to that machine until it finishes.
+### Supported ACP Agents (12 Built-in Presets)
+`Antigravity` · `Claude Code` · `Codex` · `Hermes` · `OpenCode` · `Gemini CLI` · `Oh My Pi (OMP)` · `Devin CLI` · `DeepSeek Harness` · `+ Custom ACP`
 
 ---
 
-## Agitation: Where Your Time Actually Goes
+## Why Helix: Stop Fighting Fragmented Agent Tooling
 
-Fragmentation is not just an annoyance—it quietly taxes every engineering task:
+Every AI coding tool ships its own terminal, config format, and ephemeral session state. Helix eliminates the tax:
 
-- **Context-Switching & Copy-Paste Fatigue**: You prompt one agent to plan, copy the output into another CLI to implement, and paste diffs into a third to review—losing tool output, file references, and reasoning context at every handoff.
-- **Single-Model Bottlenecks**: Forcing one model to act as architect, implementer, tester, and reviewer means you either overpay for frontier reasoning on routine edits or settle for weaker planning and missed edge cases.
-- **Fragile, Ephemeral Sessions**: Close a laptop lid, lose SSH, or step away from your desk, and a long-running agent session vanishes—forcing you to reconstruct state and re-run work from scratch.
+- **Fragmented Interfaces & Context Loss**: One agent lives in a CLI, another in an IDE fork, another behind SSH—forcing you to re-configure MCP servers, memory, and copy-paste context across every handoff.
+- **Single-Model Bottlenecks**: Forcing one model to plan, implement, test, and review means either overpaying for frontier reasoning on routine edits or shipping missed edge cases.
+- **Fragile, Machine-Tethered Sessions**: Close a laptop lid or drop SSH and long-running refactors vanish—leaving you to reconstruct state and restart work from scratch.
 
 ---
 
-## The Solution: Helix's Three Core Pillars
+## The Architecture: Three Pillars. One Local-First Harness.
 
-Helix replaces scattered CLIs and one-off wrappers with a **local-first, SQLite-backed ACP (Agent Client Protocol) harness** built for real engineering workflows.
+SQLite-backed, ACP-native, and built for real engineering workflows—from solo edits to autonomous teams.
 
-### Pillar 1: One Unified Multi-Harness Interface
+### 01 / Unified Harness — One Unified Multi-Harness Interface
 Connect any ACP-compatible agent under **Settings → ACP Agents** and work across all of them in a single, consistent UI.
 
-- **Four ACP Transports**: Run agents over `stdio` (local subprocess or SSH), `http`, `websocket`, or `hermes-gateway`.
-- **12 Built-in Presets**: Configure **Antigravity**, **Claude Code**, **Codex**, **Hermes (Local)**, **Hermes (Remote HTTP Gateway)**, **Hermes (Remote SSH)**, **OpenCode**, **Oh My Pi (OMP)**, **Devin CLI**, **Devin Desktop**, **Gemini CLI**, and **DeepSeek Harness**—or define custom JSON configs and test connections in one click.
-- **Live Session Controls**: Switch models (`/model`) and reasoning effort (`/effort` or `/thinking`) dynamically via ACP `configOptions`, or browse and resume external sessions with `/resume`.
-- **Rich Chat & Tiled Layouts**: Stream Markdown with collapsible **Thinking** blocks, expandable tool call cards, live **ACP `plan` task checklists** (`Tasks x/y completed`), `@file` mentions, `Ctrl+L` quote-to-composer, `/btw` (`Ctrl+E`) **Side Questions**, and **Single**, **Split**, or **Grid** (up to 4 panes) layouts.
+- **Four ACP Transports**: Run agents over `stdio`, `http`, `websocket`, or `hermes-gateway`—local or remote.
+- **12 Built-in Presets**: Configure top ACP agents in one click or supply custom JSON configs with live connection tests.
+- **Live Session Controls**: Switch models (`/model`) and reasoning effort (`/effort`) dynamically via ACP `configOptions`, or resume sessions with `/resume`.
+- **Rich Chat & Tiled Layouts**: Stream collapsible Thinking blocks, tool cards, live `plan` checklists, `/btw` side questions, and up to 4 tiled panes.
 - **Media**: `media/demo-unified-harness.mp4` (`media/demo-unified-harness-poster.png`)
 
-### Pillar 2: Multi-Model Agent Teamwork
+### 02 / Agent Teamwork — Multi-Model Agent Teamwork
 Stop forcing one model to do everything. Enable **Teamwork** in the composer (or run `/team [goal]`) to orchestrate specialized roles in parallel.
 
-- **Role-Based Model Routing**: Assign different ACP agents, models, and reasoning levels to **Planner**, **Implementer**, **Tester**, and **Reviewer** roles—or generate and save custom **Team Presets**.
-- **DAG Task Graph & Shared Board**: The Planner decomposes your goal into a dependency-aware DAG. Workers coordinate via `teamwork_get_board`, `teamwork_post_note`, `teamwork_update_task_progress`, and `teamwork_report_task_result` (supporting `completed`, `needs_rework`, and `failed` feedback loops).
-- **Parallel Execution & Git Worktree Isolation**: Configure **Max parallel** workers, **Max retries**, and **Auto-approve worker tool calls after Plan Approval**. Inspect live worker streams in the **Workers** tab, review notes in the **Feed**, and merge per-task git worktrees cleanly.
+- **Role-Based Model Routing**: Assign distinct ACP agents, models, and reasoning levels to Planner, Implementer, Tester, and Reviewer roles—or save custom Team Presets.
+- **DAG Task Graph & Shared Board**: Decompose goals into dependency-aware DAGs with `completed`, `needs_rework`, and `failed` feedback loops.
+- **Parallel Git Worktree Isolation**: Run parallel workers in isolated git worktrees, inspect live streams in the Workers tab, and merge changes cleanly.
 - **Media**: `media/demo-agent-teamwork.mp4` (`media/demo-agent-teamwork-poster.png`)
 
-### Pillar 3: Remote Headless Server & Mobile PWA
+### 03 / Headless & PWA — Remote Headless Server & Mobile PWA
 Start a job at your desk, close your laptop, and check in from your phone or another browser without losing a single token.
 
-- **Embedded or Standalone Server**: Toggle **Remote Access (This Machine)** inside the desktop app under **Backends & Paired Devices**, or deploy the headless `helix-server` binary on Linux, macOS, or Windows (`--host`, `--port`, `--db`, `--static-dir`).
-- **One-Click & QR Pairing**: Pair browsers and phones using a one-time `/?pair=<CODE>` URL or terminal/UI QR code, backed by device-scoped Bearer tokens you can revoke anytime.
-- **Disconnect-Resilient Execution & Live Reconnect**: Prompts and Agent Teamwork runs continue executing on the server and persist every message, tool call, plan, and subagent output to SQLite. Reopening your browser or phone automatically reconnects the WebSocket and hydrates in-progress streams, **Thinking** blocks, `Working` indicators, and pending permission prompts.
+- **Embedded or Standalone Server**: Enable Remote Access in the desktop app or deploy `helix-server` on Linux, macOS, or Windows (`--host`, `--port`, `--db`, `--static-dir`).
+- **One-Click & QR Pairing**: Pair browsers and phones via `/?pair=<CODE>` or QR code with revocable device-scoped Bearer tokens.
+- **Disconnect-Resilient Reconnect**: Runs persist to SQLite on the server—reopen your browser or phone to hydrate live streams, Thinking blocks, plans, and pending approvals.
 - **Installable Mobile PWA**: Add Helix to your phone or tablet home screen with a responsive sticky header and compact mobile composer.
 - **Media**: `media/demo-remote-headless.mp4` (`media/demo-remote-headless-poster.png`)
 
@@ -96,12 +89,11 @@ Start a job at your desk, close your laptop, and check in from your phone or ano
 Install the precompiled Helix desktop app from GitHub Releases or start the standalone `helix-server` binary:
 
 ```bash
-# 1. Desktop App (Windows Installer)
-# Download the latest Helix_*_x64-setup.exe or .msi from:
+# Desktop App (Windows Installer)
+# Download Helix_*_x64-setup.exe or .msi from GitHub Releases
 # https://github.com/jodendaal/helix-acp-harness/releases/latest
-# Run the installer — existing installations update automatically.
 
-# 2. Standalone Headless Server (precompiled binary + Web/PWA UI)
+# Standalone Headless Server (precompiled binary + Web/PWA UI)
 helix-server --host 0.0.0.0 --port 7878 --static-dir ./dist
 ```
 

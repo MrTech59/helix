@@ -118,7 +118,7 @@ export function App({ initialPath }: AppProps) {
   }, []);
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface-950 text-slate-100">
+    <div className="flex min-h-screen flex-col bg-surface-950 text-zinc-100">
       <Navbar currentPath={routePath} onNavigate={navigate} />
       <div className="flex-1">
         {route.type === 'doc' && route.slug ? (
