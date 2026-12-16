@@ -156,4 +156,29 @@ describe("TitleBar", () => {
     expect(paletteBtn).toHaveTextContent("Search…");
     expect(paletteBtn).toHaveTextContent("Search projects, chats, or commands…");
   });
+
+  it("marks the entire titlebar as a deep Tauri drag region without shadowing inner nodes", () => {
+    const { container } = render(
+      <TitleBar
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        onChangeLayoutMode={vi.fn()}
+      />,
+    );
+
+    const root = container.firstElementChild as HTMLElement | null;
+    expect(root).not.toBeNull();
+    expect(root).toHaveAttribute("data-tauri-drag-region", "deep");
+
+    // Inner elements must not carry a bare data-tauri-drag-region ("true" / ""),
+    // which would shadow "deep" in Tauri's drag.js and block dragging on child
+    // elements like the Helix logo and title text.
+    const innerDragRegions = root!.querySelectorAll("[data-tauri-drag-region]");
+    expect(innerDragRegions.length).toBe(0);
+
+    // Interactive buttons must not carry data-tauri-drag-region so clicks work normally.
+    for (const btn of screen.getAllByRole("button")) {
+      expect(btn).not.toHaveAttribute("data-tauri-drag-region");
+    }
+  });
 });

@@ -95,15 +95,7 @@ export default function TitleBar({
 
   return (
     <div
-      data-tauri-drag-region
-      onDoubleClick={(e) => {
-        if (
-          isTauri &&
-          (e.target as HTMLElement).closest("button") === null
-        ) {
-          runWindowAction("maximize");
-        }
-      }}
+      data-tauri-drag-region="deep"
       className="sticky top-0 z-30 h-11 md:h-10 px-2 border-b border-border bg-card/95 backdrop-blur-sm flex items-center justify-between gap-2 md:gap-3 shrink-0 select-none"
     >
       <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
@@ -118,10 +110,7 @@ export default function TitleBar({
             <Menu className="h-4 w-4" />
           </Button>
         )}
-        <div
-          data-tauri-drag-region
-          className="flex items-center gap-2 pl-1 pr-2"
-        >
+        <div className="flex items-center gap-2 pl-1 pr-2">
           <div className="h-5 w-5 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs shadow-sm">
             H
           </div>
@@ -129,10 +118,7 @@ export default function TitleBar({
         </div>
       </div>
 
-      <div
-        data-tauri-drag-region
-        className="flex-1 flex items-center justify-center min-w-0"
-      >
+      <div className="flex-1 self-stretch flex items-center justify-center min-w-0">
         {showWorkspaceControls && onOpenCommandPalette && (
           <button
             type="button"
