@@ -25,6 +25,11 @@ vi.mock("../api", () => ({
   updateSkill: vi.fn(),
 }));
 
+vi.mock("../backend", () => ({
+  isLocalBackend: vi.fn(() => true),
+  getActiveRemoteBackend: vi.fn(() => null),
+}));
+
 const project: Project = {
   id: "p1",
   name: "Test Project",

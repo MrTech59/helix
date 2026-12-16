@@ -15,6 +15,8 @@ import type {
   DetectedShell,
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
+  FilesystemEntry,
+  FilesystemListResponse,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
   HindsightBank,
@@ -817,6 +819,25 @@ export const pickExecutableFile = (): Promise<string | null> =>
 
 export const pickDirectory = (initialDir?: string): Promise<string | null> =>
   invoke("pick_directory", { initialDir: initialDir?.trim() || null });
+
+export const listFilesystemEntries = (
+  path?: string,
+  options?: { includeFiles?: boolean; showHidden?: boolean },
+): Promise<FilesystemListResponse> =>
+  invoke("list_filesystem_entries", {
+    path: path?.trim() || null,
+    includeFiles: options?.includeFiles ?? false,
+    showHidden: options?.showHidden ?? false,
+  });
+
+export const createDirectory = (
+  parentPath: string,
+  name: string,
+): Promise<FilesystemEntry> =>
+  invoke("create_directory", {
+    parentPath: parentPath.trim(),
+    name: name.trim(),
+  });
 
 export const getAutostartEnabled = (): Promise<boolean> =>
   invoke("get_autostart_enabled");

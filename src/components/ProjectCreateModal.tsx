@@ -12,6 +12,8 @@ import {
   pickDirectory,
   probeAgentConfigOptions,
 } from "../api";
+import { isLocalBackend } from "../backend";
+import RemotePathPickerModal from "./RemotePathPickerModal";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -67,6 +69,7 @@ export default function ProjectCreateModal({
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showRemoteDirPicker, setShowRemoteDirPicker] = useState(false);
 
   useEffect(() => {
     listAgentConnections()
@@ -106,24 +109,32 @@ export default function ProjectCreateModal({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !showRemoteDirPicker) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, showRemoteDirPicker]);
+
+  const applyPickedDirectory = (picked: string) => {
+    setWorkingDir(picked);
+    if (!name.trim()) {
+      const base = folderBasename(picked);
+      if (base) setName(base);
+    }
+  };
 
   const handleBrowse = async () => {
+    if (!isLocalBackend()) {
+      setShowRemoteDirPicker(true);
+      return;
+    }
     try {
-      const picked = await pickDirectory();
+      const picked = await pickDirectory(workingDir);
       if (picked) {
-        setWorkingDir(picked);
-        if (!name.trim()) {
-          const base = folderBasename(picked);
-          if (base) setName(base);
-        }
+        applyPickedDirectory(picked);
       }
     } catch {
       // ignore cancelled/unsupported folder pick
@@ -438,6 +449,18 @@ export default function ProjectCreateModal({
           </Button>
         </div>
       </form>
+      {showRemoteDirPicker && (
+        <RemotePathPickerModal
+          mode="directory"
+          initialPath={workingDir}
+          title="Select Project Working Directory"
+          onSelect={(picked) => {
+            applyPickedDirectory(picked);
+            setShowRemoteDirPicker(false);
+          }}
+          onClose={() => setShowRemoteDirPicker(false)}
+        />
+      )}
     </div>
   );
 }

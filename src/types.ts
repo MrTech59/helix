@@ -752,3 +752,21 @@ export interface AppControlRequestEvent {
   action: string;
   params: Record<string, unknown>;
 }
+
+export interface FilesystemEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface FilesystemRoot {
+  name: string;
+  path: string;
+}
+
+export interface FilesystemListResponse {
+  currentPath: string;
+  parentPath: string | null;
+  roots: FilesystemRoot[];
+  entries: FilesystemEntry[];
+}

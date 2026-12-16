@@ -22,6 +22,7 @@ vi.mock("../backend", async (importOriginal) => {
   return {
     ...actual,
     isTauriEnv: vi.fn().mockReturnValue(true),
+    isLocalBackend: vi.fn().mockReturnValue(true),
   };
 });
 

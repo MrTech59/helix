@@ -23,6 +23,7 @@ vi.mock("../api", () => ({
 
 vi.mock("../backend", () => ({
   isTauriEnv: () => true,
+  isLocalBackend: () => true,
   getActiveRemoteBackend: () => null,
 }));
 

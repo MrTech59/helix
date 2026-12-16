@@ -276,6 +276,29 @@ describe("api Tauri invoke wrappers", () => {
       initialDir: null,
     });
 
+    await api.listFilesystemEntries("/home/user", {
+      includeFiles: true,
+      showHidden: true,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_filesystem_entries", {
+      path: "/home/user",
+      includeFiles: true,
+      showHidden: true,
+    });
+
+    await api.listFilesystemEntries();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_filesystem_entries", {
+      path: null,
+      includeFiles: false,
+      showHidden: false,
+    });
+
+    await api.createDirectory("/home/user", "new-proj");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_directory", {
+      parentPath: "/home/user",
+      name: "new-proj",
+    });
+
     await api.createMcpServer("fs", "stdio", '{"command":"npx"}', true);
     expect(mockedInvoke).toHaveBeenCalledWith("create_mcp_server", {
       name: "fs",

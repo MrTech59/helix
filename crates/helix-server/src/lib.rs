@@ -1268,6 +1268,33 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Err("This action is only available in the desktop app".to_string())
         }
         "pick_executable_file" | "pick_directory" => Ok(Value::Null),
+        "list_filesystem_entries" => {
+            let path = opt_str_arg(args, "path");
+            let include_files = args
+                .get("includeFiles")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let show_hidden = args
+                .get("showHidden")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let res = tokio::task::spawn_blocking(move || {
+                helix_core::filesystem::list_filesystem_entries(path, include_files, show_hidden)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_directory" => {
+            let parent_path = str_arg(args, "parentPath")?;
+            let name = str_arg(args, "name")?;
+            let res = tokio::task::spawn_blocking(move || {
+                helix_core::filesystem::create_directory(parent_path, name)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_team_presets" => {
             let res = helix_core::teamwork::list_team_presets(db, opt_str_arg(args, "projectId"))
                 .await?;

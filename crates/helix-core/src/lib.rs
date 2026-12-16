@@ -4,6 +4,7 @@ pub mod auth;
 pub mod browser;
 pub mod db;
 pub mod events;
+pub mod filesystem;
 pub mod mcp_proxy;
 pub mod memory;
 pub mod models;

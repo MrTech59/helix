@@ -284,6 +284,8 @@ pub fn run() {
             commands::native_browser_close,
             commands::pick_executable_file,
             commands::pick_directory,
+            commands::list_filesystem_entries,
+            commands::create_directory,
             commands::connect_acp_session,
             commands::probe_agent_config_options,
             commands::check_agent_supports_mcp_http,

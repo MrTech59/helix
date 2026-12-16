@@ -316,6 +316,50 @@ async fn server_supports_extended_rpc_commands_and_qr_pairing_url() {
     .await
     .unwrap();
     assert_eq!(cmds.status(), reqwest::StatusCode::OK);
+
+    // 4. Remote filesystem listing & folder creation RPCs
+    let unique_suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_root = std::env::temp_dir().join(format!(
+        "helix-rpc-fs-{}-{}",
+        std::process::id(),
+        unique_suffix
+    ));
+    std::fs::create_dir_all(&temp_root).unwrap();
+    let created_dir: Value = rpc(
+        "create_directory",
+        json!({
+            "parentPath": temp_root.to_string_lossy().to_string(),
+            "name": "remote-repo"
+        }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(created_dir["name"], json!("remote-repo"));
+    assert_eq!(created_dir["isDir"], json!(true));
+
+    let listed: Value = rpc(
+        "list_filesystem_entries",
+        json!({
+            "path": temp_root.to_string_lossy().to_string(),
+            "includeFiles": false,
+            "showHidden": false
+        }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], json!("remote-repo"));
+    let _ = std::fs::remove_dir_all(&temp_root);
 }
 
 #[tokio::test]

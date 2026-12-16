@@ -29,6 +29,8 @@ import {
 import type { AgentConnection, Project, Session } from "../types";
 import { cn } from "../lib/utils";
 import { pickDirectory } from "../api";
+import { isLocalBackend } from "../backend";
+import RemotePathPickerModal from "./RemotePathPickerModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { OverlayScrollArea } from "./OverlayScrollArea";
@@ -265,7 +267,13 @@ export default function ProjectSidebar({
     setIsCreating(false);
   };
 
+  const [showRemoteDirPicker, setShowRemoteDirPicker] = useState(false);
+
   const handlePickWorkingDir = async () => {
+    if (!isLocalBackend()) {
+      setShowRemoteDirPicker(true);
+      return;
+    }
     try {
       const picked = await pickDirectory(workingDir);
       if (picked) {
@@ -1302,6 +1310,18 @@ export default function ProjectSidebar({
           )}
         </div>
       </div>
+      {showRemoteDirPicker && (
+        <RemotePathPickerModal
+          mode="directory"
+          initialPath={workingDir}
+          title="Select Project Working Directory"
+          onSelect={(picked) => {
+            setWorkingDir(picked);
+            setShowRemoteDirPicker(false);
+          }}
+          onClose={() => setShowRemoteDirPicker(false)}
+        />
+      )}
     </aside>
   );
 }

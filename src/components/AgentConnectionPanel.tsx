@@ -26,6 +26,7 @@ import type {
   Transport,
 } from "../types";
 import AgentAuthModal from "./AgentAuthModal";
+import RemotePathPickerModal from "./RemotePathPickerModal";
 import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
@@ -43,7 +44,7 @@ import {
   updateAgentConnection,
   upsertSecret,
 } from "../api";
-import { getActiveRemoteBackend, isTauriEnv } from "../backend";
+import { getActiveRemoteBackend, isLocalBackend } from "../backend";
 import KeyValueSecretsEditor, {
   kvObjectToRows,
   resolveKvRowsToRecord,
@@ -768,7 +769,8 @@ export default function AgentConnectionPanel({
   };
 
   const selectedPreset = ACP_PRESETS.find((p) => p.id === presetId);
-  const canBrowseLocal = isTauriEnv() && !getActiveRemoteBackend();
+  const [showRemoteExePicker, setShowRemoteExePicker] = useState(false);
+  const canBrowseLocal = isLocalBackend();
   const configSummary = summarizeConfig(transport, config);
 
   const formModal = isFormModalOpen
@@ -947,24 +949,26 @@ export default function AgentConnectionPanel({
                         if (next.trim()) setDetectWarning(null);
                       }}
                     />
-                    {canBrowseLocal && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          const picked = await pickExecutableFile();
-                          if (picked) {
-                            setExecutablePath(picked);
-                            syncBinaryConfig(picked, argsText);
-                            setDetectWarning(null);
-                          }
-                        }}
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        Browse...
-                      </Button>
-                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        if (!canBrowseLocal) {
+                          setShowRemoteExePicker(true);
+                          return;
+                        }
+                        const picked = await pickExecutableFile();
+                        if (picked) {
+                          setExecutablePath(picked);
+                          syncBinaryConfig(picked, argsText);
+                          setDetectWarning(null);
+                        }
+                      }}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Browse...
+                    </Button>
                   </div>
                 </div>
                 <div className="space-y-1">
@@ -1781,6 +1785,20 @@ export default function AgentConnectionPanel({
         {content}
         {formModal}
         {authModal}
+        {showRemoteExePicker && (
+          <RemotePathPickerModal
+            mode="file"
+            initialPath={executablePath}
+            title="Select ACP Agent Executable"
+            onSelect={(picked) => {
+              setExecutablePath(picked);
+              syncBinaryConfig(picked, argsText);
+              setDetectWarning(null);
+              setShowRemoteExePicker(false);
+            }}
+            onClose={() => setShowRemoteExePicker(false)}
+          />
+        )}
       </>
     );
   }
@@ -1842,6 +1860,20 @@ export default function AgentConnectionPanel({
       </div>
       {formModal}
       {authModal}
+      {showRemoteExePicker && (
+        <RemotePathPickerModal
+          mode="file"
+          initialPath={executablePath}
+          title="Select ACP Agent Executable"
+          onSelect={(picked) => {
+            setExecutablePath(picked);
+            syncBinaryConfig(picked, argsText);
+            setDetectWarning(null);
+            setShowRemoteExePicker(false);
+          }}
+          onClose={() => setShowRemoteExePicker(false)}
+        />
+      )}
     </>
   );
 }

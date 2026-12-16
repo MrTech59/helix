@@ -46,6 +46,8 @@ import {
   updateProjectMemory,
   updateSkill,
 } from "../api";
+import { isLocalBackend } from "../backend";
+import RemotePathPickerModal from "./RemotePathPickerModal";
 
 function parseMcpServerIds(raw?: string | null): string[] {
   if (!raw) return [];
@@ -369,9 +371,15 @@ export default function ProjectDetail({
     }
   };
 
+  const [showRemoteDirPicker, setShowRemoteDirPicker] = useState(false);
+
   const handleBrowseWorkingDir = async () => {
+    if (!isLocalBackend()) {
+      setShowRemoteDirPicker(true);
+      return;
+    }
     try {
-      const picked = await pickDirectory();
+      const picked = await pickDirectory(workingDir);
       if (picked) {
         setWorkingDir(picked);
         await persistProjectFields({ workingDir: picked });
@@ -1198,6 +1206,19 @@ export default function ProjectDetail({
           </div>
         )}
       </div>
+      {showRemoteDirPicker && (
+        <RemotePathPickerModal
+          mode="directory"
+          initialPath={workingDir}
+          title="Select Project Working Directory"
+          onSelect={(picked) => {
+            setShowRemoteDirPicker(false);
+            setWorkingDir(picked);
+            void persistProjectFields({ workingDir: picked });
+          }}
+          onClose={() => setShowRemoteDirPicker(false)}
+        />
+      )}
     </div>
   );
 }

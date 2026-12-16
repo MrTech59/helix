@@ -15,7 +15,8 @@ import {
   Settings,
   X,
 } from "lucide-react";
-import { isTauriEnv } from "../backend";
+import { isLocalBackend, isTauriEnv } from "../backend";
+import RemotePathPickerModal from "./RemotePathPickerModal";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   checkForAppUpdate,
@@ -176,6 +177,8 @@ export default function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [showRemoteBrowserExePicker, setShowRemoteBrowserExePicker] =
+    useState(false);
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
@@ -1031,6 +1034,10 @@ export default function SettingsModal({
                       variant="outline"
                       size="xs"
                       onClick={async () => {
+                        if (!isLocalBackend()) {
+                          setShowRemoteBrowserExePicker(true);
+                          return;
+                        }
                         const picked = await pickExecutableFile();
                         if (picked) {
                           void patchBrowser({ executablePath: picked });
@@ -1262,6 +1269,18 @@ export default function SettingsModal({
           </div>
         </div>
       </div>
+      {showRemoteBrowserExePicker && (
+        <RemotePathPickerModal
+          mode="file"
+          initialPath={browserConfig.executablePath}
+          title="Select Browser Executable"
+          onSelect={(picked) => {
+            setShowRemoteBrowserExePicker(false);
+            void patchBrowser({ executablePath: picked });
+          }}
+          onClose={() => setShowRemoteBrowserExePicker(false)}
+        />
+      )}
     </div>
   );
 }

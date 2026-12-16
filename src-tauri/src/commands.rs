@@ -1161,6 +1161,33 @@ pub async fn pick_directory(initial_dir: Option<String>) -> Result<Option<String
         .map(|f| f.path().to_string_lossy().to_string()))
 }
 
+#[tauri::command]
+pub async fn list_filesystem_entries(
+    path: Option<String>,
+    include_files: Option<bool>,
+    show_hidden: Option<bool>,
+) -> Result<helix_core::filesystem::FilesystemListResponse, String> {
+    let include_files = include_files.unwrap_or(false);
+    let show_hidden = show_hidden.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        helix_core::filesystem::list_filesystem_entries(path, include_files, show_hidden)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn create_directory(
+    parent_path: String,
+    name: String,
+) -> Result<helix_core::filesystem::FilesystemEntry, String> {
+    tokio::task::spawn_blocking(move || {
+        helix_core::filesystem::create_directory(parent_path, name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ACP & permissions
 #[tauri::command]
 pub async fn probe_agent_config_options(

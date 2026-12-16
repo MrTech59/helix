@@ -3,17 +3,27 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectCreateModal from "./ProjectCreateModal";
 import * as api from "../api";
+import * as backend from "../backend";
 
 vi.mock("../api", () => ({
   listAgentConnections: vi.fn(),
   listMcpServers: vi.fn(),
+  listFilesystemEntries: vi.fn(),
+  createDirectory: vi.fn(),
   pickDirectory: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
+}));
+
+vi.mock("../backend", () => ({
+  isLocalBackend: vi.fn(() => true),
+  getActiveRemoteBackend: vi.fn(() => null),
 }));
 
 describe("ProjectCreateModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       {
         id: "a1",
@@ -110,6 +120,63 @@ describe("ProjectCreateModal", () => {
         }),
       );
     });
+  });
+
+  it("opens the remote folder picker when connected to a remote server", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue({
+      id: "rem-1",
+      name: "Remote Box",
+      url: "http://192.168.1.189:7878",
+      token: "tok",
+    });
+    vi.mocked(api.listFilesystemEntries).mockResolvedValue({
+      currentPath: "/home/dev/my-remote-repo",
+      parentPath: "/home/dev",
+      roots: [{ name: "Home", path: "/home/dev" }],
+      entries: [],
+    });
+
+    const onClose = vi.fn();
+    render(<ProjectCreateModal onCreate={vi.fn()} onClose={onClose} />);
+
+    await user.click(
+      screen.getByRole("button", { name: "Browse working directory" }),
+    );
+    expect(api.pickDirectory).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Select Project Working Directory",
+      }),
+    ).toBeInTheDocument();
+
+    // Pressing Escape closes the picker without closing ProjectCreateModal
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Select Project Working Directory",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Open again and select the remote folder
+    await user.click(
+      screen.getByRole("button", { name: "Browse working directory" }),
+    );
+    await screen.findByRole("dialog", {
+      name: "Select Project Working Directory",
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Select This Folder" }),
+    );
+
+    expect(screen.getByPlaceholderText("C:\\path\\to\\workspace")).toHaveValue(
+      "/home/dev/my-remote-repo",
+    );
+    expect(screen.getByPlaceholderText("Project name")).toHaveValue(
+      "my-remote-repo",
+    );
   });
 
   it("closes on Escape", () => {
