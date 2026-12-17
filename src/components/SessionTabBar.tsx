@@ -633,8 +633,19 @@ export default function SessionTabBar({
                     );
                   }
                 }}
+                onClick={(e) => {
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest('button[aria-label^="Close tab"]')) {
+                    return;
+                  }
+                  if (suppressClickRef.current) {
+                    suppressClickRef.current = false;
+                    return;
+                  }
+                  onSelectSession(s);
+                }}
                 className={cn(
-                  "group relative flex items-center h-full text-xs transition-colors shrink-0 min-w-[110px] max-w-[220px] md:flex-[0_1_200px] md:min-w-[50px] border-r border-border/50 border-t-2 border-b",
+                  "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[110px] max-w-[220px] md:flex-[0_1_200px] md:min-w-[50px] border-r border-border/50 border-t-2 border-b",
                   isCompactTabs
                     ? "gap-2 pl-3 pr-2 md:gap-1 md:px-1.5"
                     : "gap-2 pl-3 pr-2",
@@ -672,21 +683,23 @@ export default function SessionTabBar({
                   aria-describedby={
                     isHovered ? `tab-tooltip-${s.id}` : undefined
                   }
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     if (suppressClickRef.current) {
                       suppressClickRef.current = false;
                       return;
                     }
                     onSelectSession(s);
                   }}
-                  className="truncate flex-1 min-w-0 text-left"
+                  className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
                 >
-                  {s.title}
+                  <span className="truncate">{s.title}</span>
                 </button>
                 <button
                   type="button"
                   aria-label={`Close tab ${s.title}`}
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setHoveredTab((prev) =>
                       prev?.sessionId === s.id ? null : prev,
                     );

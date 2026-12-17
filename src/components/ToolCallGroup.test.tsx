@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_STATUS_HOLD_MS } from "../utils/stabilizeLiveStatus";
 import {
   shortenToolTitle,
   ToolCallGroup,
@@ -13,11 +14,13 @@ function StatefulToolCallGroup({
   groupKey = "g1",
   defaultExpanded = false,
   workingDir,
+  isLive = false,
 }: {
   items: ToolCallGroupItem[];
   groupKey?: string;
   defaultExpanded?: boolean;
   workingDir?: string | null;
+  isLive?: boolean;
 }) {
   const [groupExpanded, setGroupExpanded] = useState(defaultExpanded);
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>(
@@ -34,6 +37,7 @@ function StatefulToolCallGroup({
         setExpandedItems((prev) => ({ ...prev, [key]: !prev[key] }))
       }
       workingDir={workingDir}
+      isLive={isLive}
     />
   );
 }
@@ -268,5 +272,71 @@ describe("ToolCallGroup", () => {
     expect(
       screen.getByRole("button", { name: /read_file: src-tauri\/Cargo\.toml/i }),
     ).toBeInTheDocument();
+  });
+
+  it("holds Executing tools state across brief gaps between sequential tools when live", () => {
+    vi.useFakeTimers();
+    try {
+      const runningItems: ToolCallGroupItem[] = [
+        {
+          key: "tc-1",
+          toolCall: {
+            toolCallId: "tc-1",
+            name: "read_file",
+            title: "a.ts",
+            kind: "read",
+            status: "completed",
+          },
+        },
+        {
+          key: "tc-2",
+          toolCall: {
+            toolCallId: "tc-2",
+            name: "read_file",
+            title: "b.ts",
+            kind: "read",
+            status: "in_progress",
+          },
+        },
+      ];
+
+      const completedItems: ToolCallGroupItem[] = [
+        runningItems[0],
+        {
+          key: "tc-2",
+          toolCall: {
+            ...runningItems[1].toolCall,
+            status: "completed",
+          },
+        },
+      ];
+
+      const { rerender } = render(
+        <StatefulToolCallGroup items={runningItems} isLive={true} />,
+      );
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(screen.getByText("running")).toBeInTheDocument();
+
+      // Tool 2 finishes while turn is still live -> holds Executing tools instead of flickering
+      rerender(<StatefulToolCallGroup items={completedItems} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      expect(screen.getByText("running")).toBeInTheDocument();
+
+      // After hold window with no new tools -> settles cleanly to Used 2 tools / completed
+      act(() => {
+        vi.advanceTimersByTime(DEFAULT_STATUS_HOLD_MS);
+      });
+      expect(screen.getByText("Used 2 tools")).toBeInTheDocument();
+      expect(screen.getByText("completed")).toBeInTheDocument();
+
+      // If another tool starts and then the turn ends (isLive=false), settles immediately
+      rerender(<StatefulToolCallGroup items={runningItems} isLive={true} />);
+      expect(screen.getByText("Executing tools")).toBeInTheDocument();
+      rerender(<StatefulToolCallGroup items={completedItems} isLive={false} />);
+      expect(screen.getByText("Used 2 tools")).toBeInTheDocument();
+      expect(screen.getByText("completed")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

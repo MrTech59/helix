@@ -205,6 +205,10 @@ import {
 } from "../utils/sessionScrollState";
 import { setPerfContext } from "../utils/perfMonitor";
 import {
+  useStabilizedActivityPhase,
+  type LiveActivityDisplayPhase,
+} from "../utils/stabilizeLiveStatus";
+import {
   buildLinkableSourceControlItems,
   buildSlashCommands,
   filterResumeTargets,
@@ -753,9 +757,22 @@ export default function SessionView({
   >({});
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
-  const [liveActivityPhase, setLiveActivityPhase] = useState<
-    "working" | "thinking" | "tool" | "responding"
-  >("working");
+  const [liveActivityPhase, setLiveActivityPhase] =
+    useState<LiveActivityDisplayPhase>("working");
+  const hasRunningTool = toolCalls.some((tc) =>
+    ["pending", "in_progress", "running"].includes(tc.status.toLowerCase()),
+  );
+  const rawDisplayPhase: LiveActivityDisplayPhase = hasRunningTool
+    ? "tool"
+    : liveActivityPhase === "thinking" && toolCalls.length === 0
+      ? "thinking"
+      : liveActivityPhase === "responding"
+        ? "responding"
+        : "working";
+  const displayedActivityPhase = useStabilizedActivityPhase(
+    rawDisplayPhase,
+    isLoading,
+  );
   const [teamworkEnabled, setTeamworkEnabled] = useState(false);
   const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
   const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
@@ -5419,6 +5436,7 @@ export default function SessionView({
                   expandedItems={expandedToolCalls}
                   onToggleItem={toggleToolCallItem}
                   workingDir={projectWorkingDir}
+                  isLive={isLoading}
                 />
               )}
               {teamworkCardInsertIndex === messages.length &&
@@ -5435,11 +5453,6 @@ export default function SessionView({
           />
         ))}
         {(() => {
-          const hasRunningTool = toolCalls.some((tc) =>
-            ["pending", "in_progress", "running"].includes(
-              tc.status.toLowerCase(),
-            ),
-          );
           const thoughtRenderedAboveLastAssistant =
             !isLoading &&
             Boolean(activeSettings.showThinking && streamingThought) &&
@@ -5450,9 +5463,8 @@ export default function SessionView({
             !thoughtRenderedAboveLastAssistant;
           const isInitialThinking =
             isLoading &&
-            !hasRunningTool &&
             toolCalls.length === 0 &&
-            liveActivityPhase === "thinking";
+            displayedActivityPhase === "thinking";
           const showStandaloneThoughtCard =
             activeSettings.showThinking &&
             Boolean(streamingThought) &&
@@ -5504,9 +5516,10 @@ export default function SessionView({
             );
           }
 
-          const statusLabel = hasRunningTool
+          const isShowingToolPhase = displayedActivityPhase === "tool";
+          const statusLabel = isShowingToolPhase
             ? "Running tool…"
-            : liveActivityPhase === "responding"
+            : displayedActivityPhase === "responding"
               ? "Responding…"
               : "Working…";
 
@@ -5553,7 +5566,7 @@ export default function SessionView({
                       style={{ animationDelay: "300ms" }}
                     />
                   </span>
-                  {hasRunningTool ? (
+                  {isShowingToolPhase ? (
                     <Wrench className="h-3.5 w-3.5 text-primary/80 shrink-0" />
                   ) : (
                     <Sparkles className="h-3.5 w-3.5 text-primary/80 shrink-0" />

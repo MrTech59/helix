@@ -746,7 +746,7 @@ describe("SessionView", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Running tool…")).toBeInTheDocument();
 
-    // Tool completes -> status moves to "Working…" and does NOT revert to "Thinking…"
+    // Tool completes -> holds "Running tool…" briefly to prevent flicker, then settles to "Working…" without reverting to "Thinking…"
     act(() => {
       listeners["prompt-update"]({
         payload: {
@@ -760,7 +760,12 @@ describe("SessionView", () => {
       });
     });
     expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
-    expect(screen.getByText("Working…")).toBeInTheDocument();
+    expect(screen.getByText("Running tool…")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText("Working…")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
 
     // Assistant text streams -> status shows "Responding…"
     act(() => {

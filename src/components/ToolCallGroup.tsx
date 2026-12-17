@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import type { ToolCallState } from "../types";
+import { useStabilizedLiveActive } from "../utils/stabilizeLiveStatus";
 
 export interface ToolCallGroupItem {
   key: string;
@@ -26,6 +27,7 @@ export interface ToolCallGroupProps {
   expandedItems: Record<string, boolean>;
   onToggleItem: (itemKey: string) => void;
   workingDir?: string | null;
+  isLive?: boolean;
 }
 
 function getToolStatusMeta(status: string) {
@@ -276,24 +278,8 @@ export function ToolCallGroup({
   expandedItems,
   onToggleItem,
   workingDir,
+  isLive = false,
 }: ToolCallGroupProps) {
-  if (items.length === 0) return null;
-
-  if (items.length === 1) {
-    const only = items[0];
-    return (
-      <div className="rounded-lg border border-border bg-card/60 text-xs overflow-hidden">
-        <ToolCallRow
-          tc={only.toolCall}
-          itemKey={only.key}
-          isExpanded={!!expandedItems[only.key]}
-          onToggle={onToggleItem}
-          workingDir={workingDir}
-        />
-      </div>
-    );
-  }
-
   let activeCount = 0;
   let failedCount = 0;
   let completedCount = 0;
@@ -311,11 +297,33 @@ export function ToolCallGroup({
     }
   }
 
+  const effectiveActive = useStabilizedLiveActive(
+    items.length > 1 && activeCount > 0,
+    isLive && items.length > 1,
+  );
+
+  if (items.length === 0) return null;
+
+  if (items.length === 1) {
+    const only = items[0];
+    return (
+      <div className="rounded-lg border border-border bg-card/60 text-xs overflow-hidden">
+        <ToolCallRow
+          tc={only.toolCall}
+          itemKey={only.key}
+          isExpanded={!!expandedItems[only.key]}
+          onToggle={onToggleItem}
+          workingDir={workingDir}
+        />
+      </div>
+    );
+  }
+
   const currentTc = currentItem.toolCall;
 
   let summaryStatusText: string;
   let summaryBadgeClass: string;
-  if (activeCount > 0) {
+  if (effectiveActive) {
     summaryStatusText = activeCount > 1 ? `${activeCount} running` : "running";
     summaryBadgeClass =
       "bg-primary/15 text-primary border-primary/30 animate-pulse";
@@ -348,7 +356,7 @@ export function ToolCallGroup({
             <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
           <Wrench className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          {activeCount > 0 ? (
+          {effectiveActive ? (
             <>
               <span className="font-medium text-foreground truncate">
                 Executing tools

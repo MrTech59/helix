@@ -271,9 +271,9 @@ describe("App", () => {
     expect(chatOneReply).toBeInTheDocument();
 
     const headingsBefore = screen.getAllByRole("heading", { level: 2 });
-    const chatOneTile = headingsBefore[1].closest("[class*='min-h-0']")!
+    const chatOneTile = headingsBefore[0].closest("[class*='min-h-0']")!
       .parentElement!;
-    const chatTwoTile = headingsBefore[2].closest("[class*='min-h-0']")!
+    const chatTwoTile = headingsBefore[1].closest("[class*='min-h-0']")!
       .parentElement!;
     expect(chatTwoTile.className).toContain("border-primary/45");
     expect(chatOneTile.className).toContain("border-transparent");
@@ -286,15 +286,14 @@ describe("App", () => {
     ).toBeInTheDocument();
     const headings = screen.getAllByRole("heading", { level: 2 });
     expect(headings.map((h) => h.textContent)).toEqual([
-      "Helix",
       "Chat One",
       "Chat Two",
     ]);
 
     // Dragging Chat One's header onto Chat Two swaps their tile positions
-    const tileOne = headings[1].closest("[data-tile-session-id]") as HTMLElement;
-    const tileTwo = headings[2].closest("[data-tile-session-id]") as HTMLElement;
-    const tileOneHeader = headings[1].closest("[class*='border-b']") as HTMLElement;
+    const tileOne = headings[0].closest("[data-tile-session-id]") as HTMLElement;
+    const tileTwo = headings[1].closest("[data-tile-session-id]") as HTMLElement;
+    const tileOneHeader = headings[0].closest("[class*='border-b']") as HTMLElement;
 
     vi.spyOn(tileOne, "getBoundingClientRect").mockReturnValue({
       left: 0,
@@ -325,7 +324,6 @@ describe("App", () => {
 
     const swappedHeadings = screen.getAllByRole("heading", { level: 2 });
     expect(swappedHeadings.map((h) => h.textContent)).toEqual([
-      "Helix",
       "Chat Two",
       "Chat One",
     ]);
@@ -1141,7 +1139,6 @@ describe("App", () => {
     await waitFor(() => {
       const headings = screen.getAllByRole("heading", { level: 2 });
       expect(headings.map((h) => h.textContent)).toEqual([
-        "Helix",
         "Chat One",
         "Chat Two",
       ]);

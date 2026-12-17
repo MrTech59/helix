@@ -629,4 +629,49 @@ describe("SessionTabBar", () => {
       screen.queryByRole("dialog", { name: "All open tabs" }),
     ).not.toBeInTheDocument();
   });
+
+  it("switches tabs when clicking anywhere on the tab container without firing on close button clicks", async () => {
+    const user = userEvent.setup();
+    const onSelectSession = vi.fn();
+    const onCloseSession = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s2: { isLoading: true, hasPendingPermission: false },
+        }}
+        onSelectSession={onSelectSession}
+        onCloseSession={onCloseSession}
+      />,
+    );
+
+    const tabButton = screen.getByRole("button", {
+      name: quickChatSession.title,
+    });
+    const tabContainer = tabButton.parentElement!;
+
+    // Clicking the outer tab container (e.g. padding / empty space) switches tabs
+    await user.click(tabContainer);
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenLastCalledWith(quickChatSession);
+
+    // Clicking the status dot inside the tab also switches tabs
+    await user.click(screen.getByTestId("tab-status-dot-s2"));
+    expect(onSelectSession).toHaveBeenCalledTimes(2);
+
+    // Clicking the title button itself switches tabs once (no double fire)
+    await user.click(tabButton);
+    expect(onSelectSession).toHaveBeenCalledTimes(3);
+
+    // Clicking the close button closes without selecting the tab
+    await user.click(
+      screen.getByRole("button", { name: `Close tab ${quickChatSession.title}` }),
+    );
+    expect(onCloseSession).toHaveBeenCalledWith("s2");
+    expect(onSelectSession).toHaveBeenCalledTimes(3);
+  });
 });
