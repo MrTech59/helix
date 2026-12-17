@@ -5059,5 +5059,94 @@ describe("SessionView", () => {
         );
       });
     });
+
+    it("groups consecutive persisted tool calls into a single expandable line", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-u1",
+          session_id: "s1",
+          role: "user",
+          content: "commit changes and tag for release",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "m-t1",
+          session_id: "s1",
+          role: "tool",
+          content: JSON.stringify({
+            toolCallId: "tc-1",
+            name: "run_command",
+            title: "git status",
+            kind: "execute",
+            status: "completed",
+            command: "git status",
+            output: "clean",
+          }),
+          created_at: "2026-01-01T00:00:01Z",
+        },
+        {
+          id: "m-t2",
+          session_id: "s1",
+          role: "tool",
+          content: JSON.stringify({
+            toolCallId: "tc-2",
+            name: "read_file",
+            title: "package.json",
+            kind: "read",
+            status: "completed",
+            command: "package.json",
+            output: '{"version":"1.0.0"}',
+          }),
+          created_at: "2026-01-01T00:00:02Z",
+        },
+        {
+          id: "m-t3",
+          session_id: "s1",
+          role: "tool",
+          content: JSON.stringify({
+            toolCallId: "tc-3",
+            name: "edit_file",
+            title: "Cargo.toml",
+            kind: "edit",
+            status: "completed",
+            command: "Cargo.toml",
+            output: "updated",
+          }),
+          created_at: "2026-01-01T00:00:03Z",
+        },
+        {
+          id: "m-a1",
+          session_id: "s1",
+          role: "assistant",
+          content: "All changes committed and tagged.",
+          created_at: "2026-01-01T00:00:04Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      // Collapsed by default: shows latest tool call + count, hides earlier ones
+      const groupBtn = await screen.findByRole("button", {
+        name: /edit_file: Cargo\.toml/i,
+      });
+      expect(screen.getByText("3 tools")).toBeInTheDocument();
+      expect(screen.queryByText(/run_command: git status/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/read_file: package\.json/i)).not.toBeInTheDocument();
+
+      // Expanding reveals individual tool calls
+      await user.click(groupBtn);
+      const firstToolBtn = screen.getByRole("button", {
+        name: /run_command: git status/i,
+      });
+      expect(firstToolBtn).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /read_file: package\.json/i }),
+      ).toBeInTheDocument();
+
+      // Expanding an individual tool call shows its command & output
+      await user.click(firstToolBtn);
+      expect(screen.getByText("clean")).toBeInTheDocument();
+    });
   });
 });

@@ -150,6 +150,10 @@ import {
 } from "./QuestionChoiceCard";
 import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
 import { isTeamworkStatusWorking } from "./ProjectSidebar";
+import {
+  ToolCallGroup,
+  type ToolCallGroupItem,
+} from "./ToolCallGroup";
 import { cn } from "../lib/utils";
 import {
   computeMessageDurationMs,
@@ -584,6 +588,9 @@ export default function SessionView({
   const [swarmMembers, setSwarmMembers] = useState<SwarmMemberSnapshot[]>([]);
   const [planEntries, setPlanEntries] = useState<PlanEntry[]>([]);
   const [expandedToolCalls, setExpandedToolCalls] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedToolCallGroups, setExpandedToolCallGroups] = useState<
     Record<string, boolean>
   >({});
   const [streamingThought, setStreamingThought] = useState("");
@@ -2627,6 +2634,7 @@ export default function SessionView({
       setLiveCompactions([]);
       setPlanEntries([]);
       setExpandedToolCalls({});
+      setExpandedToolCallGroups({});
       turnTimingRef.current = {
         turnStartMs: Date.now(),
         firstTokenRecorded: false,
@@ -3694,121 +3702,18 @@ export default function SessionView({
     ["running", "pending", "in_progress"].includes(r.status.toLowerCase()),
   ).length;
 
-  const renderToolCallCard = (tc: ToolCallState, key: string) => {
-    const isExpanded = !!expandedToolCalls[key];
-    const statusLower = tc.status.toLowerCase();
-    const isSuccess = statusLower === "completed";
-    const isFailure =
-      statusLower === "failed" ||
-      statusLower === "error" ||
-      statusLower === "cancelled";
-    const isActive =
-      statusLower === "pending" ||
-      statusLower === "in_progress" ||
-      statusLower === "running";
-    const badgeClass = isSuccess
-      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-      : isFailure
-        ? "bg-destructive/15 text-destructive border-destructive/30"
-        : isActive
-          ? "bg-primary/15 text-primary  border-primary/30 animate-pulse"
-          : "bg-muted text-muted-foreground border-border";
-    const isTerminal =
-      tc.kind === "execute" || tc.name === "terminal" || Boolean(tc.command);
-    const label =
-      tc.name && tc.name !== tc.title ? `${tc.name}: ${tc.title}` : tc.title;
+  const toggleToolCallItem = (itemKey: string) => {
+    setExpandedToolCalls((prev) => ({
+      ...prev,
+      [itemKey]: !prev[itemKey],
+    }));
+  };
 
-    return (
-      <div
-        key={key}
-        className="rounded-lg border border-border bg-card/60 text-xs overflow-hidden"
-      >
-        <button
-          type="button"
-          aria-expanded={isExpanded}
-          onClick={() =>
-            setExpandedToolCalls((prev) => ({
-              ...prev,
-              [key]: !prev[key],
-            }))
-          }
-          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent/50 transition-colors text-left"
-        >
-          <span className="flex items-center gap-1.5 min-w-0">
-            {isExpanded ? (
-              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            )}
-            {isTerminal && (
-              <Terminal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            )}
-            <span className="font-mono truncate">{label}</span>
-            {tc.kind && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
-                {tc.kind}
-              </span>
-            )}
-          </span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded border text-[11px] font-medium shrink-0",
-              badgeClass,
-            )}
-          >
-            {tc.status}
-          </span>
-        </button>
-        {isExpanded && (
-          <div className="px-3 py-2 border-t border-border/60 bg-muted/20 space-y-2">
-            {tc.command && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {isTerminal ? "Command" : "Input / Command"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Copy command"
-                    title="Copy command"
-                    onClick={() => {
-                      if (tc.command) {
-                        void navigator.clipboard?.writeText(tc.command);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground"
-                  >
-                    <Copy className="h-3 w-3" />
-                    Copy
-                  </button>
-                </div>
-                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
-                  {isTerminal && (
-                    <span className="select-none text-muted-foreground">$ </span>
-                  )}
-                  <span>{tc.command}</span>
-                </pre>
-              </div>
-            )}
-            {tc.output && (
-              <div className="space-y-1">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Output
-                </div>
-                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-72 overflow-auto whitespace-pre-wrap break-words">
-                  {tc.output}
-                </pre>
-              </div>
-            )}
-            {!tc.command && !tc.output && (
-              <p className="text-[11px] text-muted-foreground">
-                No additional details recorded.
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-    );
+  const toggleToolCallGroup = (groupKey: string) => {
+    setExpandedToolCallGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
   };
 
   useEffect(() => {
@@ -4616,6 +4521,73 @@ export default function SessionView({
               });
             }
           };
+          const visibleEntries: Array<
+            | { kind: "message"; msg: Message; idx: number }
+            | {
+                kind: "toolGroup";
+                groupKey: string;
+                items: ToolCallGroupItem[];
+                firstIdx: number;
+              }
+          > = [];
+          let pendingToolItems: ToolCallGroupItem[] = [];
+          let pendingToolGroupKey = "";
+          let pendingToolFirstIdx = -1;
+          const flushPendingTools = () => {
+            if (pendingToolItems.length > 0) {
+              visibleEntries.push({
+                kind: "toolGroup",
+                groupKey: pendingToolGroupKey,
+                items: pendingToolItems,
+                firstIdx: pendingToolFirstIdx,
+              });
+              pendingToolItems = [];
+              pendingToolGroupKey = "";
+              pendingToolFirstIdx = -1;
+            }
+          };
+          for (
+            let visibleOffset = 0;
+            visibleOffset < visibleMessages.length;
+            visibleOffset++
+          ) {
+            const msg = visibleMessages[visibleOffset];
+            const idx = visibleStartIdx + visibleOffset;
+            if (idx === teamworkCardInsertIndex && teamworkMissionCardNode) {
+              flushPendingTools();
+            }
+            if (msg.role === "subagent") {
+              if (idx === teamworkCardInsertIndex && teamworkMissionCardNode) {
+                visibleEntries.push({ kind: "message", msg, idx });
+              }
+              continue;
+            }
+            if (msg.role === "tool") {
+              if (activeSettings.showToolCalls) {
+                const parsedTc = parsePersistedToolCall(msg.content);
+                if (parsedTc) {
+                  if (pendingToolItems.length === 0) {
+                    pendingToolGroupKey = `tool-group-${msg.id}`;
+                    pendingToolFirstIdx = idx;
+                  }
+                  pendingToolItems.push({
+                    key: `msg-${msg.id}`,
+                    toolCall: parsedTc,
+                  });
+                }
+              } else if (
+                idx === teamworkCardInsertIndex &&
+                teamworkMissionCardNode
+              ) {
+                visibleEntries.push({ kind: "message", msg, idx });
+              }
+              continue;
+            }
+            flushPendingTools();
+            visibleEntries.push({ kind: "message", msg, idx });
+          }
+          flushPendingTools();
+
           return (
             <>
               {hiddenMessageCount > 0 && (
@@ -4631,8 +4603,34 @@ export default function SessionView({
                   </Button>
                 </div>
               )}
-              {visibleMessages.map((msg, visibleOffset) => {
-                const idx = visibleStartIdx + visibleOffset;
+              {visibleEntries.map((entry) => {
+                if (entry.kind === "toolGroup") {
+                  const groupNode = (
+                    <ToolCallGroup
+                      key={entry.groupKey}
+                      groupKey={entry.groupKey}
+                      items={entry.items}
+                      isGroupExpanded={!!expandedToolCallGroups[entry.groupKey]}
+                      onToggleGroup={toggleToolCallGroup}
+                      expandedItems={expandedToolCalls}
+                      onToggleItem={toggleToolCallItem}
+                      workingDir={projectWorkingDir}
+                    />
+                  );
+                  if (
+                    entry.firstIdx === teamworkCardInsertIndex &&
+                    teamworkMissionCardNode
+                  ) {
+                    return (
+                      <Fragment key={entry.groupKey}>
+                        {teamworkMissionCardNode}
+                        {groupNode}
+                      </Fragment>
+                    );
+                  }
+                  return groupNode;
+                }
+                const { msg, idx } = entry;
                 const renderedMsg = (() => {
           if (msg.role === "subagent") {
             return null;
@@ -4645,10 +4643,7 @@ export default function SessionView({
             );
           }
           if (msg.role === "tool") {
-            if (!activeSettings.showToolCalls) return null;
-            const parsedTc = parsePersistedToolCall(msg.content);
-            if (!parsedTc) return null;
-            return renderToolCallCard(parsedTc, `msg-${msg.id}`);
+            return null;
           }
           if (msg.role === "plan") {
             let parsedPlan: PlanEntry[] = [];
@@ -5086,9 +5081,18 @@ export default function SessionView({
                 <PlanChecklistCard entries={planEntries} isLive={isLoading} />
               )}
               {activeSettings.showToolCalls && toolCalls.length > 0 && (
-                <div className="space-y-1.5">
-                  {toolCalls.map((tc) => renderToolCallCard(tc, tc.toolCallId))}
-                </div>
+                <ToolCallGroup
+                  groupKey="live-tool-calls"
+                  items={toolCalls.map((tc) => ({
+                    key: tc.toolCallId,
+                    toolCall: tc,
+                  }))}
+                  isGroupExpanded={!!expandedToolCallGroups["live-tool-calls"]}
+                  onToggleGroup={toggleToolCallGroup}
+                  expandedItems={expandedToolCalls}
+                  onToggleItem={toggleToolCallItem}
+                  workingDir={projectWorkingDir}
+                />
               )}
               {teamworkCardInsertIndex === messages.length &&
                 teamworkMissionCardNode}
