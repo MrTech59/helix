@@ -8,6 +8,7 @@ import {
   type AppearanceSettings,
 } from "../settings";
 import * as api from "../api";
+import * as updater from "../updater";
 
 import * as backend from "../backend";
 
@@ -603,6 +604,37 @@ describe("SettingsModal", () => {
       ).not.toBeInTheDocument();
     } finally {
       vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    }
+  });
+
+  it("shows the underlying error detail when an update check fails", async () => {
+    const user = userEvent.setup();
+    const spy = vi
+      .spyOn(updater, "checkForAppUpdate")
+      .mockRejectedValueOnce(new Error("404 Not Found"));
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          initialTab="about"
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await user.click(
+        screen.getByRole("button", { name: /Check for updates/i }),
+      );
+      expect(
+        await screen.findByText("Update check failed: 404 Not Found"),
+      ).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
     }
   });
 });

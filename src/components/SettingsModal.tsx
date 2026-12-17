@@ -1207,7 +1207,19 @@ export default function SettingsModal({
                                   setUpToDateMessage("You're up to date");
                                 }
                               })
-                              .catch(() => setLocalUpdateError("Update check failed"))
+                              .catch((err) => {
+                                const detail =
+                                  err instanceof Error
+                                    ? err.message
+                                    : typeof err === "string"
+                                      ? err
+                                      : "";
+                                setLocalUpdateError(
+                                  detail.trim()
+                                    ? `Update check failed: ${detail.trim()}`
+                                    : "Update check failed",
+                                );
+                              })
                               .finally(() => setCheckingUpdate(false));
                           }}
                         >
