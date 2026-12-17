@@ -1,0 +1,123 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import IssuesPanel from "./IssuesPanel";
+import * as api from "../../api";
+
+vi.mock("../../api", async () => {
+  const actual = await vi.importActual<typeof import("../../api")>("../../api");
+  return {
+    ...actual,
+    listIssues: vi.fn(),
+    getIssue: vi.fn(),
+    updateIssueState: vi.fn(),
+    commentIssue: vi.fn(),
+    startSessionFromIssue: vi.fn(),
+  };
+});
+
+const ADO_CAPS = {
+  create: true,
+  comment: true,
+  setState: true,
+  labels: true,
+  workItemTypes: true,
+  linkedPullRequests: true,
+};
+
+describe("IssuesPanel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.listIssues).mockResolvedValue({
+      items: [
+        {
+          provider: "azure_devops",
+          key: "1001",
+          displayKey: "AB#1001",
+          title: "Fix billing timeout",
+          url: "https://dev.azure.com/myorg/MyProj/_workitems/edit/1001",
+          state: "Active",
+          stateCategory: "in_progress",
+          workItemType: "Bug",
+          author: { login: "jane@corp.com", displayName: "Jane Doe" },
+          assignees: [],
+          labels: [{ name: "backend" }],
+          commentCount: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-02T00:00:00Z",
+        },
+      ],
+      hasMore: false,
+      capabilities: ADO_CAPS,
+    });
+    vi.mocked(api.getIssue).mockResolvedValue({
+      summary: {
+        provider: "azure_devops",
+        key: "1001",
+        displayKey: "AB#1001",
+        title: "Fix billing timeout",
+        url: "https://dev.azure.com/myorg/MyProj/_workitems/edit/1001",
+        state: "Active",
+        stateCategory: "in_progress",
+        workItemType: "Bug",
+        author: { login: "jane@corp.com", displayName: "Jane Doe" },
+        assignees: [],
+        labels: [{ name: "backend" }],
+        commentCount: 0,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
+      },
+      body: "Repro steps for timeout",
+      states: [
+        { name: "New", category: "open" },
+        { name: "Active", category: "in_progress" },
+        { name: "Resolved", category: "closed" },
+      ],
+      comments: [],
+      linkedPullRequests: [],
+      capabilities: ADO_CAPS,
+    });
+    vi.mocked(api.startSessionFromIssue).mockResolvedValue({
+      id: "sess-99",
+      project_id: "proj-1",
+      title: "AB#1001: Fix billing timeout",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "",
+      updated_at: "",
+    });
+  });
+
+  it("renders ADO work items, opens detail, and starts a session", async () => {
+    const onSessionCreated = vi.fn();
+    render(
+      <IssuesPanel
+        projectId="proj-1"
+        binding={{
+          projectId: "proj-1",
+          provider: "azure_devops",
+          host: "dev.azure.com",
+          repoPath: "myorg/MyProj/my-repo",
+          issueScope: "myorg/MyProj",
+          defaultBranch: "main",
+          autoDetected: true,
+          enabled: true,
+          updatedAt: "",
+        }}
+        onSessionCreated={onSessionCreated}
+      />,
+    );
+
+    expect(await screen.findByText("Fix billing timeout")).toBeInTheDocument();
+    expect(screen.getByText("AB#1001")).toBeInTheDocument();
+    expect(screen.getByText("Bug")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Fix billing timeout"));
+    expect(await screen.findByText("Repro steps for timeout")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Work on this in Session/i }));
+    await waitFor(() => {
+      expect(api.startSessionFromIssue).toHaveBeenCalledWith("proj-1", "1001", true);
+      expect(onSessionCreated).toHaveBeenCalledWith("sess-99");
+    });
+  });
+});

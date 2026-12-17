@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  GitBranch,
   Globe,
   Info,
   KeyRound,
@@ -62,11 +63,13 @@ import { Input } from "./ui/input";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import SecretsPanel from "./SecretsPanel";
 import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
+import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
 
 export type SettingsTab =
   | "chat"
   | "agents"
   | "secrets"
+  | "source_control"
   | "memory"
   | "browser"
   | "appearance"
@@ -403,6 +406,7 @@ export default function SettingsModal({
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "agents", label: "ACP Agents", icon: Bot },
     { id: "secrets", label: "Secrets", icon: KeyRound },
+    { id: "source_control", label: "Source Control", icon: GitBranch },
     { id: "memory", label: "Memory", icon: Brain },
     { id: "browser", label: "Browser", icon: Globe },
     { id: "appearance", label: "Appearance", icon: Palette },
@@ -473,6 +477,7 @@ export default function SettingsModal({
               />
             )}
             {activeTab === "secrets" && <SecretsPanel />}
+            {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div className="mb-1">

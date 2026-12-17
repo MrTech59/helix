@@ -10,8 +10,11 @@ vi.mock("../api", () => ({
   createSkill: vi.fn(),
   deletePermissionRule: vi.fn(),
   deleteProject: vi.fn(),
+  deleteProjectSourceControl: vi.fn(),
   deleteSession: vi.fn(),
   deleteSkill: vi.fn(),
+  detectProjectSourceControl: vi.fn().mockResolvedValue(null),
+  getProjectSourceControl: vi.fn().mockResolvedValue(null),
   listAgentConnections: vi.fn(),
   listMcpServers: vi.fn(),
   listPermissionRules: vi.fn(),
@@ -22,6 +25,7 @@ vi.mock("../api", () => ({
   updateProject: vi.fn(),
   updateProjectMcpServers: vi.fn(),
   updateProjectMemory: vi.fn(),
+  updateProjectSourceControl: vi.fn(),
   updateSkill: vi.fn(),
 }));
 

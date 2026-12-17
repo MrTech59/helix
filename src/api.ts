@@ -7,19 +7,29 @@ import type {
   AgentConnection,
   AgentTestResult,
   AppControlConfig,
+  AuthProbeResult,
   AvailableCommand,
   BrowserConfig,
   BrowserState,
   BulkAgentSpec,
+  CreateIssueInput,
+  CreatePullRequestInput,
   DetectedAcpAgent,
+  DetectedRepository,
   DetectedShell,
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
+  FileChangeEntry,
   FilesystemEntry,
   FilesystemListResponse,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
   HindsightBank,
+  IssueComment,
+  IssueDetail,
+  IssueListFilter,
+  IssuePage,
+  IssueSummary,
   McpServer,
   MemoryConfig,
   MemoryHealth,
@@ -31,14 +41,23 @@ import type {
   PermissionRule,
   PermissionScope,
   Project,
+  ProjectGitBranches,
+  ProjectSourceControl,
   PromptAttachment,
+  PullRequestComment,
+  PullRequestDetail,
+  PullRequestListFilter,
+  PullRequestPage,
+  PullRequestSummary,
   SecretMetadata,
   SecretStoreInfo,
   SecretSummary,
   Session,
   SessionConfigOption,
   SessionLiveState,
+  SessionSourceControlLink,
   Skill,
+  SourceControlConfig,
   StartTeamworkRunInput,
   SubagentActivitySnapshot,
   SwarmMemberSnapshot,
@@ -982,3 +1001,225 @@ export const addTeamworkNote = (
 export const mergeTeamworkTaskWorktree = (
   taskId: string,
 ): Promise<TeamworkTask> => invoke("merge_teamwork_task_worktree", { taskId });
+
+// Source Control (GitHub & Azure DevOps Pull Requests & Issues / Work Items)
+export const listSourceControlConfigs = (): Promise<SourceControlConfig[]> =>
+  invoke("list_source_control_configs");
+
+export const upsertSourceControlConfig = (
+  provider: string,
+  host: string,
+  authMode: string,
+  tokenRef: string,
+  enabled: boolean,
+): Promise<SourceControlConfig> =>
+  invoke("upsert_source_control_config", {
+    provider,
+    host,
+    authMode,
+    tokenRef,
+    enabled,
+  });
+
+export const deleteSourceControlConfig = (id: string): Promise<void> =>
+  invoke("delete_source_control_config", { id });
+
+export const testSourceControlConnection = (
+  provider: string,
+  host: string,
+  organizationHint?: string | null,
+): Promise<AuthProbeResult> =>
+  invoke("test_source_control_connection", {
+    provider,
+    host,
+    organizationHint: organizationHint ?? null,
+  });
+
+export const detectProjectSourceControl = (
+  projectId: string,
+): Promise<DetectedRepository | null> =>
+  invoke("detect_project_source_control", { projectId });
+
+export const getProjectGitBranches = (
+  projectId: string,
+): Promise<ProjectGitBranches> =>
+  invoke("get_project_git_branches", { projectId });
+
+export const getProjectSourceControl = (
+  projectId: string,
+): Promise<ProjectSourceControl | null> =>
+  invoke("get_project_source_control", { projectId });
+
+export const updateProjectSourceControl = (
+  projectId: string,
+  provider: string,
+  host: string,
+  repoPath: string,
+  issueScope: string,
+  defaultBranch: string,
+  enabled: boolean,
+): Promise<ProjectSourceControl> =>
+  invoke("update_project_source_control", {
+    projectId,
+    provider,
+    host,
+    repoPath,
+    issueScope,
+    defaultBranch,
+    enabled,
+  });
+
+export const deleteProjectSourceControl = (projectId: string): Promise<void> =>
+  invoke("delete_project_source_control", { projectId });
+
+export const listPullRequests = (
+  projectId: string,
+  filter?: PullRequestListFilter,
+): Promise<PullRequestPage> =>
+  invoke("list_pull_requests", { projectId, filter: filter ?? null });
+
+export const getPullRequest = (
+  projectId: string,
+  number: number,
+): Promise<PullRequestDetail> =>
+  invoke("get_pull_request", { projectId, number });
+
+export const getPullRequestDiff = (
+  projectId: string,
+  number: number,
+): Promise<FileChangeEntry[]> =>
+  invoke("get_pull_request_diff", { projectId, number });
+
+export const createPullRequest = (
+  projectId: string,
+  input: CreatePullRequestInput,
+  sessionId?: string | null,
+): Promise<PullRequestSummary> =>
+  invoke("create_pull_request", {
+    projectId,
+    input,
+    sessionId: sessionId ?? null,
+  });
+
+export const commentPullRequest = (
+  projectId: string,
+  number: number,
+  body: string,
+  threadId?: string | null,
+): Promise<PullRequestComment> =>
+  invoke("comment_pull_request", {
+    projectId,
+    number,
+    body,
+    threadId: threadId ?? null,
+  });
+
+export const reviewPullRequest = (
+  projectId: string,
+  number: number,
+  verdict: "approve" | "request_changes" | "comment",
+  body?: string | null,
+): Promise<void> =>
+  invoke("review_pull_request", {
+    projectId,
+    number,
+    verdict,
+    body: body ?? null,
+  });
+
+export const mergePullRequest = (
+  projectId: string,
+  number: number,
+  method?: "merge" | "squash" | "rebase",
+  commitTitle?: string | null,
+): Promise<void> =>
+  invoke("merge_pull_request", {
+    projectId,
+    number,
+    method: method ?? "squash",
+    commitTitle: commitTitle ?? null,
+  });
+
+export const checkoutPullRequestSession = (
+  projectId: string,
+  number: number,
+): Promise<Session> =>
+  invoke("checkout_pull_request_session", { projectId, number });
+
+export const getSessionGitBranch = (
+  sessionId: string,
+): Promise<string | null> => invoke("get_session_git_branch", { sessionId });
+
+export const pushSessionGitBranch = (
+  sessionId: string,
+  branch?: string | null,
+): Promise<string> =>
+  invoke("push_session_git_branch", { sessionId, branch: branch ?? null });
+
+export const listIssues = (
+  projectId: string,
+  filter?: IssueListFilter,
+): Promise<IssuePage> =>
+  invoke("list_issues", { projectId, filter: filter ?? null });
+
+export const getIssue = (
+  projectId: string,
+  key: string,
+): Promise<IssueDetail> => invoke("get_issue", { projectId, key });
+
+export const createIssue = (
+  projectId: string,
+  input: CreateIssueInput,
+): Promise<IssueSummary> => invoke("create_issue", { projectId, input });
+
+export const commentIssue = (
+  projectId: string,
+  key: string,
+  body: string,
+): Promise<IssueComment> =>
+  invoke("comment_issue", { projectId, key, body });
+
+export const updateIssueState = (
+  projectId: string,
+  key: string,
+  state: string,
+): Promise<void> => invoke("update_issue_state", { projectId, key, state });
+
+export const startSessionFromIssue = (
+  projectId: string,
+  key: string,
+  createWorktree = true,
+): Promise<Session> =>
+  invoke("start_session_from_issue", { projectId, key, createWorktree });
+
+export const listSessionSourceControlLinks = (
+  sessionId: string,
+): Promise<SessionSourceControlLink[]> =>
+  invoke("list_session_source_control_links", { sessionId });
+
+export const linkSessionSourceControlItem = (
+  sessionId: string,
+  linkType: "pull_request" | "issue",
+  provider: string,
+  host: string,
+  scope: string,
+  itemKey: string,
+  title: string,
+  url: string,
+  state: string,
+): Promise<SessionSourceControlLink> =>
+  invoke("link_session_source_control_item", {
+    sessionId,
+    linkType,
+    provider,
+    host,
+    scope,
+    itemKey,
+    title,
+    url,
+    state,
+  });
+
+export const unlinkSessionSourceControlItem = (
+  linkId: string,
+): Promise<void> => invoke("unlink_session_source_control_item", { linkId });

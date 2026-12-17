@@ -101,6 +101,12 @@ import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
+import SessionSourceControlChips from "./sourceControl/SessionSourceControlChips";
+import {
+  createPullRequest,
+  getProjectSourceControl,
+  pushSessionGitBranch,
+} from "../api";
 import PermissionRequestCard from "./PermissionRequestCard";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -3416,6 +3422,7 @@ export default function SessionView({
               <span className="truncate">{session.worktree_branch}</span>
             </span>
           )}
+          <SessionSourceControlChips sessionId={session.id} />
           {isNarrowPane || isMobileViewport ? (
             <div ref={headerOverflowRef} className="relative">
               <Button
@@ -6290,6 +6297,28 @@ export default function SessionView({
                   focusedPath={focusedDiffPath}
                   focusRequestId={focusedDiffRequestId}
                   onCommit={(msg) => commitSessionChanges(session.id, msg)}
+                  onCreatePr={
+                    session.project_id
+                      ? async () => {
+                          const pid = session.project_id!;
+                          const branch = await pushSessionGitBranch(session.id);
+                          const binding = await getProjectSourceControl(pid);
+                          const baseBranch = binding?.defaultBranch || "main";
+                          const pr = await createPullRequest(
+                            pid,
+                            {
+                              title: session.title || branch,
+                              body: "",
+                              headBranch: branch,
+                              baseBranch,
+                              isDraft: false,
+                            },
+                            session.id,
+                          );
+                          return `Created PR #${pr.number}: ${pr.title}`;
+                        }
+                      : undefined
+                  }
                 />
               </div>
             ) : sidePanelTab === "subagents" ? (

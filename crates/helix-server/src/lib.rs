@@ -1487,6 +1487,276 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_source_control_configs" => {
+            let res = service::list_source_control_configs(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "upsert_source_control_config" => {
+            let res = service::upsert_source_control_config(
+                db,
+                acp,
+                str_arg(args, "provider")?,
+                str_arg(args, "host")?,
+                opt_str_arg(args, "authMode").unwrap_or_else(|| "auto".to_string()),
+                opt_str_arg(args, "tokenRef").unwrap_or_default(),
+                args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_source_control_config" => {
+            service::delete_source_control_config(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "test_source_control_connection" => {
+            let res = service::test_source_control_connection(
+                db,
+                acp,
+                str_arg(args, "provider")?,
+                str_arg(args, "host")?,
+                opt_str_arg(args, "organizationHint"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "detect_project_source_control" => {
+            let res = service::detect_project_source_control(db, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_project_git_branches" => {
+            let res = service::get_project_git_branches(db, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_project_source_control" => {
+            let res =
+                service::get_project_source_control(db, acp, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_source_control" => {
+            let res = service::update_project_source_control(
+                db,
+                str_arg(args, "projectId")?,
+                str_arg(args, "provider")?,
+                str_arg(args, "host")?,
+                str_arg(args, "repoPath")?,
+                str_arg(args, "issueScope")?,
+                opt_str_arg(args, "defaultBranch").unwrap_or_else(|| "main".to_string()),
+                args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_project_source_control" => {
+            service::delete_project_source_control(db, str_arg(args, "projectId")?).await?;
+            Ok(Value::Null)
+        }
+        "list_pull_requests" => {
+            let filter: Option<helix_core::source_control::PullRequestListFilter> = args
+                .get("filter")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let res =
+                service::list_pull_requests(db, acp, str_arg(args, "projectId")?, filter).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_pull_request" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let res =
+                service::get_pull_request(db, acp, str_arg(args, "projectId")?, number).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_pull_request_diff" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let res =
+                service::get_pull_request_diff(db, acp, str_arg(args, "projectId")?, number)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_pull_request" => {
+            let input: helix_core::source_control::CreatePullRequestInput =
+                serde_json::from_value(
+                    args.get("input")
+                        .cloned()
+                        .ok_or_else(|| "Missing 'input'".to_string())?,
+                )
+                .map_err(|e| format!("Invalid PR input: {}", e))?;
+            let res = service::create_pull_request(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                input,
+                opt_str_arg(args, "sessionId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "comment_pull_request" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let res = service::comment_pull_request(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                str_arg(args, "body")?,
+                opt_str_arg(args, "threadId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "review_pull_request" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            service::review_pull_request(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                str_arg(args, "verdict")?,
+                opt_str_arg(args, "body"),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "merge_pull_request" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            service::merge_pull_request(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                opt_str_arg(args, "method"),
+                opt_str_arg(args, "commitTitle"),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "checkout_pull_request_session" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let res = service::checkout_pull_request_session(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_session_git_branch" => {
+            let res = service::get_session_git_branch(db, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "push_session_git_branch" => {
+            let res = service::push_session_git_branch(
+                db,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "branch"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_issues" => {
+            let filter: Option<helix_core::source_control::IssueListFilter> = args
+                .get("filter")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let res = service::list_issues(db, acp, str_arg(args, "projectId")?, filter).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_issue" => {
+            let res = service::get_issue(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                str_arg(args, "key")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_issue" => {
+            let input: helix_core::source_control::CreateIssueInput = serde_json::from_value(
+                args.get("input")
+                    .cloned()
+                    .ok_or_else(|| "Missing 'input'".to_string())?,
+            )
+            .map_err(|e| format!("Invalid issue input: {}", e))?;
+            let res = service::create_issue(db, acp, str_arg(args, "projectId")?, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "comment_issue" => {
+            let res = service::comment_issue(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                str_arg(args, "key")?,
+                str_arg(args, "body")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_issue_state" => {
+            service::update_issue_state(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                str_arg(args, "key")?,
+                str_arg(args, "state")?,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "start_session_from_issue" => {
+            let res = service::start_session_from_issue(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                str_arg(args, "key")?,
+                args.get("createWorktree")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_session_source_control_links" => {
+            let res =
+                service::list_session_source_control_links(db, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "link_session_source_control_item" => {
+            let res = service::link_session_source_control_item(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "linkType")?,
+                str_arg(args, "provider")?,
+                str_arg(args, "host")?,
+                str_arg(args, "scope")?,
+                str_arg(args, "itemKey")?,
+                opt_str_arg(args, "title").unwrap_or_default(),
+                opt_str_arg(args, "url").unwrap_or_default(),
+                opt_str_arg(args, "state").unwrap_or_default(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "unlink_session_source_control_item" => {
+            service::unlink_session_source_control_item(db, str_arg(args, "linkId")?).await?;
+            Ok(Value::Null)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

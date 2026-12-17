@@ -1725,3 +1725,314 @@ pub async fn merge_teamwork_task_worktree(
     let sink = sink_for(&app);
     helix_core::teamwork::engine::merge_teamwork_task_worktree(Some(&sink), &db, task_id).await
 }
+
+// ===========================================================================
+// Source Control (GitHub & Azure DevOps Pull Requests & Issues / Work Items)
+// ===========================================================================
+
+#[tauri::command]
+pub async fn list_source_control_configs(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::source_control::SourceControlConfig>, String> {
+    service::list_source_control_configs(&db).await
+}
+
+#[tauri::command]
+pub async fn upsert_source_control_config(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    provider: String,
+    host: String,
+    auth_mode: String,
+    token_ref: String,
+    enabled: bool,
+) -> Result<helix_core::source_control::SourceControlConfig, String> {
+    service::upsert_source_control_config(
+        &db,
+        &acp_manager,
+        provider,
+        host,
+        auth_mode,
+        token_ref,
+        enabled,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_source_control_config(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_source_control_config(&db, id).await
+}
+
+#[tauri::command]
+pub async fn test_source_control_connection(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    provider: String,
+    host: String,
+    organization_hint: Option<String>,
+) -> Result<helix_core::source_control::AuthProbeResult, String> {
+    service::test_source_control_connection(&db, &acp_manager, provider, host, organization_hint)
+        .await
+}
+
+#[tauri::command]
+pub async fn detect_project_source_control(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<Option<helix_core::source_control::DetectedRepository>, String> {
+    service::detect_project_source_control(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn get_project_git_branches(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<helix_core::source_control::ProjectGitBranches, String> {
+    service::get_project_git_branches(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn get_project_source_control(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+) -> Result<Option<helix_core::source_control::ProjectSourceControl>, String> {
+    service::get_project_source_control(&db, &acp_manager, project_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn update_project_source_control(
+    db: State<'_, Db>,
+    project_id: String,
+    provider: String,
+    host: String,
+    repo_path: String,
+    issue_scope: String,
+    default_branch: String,
+    enabled: bool,
+) -> Result<helix_core::source_control::ProjectSourceControl, String> {
+    service::update_project_source_control(
+        &db,
+        project_id,
+        provider,
+        host,
+        repo_path,
+        issue_scope,
+        default_branch,
+        enabled,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_project_source_control(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<(), String> {
+    service::delete_project_source_control(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn list_pull_requests(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    filter: Option<helix_core::source_control::PullRequestListFilter>,
+) -> Result<helix_core::source_control::PullRequestPage, String> {
+    service::list_pull_requests(&db, &acp_manager, project_id, filter).await
+}
+
+#[tauri::command]
+pub async fn get_pull_request(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+) -> Result<helix_core::source_control::PullRequestDetail, String> {
+    service::get_pull_request(&db, &acp_manager, project_id, number).await
+}
+
+#[tauri::command]
+pub async fn get_pull_request_diff(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+) -> Result<Vec<service::FileChangeEntry>, String> {
+    service::get_pull_request_diff(&db, &acp_manager, project_id, number).await
+}
+
+#[tauri::command]
+pub async fn create_pull_request(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    input: helix_core::source_control::CreatePullRequestInput,
+    session_id: Option<String>,
+) -> Result<helix_core::source_control::PullRequestSummary, String> {
+    service::create_pull_request(&db, &acp_manager, project_id, input, session_id).await
+}
+
+#[tauri::command]
+pub async fn comment_pull_request(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+    body: String,
+    thread_id: Option<String>,
+) -> Result<helix_core::source_control::PullRequestComment, String> {
+    service::comment_pull_request(&db, &acp_manager, project_id, number, body, thread_id).await
+}
+
+#[tauri::command]
+pub async fn review_pull_request(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+    verdict: String,
+    body: Option<String>,
+) -> Result<(), String> {
+    service::review_pull_request(&db, &acp_manager, project_id, number, verdict, body).await
+}
+
+#[tauri::command]
+pub async fn merge_pull_request(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+    method: Option<String>,
+    commit_title: Option<String>,
+) -> Result<(), String> {
+    service::merge_pull_request(&db, &acp_manager, project_id, number, method, commit_title).await
+}
+
+#[tauri::command]
+pub async fn checkout_pull_request_session(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+) -> Result<Session, String> {
+    service::checkout_pull_request_session(&db, &acp_manager, project_id, number).await
+}
+
+#[tauri::command]
+pub async fn get_session_git_branch(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    service::get_session_git_branch(&db, session_id).await
+}
+
+#[tauri::command]
+pub async fn push_session_git_branch(
+    db: State<'_, Db>,
+    session_id: String,
+    branch: Option<String>,
+) -> Result<String, String> {
+    service::push_session_git_branch(&db, session_id, branch).await
+}
+
+#[tauri::command]
+pub async fn list_issues(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    filter: Option<helix_core::source_control::IssueListFilter>,
+) -> Result<helix_core::source_control::IssuePage, String> {
+    service::list_issues(&db, &acp_manager, project_id, filter).await
+}
+
+#[tauri::command]
+pub async fn get_issue(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    key: String,
+) -> Result<helix_core::source_control::IssueDetail, String> {
+    service::get_issue(&db, &acp_manager, project_id, key).await
+}
+
+#[tauri::command]
+pub async fn create_issue(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    input: helix_core::source_control::CreateIssueInput,
+) -> Result<helix_core::source_control::IssueSummary, String> {
+    service::create_issue(&db, &acp_manager, project_id, input).await
+}
+
+#[tauri::command]
+pub async fn comment_issue(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    key: String,
+    body: String,
+) -> Result<helix_core::source_control::IssueComment, String> {
+    service::comment_issue(&db, &acp_manager, project_id, key, body).await
+}
+
+#[tauri::command]
+pub async fn update_issue_state(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    key: String,
+    state: String,
+) -> Result<(), String> {
+    service::update_issue_state(&db, &acp_manager, project_id, key, state).await
+}
+
+#[tauri::command]
+pub async fn start_session_from_issue(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    key: String,
+    create_worktree: bool,
+) -> Result<Session, String> {
+    service::start_session_from_issue(&db, &acp_manager, project_id, key, create_worktree).await
+}
+
+#[tauri::command]
+pub async fn list_session_source_control_links(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<helix_core::source_control::SessionSourceControlLink>, String> {
+    service::list_session_source_control_links(&db, session_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn link_session_source_control_item(
+    db: State<'_, Db>,
+    session_id: String,
+    link_type: String,
+    provider: String,
+    host: String,
+    scope: String,
+    item_key: String,
+    title: String,
+    url: String,
+    state: String,
+) -> Result<helix_core::source_control::SessionSourceControlLink, String> {
+    service::link_session_source_control_item(
+        &db, session_id, link_type, provider, host, scope, item_key, title, url, state,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn unlink_session_source_control_item(
+    db: State<'_, Db>,
+    link_id: String,
+) -> Result<(), String> {
+    service::unlink_session_source_control_item(&db, link_id).await
+}

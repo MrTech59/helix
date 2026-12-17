@@ -167,6 +167,9 @@ pub struct AcpSessionManager {
         Arc<TokioMutex<HashMap<String, tokio::task::AbortHandle>>>,
     pub secret_store: Arc<crate::secrets::SecretStore>,
     pub auth_manager: Arc<crate::acp::auth_flow::AgentAuthManager>,
+    pub source_control: Arc<crate::source_control::SourceControlManager>,
+    pub source_control_mcp:
+        TokioMutex<Option<Arc<crate::source_control::mcp::SourceControlMcpServer>>>,
 }
 
 impl Default for AcpSessionManager {
@@ -202,6 +205,8 @@ impl Default for AcpSessionManager {
             teamwork_task_abort_handles: Arc::new(TokioMutex::new(HashMap::new())),
             secret_store: Arc::new(crate::secrets::SecretStore::default()),
             auth_manager: Arc::new(crate::acp::auth_flow::AgentAuthManager::default()),
+            source_control: Arc::new(crate::source_control::SourceControlManager::default()),
+            source_control_mcp: TokioMutex::new(None),
         }
     }
 }
@@ -2200,6 +2205,18 @@ async fn ensure_acp_session(
     if let Some(descriptor) =
         resolve_app_control_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
             .await
+    {
+        mcp_servers.push(descriptor);
+    }
+
+    if let Some(descriptor) = resolve_source_control_mcp_descriptor(
+        db,
+        acp_manager,
+        session.project_id.as_deref(),
+        session_id,
+        supports_mcp_http,
+    )
+    .await
     {
         mcp_servers.push(descriptor);
     }
@@ -8410,4 +8427,641 @@ pub async fn delete_secret(
 
 pub fn get_secret_store_info(secret_store: &crate::secrets::SecretStore) -> SecretStoreInfo {
     secret_store.info()
+}
+
+// ===========================================================================
+// Source Control (GitHub & Azure DevOps Pull Requests & Issues / Work Items)
+// ===========================================================================
+
+pub async fn resolve_source_control_mcp_descriptor(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: Option<&str>,
+    session_id: &str,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let pid = project_id.map(str::trim).filter(|s| !s.is_empty())?;
+    // Only attach the source-control MCP server if this project has a configured or detectable repo.
+    if acp_manager
+        .source_control
+        .resolve_project_binding(db, pid)
+        .await
+        .is_err()
+    {
+        return None;
+    }
+
+    let mut guard = acp_manager.source_control_mcp.lock().await;
+    if guard.is_none() {
+        if let Ok(srv) = crate::source_control::mcp::SourceControlMcpServer::start(
+            db.clone(),
+            acp_manager.secret_store.clone(),
+            acp_manager.source_control.clone(),
+        )
+        .await
+        {
+            *guard = Some(srv);
+        }
+    }
+    guard.as_ref().map(|srv| {
+        crate::mcp_proxy::build_internal_mcp_descriptor(
+            "helix-source-control",
+            &srv.url_for_context(Some(pid), Some(session_id)),
+            supports_mcp_http,
+        )
+    })
+}
+
+pub async fn list_source_control_configs(
+    db: &Db,
+) -> Result<Vec<crate::source_control::SourceControlConfig>, String> {
+    crate::source_control::list_source_control_configs(db).await
+}
+
+pub async fn upsert_source_control_config(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    provider: String,
+    host: String,
+    auth_mode: String,
+    token_ref: String,
+    enabled: bool,
+) -> Result<crate::source_control::SourceControlConfig, String> {
+    let kind = crate::source_control::SourceControlProviderKind::parse(&provider)?;
+    let saved = crate::source_control::upsert_source_control_config(
+        db,
+        kind,
+        &host,
+        &auth_mode,
+        &token_ref,
+        enabled,
+    )
+    .await?;
+    acp_manager
+        .source_control
+        .credentials
+        .invalidate(kind, &saved.host)
+        .await;
+    Ok(saved)
+}
+
+pub async fn delete_source_control_config(db: &Db, id: String) -> Result<(), String> {
+    crate::source_control::delete_source_control_config(db, &id).await
+}
+
+pub async fn test_source_control_connection(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    provider: String,
+    host: String,
+    organization_hint: Option<String>,
+) -> Result<crate::source_control::AuthProbeResult, String> {
+    let kind = crate::source_control::SourceControlProviderKind::parse(&provider)?;
+    Ok(acp_manager
+        .source_control
+        .test_connection(
+            db,
+            &acp_manager.secret_store,
+            kind,
+            &host,
+            organization_hint.as_deref(),
+        )
+        .await)
+}
+
+pub async fn detect_project_source_control(
+    db: &Db,
+    project_id: String,
+) -> Result<Option<crate::source_control::DetectedRepository>, String> {
+    let project = get_project(db, project_id).await?;
+    if project.working_dir.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(crate::source_control::remote::detect_repository_from_dir(
+        &project.working_dir,
+        None,
+    ))
+}
+
+pub async fn get_project_git_branches(
+    db: &Db,
+    project_id: String,
+) -> Result<crate::source_control::ProjectGitBranches, String> {
+    let project = get_project(db, project_id).await?;
+    if project.working_dir.trim().is_empty() {
+        return Ok(crate::source_control::ProjectGitBranches::default());
+    }
+    Ok(crate::source_control::remote::list_git_branches(
+        &project.working_dir,
+    ))
+}
+
+pub async fn get_project_source_control(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+) -> Result<Option<crate::source_control::ProjectSourceControl>, String> {
+    if let Some(existing) = crate::source_control::get_project_source_control(db, &project_id).await?
+    {
+        return Ok(Some(existing));
+    }
+    match acp_manager
+        .source_control
+        .resolve_project_binding(db, &project_id)
+        .await
+    {
+        Ok(binding) => Ok(Some(binding)),
+        Err(_) => Ok(None),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_project_source_control(
+    db: &Db,
+    project_id: String,
+    provider: String,
+    host: String,
+    repo_path: String,
+    issue_scope: String,
+    default_branch: String,
+    enabled: bool,
+) -> Result<crate::source_control::ProjectSourceControl, String> {
+    let kind = crate::source_control::SourceControlProviderKind::parse(&provider)?;
+    crate::source_control::upsert_project_source_control(
+        db,
+        &project_id,
+        kind,
+        &host,
+        &repo_path,
+        &issue_scope,
+        &default_branch,
+        false,
+        enabled,
+    )
+    .await
+}
+
+pub async fn delete_project_source_control(db: &Db, project_id: String) -> Result<(), String> {
+    crate::source_control::delete_project_source_control(db, &project_id).await
+}
+
+pub async fn list_pull_requests(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    filter: Option<crate::source_control::PullRequestListFilter>,
+) -> Result<crate::source_control::PullRequestPage, String> {
+    acp_manager
+        .source_control
+        .list_pull_requests(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            &filter.unwrap_or_default(),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn get_pull_request(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+) -> Result<crate::source_control::PullRequestDetail, String> {
+    acp_manager
+        .source_control
+        .get_pull_request(db, &acp_manager.secret_store, &project_id, number)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn get_pull_request_diff(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+) -> Result<Vec<FileChangeEntry>, String> {
+    acp_manager
+        .source_control
+        .get_pull_request_diff(db, &acp_manager.secret_store, &project_id, number)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn create_pull_request(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    input: crate::source_control::CreatePullRequestInput,
+    session_id: Option<String>,
+) -> Result<crate::source_control::PullRequestSummary, String> {
+    let pr = acp_manager
+        .source_control
+        .create_pull_request(db, &acp_manager.secret_store, &project_id, &input)
+        .await
+        .map_err(|e| e.message)?;
+
+    if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(binding) = acp_manager
+            .source_control
+            .resolve_project_binding(db, &project_id)
+            .await
+        {
+            if let Ok(provider) =
+                crate::source_control::SourceControlProviderKind::parse(&binding.provider)
+            {
+                let _ = crate::source_control::upsert_session_source_control_link(
+                    db,
+                    sid,
+                    "pull_request",
+                    provider,
+                    &binding.host,
+                    &binding.repo_path,
+                    &pr.number.to_string(),
+                    &pr.title,
+                    &pr.url,
+                    &pr.state,
+                    "created",
+                )
+                .await;
+            }
+        }
+    }
+    Ok(pr)
+}
+
+pub async fn comment_pull_request(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+    body: String,
+    thread_id: Option<String>,
+) -> Result<crate::source_control::PullRequestComment, String> {
+    acp_manager
+        .source_control
+        .comment_on_pull_request(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            &body,
+            thread_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn review_pull_request(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+    verdict: String,
+    body: Option<String>,
+) -> Result<(), String> {
+    let parsed = crate::source_control::ReviewVerdict::parse(&verdict)?;
+    acp_manager
+        .source_control
+        .submit_review(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            parsed,
+            body.as_deref(),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn merge_pull_request(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+    method: Option<String>,
+    commit_title: Option<String>,
+) -> Result<(), String> {
+    let parsed = crate::source_control::MergeMethod::parse(method.as_deref());
+    acp_manager
+        .source_control
+        .merge_pull_request(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            parsed,
+            commit_title.as_deref(),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn checkout_pull_request_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+) -> Result<Session, String> {
+    let project = get_project(db, project_id.clone()).await?;
+    if project.working_dir.trim().is_empty() {
+        return Err("Project has no working directory configured".to_string());
+    }
+    let detail = acp_manager
+        .source_control
+        .get_pull_request(db, &acp_manager.secret_store, &project_id, number)
+        .await
+        .map_err(|e| e.message)?;
+
+    let (wt_path, wt_branch) = crate::source_control::remote::checkout_branch_worktree(
+        &project.working_dir,
+        &detail.summary.head_branch,
+        number,
+    )?;
+
+    let title = format!("PR #{}: {}", number, detail.summary.title);
+    let session = create_session(
+        db,
+        Some(project_id.clone()),
+        title,
+        project.default_agent_connection_id,
+    )
+    .await?;
+    let now = Utc::now();
+    sqlx::query(
+        "UPDATE sessions SET worktree_path = ?, worktree_branch = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&wt_path)
+    .bind(&wt_branch)
+    .bind(&now)
+    .bind(&session.id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(binding) = acp_manager
+        .source_control
+        .resolve_project_binding(db, &project_id)
+        .await
+    {
+        if let Ok(provider) =
+            crate::source_control::SourceControlProviderKind::parse(&binding.provider)
+        {
+            let _ = crate::source_control::upsert_session_source_control_link(
+                db,
+                &session.id,
+                "pull_request",
+                provider,
+                &binding.host,
+                &binding.repo_path,
+                &number.to_string(),
+                &detail.summary.title,
+                &detail.summary.url,
+                &detail.summary.state,
+                "branch",
+            )
+            .await;
+        }
+    }
+
+    sqlx::query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&session.id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn get_session_git_branch(db: &Db, session_id: String) -> Result<Option<String>, String> {
+    let session: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+        .bind(&session_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let dir = if let Some(wt) = session.worktree_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        wt.to_string()
+    } else if let Some(pid) = &session.project_id {
+        get_project(db, pid.clone())
+            .await
+            .map(|p| p.working_dir)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if dir.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(crate::source_control::remote::current_git_branch(&dir))
+}
+
+pub async fn push_session_git_branch(
+    db: &Db,
+    session_id: String,
+    branch: Option<String>,
+) -> Result<String, String> {
+    let session: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+        .bind(&session_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let dir = if let Some(wt) = session.worktree_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        wt.to_string()
+    } else if let Some(pid) = &session.project_id {
+        get_project(db, pid.clone())
+            .await
+            .map(|p| p.working_dir)
+            .unwrap_or_default()
+    } else {
+        return Err("Session has no working directory".to_string());
+    };
+    let branch_name = branch
+        .filter(|b| !b.trim().is_empty())
+        .or_else(|| crate::source_control::remote::current_git_branch(&dir))
+        .ok_or_else(|| "Could not determine current git branch".to_string())?;
+    crate::source_control::remote::push_git_branch(&dir, &branch_name)
+}
+
+pub async fn list_issues(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    filter: Option<crate::source_control::IssueListFilter>,
+) -> Result<crate::source_control::IssuePage, String> {
+    acp_manager
+        .source_control
+        .list_issues(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            &filter.unwrap_or_default(),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn get_issue(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    key: String,
+) -> Result<crate::source_control::IssueDetail, String> {
+    acp_manager
+        .source_control
+        .get_issue(db, &acp_manager.secret_store, &project_id, &key)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn create_issue(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    input: crate::source_control::CreateIssueInput,
+) -> Result<crate::source_control::IssueSummary, String> {
+    acp_manager
+        .source_control
+        .create_issue(db, &acp_manager.secret_store, &project_id, &input)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn comment_issue(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    key: String,
+    body: String,
+) -> Result<crate::source_control::IssueComment, String> {
+    acp_manager
+        .source_control
+        .comment_on_issue(db, &acp_manager.secret_store, &project_id, &key, &body)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn update_issue_state(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    key: String,
+    state: String,
+) -> Result<(), String> {
+    acp_manager
+        .source_control
+        .update_issue_state(db, &acp_manager.secret_store, &project_id, &key, &state)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn start_session_from_issue(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    key: String,
+    create_worktree: bool,
+) -> Result<Session, String> {
+    let project = get_project(db, project_id.clone()).await?;
+    let detail = acp_manager
+        .source_control
+        .get_issue(db, &acp_manager.secret_store, &project_id, &key)
+        .await
+        .map_err(|e| e.message)?;
+
+    let title = format!("{}: {}", detail.summary.display_key, detail.summary.title);
+    let mut session = create_session(
+        db,
+        Some(project_id.clone()),
+        title,
+        project.default_agent_connection_id,
+    )
+    .await?;
+
+    if create_worktree && !project.working_dir.trim().is_empty() {
+        let slug: String = detail
+            .summary
+            .title
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(32)
+            .collect();
+        let branch = format!("issue-{}-{}", detail.summary.key, slug.trim_matches('-'));
+        if let Ok(updated) =
+            create_session_worktree(db, acp_manager, session.id.clone(), Some(branch)).await
+        {
+            session = updated;
+        }
+    }
+
+    if let Ok(binding) = acp_manager
+        .source_control
+        .resolve_project_binding(db, &project_id)
+        .await
+    {
+        if let Ok(provider) =
+            crate::source_control::SourceControlProviderKind::parse(&binding.provider)
+        {
+            let _ = crate::source_control::upsert_session_source_control_link(
+                db,
+                &session.id,
+                "issue",
+                provider,
+                &binding.host,
+                &binding.issue_scope,
+                &detail.summary.key,
+                &detail.summary.title,
+                &detail.summary.url,
+                &detail.summary.state,
+                "created",
+            )
+            .await;
+        }
+    }
+
+    Ok(session)
+}
+
+pub async fn list_session_source_control_links(
+    db: &Db,
+    session_id: String,
+) -> Result<Vec<crate::source_control::SessionSourceControlLink>, String> {
+    crate::source_control::list_session_source_control_links(db, &session_id).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn link_session_source_control_item(
+    db: &Db,
+    session_id: String,
+    link_type: String,
+    provider: String,
+    host: String,
+    scope: String,
+    item_key: String,
+    title: String,
+    url: String,
+    state: String,
+) -> Result<crate::source_control::SessionSourceControlLink, String> {
+    let kind = crate::source_control::SourceControlProviderKind::parse(&provider)?;
+    crate::source_control::upsert_session_source_control_link(
+        db,
+        &session_id,
+        &link_type,
+        kind,
+        &host,
+        &scope,
+        &item_key,
+        &title,
+        &url,
+        &state,
+        "manual",
+    )
+    .await
+}
+
+pub async fn unlink_session_source_control_item(db: &Db, link_id: String) -> Result<(), String> {
+    crate::source_control::delete_session_source_control_link(db, &link_id).await
 }

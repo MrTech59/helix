@@ -18,6 +18,7 @@ import type {
   PermissionPolicy,
   PermissionRule,
   Project,
+  ProjectSourceControl,
   Session,
   SessionConfigOption,
   Skill,
@@ -32,8 +33,11 @@ import {
   createSkill,
   deletePermissionRule,
   deleteProject,
+  deleteProjectSourceControl,
   deleteSession,
   deleteSkill,
+  detectProjectSourceControl,
+  getProjectSourceControl,
   listAgentConnections,
   listMcpServers,
   listPermissionRules,
@@ -44,10 +48,13 @@ import {
   updateProject,
   updateProjectMcpServers,
   updateProjectMemory,
+  updateProjectSourceControl,
   updateSkill,
 } from "../api";
 import { isLocalBackend } from "../backend";
 import RemotePathPickerModal from "./RemotePathPickerModal";
+import PullRequestsPanel from "./sourceControl/PullRequestsPanel";
+import IssuesPanel from "./sourceControl/IssuesPanel";
 
 function parseMcpServerIds(raw?: string | null): string[] {
   if (!raw) return [];
@@ -99,7 +106,7 @@ interface ProjectDetailProps {
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
 }
 
-type ProjectTab = "sessions" | "instructions" | "config";
+type ProjectTab = "sessions" | "pull_requests" | "issues" | "instructions" | "config";
 
 function getQuickStartPrompts(project: {
   name: string;
@@ -147,8 +154,38 @@ export default function ProjectDetail({
   onStartTeamwork,
 }: ProjectDetailProps) {
   const [activeTab, setActiveTab] = useState<ProjectTab>("sessions");
+  const [sourceControl, setSourceControl] = useState<ProjectSourceControl | null>(null);
+  const [scProvider, setScProvider] = useState("github");
+  const [scHost, setScHost] = useState("github.com");
+  const [scRepoPath, setScRepoPath] = useState("");
+  const [scIssueScope, setScIssueScope] = useState("");
+  const [scDefaultBranch, setScDefaultBranch] = useState("main");
+  const [scSaving, setScSaving] = useState(false);
+  const [scStatus, setScStatus] = useState<string | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    getProjectSourceControl(project.id)
+      .then((binding) => {
+        if (cancelled) return;
+        setSourceControl(binding);
+        if (binding) {
+          setScProvider(binding.provider);
+          setScHost(binding.host);
+          setScRepoPath(binding.repoPath);
+          setScIssueScope(binding.issueScope);
+          setScDefaultBranch(binding.defaultBranch || "main");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSourceControl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id]);
+
   const topLevelSessions = useMemo(
     () => sessions.filter((s) => !s.parent_session_id),
     [sessions],
@@ -721,6 +758,14 @@ export default function ProjectDetail({
               label: `Sessions (${topLevelSessions.length})`,
             },
             {
+              id: "pull_requests" as const,
+              label: "Pull Requests",
+            },
+            {
+              id: "issues" as const,
+              label: sourceControl?.provider === "azure_devops" ? "Work Items" : "Issues",
+            },
+            {
               id: "instructions" as const,
               label: `Instructions & Skills (${skills.length})`,
             },
@@ -1029,9 +1074,166 @@ export default function ProjectDetail({
           </div>
         )}
 
+        {/* Tab: Pull Requests */}
+        {activeTab === "pull_requests" && (
+          <PullRequestsPanel
+            projectId={project.id}
+            binding={sourceControl}
+            onSessionCreated={(sid) => onSessionSelected(sid)}
+          />
+        )}
+
+        {/* Tab: Issues / Work Items */}
+        {activeTab === "issues" && (
+          <IssuesPanel
+            projectId={project.id}
+            binding={sourceControl}
+            onSessionCreated={(sid) => onSessionSelected(sid)}
+          />
+        )}
+
         {/* Tab 3: Configuration */}
         {activeTab === "config" && (
           <div className="divide-y divide-border/60">
+              <div className="space-y-2.5 py-4 first:pt-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Source Control (GitHub / Azure DevOps)
+                    </div>
+                    <p className="text-[11px] text-muted-foreground/80">
+                      Auto-detected from git remote, or override manually for Pull Requests &amp; Issues.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        setScStatus(null);
+                        try {
+                          const det = await detectProjectSourceControl(project.id);
+                          if (det) {
+                            setScProvider(det.provider);
+                            setScHost(det.host);
+                            setScRepoPath(det.repoPath);
+                            setScIssueScope(det.issueScope);
+                            setScDefaultBranch(det.defaultBranch || "main");
+                            setScStatus(`Detected ${det.provider} (${det.repoPath})`);
+                          } else {
+                            setScStatus("No GitHub or Azure DevOps git remote detected.");
+                          }
+                        } catch (err) {
+                          setScStatus(String(err));
+                        }
+                      }}
+                    >
+                      Detect Remote
+                    </Button>
+                    {sourceControl && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={async () => {
+                          await deleteProjectSourceControl(project.id);
+                          setSourceControl(null);
+                          setScRepoPath("");
+                          setScIssueScope("");
+                          setScStatus("Cleared binding.");
+                        }}
+                      >
+                        Reset
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    aria-label="Source control provider"
+                    value={scProvider}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setScProvider(next);
+                      if (next === "github" && scHost === "dev.azure.com") setScHost("github.com");
+                      if (next === "azure_devops" && scHost === "github.com")
+                        setScHost("dev.azure.com");
+                    }}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="github">GitHub</option>
+                    <option value="azure_devops">Azure DevOps</option>
+                  </select>
+                  <Input
+                    aria-label="Source control host"
+                    placeholder={scProvider === "github" ? "github.com" : "dev.azure.com"}
+                    value={scHost}
+                    onChange={(e) => setScHost(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                  <Input
+                    aria-label="Repository path"
+                    placeholder={
+                      scProvider === "github" ? "owner/repo" : "org/project/repo"
+                    }
+                    value={scRepoPath}
+                    onChange={(e) => {
+                      setScRepoPath(e.target.value);
+                      if (scProvider === "github") setScIssueScope(e.target.value);
+                    }}
+                    className="h-8 text-xs font-mono"
+                  />
+                  <Input
+                    aria-label="Issue scope"
+                    placeholder={scProvider === "github" ? "owner/repo" : "org/project"}
+                    value={scIssueScope}
+                    onChange={(e) => setScIssueScope(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label="Default base branch"
+                    placeholder="Default branch (main)"
+                    value={scDefaultBranch}
+                    onChange={(e) => setScDefaultBranch(e.target.value)}
+                    className="h-8 text-xs font-mono max-w-[180px]"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={scSaving || !scHost.trim() || !scRepoPath.trim()}
+                    onClick={async () => {
+                      setScSaving(true);
+                      setScStatus(null);
+                      try {
+                        const saved = await updateProjectSourceControl(
+                          project.id,
+                          scProvider,
+                          scHost.trim(),
+                          scRepoPath.trim(),
+                          (scIssueScope.trim() || scRepoPath.trim()),
+                          scDefaultBranch.trim() || "main",
+                          true,
+                        );
+                        setSourceControl(saved);
+                        setScStatus("Saved repository binding.");
+                      } catch (err) {
+                        setScStatus(String(err));
+                      } finally {
+                        setScSaving(false);
+                      }
+                    }}
+                  >
+                    Save Repository
+                  </Button>
+                  {scStatus && (
+                    <span className="text-[11px] text-muted-foreground">{scStatus}</span>
+                  )}
+                </div>
+              </div>
               <div className="space-y-1.5 py-4 first:pt-0">
                 <label
                   htmlFor="project-config-description"
