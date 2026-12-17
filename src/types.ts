@@ -770,3 +770,242 @@ export interface FilesystemListResponse {
   roots: FilesystemRoot[];
   entries: FilesystemEntry[];
 }
+
+// Source Control (GitHub & Azure DevOps Pull Requests & Issues / Work Items)
+export type SourceControlProviderKind = "github" | "azure_devops";
+
+export interface SourceControlConfig {
+  id: string;
+  provider: SourceControlProviderKind | string;
+  host: string;
+  authMode: "auto" | "secret" | "env" | "cli" | string;
+  tokenRef: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectSourceControl {
+  projectId: string;
+  provider: SourceControlProviderKind | string;
+  host: string;
+  repoPath: string;
+  issueScope: string;
+  defaultBranch: string;
+  autoDetected: boolean;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface DetectedRepository {
+  provider: SourceControlProviderKind;
+  host: string;
+  repoPath: string;
+  issueScope: string;
+  remoteUrl: string;
+  defaultBranch?: string | null;
+}
+
+export interface ProjectGitBranches {
+  currentBranch?: string | null;
+  defaultBranch?: string | null;
+  branches: string[];
+}
+
+export interface AuthProbeResult {
+  ok: boolean;
+  provider: SourceControlProviderKind;
+  host: string;
+  account?: string | null;
+  source?: string | null;
+  detail: string;
+}
+
+export interface SessionSourceControlLink {
+  id: string;
+  sessionId: string;
+  linkType: "pull_request" | "issue" | string;
+  provider: SourceControlProviderKind | string;
+  host: string;
+  scope: string;
+  itemKey: string;
+  title: string;
+  url: string;
+  state: string;
+  linkSource: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PullRequestCapabilities {
+  create: boolean;
+  comment: boolean;
+  review: boolean;
+  merge: boolean;
+  diff: boolean;
+  checks: boolean;
+  draft: boolean;
+}
+
+export interface PullRequestActor {
+  login: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+}
+
+export interface PullRequestLabel {
+  name: string;
+  color?: string | null;
+}
+
+export interface PullRequestSummary {
+  provider: SourceControlProviderKind;
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "merged" | "closed" | string;
+  isDraft: boolean;
+  headBranch: string;
+  baseBranch: string;
+  author?: PullRequestActor | null;
+  labels: PullRequestLabel[];
+  checksState?: "passing" | "failing" | "pending" | "none" | string | null;
+  reviewDecision?: "approved" | "changes_requested" | "pending" | string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PullRequestReviewer {
+  actor: PullRequestActor;
+  status: "approved" | "changes_requested" | "commented" | "pending" | string;
+}
+
+export interface PullRequestCheck {
+  name: string;
+  status: "passing" | "failing" | "pending" | "neutral" | string;
+  detail?: string | null;
+  url?: string | null;
+}
+
+export interface PullRequestComment {
+  id: string;
+  threadId?: string | null;
+  author?: PullRequestActor | null;
+  body: string;
+  filePath?: string | null;
+  line?: number | null;
+  isResolved?: boolean | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PullRequestDetail {
+  summary: PullRequestSummary;
+  body: string;
+  mergeable?: boolean | null;
+  headSha?: string | null;
+  reviewers: PullRequestReviewer[];
+  checks: PullRequestCheck[];
+  comments: PullRequestComment[];
+  capabilities: PullRequestCapabilities;
+}
+
+export interface PullRequestListFilter {
+  state?: "open" | "merged" | "closed" | "all";
+  involvement?: "all" | "authored" | "review_requested";
+  search?: string;
+  headBranch?: string;
+  limit?: number;
+  page?: number;
+}
+
+export interface PullRequestPage {
+  items: PullRequestSummary[];
+  hasMore: boolean;
+  capabilities: PullRequestCapabilities;
+}
+
+export interface CreatePullRequestInput {
+  title: string;
+  body: string;
+  headBranch: string;
+  baseBranch: string;
+  isDraft?: boolean;
+}
+
+export interface IssueCapabilities {
+  create: boolean;
+  comment: boolean;
+  setState: boolean;
+  labels: boolean;
+  workItemTypes: boolean;
+  linkedPullRequests: boolean;
+}
+
+export interface IssueStateOption {
+  name: string;
+  category: "open" | "in_progress" | "closed" | string;
+}
+
+export interface IssueLinkedPullRequest {
+  number: number;
+  title?: string | null;
+  url: string;
+  state?: string | null;
+}
+
+export interface IssueSummary {
+  provider: SourceControlProviderKind;
+  key: string;
+  displayKey: string;
+  title: string;
+  url: string;
+  state: string;
+  stateCategory: "open" | "in_progress" | "closed" | string;
+  workItemType?: string | null;
+  author?: PullRequestActor | null;
+  assignees: PullRequestActor[];
+  labels: PullRequestLabel[];
+  commentCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IssueComment {
+  id: string;
+  author?: PullRequestActor | null;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IssueDetail {
+  summary: IssueSummary;
+  body: string;
+  states: IssueStateOption[];
+  comments: IssueComment[];
+  linkedPullRequests: IssueLinkedPullRequest[];
+  capabilities: IssueCapabilities;
+}
+
+export interface IssueListFilter {
+  state?: "open" | "closed" | "all";
+  involvement?: "all" | "assigned" | "authored";
+  search?: string;
+  labels?: string[];
+  limit?: number;
+  page?: number;
+}
+
+export interface IssuePage {
+  items: IssueSummary[];
+  hasMore: boolean;
+  capabilities: IssueCapabilities;
+}
+
+export interface CreateIssueInput {
+  title: string;
+  body: string;
+  labels?: string[];
+  workItemType?: string;
+}

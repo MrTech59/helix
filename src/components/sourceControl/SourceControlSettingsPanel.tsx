@@ -1,0 +1,418 @@
+import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  GitBranch,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import type {
+  AuthProbeResult,
+  SecretSummary,
+  SourceControlConfig,
+  SourceControlProviderKind,
+} from "../../types";
+import {
+  deleteSourceControlConfig,
+  listSecrets,
+  listSourceControlConfigs,
+  testSourceControlConnection,
+  upsertSourceControlConfig,
+} from "../../api";
+import SecretFieldInput from "../SecretFieldInput";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Badge } from "../ui/badge";
+
+interface DraftHost {
+  provider: SourceControlProviderKind;
+  host: string;
+  authMode: string;
+  tokenRef: string;
+  enabled: boolean;
+}
+
+const DEFAULT_HOSTS: Array<{ provider: SourceControlProviderKind; host: string; label: string }> = [
+  { provider: "github", host: "github.com", label: "GitHub (github.com)" },
+  { provider: "azure_devops", host: "dev.azure.com", label: "Azure DevOps (dev.azure.com)" },
+];
+
+export default function SourceControlSettingsPanel() {
+  const [configs, setConfigs] = useState<SourceControlConfig[]>([]);
+  const [secrets, setSecrets] = useState<SecretSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, AuthProbeResult>>({});
+  const [orgHints, setOrgHints] = useState<Record<string, string>>({});
+
+  // Custom host addition
+  const [addingHost, setAddingHost] = useState(false);
+  const [newProvider, setNewProvider] = useState<SourceControlProviderKind>("github");
+  const [newHost, setNewHost] = useState("");
+
+  const loadAll = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [cfgs, secs] = await Promise.all([
+        listSourceControlConfigs(),
+        listSecrets().catch(() => [] as SecretSummary[]),
+      ]);
+      setConfigs(cfgs);
+      setSecrets(secs);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadAll();
+  }, []);
+
+  // Merge built-in defaults (github.com & dev.azure.com) with any saved custom hosts
+  const entries: Array<{
+    key: string;
+    id?: string;
+    provider: SourceControlProviderKind;
+    host: string;
+    authMode: string;
+    tokenRef: string;
+    enabled: boolean;
+    isDefault: boolean;
+  }> = [];
+
+  const seen = new Set<string>();
+  for (const def of DEFAULT_HOSTS) {
+    const key = `${def.provider}:${def.host}`;
+    seen.add(key);
+    const existing = configs.find(
+      (c) => c.provider === def.provider && c.host.toLowerCase() === def.host,
+    );
+    entries.push({
+      key,
+      id: existing?.id,
+      provider: def.provider,
+      host: def.host,
+      authMode: existing?.authMode ?? "auto",
+      tokenRef: existing?.tokenRef ?? "",
+      enabled: existing?.enabled ?? true,
+      isDefault: true,
+    });
+  }
+  for (const c of configs) {
+    const prov: SourceControlProviderKind =
+      c.provider === "azure_devops" ? "azure_devops" : "github";
+    const key = `${prov}:${c.host.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entries.push({
+      key,
+      id: c.id,
+      provider: prov,
+      host: c.host,
+      authMode: c.authMode,
+      tokenRef: c.tokenRef,
+      enabled: c.enabled,
+      isDefault: false,
+    });
+  }
+
+  const handleSave = async (draft: DraftHost) => {
+    const key = `${draft.provider}:${draft.host}`;
+    setSavingKey(key);
+    setError(null);
+    try {
+      await upsertSourceControlConfig(
+        draft.provider,
+        draft.host,
+        draft.authMode,
+        draft.tokenRef,
+        draft.enabled,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleTest = async (provider: SourceControlProviderKind, host: string) => {
+    const key = `${provider}:${host}`;
+    setTestingKey(key);
+    try {
+      const res = await testSourceControlConnection(
+        provider,
+        host,
+        orgHints[key]?.trim() || null,
+      );
+      setProbeResults((prev) => ({ ...prev, [key]: res }));
+    } catch (err) {
+      setProbeResults((prev) => ({
+        ...prev,
+        [key]: {
+          ok: false,
+          provider,
+          host,
+          detail: String(err),
+        },
+      }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setError(null);
+    try {
+      await deleteSourceControlConfig(id);
+      await loadAll();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleAddCustomHost = async () => {
+    const trimmed = newHost.trim();
+    if (!trimmed) return;
+    await handleSave({
+      provider: newProvider,
+      host: trimmed,
+      authMode: "auto",
+      tokenRef: "",
+      enabled: true,
+    });
+    setNewHost("");
+    setAddingHost(false);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+            <GitBranch className="h-4 w-4 text-primary" />
+            Source Control &amp; Issues
+          </h3>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Connect GitHub and Azure DevOps for Pull Requests, Issues / Work Items, and agent MCP tools.
+            In Auto mode, Helix checks a saved PAT first, then environment variables, then{" "}
+            <code className="font-mono">gh</code> / <code className="font-mono">az</code> CLI auth.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setAddingHost((v) => !v)}
+          className="shrink-0"
+        >
+          <Plus className="h-3.5 w-3.5 mr-1" />
+          Add Host
+        </Button>
+      </div>
+
+      {error && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {error}
+        </div>
+      )}
+
+      {addingHost && (
+        <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5">
+          <div className="text-xs font-medium text-foreground">
+            Add GitHub Enterprise or Self-Hosted Azure DevOps Server
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Provider"
+              value={newProvider}
+              onChange={(e) => setNewProvider(e.target.value as SourceControlProviderKind)}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            >
+              <option value="github">GitHub / GHE</option>
+              <option value="azure_devops">Azure DevOps</option>
+            </select>
+            <Input
+              placeholder={
+                newProvider === "github" ? "git.company.com" : "ado.company.com"
+              }
+              value={newHost}
+              onChange={(e) => setNewHost(e.target.value)}
+              className="h-8 text-xs flex-1 min-w-[180px]"
+            />
+            <Button type="button" size="sm" onClick={handleAddCustomHost} disabled={!newHost.trim()}>
+              Save Host
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground py-6">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading source control settings…
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {entries.map((entry) => {
+            const probe = probeResults[entry.key];
+            const isSaving = savingKey === entry.key;
+            const isTesting = testingKey === entry.key;
+            const suggestedSecret =
+              entry.provider === "github"
+                ? `github-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`
+                : `ado-pat-${entry.host.replace(/[^a-z0-9]/gi, "-")}`;
+
+            return (
+              <div
+                key={entry.key}
+                className="rounded-lg border border-border bg-card/60 p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Badge variant="outline" className="text-[10px] uppercase">
+                      {entry.provider === "github" ? "GitHub" : "Azure DevOps"}
+                    </Badge>
+                    <span className="text-sm font-medium text-foreground truncate">
+                      {entry.host}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isTesting}
+                      onClick={() => handleTest(entry.provider, entry.host)}
+                    >
+                      {isTesting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                      )}
+                      Test Connection
+                    </Button>
+                    {!entry.isDefault && entry.id && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleDelete(entry.id!)}
+                        aria-label={`Remove ${entry.host}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      Authentication Mode
+                    </label>
+                    <select
+                      aria-label={`Auth mode for ${entry.host}`}
+                      value={entry.authMode}
+                      disabled={isSaving}
+                      onChange={(e) =>
+                        handleSave({
+                          provider: entry.provider,
+                          host: entry.host,
+                          authMode: e.target.value,
+                          tokenRef: entry.tokenRef,
+                          enabled: entry.enabled,
+                        })
+                      }
+                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                    >
+                      <option value="auto">Auto (PAT → Env → CLI)</option>
+                      <option value="secret">Saved PAT (Helix Secrets)</option>
+                      <option value="cli">
+                        {entry.provider === "github"
+                          ? "GitHub CLI (gh auth)"
+                          : "Azure CLI (az login)"}
+                      </option>
+                      <option value="env">
+                        {entry.provider === "github"
+                          ? "Environment (GH_TOKEN)"
+                          : "Environment (AZURE_DEVOPS_EXT_PAT)"}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      Personal Access Token (optional in Auto mode)
+                    </label>
+                    <SecretFieldInput
+                      ariaLabel={`Token for ${entry.host}`}
+                      value={entry.tokenRef}
+                      secrets={secrets}
+                      suggestedName={suggestedSecret}
+                      placeholder={
+                        entry.provider === "github"
+                          ? "ghp_... or select secret"
+                          : "ADO PAT or select secret"
+                      }
+                      onChange={(nextVal) =>
+                        handleSave({
+                          provider: entry.provider,
+                          host: entry.host,
+                          authMode: entry.authMode,
+                          tokenRef: nextVal,
+                          enabled: entry.enabled,
+                        })
+                      }
+                      onSecretCreated={async () => {
+                        const secs = await listSecrets().catch(() => []);
+                        setSecrets(secs);
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {entry.provider === "azure_devops" && (
+                  <div className="flex items-center gap-2">
+                    <Input
+                      placeholder="Optional ADO organization name for Test Connection"
+                      value={orgHints[entry.key] ?? ""}
+                      onChange={(e) =>
+                        setOrgHints((prev) => ({ ...prev, [entry.key]: e.target.value }))
+                      }
+                      className="h-7 text-xs max-w-xs"
+                    />
+                  </div>
+                )}
+
+                {probe && (
+                  <div
+                    className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+                      probe.ok
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "border-destructive/30 bg-destructive/10 text-destructive"
+                    }`}
+                  >
+                    {probe.ok ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    )}
+                    <span className="break-words">{probe.detail}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

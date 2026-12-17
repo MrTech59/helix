@@ -1,0 +1,1597 @@
+use async_trait::async_trait;
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+use crate::service::FileChangeEntry;
+
+use super::credentials::{apply_auth, ResolvedCredential};
+use super::remote::{
+    normalize_host, parse_azure_issue_scope, parse_azure_repo_path, url_encode_segment,
+};
+use super::{
+    CreateIssueInput, CreatePullRequestInput, IssueCapabilities, IssueComment, IssueDetail,
+    IssueLinkedPullRequest, IssueListFilter, IssuePage, IssueScope, IssueStateOption, IssueSummary,
+    IssueTracker, MergeMethod, PullRequestActor, PullRequestCapabilities, PullRequestCheck,
+    PullRequestComment, PullRequestDetail, PullRequestLabel, PullRequestListFilter,
+    PullRequestPage, PullRequestProvider, PullRequestReviewer, PullRequestSummary, RepoTarget,
+    ReviewVerdict, SourceControlError, SourceControlProviderKind,
+};
+
+const API_VERSION: &str = "7.1";
+
+pub struct AzureDevOpsClient {
+    http: reqwest::Client,
+    api_base_override: Option<String>,
+}
+
+impl AzureDevOpsClient {
+    pub fn new(http: reqwest::Client, api_base_override: Option<String>) -> Self {
+        Self {
+            http,
+            api_base_override,
+        }
+    }
+
+    fn org_base(&self, default_base: &str) -> String {
+        if let Some(override_base) = &self.api_base_override {
+            override_base.trim_end_matches('/').to_string()
+        } else {
+            default_base.trim_end_matches('/').to_string()
+        }
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        cred: &ResolvedCredential,
+    ) -> reqwest::RequestBuilder {
+        apply_auth(self.http.request(method, url), cred).header("Accept", "application/json")
+    }
+
+    async fn send_json(
+        &self,
+        req: reqwest::RequestBuilder,
+        context: &str,
+    ) -> Result<Value, SourceControlError> {
+        let resp = req.send().await.map_err(|e| {
+            SourceControlError::network(format!("Azure DevOps {} failed: {}", context, e))
+        })?;
+        let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        let body_text = resp.text().await.unwrap_or_default();
+
+        if status.is_success() {
+            if body_text.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            // ADO sometimes returns an HTML sign-in redirect with 203 Non-Authoritative Information
+            if status == StatusCode::NON_AUTHORITATIVE_INFORMATION
+                || body_text.trim_start().starts_with("<!DOCTYPE")
+                || body_text.trim_start().starts_with("<html")
+            {
+                return Err(SourceControlError::unauthenticated(format!(
+                    "Azure DevOps returned an HTML sign-in page ({}). Check your PAT or `az login` session.",
+                    context
+                )));
+            }
+            return serde_json::from_str(&body_text).map_err(|e| {
+                SourceControlError::internal(format!(
+                    "Invalid JSON from Azure DevOps {}: {}",
+                    context, e
+                ))
+            });
+        }
+
+        let api_msg = serde_json::from_str::<Value>(&body_text)
+            .ok()
+            .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+
+        match status {
+            StatusCode::UNAUTHORIZED => Err(SourceControlError::unauthenticated(format!(
+                "Azure DevOps authentication failed ({}): {}",
+                context, api_msg
+            ))),
+            StatusCode::FORBIDDEN => Err(SourceControlError::forbidden(format!(
+                "Azure DevOps access denied ({}): {}",
+                context, api_msg
+            ))),
+            StatusCode::TOO_MANY_REQUESTS => Err(SourceControlError::rate_limited(
+                format!("Azure DevOps rate limit exceeded: {}", api_msg),
+                retry_after,
+            )),
+            StatusCode::NOT_FOUND => Err(SourceControlError::not_found(format!(
+                "Azure DevOps resource not found ({}): {}",
+                context, api_msg
+            ))),
+            _ => Err(SourceControlError::internal(format!(
+                "Azure DevOps {} error ({}): {}",
+                context,
+                status.as_u16(),
+                api_msg
+            ))),
+        }
+    }
+
+    pub async fn probe_viewer(
+        &self,
+        host: &str,
+        organization_hint: Option<&str>,
+        cred: &ResolvedCredential,
+    ) -> Result<String, SourceControlError> {
+        let url = if let Some(override_base) = &self.api_base_override {
+            format!("{}/_apis/connectionData?api-version={}", override_base.trim_end_matches('/'), API_VERSION)
+        } else if let Some(org) = organization_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            let norm = normalize_host(host);
+            if norm.ends_with(".visualstudio.com") {
+                format!("https://{}/_apis/connectionData?api-version={}", norm, API_VERSION)
+            } else {
+                format!(
+                    "https://{}/{}/_apis/connectionData?api-version={}",
+                    norm,
+                    url_encode_segment(org),
+                    API_VERSION
+                )
+            }
+        } else {
+            // Global VSSPS profile endpoint works for dev.azure.com without knowing org name
+            "https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1"
+                .to_string()
+        };
+
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &url, cred),
+                "probe connection",
+            )
+            .await?;
+
+        let name = val
+            .pointer("/authenticatedUser/providerDisplayName")
+            .and_then(Value::as_str)
+            .or_else(|| val.get("displayName").and_then(Value::as_str))
+            .or_else(|| val.get("emailAddress").and_then(Value::as_str))
+            .unwrap_or("Azure DevOps User");
+        Ok(name.to_string())
+    }
+
+    async fn current_user_id(
+        &self,
+        org_base: &str,
+        cred: &ResolvedCredential,
+    ) -> Result<String, SourceControlError> {
+        let url = format!("{}/_apis/connectionData?api-version={}", org_base, API_VERSION);
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &url, cred),
+                "get connectionData",
+            )
+            .await?;
+        val.pointer("/authenticatedUser/id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                SourceControlError::internal("Azure DevOps connectionData missing authenticatedUser.id")
+            })
+    }
+}
+
+fn pr_capabilities() -> PullRequestCapabilities {
+    PullRequestCapabilities {
+        create: true,
+        comment: true,
+        review: true,
+        merge: true,
+        diff: true,
+        checks: true,
+        draft: true,
+    }
+}
+
+fn issue_capabilities() -> IssueCapabilities {
+    IssueCapabilities {
+        create: true,
+        comment: true,
+        set_state: true,
+        labels: true,
+        work_item_types: true,
+        linked_pull_requests: true,
+    }
+}
+
+fn strip_refs_heads(r: &str) -> String {
+    r.strip_prefix("refs/heads/").unwrap_or(r).to_string()
+}
+
+fn parse_ado_actor(val: Option<&Value>) -> Option<PullRequestActor> {
+    let obj = val?.as_object()?;
+    let display_name = obj
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let login = obj
+        .get("uniqueName")
+        .and_then(Value::as_str)
+        .or_else(|| display_name.as_deref())
+        .map(str::to_string)?;
+    let avatar_url = obj
+        .get("imageUrl")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some(PullRequestActor {
+        login,
+        display_name,
+        avatar_url,
+    })
+}
+
+fn ado_pr_web_url(org_base: &str, project: &str, repo: &str, pr_id: u64) -> String {
+    format!(
+        "{}/{}/_git/{}/pullrequest/{}",
+        org_base.trim_end_matches('/'),
+        url_encode_segment(project),
+        url_encode_segment(repo),
+        pr_id
+    )
+}
+
+fn ado_work_item_web_url(org_base: &str, project: &str, id: u64) -> String {
+    format!(
+        "{}/{}/_workitems/edit/{}",
+        org_base.trim_end_matches('/'),
+        url_encode_segment(project),
+        id
+    )
+}
+
+fn parse_ado_pr_summary(
+    item: &Value,
+    org_base: &str,
+    project: &str,
+    repo: &str,
+) -> Option<PullRequestSummary> {
+    let number = item.get("pullRequestId")?.as_u64()?;
+    let title = item.get("title")?.as_str()?.to_string();
+    let raw_status = item
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("active");
+    let state = match raw_status.to_ascii_lowercase().as_str() {
+        "completed" => "merged",
+        "abandoned" => "closed",
+        _ => "open",
+    }
+    .to_string();
+    let is_draft = item
+        .get("isDraft")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let head_branch = strip_refs_heads(
+        item.get("sourceRefName")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let base_branch = strip_refs_heads(
+        item.get("targetRefName")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let created_at = item
+        .get("creationDate")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let updated_at = item
+        .get("closedDate")
+        .and_then(Value::as_str)
+        .unwrap_or(&created_at)
+        .to_string();
+    let labels = item
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| {
+                    let name = l.get("name")?.as_str()?.to_string();
+                    Some(PullRequestLabel { name, color: None })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut review_decision = None;
+    if let Some(revs) = item.get("reviewers").and_then(Value::as_array) {
+        let mut any_approved = false;
+        let mut any_rejected = false;
+        for r in revs {
+            let vote = r.get("vote").and_then(Value::as_i64).unwrap_or(0);
+            if vote <= -5 {
+                any_rejected = true;
+            } else if vote >= 5 {
+                any_approved = true;
+            }
+        }
+        if any_rejected {
+            review_decision = Some("changes_requested".to_string());
+        } else if any_approved {
+            review_decision = Some("approved".to_string());
+        } else if !revs.is_empty() {
+            review_decision = Some("pending".to_string());
+        }
+    }
+
+    Some(PullRequestSummary {
+        provider: SourceControlProviderKind::AzureDevops,
+        number,
+        title,
+        url: ado_pr_web_url(org_base, project, repo, number),
+        state,
+        is_draft,
+        head_branch,
+        base_branch,
+        author: parse_ado_actor(item.get("createdBy")),
+        labels,
+        checks_state: None,
+        review_decision,
+        created_at,
+        updated_at,
+    })
+}
+
+fn categorize_ado_state(state: &str) -> String {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "closed" | "done" | "removed" | "completed" | "resolved" => "closed".to_string(),
+        "active" | "doing" | "in progress" | "committed" => "in_progress".to_string(),
+        _ => "open".to_string(),
+    }
+}
+
+fn parse_ado_work_item_summary(
+    item: &Value,
+    org_base: &str,
+    project: &str,
+) -> Option<IssueSummary> {
+    let id = item.get("id")?.as_u64()?;
+    let fields = item.get("fields")?;
+    let title = fields
+        .get("System.Title")
+        .and_then(Value::as_str)
+        .unwrap_or("(Untitled)")
+        .to_string();
+    let state = fields
+        .get("System.State")
+        .and_then(Value::as_str)
+        .unwrap_or("New")
+        .to_string();
+    let work_item_type = fields
+        .get("System.WorkItemType")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let author = parse_ado_actor(fields.get("System.CreatedBy"));
+    let assignees = parse_ado_actor(fields.get("System.AssignedTo"))
+        .into_iter()
+        .collect();
+    let labels = fields
+        .get("System.Tags")
+        .and_then(Value::as_str)
+        .map(|raw| {
+            raw.split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|name| PullRequestLabel {
+                    name: name.to_string(),
+                    color: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let comment_count = fields
+        .get("System.CommentCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let created_at = fields
+        .get("System.CreatedDate")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let updated_at = fields
+        .get("System.ChangedDate")
+        .and_then(Value::as_str)
+        .unwrap_or(&created_at)
+        .to_string();
+
+    Some(IssueSummary {
+        provider: SourceControlProviderKind::AzureDevops,
+        key: id.to_string(),
+        display_key: format!("AB#{}", id),
+        title,
+        url: ado_work_item_web_url(org_base, project, id),
+        state_category: categorize_ado_state(&state),
+        state,
+        work_item_type,
+        author,
+        assignees,
+        labels,
+        comment_count,
+        created_at,
+        updated_at,
+    })
+}
+
+fn wiql_escape(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+#[async_trait]
+impl PullRequestProvider for AzureDevOpsClient {
+    async fn list_pull_requests(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        filter: &PullRequestListFilter,
+    ) -> Result<PullRequestPage, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'; expected 'org/project/repo'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let limit = filter.limit.unwrap_or(30).clamp(1, 100);
+        let page = filter.page.unwrap_or(1).max(1);
+        let skip = (page - 1) * limit;
+
+        let status_param = match filter.state.as_deref().unwrap_or("open") {
+            "merged" => "completed",
+            "closed" => "abandoned",
+            "all" => "all",
+            _ => "active",
+        };
+
+        let mut url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests?searchCriteria.status={}&$top={}&$skip={}&api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            status_param,
+            limit,
+            skip,
+            API_VERSION
+        );
+        if let Some(head) = filter
+            .head_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let full_ref = if head.starts_with("refs/heads/") {
+                head.to_string()
+            } else {
+                format!("refs/heads/{}", head)
+            };
+            url.push_str(&format!(
+                "&searchCriteria.sourceRefName={}",
+                url_encode_segment(&full_ref)
+            ));
+        }
+
+        if let Some(inv) = filter.involvement.as_deref() {
+            if inv == "authored" || inv == "review_requested" {
+                if let Ok(me_id) = self.current_user_id(&org_base, cred).await {
+                    let param = if inv == "authored" {
+                        "searchCriteria.creatorId"
+                    } else {
+                        "searchCriteria.reviewerId"
+                    };
+                    url.push_str(&format!("&{}={}", param, url_encode_segment(&me_id)));
+                }
+            }
+        }
+
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &url, cred),
+                "list pull requests",
+            )
+            .await?;
+
+        let raw_items = val
+            .get("value")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let has_more = raw_items.len() >= limit;
+
+        let search_lower = filter
+            .search
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let mut items = Vec::new();
+        for raw in &raw_items {
+            let Some(summary) =
+                parse_ado_pr_summary(raw, &org_base, &coords.project, &coords.repository)
+            else {
+                continue;
+            };
+            if let Some(q) = &search_lower {
+                let hay = format!(
+                    "#{} {} {} {}",
+                    summary.number,
+                    summary.title.to_ascii_lowercase(),
+                    summary.head_branch.to_ascii_lowercase(),
+                    summary
+                        .author
+                        .as_ref()
+                        .map(|a| a.login.to_ascii_lowercase())
+                        .unwrap_or_default()
+                );
+                if !hay.contains(q) {
+                    continue;
+                }
+            }
+            items.push(summary);
+        }
+
+        Ok(PullRequestPage {
+            items,
+            has_more,
+            capabilities: pr_capabilities(),
+        })
+    }
+
+    async fn get_pull_request(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+    ) -> Result<PullRequestDetail, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let proj_enc = url_encode_segment(&coords.project);
+        let repo_enc = url_encode_segment(&coords.repository);
+
+        let pr_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+        let threads_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/threads?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+        let statuses_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/statuses?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+
+        let (pr_res, threads_res, statuses_res) = tokio::join!(
+            self.send_json(
+                self.request(reqwest::Method::GET, &pr_url, cred),
+                "get pull request"
+            ),
+            self.send_json(
+                self.request(reqwest::Method::GET, &threads_url, cred),
+                "list pull request threads"
+            ),
+            self.send_json(
+                self.request(reqwest::Method::GET, &statuses_url, cred),
+                "list pull request statuses"
+            )
+        );
+
+        let pr_val = pr_res?;
+        let mut summary =
+            parse_ado_pr_summary(&pr_val, &org_base, &coords.project, &coords.repository)
+                .ok_or_else(|| {
+                    SourceControlError::internal("Azure DevOps PR payload missing required fields")
+                })?;
+
+        let body = pr_val
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let mergeable = pr_val
+            .get("mergeStatus")
+            .and_then(Value::as_str)
+            .map(|s| s.eq_ignore_ascii_case("succeeded"));
+        let head_sha = pr_val
+            .pointer("/lastMergeSourceCommit/commitId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let reviewers = pr_val
+            .get("reviewers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|r| {
+                        let actor = parse_ado_actor(Some(r))?;
+                        let vote = r.get("vote").and_then(Value::as_i64).unwrap_or(0);
+                        let status = if vote >= 5 {
+                            "approved"
+                        } else if vote <= -5 {
+                            "changes_requested"
+                        } else {
+                            "pending"
+                        };
+                        Some(PullRequestReviewer {
+                            actor,
+                            status: status.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Flatten user comments from threads (skip system-generated status updates)
+        let mut comments = Vec::new();
+        if let Ok(val) = threads_res {
+            if let Some(threads) = val.get("value").and_then(Value::as_array) {
+                for thread in threads {
+                    let thread_id = thread
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.to_string());
+                    let is_resolved = thread.get("status").and_then(Value::as_str).map(|s| {
+                        matches!(
+                            s.to_ascii_lowercase().as_str(),
+                            "fixed" | "wontfix" | "closed" | "bydesign"
+                        )
+                    });
+                    let file_path = thread
+                        .pointer("/threadContext/filePath")
+                        .and_then(Value::as_str)
+                        .map(|p| p.trim_start_matches('/').to_string());
+                    let line = thread
+                        .pointer("/threadContext/rightFileStart/line")
+                        .and_then(Value::as_u64);
+
+                    if let Some(thread_comments) = thread.get("comments").and_then(Value::as_array) {
+                        for c in thread_comments {
+                            let ctype = c
+                                .get("commentType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("text");
+                            if ctype.eq_ignore_ascii_case("system") {
+                                continue;
+                            }
+                            let is_deleted =
+                                c.get("isDeleted").and_then(Value::as_bool).unwrap_or(false);
+                            if is_deleted {
+                                continue;
+                            }
+                            let content = c
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string();
+                            if content.trim().is_empty() {
+                                continue;
+                            }
+                            comments.push(PullRequestComment {
+                                id: c
+                                    .get("id")
+                                    .and_then(Value::as_u64)
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_default(),
+                                thread_id: thread_id.clone(),
+                                author: parse_ado_actor(c.get("author")),
+                                body: content,
+                                file_path: file_path.clone(),
+                                line,
+                                is_resolved,
+                                created_at: c
+                                    .get("publishedDate")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                updated_at: c
+                                    .get("lastUpdatedDate")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut checks = Vec::new();
+        if let Ok(val) = statuses_res {
+            if let Some(arr) = val.get("value").and_then(Value::as_array) {
+                for st in arr {
+                    let name = st
+                        .pointer("/context/name")
+                        .and_then(Value::as_str)
+                        .or_else(|| st.get("description").and_then(Value::as_str))
+                        .unwrap_or("Status")
+                        .to_string();
+                    let raw_state = st.get("state").and_then(Value::as_str).unwrap_or("");
+                    let status = match raw_state.to_ascii_lowercase().as_str() {
+                        "succeeded" => "passing",
+                        "failed" | "error" => "failing",
+                        "pending" => "pending",
+                        _ => "neutral",
+                    };
+                    checks.push(PullRequestCheck {
+                        name,
+                        status: status.to_string(),
+                        detail: st
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        url: st
+                            .get("targetUrl")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    });
+                }
+            }
+        }
+        summary.checks_state = if checks.is_empty() {
+            Some("none".to_string())
+        } else if checks.iter().any(|c| c.status == "failing") {
+            Some("failing".to_string())
+        } else if checks.iter().any(|c| c.status == "pending") {
+            Some("pending".to_string())
+        } else {
+            Some("passing".to_string())
+        };
+
+        Ok(PullRequestDetail {
+            summary,
+            body,
+            mergeable,
+            head_sha,
+            reviewers,
+            checks,
+            comments,
+            capabilities: pr_capabilities(),
+        })
+    }
+
+    async fn get_pull_request_diff(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+    ) -> Result<Vec<FileChangeEntry>, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let proj_enc = url_encode_segment(&coords.project);
+        let repo_enc = url_encode_segment(&coords.repository);
+
+        let iterations_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/iterations?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+        let iter_val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &iterations_url, cred),
+                "list PR iterations",
+            )
+            .await?;
+
+        let latest_id = iter_val
+            .get("value")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.last())
+            .and_then(|i| i.get("id"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+
+        let changes_url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/iterations/{}/changes?$top=200&api-version={}",
+            org_base, proj_enc, repo_enc, number, latest_id, API_VERSION
+        );
+        let changes_val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &changes_url, cred),
+                "list PR iteration changes",
+            )
+            .await?;
+
+        let mut entries = Vec::new();
+        if let Some(arr) = changes_val.get("changeEntries").and_then(Value::as_array) {
+            for entry in arr {
+                let path = entry
+                    .pointer("/item/path")
+                    .and_then(Value::as_str)
+                    .map(|p| p.trim_start_matches('/').to_string())
+                    .unwrap_or_default();
+                if path.is_empty() {
+                    continue;
+                }
+                let change_type = entry
+                    .get("changeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("edit")
+                    .to_ascii_lowercase();
+                let status = if change_type.contains("add") {
+                    "added"
+                } else if change_type.contains("delete") {
+                    "deleted"
+                } else {
+                    "modified"
+                }
+                .to_string();
+                entries.push(FileChangeEntry {
+                    path,
+                    status,
+                    added: 0,
+                    removed: 0,
+                    diff: String::new(),
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn create_pull_request(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        input: &CreatePullRequestInput,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests?api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            API_VERSION
+        );
+        let source_ref = if input.head_branch.starts_with("refs/heads/") {
+            input.head_branch.trim().to_string()
+        } else {
+            format!("refs/heads/{}", input.head_branch.trim())
+        };
+        let target_ref = if input.base_branch.starts_with("refs/heads/") {
+            input.base_branch.trim().to_string()
+        } else {
+            format!("refs/heads/{}", input.base_branch.trim())
+        };
+        let payload = json!({
+            "sourceRefName": source_ref,
+            "targetRefName": target_ref,
+            "title": input.title.trim(),
+            "description": input.body,
+            "isDraft": input.is_draft.unwrap_or(false),
+        });
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &url, cred).json(&payload),
+                "create pull request",
+            )
+            .await?;
+
+        parse_ado_pr_summary(&val, &org_base, &coords.project, &coords.repository).ok_or_else(
+            || SourceControlError::internal("Azure DevOps create PR response missing fields"),
+        )
+    }
+
+    async fn comment_on_pull_request(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        body: &str,
+        thread_id: Option<&str>,
+    ) -> Result<PullRequestComment, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let proj_enc = url_encode_segment(&coords.project);
+        let repo_enc = url_encode_segment(&coords.repository);
+
+        if let Some(tid) = thread_id.filter(|s| !s.trim().is_empty()) {
+            let url = format!(
+                "{}/{}/_apis/git/repositories/{}/pullrequests/{}/threads/{}/comments?api-version={}",
+                org_base,
+                proj_enc,
+                repo_enc,
+                number,
+                url_encode_segment(tid.trim()),
+                API_VERSION
+            );
+            let val = self
+                .send_json(
+                    self.request(reqwest::Method::POST, &url, cred)
+                        .json(&json!({ "content": body, "commentType": 1 })),
+                    "reply to PR thread",
+                )
+                .await?;
+            return Ok(PullRequestComment {
+                id: val
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+                thread_id: Some(tid.trim().to_string()),
+                author: parse_ado_actor(val.get("author")),
+                body: val
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or(body)
+                    .to_string(),
+                file_path: None,
+                line: None,
+                is_resolved: None,
+                created_at: val
+                    .get("publishedDate")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                updated_at: val
+                    .get("lastUpdatedDate")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            });
+        }
+
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/threads?api-version={}",
+            org_base, proj_enc, repo_enc, number, API_VERSION
+        );
+        let payload = json!({
+            "comments": [{ "parentCommentId": 0, "content": body, "commentType": 1 }],
+            "status": 1
+        });
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &url, cred).json(&payload),
+                "create PR comment thread",
+            )
+            .await?;
+
+        let new_tid = val.get("id").and_then(Value::as_u64).map(|n| n.to_string());
+        let first_c = val
+            .get("comments")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first());
+
+        Ok(PullRequestComment {
+            id: first_c
+                .and_then(|c| c.get("id"))
+                .and_then(Value::as_u64)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            thread_id: new_tid,
+            author: parse_ado_actor(first_c.and_then(|c| c.get("author"))),
+            body: body.to_string(),
+            file_path: None,
+            line: None,
+            is_resolved: Some(false),
+            created_at: first_c
+                .and_then(|c| c.get("publishedDate"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            updated_at: first_c
+                .and_then(|c| c.get("lastUpdatedDate"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+
+    async fn submit_review(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: Option<&str>,
+    ) -> Result<(), SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let me_id = self.current_user_id(&org_base, cred).await?;
+        let vote: i32 = match verdict {
+            ReviewVerdict::Approve => 10,
+            ReviewVerdict::RequestChanges => -5,
+            ReviewVerdict::Comment => 0,
+        };
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/reviewers/{}?api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            number,
+            url_encode_segment(&me_id),
+            API_VERSION
+        );
+        self.send_json(
+            self.request(reqwest::Method::PUT, &url, cred)
+                .json(&json!({ "vote": vote })),
+            "submit PR vote",
+        )
+        .await?;
+
+        if let Some(text) = body.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = self
+                .comment_on_pull_request(target, cred, number, text, None)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn merge_pull_request(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        method: MergeMethod,
+        commit_title: Option<&str>,
+    ) -> Result<(), SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}?api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            number,
+            API_VERSION
+        );
+
+        // Fetch current PR to obtain lastMergeSourceCommit
+        let pr_val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &url, cred),
+                "fetch PR for completion",
+            )
+            .await?;
+        let last_commit = pr_val
+            .pointer("/lastMergeSourceCommit/commitId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SourceControlError::internal("Azure DevOps PR missing lastMergeSourceCommit")
+            })?;
+
+        let strategy = match method {
+            MergeMethod::Merge => "noFastForward",
+            MergeMethod::Squash => "squash",
+            MergeMethod::Rebase => "rebase",
+        };
+        let mut completion_options = json!({
+            "mergeStrategy": strategy,
+        });
+        if let Some(title) = commit_title.filter(|s| !s.trim().is_empty()) {
+            completion_options["mergeCommitMessage"] = json!(title.trim());
+        }
+
+        let payload = json!({
+            "status": "completed",
+            "lastMergeSourceCommit": { "commitId": last_commit },
+            "completionOptions": completion_options
+        });
+        self.send_json(
+            self.request(reqwest::Method::PATCH, &url, cred).json(&payload),
+            "complete pull request",
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl IssueTracker for AzureDevOpsClient {
+    async fn list_issues(
+        &self,
+        scope: &IssueScope,
+        cred: &ResolvedCredential,
+        filter: &IssueListFilter,
+    ) -> Result<IssuePage, SourceControlError> {
+        let (default_org_base, _org, project) = parse_azure_issue_scope(&scope.host, &scope.scope)
+            .ok_or_else(|| {
+                SourceControlError::invalid_config(format!(
+                    "Invalid Azure DevOps issue scope '{}'; expected 'org/project'.",
+                    scope.scope
+                ))
+            })?;
+        let org_base = self.org_base(&default_org_base);
+        let limit = filter.limit.unwrap_or(30).clamp(1, 200);
+
+        let mut clauses = vec![format!("[System.TeamProject] = '{}'", wiql_escape(&project))];
+        match filter.state.as_deref().unwrap_or("open") {
+            "closed" => {
+                clauses.push(
+                    "[System.State] IN ('Closed', 'Done', 'Completed', 'Resolved')".to_string(),
+                );
+            }
+            "all" => {}
+            _ => {
+                clauses.push(
+                    "[System.State] NOT IN ('Closed', 'Done', 'Completed', 'Removed')".to_string(),
+                );
+            }
+        }
+
+        match filter.involvement.as_deref() {
+            Some("assigned") => clauses.push("[System.AssignedTo] = @Me".to_string()),
+            Some("authored") => clauses.push("[System.CreatedBy] = @Me".to_string()),
+            _ => {}
+        }
+
+        if let Some(q) = filter
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(id_num) = q.trim_start_matches("AB#").trim_start_matches('#').parse::<u64>() {
+                clauses.push(format!("[System.Id] = {}", id_num));
+            } else {
+                clauses.push(format!("[System.Title] CONTAINS '{}'", wiql_escape(q)));
+            }
+        }
+
+        if let Some(labels) = &filter.labels {
+            for tag in labels.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                clauses.push(format!("[System.Tags] CONTAINS '{}'", wiql_escape(tag)));
+            }
+        }
+
+        let wiql = format!(
+            "SELECT [System.Id] FROM WorkItems WHERE {} ORDER BY [System.ChangedDate] DESC",
+            clauses.join(" AND ")
+        );
+
+        let wiql_url = format!(
+            "{}/{}/_apis/wit/wiql?$top={}&api-version={}",
+            org_base,
+            url_encode_segment(&project),
+            limit,
+            API_VERSION
+        );
+        let wiql_val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &wiql_url, cred)
+                    .json(&json!({ "query": wiql })),
+                "query work items (WIQL)",
+            )
+            .await?;
+
+        let ids: Vec<u64> = wiql_val
+            .get("workItems")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|w| w.get("id").and_then(Value::as_u64))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if ids.is_empty() {
+            return Ok(IssuePage {
+                items: Vec::new(),
+                has_more: false,
+                capabilities: issue_capabilities(),
+            });
+        }
+
+        let has_more = ids.len() >= limit;
+        let batch_url = format!("{}/_apis/wit/workitemsbatch?api-version={}", org_base, API_VERSION);
+        let batch_payload = json!({
+            "ids": ids,
+            "fields": [
+                "System.Id",
+                "System.Title",
+                "System.State",
+                "System.WorkItemType",
+                "System.CreatedBy",
+                "System.AssignedTo",
+                "System.Tags",
+                "System.CommentCount",
+                "System.CreatedDate",
+                "System.ChangedDate"
+            ]
+        });
+        let batch_val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &batch_url, cred)
+                    .json(&batch_payload),
+                "batch fetch work items",
+            )
+            .await?;
+
+        let mut items = Vec::new();
+        if let Some(arr) = batch_val.get("value").and_then(Value::as_array) {
+            for wi in arr {
+                if let Some(summary) = parse_ado_work_item_summary(wi, &org_base, &project) {
+                    items.push(summary);
+                }
+            }
+        }
+
+        Ok(IssuePage {
+            items,
+            has_more,
+            capabilities: issue_capabilities(),
+        })
+    }
+
+    async fn get_issue(
+        &self,
+        scope: &IssueScope,
+        cred: &ResolvedCredential,
+        key: &str,
+    ) -> Result<IssueDetail, SourceControlError> {
+        let (default_org_base, _org, project) = parse_azure_issue_scope(&scope.host, &scope.scope)
+            .ok_or_else(|| {
+                SourceControlError::invalid_config(format!(
+                    "Invalid Azure DevOps issue scope '{}'.",
+                    scope.scope
+                ))
+            })?;
+        let org_base = self.org_base(&default_org_base);
+        let id_str = key.trim().trim_start_matches("AB#").trim_start_matches('#');
+        let proj_enc = url_encode_segment(&project);
+
+        let wi_url = format!(
+            "{}/{}/_apis/wit/workitems/{}?$expand=relations&api-version={}",
+            org_base, proj_enc, id_str, API_VERSION
+        );
+        let comments_url = format!(
+            "{}/{}/_apis/wit/workitems/{}/comments?api-version=7.1-preview.4",
+            org_base, proj_enc, id_str
+        );
+
+        let (wi_res, comments_res) = tokio::join!(
+            self.send_json(
+                self.request(reqwest::Method::GET, &wi_url, cred),
+                "get work item"
+            ),
+            self.send_json(
+                self.request(reqwest::Method::GET, &comments_url, cred),
+                "list work item comments"
+            )
+        );
+
+        let wi_val = wi_res?;
+        let summary = parse_ado_work_item_summary(&wi_val, &org_base, &project).ok_or_else(|| {
+            SourceControlError::internal("Azure DevOps work item payload missing fields")
+        })?;
+        let body = wi_val
+            .pointer("/fields/System.Description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+
+        // Extract linked pull requests from ArtifactLink relations
+        let mut linked_pull_requests = Vec::new();
+        if let Some(rels) = wi_val.get("relations").and_then(Value::as_array) {
+            for rel in rels {
+                let rel_type = rel.get("rel").and_then(Value::as_str).unwrap_or("");
+                if rel_type != "ArtifactLink" {
+                    continue;
+                }
+                let raw_url = rel.get("url").and_then(Value::as_str).unwrap_or("");
+                if raw_url.contains("PullRequestId/") {
+                    // Format: vstfs:///Git/PullRequestId/{projectId}%2F{repoId}%2F{prId}
+                    let decoded = raw_url.replace("%2F", "/").replace("%2f", "/");
+                    if let Some(pr_num) = decoded
+                        .rsplit('/')
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        linked_pull_requests.push(IssueLinkedPullRequest {
+                            number: pr_num,
+                            title: rel
+                                .pointer("/attributes/name")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            url: format!(
+                                "{}/{}/_git/pullrequest/{}",
+                                org_base, proj_enc, pr_num
+                            ),
+                            state: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Fetch valid workflow states for this work item type
+        let mut states = Vec::new();
+        if let Some(wi_type) = &summary.work_item_type {
+            let states_url = format!(
+                "{}/{}/_apis/wit/workitemtypes/{}/states?api-version={}",
+                org_base,
+                proj_enc,
+                url_encode_segment(wi_type),
+                API_VERSION
+            );
+            if let Ok(val) = self
+                .send_json(
+                    self.request(reqwest::Method::GET, &states_url, cred),
+                    "list work item states",
+                )
+                .await
+            {
+                if let Some(arr) = val.get("value").and_then(Value::as_array) {
+                    for st in arr {
+                        if let Some(name) = st.get("name").and_then(Value::as_str) {
+                            let cat = match st.get("category").and_then(Value::as_str) {
+                                Some("Completed") | Some("Removed") | Some("Resolved") => "closed",
+                                Some("InProgress") => "in_progress",
+                                _ => "open",
+                            };
+                            states.push(IssueStateOption {
+                                name: name.to_string(),
+                                category: cat.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if states.is_empty() {
+            states = vec![
+                IssueStateOption {
+                    name: "New".to_string(),
+                    category: "open".to_string(),
+                },
+                IssueStateOption {
+                    name: "Active".to_string(),
+                    category: "in_progress".to_string(),
+                },
+                IssueStateOption {
+                    name: "Resolved".to_string(),
+                    category: "closed".to_string(),
+                },
+                IssueStateOption {
+                    name: "Closed".to_string(),
+                    category: "closed".to_string(),
+                },
+            ];
+        }
+
+        let comments = match comments_res {
+            Ok(val) => val
+                .get("comments")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|c| IssueComment {
+                            id: c
+                                .get("id")
+                                .and_then(Value::as_u64)
+                                .map(|n| n.to_string())
+                                .unwrap_or_default(),
+                            author: parse_ado_actor(c.get("createdBy")),
+                            body: c
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            created_at: c
+                                .get("createdDate")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            updated_at: c
+                                .get("modifiedDate")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
+        Ok(IssueDetail {
+            summary,
+            body,
+            states,
+            comments,
+            linked_pull_requests,
+            capabilities: issue_capabilities(),
+        })
+    }
+
+    async fn create_issue(
+        &self,
+        scope: &IssueScope,
+        cred: &ResolvedCredential,
+        input: &CreateIssueInput,
+    ) -> Result<IssueSummary, SourceControlError> {
+        let (default_org_base, _org, project) = parse_azure_issue_scope(&scope.host, &scope.scope)
+            .ok_or_else(|| {
+                SourceControlError::invalid_config(format!(
+                    "Invalid Azure DevOps issue scope '{}'.",
+                    scope.scope
+                ))
+            })?;
+        let org_base = self.org_base(&default_org_base);
+        let wi_type = input
+            .work_item_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Issue");
+
+        let url = format!(
+            "{}/{}/_apis/wit/workitems/${}?api-version={}",
+            org_base,
+            url_encode_segment(&project),
+            url_encode_segment(wi_type),
+            API_VERSION
+        );
+
+        let mut ops = vec![
+            json!({
+                "op": "add",
+                "path": "/fields/System.Title",
+                "value": input.title.trim()
+            }),
+            json!({
+                "op": "add",
+                "path": "/fields/System.Description",
+                "value": input.body
+            }),
+        ];
+        if let Some(labels) = &input.labels {
+            let joined = labels
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("; ");
+            if !joined.is_empty() {
+                ops.push(json!({
+                    "op": "add",
+                    "path": "/fields/System.Tags",
+                    "value": joined
+                }));
+            }
+        }
+
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &url, cred)
+                    .header("Content-Type", "application/json-patch+json")
+                    .json(&ops),
+                "create work item",
+            )
+            .await?;
+
+        parse_ado_work_item_summary(&val, &org_base, &project).ok_or_else(|| {
+            SourceControlError::internal("Azure DevOps create work item response missing fields")
+        })
+    }
+
+    async fn comment_on_issue(
+        &self,
+        scope: &IssueScope,
+        cred: &ResolvedCredential,
+        key: &str,
+        body: &str,
+    ) -> Result<IssueComment, SourceControlError> {
+        let (default_org_base, _org, project) = parse_azure_issue_scope(&scope.host, &scope.scope)
+            .ok_or_else(|| {
+                SourceControlError::invalid_config(format!(
+                    "Invalid Azure DevOps issue scope '{}'.",
+                    scope.scope
+                ))
+            })?;
+        let org_base = self.org_base(&default_org_base);
+        let id_str = key.trim().trim_start_matches("AB#").trim_start_matches('#');
+        let url = format!(
+            "{}/{}/_apis/wit/workitems/{}/comments?api-version=7.1-preview.4",
+            org_base,
+            url_encode_segment(&project),
+            id_str
+        );
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &url, cred)
+                    .json(&json!({ "text": body })),
+                "comment on work item",
+            )
+            .await?;
+
+        Ok(IssueComment {
+            id: val
+                .get("id")
+                .and_then(Value::as_u64)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            author: parse_ado_actor(val.get("createdBy")),
+            body: val
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or(body)
+                .to_string(),
+            created_at: val
+                .get("createdDate")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            updated_at: val
+                .get("modifiedDate")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+
+    async fn update_issue_state(
+        &self,
+        scope: &IssueScope,
+        cred: &ResolvedCredential,
+        key: &str,
+        state: &str,
+    ) -> Result<(), SourceControlError> {
+        let (default_org_base, _org, project) = parse_azure_issue_scope(&scope.host, &scope.scope)
+            .ok_or_else(|| {
+                SourceControlError::invalid_config(format!(
+                    "Invalid Azure DevOps issue scope '{}'.",
+                    scope.scope
+                ))
+            })?;
+        let org_base = self.org_base(&default_org_base);
+        let id_str = key.trim().trim_start_matches("AB#").trim_start_matches('#');
+        let url = format!(
+            "{}/{}/_apis/wit/workitems/{}?api-version={}",
+            org_base,
+            url_encode_segment(&project),
+            id_str,
+            API_VERSION
+        );
+        let ops = json!([{
+            "op": "replace",
+            "path": "/fields/System.State",
+            "value": state.trim()
+        }]);
+        self.send_json(
+            self.request(reqwest::Method::PATCH, &url, cred)
+                .header("Content-Type", "application/json-patch+json")
+                .json(&ops),
+            "update work item state",
+        )
+        .await?;
+        Ok(())
+    }
+}

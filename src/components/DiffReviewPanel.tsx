@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2, GitCommitHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2, GitCommitHorizontal, GitPullRequest } from "lucide-react";
 import type { FileChangeEntry } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -9,6 +9,7 @@ interface DiffReviewPanelProps {
   focusedPath?: string | null;
   focusRequestId?: number;
   onCommit?: (message: string) => Promise<string>;
+  onCreatePr?: () => Promise<string | void>;
 }
 
 function splitPath(fullPath: string): { name: string; dir: string } {
@@ -38,10 +39,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   focusedPath,
   focusRequestId,
   onCommit,
+  onCreatePr,
 }) => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [commitMessage, setCommitMessage] = useState("");
   const [isCommitting, setIsCommitting] = useState(false);
+  const [isCreatingPr, setIsCreatingPr] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -114,6 +117,31 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               <GitCommitHorizontal className="h-3.5 w-3.5" />
               {isCommitting ? "Committing…" : "Commit"}
             </Button>
+            {onCreatePr && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isCreatingPr}
+                onClick={async () => {
+                  setIsCreatingPr(true);
+                  setCommitStatus(null);
+                  try {
+                    const msg = await onCreatePr();
+                    if (msg) setCommitStatus({ ok: true, text: msg });
+                  } catch (err) {
+                    setCommitStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setIsCreatingPr(false);
+                  }
+                }}
+                className="h-9 md:h-7 px-2.5 shrink-0"
+                title="Push branch and open a Pull Request"
+              >
+                <GitPullRequest className="h-3.5 w-3.5" />
+                {isCreatingPr ? "Creating PR…" : "Push & PR"}
+              </Button>
+            )}
           </div>
           {commitStatus && (
             <p
