@@ -203,6 +203,7 @@ jobs:
             helix-server-*.tar.gz
             helix-server-*.zip
           if-no-files-found: warn
+          retention-days: 7
 
   publish:
     name: Publish GitHub Release
