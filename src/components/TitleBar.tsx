@@ -112,14 +112,13 @@ export default function TitleBar({
             <Menu className="h-4 w-4" />
           </Button>
         )}
-        <div
-          className="flex items-center px-1"
-          title="Helix"
-          aria-label="Helix"
-        >
-          <div className="h-5 w-5 rounded-md bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs shadow-sm">
-            H
-          </div>
+        <div className="flex items-center px-1" title="Helix">
+          <img
+            src="/icon-192.png"
+            alt="Helix"
+            draggable={false}
+            className="h-5 w-5 object-contain"
+          />
         </div>
       </div>
 

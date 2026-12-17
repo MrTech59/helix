@@ -182,11 +182,13 @@ describe("TitleBar", () => {
     }
   });
 
-  it("renders icon-only Helix brand badge with tooltip and no visible wordmark", () => {
+  it("renders icon-only Helix app icon with tooltip and no visible wordmark", () => {
     render(<TitleBar onToggleSidebar={vi.fn()} />);
 
     const brand = screen.getByTitle("Helix");
-    expect(brand).toHaveTextContent("H");
+    const img = screen.getByRole("img", { name: "Helix" });
+    expect(brand).toContainElement(img);
+    expect(img).toHaveAttribute("src", "/icon-192.png");
     expect(screen.queryByRole("heading", { name: "Helix" })).not.toBeInTheDocument();
   });
 
