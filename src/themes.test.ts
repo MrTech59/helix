@@ -105,13 +105,14 @@ describe("preset registry", () => {
     }
   });
 
-  it("keeps the Helix OLED default pixel-identical to the legacy dark chrome", () => {
+  it("keeps Nord + Amber as the default dark appearance and preserves Helix OLED tokens", () => {
     const oled = DARK_THEME_PRESETS["helix-oled"];
     expect(oled.polarity).toBe("dark");
     expect(oled.tokens.background).toBe("225 18% 4.3%");
     expect(oled.metaThemeColor).toBe("#090a0d");
     expect(oled.shikiTheme).toBe("github-dark-default");
-    expect(DEFAULT_APPEARANCE.darkPreset).toBe("helix-oled");
+    expect(DEFAULT_APPEARANCE.darkPreset).toBe("nord");
+    expect(DEFAULT_APPEARANCE.accentColor).toBe("amber");
   });
 
   it("keeps Helix Paper as the default light preset with light Shiki parity", () => {
@@ -255,7 +256,13 @@ describe("color math", () => {
       primary: "160 84% 34%",
       primaryForeground: "0 0% 98%",
     });
-    expect(resolveAccent(DEFAULT_APPEARANCE, "dark")).toBeNull();
+    expect(
+      resolveAccent({ ...DEFAULT_APPEARANCE, accentColor: "preset" }, "dark"),
+    ).toBeNull();
+    expect(resolveAccent(DEFAULT_APPEARANCE, "dark")).toEqual({
+      primary: "38 92% 55%",
+      primaryForeground: "240 10% 6%",
+    });
 
     const customValid = {
       ...DEFAULT_APPEARANCE,
@@ -393,7 +400,7 @@ describe("resolution", () => {
 
   it("picks the preset matching the resolved polarity", () => {
     const system = { ...DEFAULT_APPEARANCE, colorMode: "system" as const };
-    expect(resolveActivePreset(system, true).id).toBe("helix-oled");
+    expect(resolveActivePreset(system, true).id).toBe("nord");
     expect(resolveActivePreset(system, false).id).toBe("helix-paper");
 
     const custom = {
@@ -411,7 +418,7 @@ describe("resolution", () => {
       ...DEFAULT_APPEARANCE,
       darkPreset: "nope" as AppearanceSettings["darkPreset"],
     };
-    expect(resolveActivePreset(corrupt, true).id).toBe("helix-oled");
+    expect(resolveActivePreset(corrupt, true).id).toBe("nord");
   });
 
   it("reads the OS dark preference, defaulting to dark without matchMedia", () => {
@@ -474,20 +481,20 @@ describe("applyThemeToDocument", () => {
     });
     const root = document.documentElement;
     expect(resolved.polarity).toBe("dark");
-    expect(resolved.preset.id).toBe("helix-oled");
+    expect(resolved.preset.id).toBe("nord");
     expect(root.classList.contains("dark")).toBe(true);
-    expect(root.getAttribute("data-theme")).toBe("helix-oled");
+    expect(root.getAttribute("data-theme")).toBe("nord");
     expect(root.getAttribute("data-polarity")).toBe("dark");
     expect(root.style.colorScheme).toBe("dark");
     expect(root.getAttribute("data-font-size")).toBe("default");
     expect(rootStyleProperty("--radius")).toBe("0.5rem");
-    expect(rootStyleProperty("--background")).toBe("225 18% 4.3%");
-    expect(rootStyleProperty("--primary")).toBe("217.2 91.2% 59.8%");
-    expect(rootStyleProperty("--code-bg")).toBe("228 16% 5.5%");
-    expect(rootStyleProperty("--code-border")).toBe("228 10% 16%");
+    expect(rootStyleProperty("--background")).toBe("220 16% 18%");
+    expect(rootStyleProperty("--primary")).toBe("38 92% 55%");
+    expect(rootStyleProperty("--code-bg")).toBe("220 18% 15%");
+    expect(rootStyleProperty("--code-border")).toBe("220 16% 32%");
     expect(
       document.querySelector('meta[name="theme-color"]')?.getAttribute("content"),
-    ).toBe("#090a0d");
+    ).toBe("#272c36");
   });
 
   it("applies light polarity by removing .dark and switching tokens", () => {
@@ -509,7 +516,7 @@ describe("applyThemeToDocument", () => {
   it("honors system mode against the OS preference", () => {
     const system = { ...DEFAULT_APPEARANCE, colorMode: "system" as const };
     expect(applyThemeToDocument(system, { prefersDark: true }).preset.id).toBe(
-      "helix-oled",
+      "nord",
     );
     expect(applyThemeToDocument(system, { prefersDark: false }).preset.id).toBe(
       "helix-paper",
@@ -596,8 +603,11 @@ describe("applyThemeToDocument", () => {
   });
 
   it("keeps preset-native primary when accent is preset or custom hex invalid", () => {
-    applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true });
-    expect(rootStyleProperty("--primary")).toBe("217.2 91.2% 59.8%");
+    applyThemeToDocument(
+      { ...DEFAULT_APPEARANCE, accentColor: "preset" },
+      { prefersDark: true },
+    );
+    expect(rootStyleProperty("--primary")).toBe("193 43% 67%");
 
     applyThemeToDocument(
       {
@@ -607,10 +617,8 @@ describe("applyThemeToDocument", () => {
       },
       { prefersDark: true },
     );
-    expect(rootStyleProperty("--primary")).toBe("217.2 91.2% 59.8%");
-    expect(rootStyleProperty("--primary-foreground")).toBe(
-      "222.2 47.4% 11.2%",
-    );
+    expect(rootStyleProperty("--primary")).toBe("193 43% 67%");
+    expect(rootStyleProperty("--primary-foreground")).toBe("240 10% 6%");
   });
 
   it("tracks Shiki theme, revision counter, and change subscribers", () => {
@@ -638,19 +646,17 @@ describe("applyThemeToDocument", () => {
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
-  it("reset then apply clears accent overrides back to native preset", () => {
+  it("reset then apply restores default theme and accent overrides", () => {
     applyThemeToDocument(
-      { ...DEFAULT_APPEARANCE, accentColor: "rose" },
+      { ...DEFAULT_APPEARANCE, darkPreset: "tokyo-night", accentColor: "rose" },
       { prefersDark: true },
     );
     expect(rootStyleProperty("--primary")).toBe("350 89% 63%");
 
     const reset = resetAppearance();
     applyThemeToDocument(reset, { prefersDark: true });
-    expect(rootStyleProperty("--primary")).toBe("217.2 91.2% 59.8%");
-    expect(document.documentElement.getAttribute("data-theme")).toBe(
-      "helix-oled",
-    );
+    expect(rootStyleProperty("--primary")).toBe("38 92% 55%");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 });

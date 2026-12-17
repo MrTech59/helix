@@ -57,9 +57,9 @@ export const LEGACY_THEME_STORAGE_KEY = "helix_theme";
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   colorMode: "dark",
-  darkPreset: "helix-oled",
+  darkPreset: "nord",
   lightPreset: "helix-paper",
-  accentColor: "preset",
+  accentColor: "amber",
   customAccentHex: "#3b82f6",
   fontSize: "default",
   cornerRadius: "default",
@@ -737,7 +737,8 @@ export function resolveActivePreset(
   const polarity = resolvePolarity(appearance, prefersDark);
   if (polarity === "dark") {
     return (
-      DARK_THEME_PRESETS[appearance.darkPreset] ?? DARK_THEME_PRESETS["helix-oled"]
+      DARK_THEME_PRESETS[appearance.darkPreset] ??
+      DARK_THEME_PRESETS[DEFAULT_APPEARANCE.darkPreset]
     );
   }
   return (

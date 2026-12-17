@@ -33,28 +33,28 @@
 
 .dark {
   color-scheme: dark;
-  /* Fallback for the default dark preset (helix-oled). */
-  --background: 225 18% 4.3%;
-  --foreground: 0 0% 98%;
-  --card: 228 15% 6.5%;
-  --card-foreground: 0 0% 98%;
-  --popover: 228 14% 8.5%;
-  --popover-foreground: 0 0% 98%;
-  --primary: 217.2 91.2% 59.8%;
-  --primary-foreground: 222.2 47.4% 11.2%;
-  --secondary: 228 10% 13%;
-  --secondary-foreground: 0 0% 98%;
-  --muted: 228 10% 13%;
-  --muted-foreground: 225 8% 64%;
-  --accent: 228 10% 13%;
-  --accent-foreground: 0 0% 98%;
+  /* Fallback for the default dark preset (nord + amber accent). */
+  --background: 220 16% 18%;
+  --foreground: 218 27% 92%;
+  --card: 222 16% 22%;
+  --card-foreground: 218 27% 92%;
+  --popover: 220 17% 25%;
+  --popover-foreground: 218 27% 92%;
+  --primary: 38 92% 55%;
+  --primary-foreground: 240 10% 6%;
+  --secondary: 220 16% 28%;
+  --secondary-foreground: 218 27% 92%;
+  --muted: 220 16% 28%;
+  --muted-foreground: 219 18% 68%;
+  --accent: 220 16% 28%;
+  --accent-foreground: 218 27% 92%;
   --destructive: 0 72% 51%;
   --destructive-foreground: 0 0% 98%;
-  --border: 228 10% 16%;
-  --input: 228 10% 16%;
-  --ring: 217.2 91.2% 59.8%;
-  --code-bg: 228 16% 5.5%;
-  --code-border: 228 10% 16%;
+  --border: 220 16% 32%;
+  --input: 220 16% 32%;
+  --ring: 38 92% 55%;
+  --code-bg: 220 18% 15%;
+  --code-border: 220 16% 32%;
 }
 
 html[data-font-size="compact"] {

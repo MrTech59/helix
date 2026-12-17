@@ -174,7 +174,7 @@ describe("SettingsModal", () => {
       await screen.findByText("Encrypted Secrets Vault"),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Memory" }));
@@ -219,13 +219,15 @@ describe("SettingsModal", () => {
 
     // Read-only tabs show no Reset action and no save indicator
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
 
-    // Appearance tab reset is scoped to appearance settings only
+    // Appearance tab reset is scoped to appearance settings only and requires confirmation
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
-    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    await user.click(screen.getByRole("button", { name: "Reset appearance" }));
+    expect(onResetAppearance).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm reset" }));
     expect(onResetAppearance).toHaveBeenCalledTimes(1);
     expect(onResetSettings).not.toHaveBeenCalled();
 
@@ -258,7 +260,7 @@ describe("SettingsModal", () => {
       await screen.findByText("Encrypted Secrets Vault"),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Memory" }));
@@ -348,7 +350,7 @@ describe("SettingsModal", () => {
     expect(screen.getByText("Chat Window")).toBeInTheDocument();
   });
 
-  it("scopes the footer: Reset only on Chat/Appearance, scoped notes elsewhere, bare footer on read-only tabs", async () => {
+  it("scopes reset actions to Chat and Appearance pages, shows scoped notes elsewhere, and keeps read-only footers bare", async () => {
     const user = userEvent.setup();
     const onResetSettings = vi.fn();
     render(
@@ -365,12 +367,12 @@ describe("SettingsModal", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "Reset to defaults" }),
+      screen.getByRole("button", { name: "Reset chat settings" }),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "ACP Agents" }));
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
     expect(
       screen.getByText("Agent connections are saved automatically"),
@@ -378,7 +380,7 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Secrets" }));
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
     expect(
       screen.getByText("Vault secrets are managed independently"),
@@ -392,18 +394,18 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
     expect(
-      screen.getByRole("button", { name: "Reset to defaults" }),
+      screen.getByRole("button", { name: "Reset appearance" }),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "About" }));
     expect(
-      screen.queryByRole("button", { name: "Reset to defaults" }),
+      screen.queryByRole("button", { name: /Reset (chat settings|appearance|to defaults)/i }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
@@ -540,7 +542,7 @@ describe("SettingsModal", () => {
     expect(chatTab.className).toContain("sm:border-l-2");
   });
 
-  it("scopes reset per tab and disables it once the tab equals defaults", async () => {
+  it("scopes reset per tab with inline confirmation and disables it once the tab equals defaults", async () => {
     const user = userEvent.setup();
     const onResetSettings = vi.fn();
     const onResetAppearance = vi.fn();
@@ -558,14 +560,14 @@ describe("SettingsModal", () => {
 
     // Both tabs at defaults => reset disabled everywhere it is offered
     expect(
-      screen.getByRole("button", { name: "Reset to defaults" }),
+      screen.getByRole("button", { name: "Reset chat settings" }),
     ).toBeDisabled();
     await user.click(screen.getByRole("tab", { name: "Appearance" }));
     expect(
-      screen.getByRole("button", { name: "Reset to defaults" }),
+      screen.getByRole("button", { name: "Reset appearance" }),
     ).toBeDisabled();
 
-    // Customize both scopes => reset enabled and scoped per tab
+    // Customize both scopes => reset enabled, requires confirmation, supports cancel, and stays scoped per tab
     rerender(
       <SettingsModal
         {...baseProps}
@@ -573,12 +575,29 @@ describe("SettingsModal", () => {
         appearance={{ ...DEFAULT_APPEARANCE, colorMode: "light" }}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    await user.click(screen.getByRole("button", { name: "Reset appearance" }));
+    expect(screen.getByText("Reset appearance?")).toBeInTheDocument();
+    expect(onResetAppearance).not.toHaveBeenCalled();
+
+    // Cancel aborts without resetting
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onResetAppearance).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Reset appearance" }),
+    ).toBeInTheDocument();
+
+    // Confirm resets appearance only
+    await user.click(screen.getByRole("button", { name: "Reset appearance" }));
+    await user.click(screen.getByRole("button", { name: "Confirm reset" }));
     expect(onResetAppearance).toHaveBeenCalledTimes(1);
     expect(onResetSettings).not.toHaveBeenCalled();
 
+    // Chat tab reset requires confirmation and resets chat settings only
     await user.click(screen.getByRole("tab", { name: "Chat" }));
-    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    await user.click(screen.getByRole("button", { name: "Reset chat settings" }));
+    expect(screen.getByText("Reset chat settings?")).toBeInTheDocument();
+    expect(onResetSettings).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm reset" }));
     expect(onResetSettings).toHaveBeenCalledTimes(1);
     expect(onResetAppearance).toHaveBeenCalledTimes(1);
   });

@@ -107,12 +107,12 @@ describe("AppearanceSettingsPanel", () => {
     expect(
       within(radioGroup("Theme preset")).getAllByRole("radio"),
     ).toHaveLength(6);
-    expect(screen.getByRole("radio", { name: "Helix OLED" })).toHaveAttribute(
+    expect(screen.getByRole("radio", { name: "Nord" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
     expect(
-      screen.getByRole("radio", { name: "Theme default" }),
+      screen.getByRole("radio", { name: "Amber" }),
     ).toHaveAttribute("aria-checked", "true");
     expect(
       within(radioGroup("Font size")).getByRole("radio", { name: "Default" }),
@@ -124,9 +124,7 @@ describe("AppearanceSettingsPanel", () => {
     ).toHaveAttribute("aria-checked", "true");
 
     // Defaults are live on the document too
-    expect(document.documentElement.getAttribute("data-theme")).toBe(
-      "helix-oled",
-    );
+    expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
     expect(document.documentElement).toHaveClass("dark");
   });
 
@@ -258,7 +256,7 @@ describe("AppearanceSettingsPanel", () => {
       ).toHaveAttribute("aria-checked", "true");
       if (accent.id === "preset") {
         expect(rootStyleProperty("--primary")).toBe(
-          DARK_THEME_PRESETS["helix-oled"].tokens.primary,
+          DARK_THEME_PRESETS[DEFAULT_APPEARANCE.darkPreset].tokens.primary,
         );
       } else {
         expect(rootStyleProperty("--primary")).toBe(accent.dark);
@@ -364,21 +362,21 @@ describe("AppearanceSettingsPanel", () => {
       screen.getByRole("radio", { name: "Light" }),
     );
 
-    // Back to dark, then preset grid: helix-oled -> ArrowRight -> midnight-slate
+    // Back to dark, then preset grid: nord (selected) -> ArrowRight -> high-contrast-dark
     await user.click(screen.getByRole("radio", { name: "Dark" }));
-    screen.getByRole("radio", { name: "Helix OLED" }).focus();
+    screen.getByRole("radio", { name: "Nord" }).focus();
     await user.keyboard("{ArrowRight}");
     expect(document.documentElement.getAttribute("data-theme")).toBe(
-      "midnight-slate",
+      "high-contrast-dark",
     );
     expect(document.activeElement).toBe(
-      screen.getByRole("radio", { name: "Midnight Slate" }),
+      screen.getByRole("radio", { name: "High Contrast Dark" }),
     );
 
-    // Accents: Theme default -> ArrowRight selects Cobalt
-    screen.getByRole("radio", { name: "Theme default" }).focus();
+    // Accents: Amber (selected) -> ArrowRight selects Rose
+    screen.getByRole("radio", { name: "Amber" }).focus();
     await user.keyboard("{ArrowRight}");
-    expect(rootStyleProperty("--primary")).toBe("217 91% 60%");
+    expect(rootStyleProperty("--primary")).toBe("350 89% 63%");
 
     // Font size: Default -> ArrowLeft selects Compact
     const fontGroup = radioGroup("Font size");
@@ -414,7 +412,7 @@ describe("AppearanceSettingsPanel", () => {
       expect(radio.className).toContain("cursor-pointer");
     }
 
-    const card = screen.getByRole("radio", { name: "Nord" });
+    const card = screen.getByRole("radio", { name: "Helix OLED" });
     expect(card.className).toContain("focus-visible:ring-2");
     expect(card.className).toContain("hover:border-primary/40");
 

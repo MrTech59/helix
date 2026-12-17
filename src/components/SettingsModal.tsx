@@ -257,14 +257,21 @@ export default function SettingsModal({
           ? "Changes apply immediately"
           : null;
 
-  // Scoped reset: each preference tab resets only its own settings, and the
-  // footer button disables once that tab already equals its defaults.
+  // Scoped reset: each preference tab renders its own reset section with
+  // inline confirmation, and disables the button once that tab equals defaults.
+  const [confirmingResetTab, setConfirmingResetTab] = useState<
+    "chat" | "appearance" | null
+  >(null);
   const appearanceAtDefaults = (
     Object.keys(DEFAULT_APPEARANCE) as Array<keyof AppearanceSettings>
   ).every((key) => appearance[key] === DEFAULT_APPEARANCE[key]);
   const chatSettingsAtDefaults = (
     Object.keys(DEFAULT_SETTINGS) as Array<keyof AppSettings>
   ).every((key) => settings[key] === DEFAULT_SETTINGS[key]);
+
+  useEffect(() => {
+    setConfirmingResetTab(null);
+  }, [activeTab]);
 
   useEffect(() => {
     if (activeTab !== "memory") {
@@ -692,6 +699,53 @@ export default function SettingsModal({
                     />
                   </div>
                 )}
+
+                <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold">Reset Chat Settings</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Restore chat display toggles and session behavior to defaults. Other tabs are not affected.
+                    </p>
+                  </div>
+                  {confirmingResetTab === "chat" && !chatSettingsAtDefaults ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-muted-foreground">
+                        Reset chat settings?
+                      </span>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => {
+                          setConfirmingResetTab(null);
+                          onResetSettings();
+                        }}
+                      >
+                        Confirm reset
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setConfirmingResetTab(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={chatSettingsAtDefaults}
+                      onClick={() => setConfirmingResetTab("chat")}
+                      className="shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset chat settings
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1108,11 +1162,59 @@ export default function SettingsModal({
             )}
 
             {activeTab === "appearance" && (
-              <AppearanceSettingsPanel
-                appearance={appearance}
-                systemPrefersDark={systemPrefersDark}
-                onUpdateAppearance={onUpdateAppearance}
-              />
+              <div className="space-y-5">
+                <AppearanceSettingsPanel
+                  appearance={appearance}
+                  systemPrefersDark={systemPrefersDark}
+                  onUpdateAppearance={onUpdateAppearance}
+                />
+                <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold">Reset Appearance</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Restore color mode, theme preset, accent color, font size, and corner radius to defaults.
+                    </p>
+                  </div>
+                  {confirmingResetTab === "appearance" && !appearanceAtDefaults ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-muted-foreground">
+                        Reset appearance?
+                      </span>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => {
+                          setConfirmingResetTab(null);
+                          onResetAppearance();
+                        }}
+                      >
+                        Confirm reset
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setConfirmingResetTab(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={appearanceAtDefaults}
+                      onClick={() => setConfirmingResetTab("appearance")}
+                      className="shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset appearance
+                    </Button>
+                  )}
+                </div>
+              </div>
             )}
 
             {activeTab === "shortcuts" && (
@@ -1335,22 +1437,7 @@ export default function SettingsModal({
 
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
           <div className="flex items-center gap-2 min-w-0">
-            {activeTab === "chat" || activeTab === "appearance" ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={
-                  activeTab === "chat"
-                    ? chatSettingsAtDefaults
-                    : appearanceAtDefaults
-                }
-                onClick={activeTab === "chat" ? onResetSettings : onResetAppearance}
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset to defaults
-              </Button>
-            ) : scopedFooterNote ? (
+            {scopedFooterNote ? (
               <span className="text-[11px] text-muted-foreground truncate">
                 {scopedFooterNote}
               </span>
