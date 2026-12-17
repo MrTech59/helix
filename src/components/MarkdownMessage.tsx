@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, Download, Eye, FileText, FolderOpen } from "lucide-react";
+import { Check, Copy, Download, Eye, FileText, FolderOpen, Image as ImageIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   openFileLink,
@@ -10,6 +10,7 @@ import {
   revealSessionWorkspaceFile,
 } from "../api";
 import { isLocalBackend } from "../backend";
+import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 
 function CodeBlock({ children }: { children: React.ReactNode }) {
@@ -268,11 +269,17 @@ function LocalMarkdownImage({
   alt,
   sessionId,
   onOpenFile,
+  onImageContextMenu,
 }: {
   src?: string;
   alt?: string;
   sessionId?: string;
   onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  onImageContextMenu?: (
+    e: React.MouseEvent,
+    imageSrc: string,
+    localPath?: string,
+  ) => void;
 }) {
   const localPath = useMemo(() => {
     if (!src) return null;
@@ -323,6 +330,9 @@ function LocalMarkdownImage({
       <img
         src={src}
         alt={alt ?? ""}
+        onContextMenu={
+          onImageContextMenu ? (e) => onImageContextMenu(e, src) : undefined
+        }
         className="my-2 max-w-full max-h-[460px] rounded-lg border border-border object-contain"
       />
     );
@@ -335,6 +345,11 @@ function LocalMarkdownImage({
         alt={alt ?? localPath}
         title={onOpenFile ? `Click to open ${localPath}` : alt ?? localPath}
         onClick={onOpenFile ? () => onOpenFile(localPath) : undefined}
+        onContextMenu={
+          onImageContextMenu
+            ? (e) => onImageContextMenu(e, dataUrl, localPath)
+            : undefined
+        }
         className={`my-2 max-w-full max-h-[460px] rounded-lg border border-border object-contain ${
           onOpenFile ? "cursor-pointer hover:opacity-95 transition-opacity" : ""
         }`}
@@ -381,6 +396,9 @@ function createMarkdownComponents(
     ((e: React.MouseEvent, path: string, range?: FileOpenRange) => void) | undefined
   >,
   sessionIdRef: React.RefObject<string | undefined>,
+  onImageContextMenuRef: React.RefObject<
+    ((e: React.MouseEvent, imageSrc: string, localPath?: string) => void) | undefined
+  >,
 ): Components {
   return {
   img: ({ src, alt }) => (
@@ -389,6 +407,7 @@ function createMarkdownComponents(
       alt={alt}
       sessionId={sessionIdRef.current}
       onOpenFile={onOpenFileRef.current}
+      onImageContextMenu={onImageContextMenuRef.current}
     />
   ),
   h1: ({ children }) => (
@@ -552,7 +571,8 @@ const MarkdownMessage = memo(function MarkdownMessage({
   knownFiles,
 }: MarkdownMessageProps) {
   const [fileLinkMenu, setFileLinkMenu] = useState<{
-    path: string;
+    path?: string;
+    imageSrc?: string;
     range?: FileOpenRange;
     x: number;
     y: number;
@@ -572,7 +592,20 @@ const MarkdownMessage = memo(function MarkdownMessage({
       path,
       range,
       x: Math.min(e.clientX, window.innerWidth - 210),
-      y: Math.min(e.clientY, window.innerHeight - 190),
+      y: Math.min(e.clientY, window.innerHeight - 230),
+    });
+  };
+  const onImageContextMenuRef = useRef<
+    ((e: React.MouseEvent, imageSrc: string, localPath?: string) => void) | undefined
+  >(undefined);
+  onImageContextMenuRef.current = (e, imageSrc, localPath) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFileLinkMenu({
+      path: localPath,
+      imageSrc,
+      x: Math.min(e.clientX, window.innerWidth - 210),
+      y: Math.min(e.clientY, window.innerHeight - 230),
     });
   };
 
@@ -610,6 +643,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
         knownFilesRef,
         onFileContextMenuRef,
         sessionIdRef,
+        onImageContextMenuRef,
       ),
     [],
   );
@@ -638,12 +672,28 @@ const MarkdownMessage = memo(function MarkdownMessage({
             style={{ left: fileLinkMenu.x, top: fileLinkMenu.y }}
             className="fixed z-50 min-w-[195px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
           >
-            {onOpenFile && (
+            {fileLinkMenu.imageSrc && (
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  const { path, range } = fileLinkMenu;
+                  const src = fileLinkMenu.imageSrc!;
+                  setFileLinkMenu(null);
+                  void copyImageToClipboard(src).catch(() => {});
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Copy Image</span>
+              </button>
+            )}
+            {onOpenFile && fileLinkMenu.path && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const path = fileLinkMenu.path!;
+                  const { range } = fileLinkMenu;
                   setFileLinkMenu(null);
                   onOpenFile(path, range);
                 }}
@@ -653,12 +703,12 @@ const MarkdownMessage = memo(function MarkdownMessage({
                 <span>Open in Files</span>
               </button>
             )}
-            {canDownload && (
+            {canDownload && fileLinkMenu.path && (
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  const target = fileLinkMenu.path;
+                  const target = fileLinkMenu.path!;
                   setFileLinkMenu(null);
                   if (onDownloadFile) {
                     onDownloadFile(target);
@@ -672,40 +722,44 @@ const MarkdownMessage = memo(function MarkdownMessage({
                 <span>Download File</span>
               </button>
             )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const target = fileLinkMenu.path;
-                setFileLinkMenu(null);
-                if (onRevealFile) {
-                  onRevealFile(target);
-                } else if (sessionId) {
-                  void revealSessionWorkspaceFile(sessionId, target).catch(
-                    () => {},
-                  );
-                } else {
-                  void openFileLink(target).catch(() => {});
-                }
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-            >
-              <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-              <span>Show in File Explorer</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const target = fileLinkMenu.path;
-                setFileLinkMenu(null);
-                void navigator.clipboard?.writeText(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-            >
-              <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Copy Path</span>
-            </button>
+            {fileLinkMenu.path && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileLinkMenu.path!;
+                  setFileLinkMenu(null);
+                  if (onRevealFile) {
+                    onRevealFile(target);
+                  } else if (sessionId) {
+                    void revealSessionWorkspaceFile(sessionId, target).catch(
+                      () => {},
+                    );
+                  } else {
+                    void openFileLink(target).catch(() => {});
+                  }
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                <span>Show in File Explorer</span>
+              </button>
+            )}
+            {(fileLinkMenu.path || fileLinkMenu.imageSrc) && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = fileLinkMenu.path ?? fileLinkMenu.imageSrc!;
+                  setFileLinkMenu(null);
+                  void navigator.clipboard?.writeText(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+              >
+                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{fileLinkMenu.path ? "Copy Path" : "Copy Image URL"}</span>
+              </button>
+            )}
           </div>,
           document.body,
         )}

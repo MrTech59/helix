@@ -268,4 +268,67 @@ describe("MarkdownMessage", () => {
     await user.click(img);
     expect(onOpenFile).toHaveBeenCalledWith("C:/Users/justi/cursor.jpg");
   });
+
+  it("opens custom right-click menu on inline markdown images with Copy Image", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write, writeText },
+    });
+    class MockClipboardItem {
+      items: Record<string, Blob>;
+      constructor(items: Record<string, Blob>) {
+        this.items = items;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", MockClipboardItem);
+
+    vi.mocked(readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:/Users/justi/greenhouse.png",
+      relativePath: "greenhouse.png",
+      content: "",
+      sizeBytes: 2048,
+      truncated: false,
+      isBinary: true,
+      language: "image",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    const onOpenFile = vi.fn();
+    try {
+      render(
+        <MarkdownMessage
+          sessionId="sess-img-ctx"
+          onOpenFile={onOpenFile}
+          content="![Greenhouse](file:///C:/Users/justi/greenhouse.png)"
+        />,
+      );
+
+      const img = await screen.findByRole("img", { name: "Greenhouse" });
+      fireEvent.contextMenu(img, { clientX: 80, clientY: 80 });
+
+      const copyImgItem = screen.getByRole("menuitem", { name: "Copy Image" });
+      expect(copyImgItem).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Open in Files" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Download File" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Show in File Explorer" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Copy Path" }),
+      ).toBeInTheDocument();
+
+      fireEvent.click(copyImgItem);
+      await waitFor(() => {
+        expect(write).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

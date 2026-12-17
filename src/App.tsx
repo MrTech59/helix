@@ -69,6 +69,7 @@ import { cn } from "./lib/utils";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import AppTooltipLayer from "./components/AppTooltipLayer";
 import CommandPalette from "./components/CommandPalette";
+import AppContextMenu from "./components/AppContextMenu";
 import FileDownloadsTray from "./components/FileDownloadsTray";
 import McpServerPanel from "./components/McpServerPanel";
 import MemoryModal from "./components/MemoryModal";
@@ -1343,23 +1344,6 @@ function App() {
     Boolean(selectedProject) &&
     (focusedSessionId === null || visibleSessions.length === 0);
 
-  useEffect(() => {
-    const onContextMenu = (e: MouseEvent) => {
-      if (e.defaultPrevented) return;
-      const target = e.target as Element | null;
-      if (
-        target?.closest?.(
-          'input, textarea, [contenteditable="true"], [data-allow-native-context-menu="true"]',
-        )
-      ) {
-        return;
-      }
-      e.preventDefault();
-    };
-    window.addEventListener("contextmenu", onContextMenu);
-    return () => window.removeEventListener("contextmenu", onContextMenu);
-  }, []);
-
   const sessionControlRegistryRef = useRef<SessionControlRegistry>(
     new SessionControlRegistry(),
   );
@@ -2348,6 +2332,7 @@ function App() {
         />
       )}
       <FileDownloadsTray />
+      <AppContextMenu />
     </div>
   );
 }

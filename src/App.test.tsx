@@ -1322,7 +1322,7 @@ describe("App", () => {
     });
   });
 
-  it("prevents default browser context menu on app surfaces while allowing it on inputs", async () => {
+  it("prevents default browser context menu on app surfaces and opens custom Edit menu on inputs", async () => {
     render(<App />);
 
     const nonInputEvt = new MouseEvent("contextmenu", {
@@ -1331,15 +1331,13 @@ describe("App", () => {
     });
     document.body.dispatchEvent(nonInputEvt);
     expect(nonInputEvt.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("menu", { name: "Edit actions" })).not.toBeInTheDocument();
 
     const input = document.createElement("input");
     document.body.appendChild(input);
-    const inputEvt = new MouseEvent("contextmenu", {
-      bubbles: true,
-      cancelable: true,
-    });
-    input.dispatchEvent(inputEvt);
-    expect(inputEvt.defaultPrevented).toBe(false);
+    fireEvent.contextMenu(input, { clientX: 40, clientY: 40 });
+    expect(screen.getByRole("menu", { name: "Edit actions" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Paste/i })).toBeInTheDocument();
     input.remove();
   });
 

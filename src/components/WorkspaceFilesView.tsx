@@ -29,6 +29,7 @@ import {
   readSessionWorkspaceFile,
   revealSessionWorkspaceFile,
 } from "../api";
+import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import type { WorkspaceFileContent } from "../types";
 import { cn } from "../lib/utils";
@@ -400,6 +401,7 @@ export default function WorkspaceFilesView({
     inViewer: boolean;
     isBinary?: boolean;
     cachedContent?: string;
+    imageDataUrl?: string;
     x: number;
     y: number;
   } | null>(null);
@@ -1502,6 +1504,7 @@ export default function WorkspaceFilesView({
                 cachedContent: activeFileTab.data?.isBinary
                   ? undefined
                   : activeFileTab.data?.content,
+                imageDataUrl: activeFileTab.data?.imageDataUrl ?? undefined,
                 x: Math.min(e.clientX, window.innerWidth - 210),
                 y: Math.min(e.clientY, window.innerHeight - 230),
               });
@@ -1773,6 +1776,21 @@ export default function WorkspaceFilesView({
             >
               <Copy className="h-3.5 w-3.5 text-muted-foreground" />
               <span>Copy Content</span>
+            </button>
+          )}
+          {fileContextMenu.imageDataUrl && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const src = fileContextMenu.imageDataUrl!;
+                setFileContextMenu(null);
+                void copyImageToClipboard(src).catch(() => {});
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Copy Image</span>
             </button>
           )}
           {!fileContextMenu.isDir && (
