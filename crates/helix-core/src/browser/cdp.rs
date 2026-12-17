@@ -155,8 +155,10 @@ impl CdpClient {
     /// at `timeout` so slow/hanging subresources never stall `browser_open`.
     pub async fn wait_for_document_ready(&self, target_url: &str, timeout: Duration) {
         let deadline = tokio::time::Instant::now() + timeout;
-        let expects_http =
-            target_url.starts_with("http://") || target_url.starts_with("https://");
+        let lower_target = target_url.to_ascii_lowercase();
+        let expects_navigation = lower_target.starts_with("http://")
+            || lower_target.starts_with("https://")
+            || lower_target.starts_with("file://");
         tokio::time::sleep(Duration::from_millis(150)).await;
         loop {
             let probe = self
@@ -172,7 +174,7 @@ impl CdpClient {
                         .unwrap_or("");
                     let href = val.get("href").and_then(|v| v.as_str()).unwrap_or("");
                     let left_blank =
-                        !expects_http || (!href.is_empty() && href != "about:blank");
+                        !expects_navigation || (!href.is_empty() && href != "about:blank");
                     if ready.is_empty() || (ready == "complete" && left_blank) {
                         break;
                     }

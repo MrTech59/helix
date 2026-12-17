@@ -394,18 +394,52 @@ pub fn detect_system_browser_executable() -> Option<String> {
     detect_browser_from_candidates(&candidates)
 }
 
+pub fn normalize_browser_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://") {
+        let rest = &trimmed[7..];
+        let normalized_rest = rest.replace('\\', "/").replace(' ', "%20");
+        return format!("file://{}", normalized_rest);
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        let normalized = trimmed.replace('\\', "/").replace(' ', "%20");
+        return format!("file:///{}", normalized);
+    }
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        let normalized = trimmed.replace(' ', "%20");
+        return format!("file://{}", normalized);
+    }
+    trimmed.to_string()
+}
+
 pub fn is_url_allowed(url: &str, allowed_domains: &[String]) -> Result<(), String> {
-    let trimmed = url.trim();
+    let normalized = normalize_browser_url(url);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return Err("URL cannot be empty".to_string());
     }
     let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("file://") {
+        if rest.trim_start_matches('/').is_empty() {
+            return Err("file:// URL is missing a path".to_string());
+        }
+        return Ok(());
+    }
     let rest = if let Some(r) = lower.strip_prefix("https://") {
         r
     } else if let Some(r) = lower.strip_prefix("http://") {
         r
     } else {
-        return Err("Only http:// and https:// URLs are allowed".to_string());
+        return Err("Only http://, https://, and file:// URLs are allowed".to_string());
     };
     let host_port = rest.split('/').next().unwrap_or("");
     let host = host_port.split(':').next().unwrap_or("").trim();
@@ -835,9 +869,10 @@ impl BrowserManager {
 
     pub async fn open_url(&self, db: &Db, url: &str) -> Result<Value, String> {
         let cfg = load_browser_config(db).await;
-        is_url_allowed(url, &cfg.allowed_domains)?;
+        let target_url = normalize_browser_url(url);
+        is_url_allowed(&target_url, &cfg.allowed_domains)?;
         let cdp = self.ensure_connected(db).await?;
-        if let Err(err) = cdp.navigate(url).await {
+        if let Err(err) = cdp.navigate(&target_url).await {
             let mut guard = self.inner.lock().await;
             guard.cdp = None;
             if let Some(mut child) = guard.child.take() {
@@ -847,12 +882,14 @@ impl BrowserManager {
             guard.state.is_open = false;
             return Err(err);
         }
-        cdp.wait_for_document_ready(url, Duration::from_secs(3)).await;
+        cdp.wait_for_document_ready(&target_url, Duration::from_secs(3))
+            .await;
         {
             let mut guard = self.inner.lock().await;
             guard.state.cursor = None;
         }
-        self.refresh_snapshot_and_screenshot(&cdp, "open", url).await
+        self.refresh_snapshot_and_screenshot(&cdp, "open", &target_url)
+            .await
     }
 
     pub async fn snapshot(&self, db: &Db) -> Result<Value, String> {

@@ -6,7 +6,7 @@ use helix_core::browser::NativeBrowserDriver;
 use serde_json::Value;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
 
-use crate::commands::native_browser_webview_label;
+use crate::commands::{native_browser_webview_label, parse_native_browser_url};
 
 pub struct TauriNativeBrowserDriver {
     app: tauri::AppHandle,
@@ -18,17 +18,8 @@ impl TauriNativeBrowserDriver {
     }
 
     fn ensure_child_webview(app: &tauri::AppHandle, session_id: &str, url: &str) -> Result<(), String> {
-        let trimmed = url.trim();
-        let target = if trimmed.is_empty() {
-            "about:blank"
-        } else {
-            trimmed
-        };
-        let parsed = tauri::Url::parse(target).map_err(|e| format!("Invalid URL: {}", e))?;
-        let scheme = parsed.scheme();
-        if scheme != "http" && scheme != "https" && target != "about:blank" {
-            return Err("Only http:// and https:// URLs are allowed".to_string());
-        }
+        let parsed = parse_native_browser_url(url)?;
+        let target = parsed.as_str().to_string();
 
         let label = native_browser_webview_label(session_id);
         let _ = app.emit(

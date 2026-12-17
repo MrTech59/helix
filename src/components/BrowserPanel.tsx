@@ -40,9 +40,32 @@ export function clearNativeBrowserCacheForTest() {
   nativeSessionCache.clear();
 }
 
+export function normalizeBrowserUrlInput(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (/^file:\/\//i.test(trimmed)) {
+    const rest = trimmed.slice(7).replace(/\\/g, "/").replace(/ /g, "%20");
+    return `file://${rest}`;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    const normalized = trimmed.replace(/\\/g, "/").replace(/ /g, "%20");
+    return `file:///${normalized}`;
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return `file://${trimmed.replace(/ /g, "%20")}`;
+  }
+  return `https://${trimmed}`;
+}
+
 export function formatDisplayUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed === "https://" || trimmed === "http://") return "";
+  if (/^file:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
   const withoutScheme = trimmed.replace(/^https?:\/\//i, "");
   const slashIdx = withoutScheme.indexOf("/");
   if (slashIdx === withoutScheme.length - 1) {
@@ -304,11 +327,8 @@ export default function BrowserPanel({
 
   const handleNavigate = (e: React.FormEvent) => {
     e.preventDefault();
-    let target = urlInput.trim();
+    const target = normalizeBrowserUrlInput(urlInput);
     if (!target) return;
-    if (!/^https?:\/\//i.test(target)) {
-      target = `https://${target}`;
-    }
     if (useNativeWebview && sessionId) {
       setIsBusy(true);
       setError(null);
@@ -338,7 +358,7 @@ export default function BrowserPanel({
   const resolvedCurrentUrl = (() => {
     const raw = (state.url || urlInput).trim();
     if (!raw || raw === "https://" || raw === "http://") return "";
-    return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    return normalizeBrowserUrlInput(raw);
   })();
 
   const handleOpenExternal = () => {

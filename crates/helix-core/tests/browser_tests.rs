@@ -10,8 +10,9 @@ use tokio_tungstenite::tungstenite::Message;
 use helix_core::browser::mcp::{extract_session_id_from_request_target, BrowserMcpServer};
 use helix_core::browser::{
     build_manual_login_args, detect_browser_from_candidates, is_profile_in_use_exit_code,
-    is_url_allowed, parse_remote_debugging_port_from_cmdline, persistent_browser_profile_dir,
-    read_saved_cdp_ports, BrowserManager, BrowserManagerPool, NativeBrowserDriver,
+    is_url_allowed, normalize_browser_url, parse_remote_debugging_port_from_cmdline,
+    persistent_browser_profile_dir, read_saved_cdp_ports, BrowserManager, BrowserManagerPool,
+    NativeBrowserDriver,
 };
 use helix_core::db::init_db_at;
 use helix_core::events::EventSink;
@@ -58,12 +59,43 @@ fn detect_browser_from_candidates_finds_existing_file() {
 fn is_url_allowed_enforces_scheme_and_domain_allowlist() {
     assert!(is_url_allowed("https://example.com/path", &[]).is_ok());
     assert!(is_url_allowed("http://localhost:3000", &[]).is_ok());
-    assert!(is_url_allowed("file:///etc/passwd", &[]).is_err());
+    assert!(is_url_allowed("file:///C:/dev/report.html", &[]).is_ok());
+    assert!(is_url_allowed("file:///tmp/game.html", &[]).is_ok());
+    assert!(is_url_allowed(r"C:\dev\my report.html", &[]).is_ok());
+    assert!(is_url_allowed("file:///", &[]).is_err());
+    assert!(is_url_allowed("javascript:alert(1)", &[]).is_err());
+    assert!(is_url_allowed("ftp://example.com/file", &[]).is_err());
 
     let allow = vec!["github.com".to_string(), "example.org".to_string()];
     assert!(is_url_allowed("https://github.com/openai", &allow).is_ok());
     assert!(is_url_allowed("https://docs.github.com/en", &allow).is_ok());
     assert!(is_url_allowed("https://evil.com", &allow).is_err());
+    // Local file:// artifacts remain allowed even when an HTTP domain allowlist is configured
+    assert!(is_url_allowed("file:///C:/dev/report.html", &allow).is_ok());
+}
+
+#[test]
+fn normalize_browser_url_converts_local_paths_to_file_urls() {
+    assert_eq!(
+        normalize_browser_url(r"C:\Users\dev\my report.html"),
+        "file:///C:/Users/dev/my%20report.html"
+    );
+    assert_eq!(
+        normalize_browser_url("D:/games/snake.html"),
+        "file:///D:/games/snake.html"
+    );
+    assert_eq!(
+        normalize_browser_url("/tmp/my report.html"),
+        "file:///tmp/my%20report.html"
+    );
+    assert_eq!(
+        normalize_browser_url(r"file:///C:\dev\index.html"),
+        "file:///C:/dev/index.html"
+    );
+    assert_eq!(
+        normalize_browser_url("https://example.com/app"),
+        "https://example.com/app"
+    );
 }
 
 async fn post_jsonrpc(port: u16, body: Value) -> Value {

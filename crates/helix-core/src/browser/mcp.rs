@@ -198,7 +198,7 @@ async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> Strin
                 "tools": [
                     {
                         "name": "browser_open",
-                        "description": "Navigate the integrated browser to a URL and return the page title, URL, and interactive element refs (@e1, @e2, ...).",
+                        "description": "Navigate the integrated browser to a URL (http://, https://, or file:// local HTML/file path) and return the page title, URL, and interactive element refs (@e1, @e2, ...).",
                         "inputSchema": {
                             "type": "object",
                             "properties": { "url": { "type": "string" } },

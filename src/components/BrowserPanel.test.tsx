@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import BrowserPanel, {
   clearNativeBrowserCacheForTest,
   formatDisplayUrl,
+  normalizeBrowserUrlInput,
 } from "./BrowserPanel";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import * as api from "../api";
@@ -156,7 +157,20 @@ describe("BrowserPanel", () => {
     expect(formatDisplayUrl("http://localhost:3000/app")).toBe(
       "localhost:3000/app",
     );
+    expect(formatDisplayUrl("file:///C:/dev/report.html")).toBe(
+      "file:///C:/dev/report.html",
+    );
     expect(formatDisplayUrl("https://")).toBe("");
+    expect(normalizeBrowserUrlInput("C:\\dev\\my report.html")).toBe(
+      "file:///C:/dev/my%20report.html",
+    );
+    expect(normalizeBrowserUrlInput("/tmp/game.html")).toBe(
+      "file:///tmp/game.html",
+    );
+    expect(normalizeBrowserUrlInput("file:///C:/dev/index.html")).toBe(
+      "file:///C:/dev/index.html",
+    );
+    expect(normalizeBrowserUrlInput("example.com")).toBe("https://example.com");
 
     const user = userEvent.setup();
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
@@ -381,5 +395,37 @@ describe("BrowserPanel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("navigates to local HTML files via file:// URLs and Windows paths without prepending https://", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue(null);
+
+    render(
+      <BrowserPanel
+        sessionId="chat-local-file"
+        state={{
+          ...initialState,
+          url: "",
+          isOpen: false,
+          screenshotBase64: null,
+        }}
+        onStateChange={vi.fn()}
+      />,
+    );
+
+    const urlInput = screen.getByLabelText("Browser URL");
+    await user.clear(urlInput);
+    await user.type(urlInput, "C:\\dev\\report.html");
+    await user.click(screen.getByRole("button", { name: "Go" }));
+
+    await waitFor(() => {
+      expect(api.nativeBrowserOpen).toHaveBeenCalledWith(
+        "chat-local-file",
+        "file:///C:/dev/report.html",
+        expect.any(Object),
+      );
+    });
   });
 });

@@ -971,6 +971,27 @@ pub fn native_browser_webview_label(session_id: &str) -> String {
     format!("helix-browser-{}", suffix)
 }
 
+pub fn parse_native_browser_url(url: &str) -> Result<tauri::Url, String> {
+    let trimmed = url.trim();
+    let target = if trimmed.is_empty() {
+        "about:blank".to_string()
+    } else {
+        helix_core::browser::normalize_browser_url(trimmed)
+    };
+    let parsed = tauri::Url::parse(&target).map_err(|e| format!("Invalid URL: {}", e))?;
+    let scheme = parsed.scheme();
+    if scheme == "file" {
+        if parsed.path().trim_start_matches('/').is_empty() {
+            return Err("file:// URL is missing a path".to_string());
+        }
+        return Ok(parsed);
+    }
+    if scheme != "http" && scheme != "https" && target != "about:blank" {
+        return Err("Only http://, https://, and file:// URLs are allowed".to_string());
+    }
+    Ok(parsed)
+}
+
 #[tauri::command]
 pub async fn native_browser_open(
     app: tauri::AppHandle,
@@ -983,17 +1004,7 @@ pub async fn native_browser_open(
 ) -> Result<(), String> {
     use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Rect};
 
-    let trimmed = url.trim();
-    let target = if trimmed.is_empty() {
-        "about:blank"
-    } else {
-        trimmed
-    };
-    let parsed = tauri::Url::parse(target).map_err(|e| format!("Invalid URL: {}", e))?;
-    let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" && target != "about:blank" {
-        return Err("Only http:// and https:// URLs are allowed".to_string());
-    }
+    let parsed = parse_native_browser_url(&url)?;
 
     let label = native_browser_webview_label(&session_id);
     let safe_w = width.max(1.0);
