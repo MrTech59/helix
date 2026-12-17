@@ -585,4 +585,118 @@ describe("api Tauri invoke wrappers", () => {
       maxAgeDays: null,
     });
   });
+
+  it("handles getAttachmentRemoteUrl, fetchRemoteAttachmentBlob, and uploadAttachmentFile across local and remote backends", async () => {
+    const origFetch = globalThis.fetch;
+    const origTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    try {
+      // Local Tauri mode
+      localStorage.clear();
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      localStorage.setItem("helix_active_backend", "local");
+
+      expect(api.getAttachmentRemoteUrl("att-1", "thumb")).toBeNull();
+      expect(await api.fetchRemoteAttachmentBlob("att-1", "full")).toBeNull();
+
+      const localFile = new File([new Uint8Array([1, 2, 3])], "pic.png", {
+        type: "image/png",
+      });
+      mockedInvoke.mockResolvedValueOnce({
+        id: "att-local-1",
+        kind: "image",
+        mimeType: "image/png",
+        name: "pic.png",
+        size: 3,
+        hasThumbnail: true,
+      });
+      const localRes = await api.uploadAttachmentFile(localFile, "s1");
+      expect(localRes.id).toBe("att-local-1");
+      expect(mockedInvoke).toHaveBeenCalledWith("upload_attachment_bytes", {
+        sessionId: "s1",
+        bytes: [1, 2, 3],
+        mimeType: "image/png",
+        name: "pic.png",
+        kind: "image",
+      });
+
+      // Remote backend mode
+      localStorage.setItem("helix_device_id", "dev-test-1");
+      localStorage.setItem(
+        "helix_remote_backends",
+        JSON.stringify([
+          {
+            id: "remote-1",
+            name: "Remote",
+            url: "https://helix.example.com/",
+            token: "tok-secret",
+          },
+        ]),
+      );
+      localStorage.setItem("helix_active_backend", "remote-1");
+
+      const remoteUrl = api.getAttachmentRemoteUrl("att/1", "thumb");
+      expect(remoteUrl).toBe(
+        "https://helix.example.com/api/attachments/att%2F1?variant=thumb&token=tok-secret&device_id=dev-test-1",
+      );
+
+      const mockFetch = vi.fn();
+      globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+      // Remote multipart upload
+      mockFetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "att-remote-1",
+            kind: "file",
+            mimeType: "text/plain",
+            name: "notes.txt",
+            size: 5,
+            hasThumbnail: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      const remoteFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+      const remoteRes = await api.uploadAttachmentFile(remoteFile, "s2");
+      expect(remoteRes.id).toBe("att-remote-1");
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [uploadUrl, uploadInit] = mockFetch.mock.calls[0];
+      expect(uploadUrl).toBe("https://helix.example.com/api/attachments");
+      expect(uploadInit.method).toBe("POST");
+      expect(uploadInit.headers).toEqual({
+        Authorization: "Bearer tok-secret",
+        "X-Helix-Device-Id": "dev-test-1",
+      });
+      expect(uploadInit.body).toBeInstanceOf(FormData);
+
+      // Remote blob download uses auth headers, not query-string token
+      mockFetch.mockResolvedValueOnce(
+        new Response(new Uint8Array([9, 8, 7]), {
+          status: 200,
+          headers: { "Content-Type": "application/octet-stream" },
+        }),
+      );
+      const blob = await api.fetchRemoteAttachmentBlob("att-remote-1", "full");
+      expect(blob).not.toBeNull();
+      expect(blob?.size).toBe(3);
+      expect(blob?.type).toBe("application/octet-stream");
+      expect(Array.from(new Uint8Array(await blob!.arrayBuffer()))).toEqual([9, 8, 7]);
+      const [dlUrl, dlInit] = mockFetch.mock.calls[1];
+      expect(dlUrl).toBe(
+        "https://helix.example.com/api/attachments/att-remote-1?variant=full",
+      );
+      expect(dlInit.headers).toEqual({
+        Authorization: "Bearer tok-secret",
+        "X-Helix-Device-Id": "dev-test-1",
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = origTauri;
+      }
+      localStorage.clear();
+    }
+  });
 });

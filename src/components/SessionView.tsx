@@ -122,6 +122,7 @@ import DevinSessionControls from "./DevinSessionControls";
 import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   createPullRequest,
+  fetchRemoteAttachmentBlob,
   getAttachmentData,
   getAttachmentRemoteUrl,
   getIssue,
@@ -399,7 +400,20 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const MAX_ATTACHMENT_DATA_URL_CACHE_ENTRIES = 64;
 const attachmentDataUrlCache = new Map<string, string>();
+
+function setCachedAttachmentDataUrl(key: string, value: string): void {
+  if (attachmentDataUrlCache.has(key)) {
+    attachmentDataUrlCache.delete(key);
+  } else if (attachmentDataUrlCache.size >= MAX_ATTACHMENT_DATA_URL_CACHE_ENTRIES) {
+    const oldestKey = attachmentDataUrlCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      attachmentDataUrlCache.delete(oldestKey);
+    }
+  }
+  attachmentDataUrlCache.set(key, value);
+}
 
 async function resolveAttachmentSrc(
   att: PromptAttachment,
@@ -412,12 +426,19 @@ async function resolveAttachmentSrc(
   const remoteUrl = getAttachmentRemoteUrl(att.id, variant);
   if (remoteUrl) return remoteUrl;
   const cacheKey = `${att.id}:${variant}`;
-  const cached = attachmentDataUrlCache.get(cacheKey);
-  if (cached) return cached;
+  if (variant === "thumb") {
+    const cached = attachmentDataUrlCache.get(cacheKey);
+    if (cached) {
+      setCachedAttachmentDataUrl(cacheKey, cached);
+      return cached;
+    }
+  }
   try {
     const res = await getAttachmentData(att.id, variant);
     if (res?.dataUrl) {
-      attachmentDataUrlCache.set(cacheKey, res.dataUrl);
+      if (variant === "thumb") {
+        setCachedAttachmentDataUrl(cacheKey, res.dataUrl);
+      }
       return res.dataUrl;
     }
   } catch {
@@ -474,6 +495,23 @@ function AttachmentThumbnail({
 }
 
 async function downloadAttachment(att: PromptAttachment): Promise<void> {
+  if (!att.data && att.id && getAttachmentRemoteUrl(att.id, "full")) {
+    try {
+      const blob = await fetchRemoteAttachmentBlob(att.id, "full");
+      if (!blob) return;
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = att.name ?? "attachment";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch {
+      // ignore download error
+    }
+    return;
+  }
   const href = await resolveAttachmentSrc(att, "full");
   if (!href) return;
   const link = document.createElement("a");

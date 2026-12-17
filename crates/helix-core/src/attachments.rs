@@ -15,6 +15,7 @@ use crate::db::Db;
 pub const MAX_ATTACHMENT_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 pub const THUMBNAIL_MAX_DIM: u32 = 360;
 pub const THUMBNAIL_JPEG_QUALITY: u8 = 80;
+pub const SWEEP_GRACE_SECONDS: u64 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -413,6 +414,48 @@ pub async fn link_attachments_to_message(
     Ok(())
 }
 
+async fn delete_unreferenced_candidates(
+    db: &Db,
+    store: &AttachmentStore,
+    candidates: Vec<(String, Option<String>)>,
+) -> Result<u64, String> {
+    let mut blob_paths = HashSet::new();
+    let mut thumb_paths = HashSet::new();
+    for (blob_rel, thumb_rel) in candidates {
+        blob_paths.insert(blob_rel);
+        if let Some(trel) = thumb_rel {
+            thumb_paths.insert(trel);
+        }
+    }
+
+    let mut removed_files: u64 = 0;
+    for blob_rel in blob_paths {
+        let (remaining,): (i64,) =
+            query_as("SELECT COUNT(*) FROM attachments WHERE blob_rel_path = ?")
+                .bind(&blob_rel)
+                .fetch_one(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        if remaining == 0 && store.delete_rel_path(&blob_rel) > 0 {
+            removed_files += 1;
+        }
+    }
+
+    for thumb_rel in thumb_paths {
+        let (remaining,): (i64,) =
+            query_as("SELECT COUNT(*) FROM attachments WHERE thumb_rel_path = ?")
+                .bind(&thumb_rel)
+                .fetch_one(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        if remaining == 0 {
+            let _ = store.delete_rel_path(&thumb_rel);
+        }
+    }
+
+    Ok(removed_files)
+}
+
 pub async fn delete_attachments_for_sessions(
     db: &Db,
     store: &AttachmentStore,
@@ -422,10 +465,10 @@ pub async fn delete_attachments_for_sessions(
         return Ok(0);
     }
 
-    let mut candidates: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut candidates: Vec<(String, Option<String>)> = Vec::new();
     for sid in session_ids {
-        let rows: Vec<(String, String, Option<String>)> = query_as(
-            "SELECT sha256, blob_rel_path, thumb_rel_path FROM attachments WHERE session_id = ?",
+        let rows: Vec<(String, Option<String>)> = query_as(
+            "SELECT blob_rel_path, thumb_rel_path FROM attachments WHERE session_id = ?",
         )
         .bind(sid)
         .fetch_all(db)
@@ -440,28 +483,37 @@ pub async fn delete_attachments_for_sessions(
             .map_err(|e| e.to_string())?;
     }
 
-    let mut checked = HashSet::new();
-    let mut removed_files: u64 = 0;
-    for (sha, blob_rel, thumb_rel) in candidates {
-        if !checked.insert(sha.clone()) {
-            continue;
-        }
-        let (remaining,): (i64,) =
-            query_as("SELECT COUNT(*) FROM attachments WHERE sha256 = ?")
-                .bind(&sha)
-                .fetch_one(db)
-                .await
-                .map_err(|e| e.to_string())?;
-        if remaining == 0 {
-            if store.delete_rel_path(&blob_rel) > 0 {
-                removed_files += 1;
-            }
-            if let Some(trel) = thumb_rel {
-                let _ = store.delete_rel_path(&trel);
-            }
-        }
+    delete_unreferenced_candidates(db, store, candidates).await
+}
+
+pub async fn delete_attachments_for_messages(
+    db: &Db,
+    store: &AttachmentStore,
+    message_ids: &[String],
+) -> Result<u64, String> {
+    if message_ids.is_empty() {
+        return Ok(0);
     }
-    Ok(removed_files)
+
+    let mut candidates: Vec<(String, Option<String>)> = Vec::new();
+    for mid in message_ids {
+        let rows: Vec<(String, Option<String>)> = query_as(
+            "SELECT blob_rel_path, thumb_rel_path FROM attachments WHERE message_id = ?",
+        )
+        .bind(mid)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        candidates.extend(rows);
+
+        query("DELETE FROM attachments WHERE message_id = ?")
+            .bind(mid)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    delete_unreferenced_candidates(db, store, candidates).await
 }
 
 pub async fn get_storage_stats(
@@ -473,7 +525,7 @@ pub async fn get_storage_stats(
         .await
         .map_err(|e| e.to_string())?;
     let (unique_blob_count,): (i64,) =
-        query_as("SELECT COUNT(DISTINCT sha256) FROM attachments")
+        query_as("SELECT COUNT(DISTINCT blob_rel_path) FROM attachments")
             .fetch_one(db)
             .await
             .map_err(|e| e.to_string())?;
@@ -495,9 +547,35 @@ pub async fn cleanup_attachments(
     store: &AttachmentStore,
     max_age_days: Option<u32>,
 ) -> Result<AttachmentCleanupStats, String> {
+    cleanup_attachments_with_grace(
+        db,
+        store,
+        max_age_days,
+        std::time::Duration::from_secs(SWEEP_GRACE_SECONDS),
+    )
+    .await
+}
+
+pub async fn cleanup_attachments_with_grace(
+    db: &Db,
+    store: &AttachmentStore,
+    max_age_days: Option<u32>,
+    sweep_grace: std::time::Duration,
+) -> Result<AttachmentCleanupStats, String> {
     let mut stats = AttachmentCleanupStats::default();
 
-    // 1. Delete unattached staged uploads older than 24 hours.
+    // 1. Prune dangling rows whose owning session or message no longer exists.
+    let res = query(
+        "DELETE FROM attachments
+         WHERE (session_id IS NOT NULL AND session_id NOT IN (SELECT id FROM sessions))
+            OR (message_id IS NOT NULL AND message_id NOT IN (SELECT id FROM messages))",
+    )
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    stats.removed_db_rows += res.rows_affected();
+
+    // 2. Delete unattached staged uploads older than 24 hours.
     let stale_cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
     let res = query("DELETE FROM attachments WHERE message_id IS NULL AND created_at < ?")
         .bind(&stale_cutoff)
@@ -506,7 +584,7 @@ pub async fn cleanup_attachments(
         .map_err(|e| e.to_string())?;
     stats.removed_db_rows += res.rows_affected();
 
-    // 2. Optionally remove attachments older than `max_age_days`.
+    // 3. Optionally remove attachments older than `max_age_days`.
     if let Some(days) = max_age_days {
         let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
         let res = query("DELETE FROM attachments WHERE created_at < ?")
@@ -517,7 +595,7 @@ pub async fn cleanup_attachments(
         stats.removed_db_rows += res.rows_affected();
     }
 
-    // 3. Collect all currently referenced relative paths.
+    // 4. Collect all currently referenced relative paths.
     let referenced: Vec<(String, Option<String>)> =
         query_as("SELECT blob_rel_path, thumb_rel_path FROM attachments")
             .fetch_all(db)
@@ -532,11 +610,12 @@ pub async fn cleanup_attachments(
         }
     }
 
-    // 4. Sweep unreferenced files on disk under blobs/ and thumbs/.
+    // 5. Sweep unreferenced files on disk under blobs/ and thumbs/, skipping recently modified files.
     sweep_unreferenced(
         store.root_dir(),
         &store.root_dir().join("blobs"),
         &live_blobs,
+        sweep_grace,
         &mut stats.removed_blob_files,
         &mut stats.freed_bytes,
     );
@@ -544,6 +623,7 @@ pub async fn cleanup_attachments(
         store.root_dir(),
         &store.root_dir().join("thumbs"),
         &live_thumbs,
+        sweep_grace,
         &mut stats.removed_thumb_files,
         &mut stats.freed_bytes,
     );
@@ -575,20 +655,32 @@ fn sweep_unreferenced(
     root: &Path,
     dir: &Path,
     live_rel_paths: &HashSet<String>,
+    grace: std::time::Duration,
     removed_count: &mut u64,
     freed_bytes: &mut u64,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            sweep_unreferenced(root, &path, live_rel_paths, removed_count, freed_bytes);
+            sweep_unreferenced(root, &path, live_rel_paths, grace, removed_count, freed_bytes);
         } else if let Ok(rel) = path.strip_prefix(root) {
             let rel_str = normalize_rel(&rel.to_string_lossy());
             if !live_rel_paths.contains(&rel_str) {
-                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let meta = entry.metadata().ok();
+                if !grace.is_zero() {
+                    if let Some(modified) = meta.as_ref().and_then(|m| m.modified().ok()) {
+                        match now.duration_since(modified) {
+                            Ok(age) if age < grace => continue,
+                            Err(_) => continue,
+                            _ => {}
+                        }
+                    }
+                }
+                let sz = meta.map(|m| m.len()).unwrap_or(0);
                 if std::fs::remove_file(&path).is_ok() {
                     *removed_count += 1;
                     *freed_bytes = freed_bytes.saturating_add(sz);

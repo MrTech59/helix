@@ -570,12 +570,31 @@ async fn server_multipart_attachment_upload_and_thumbnail_serving() {
             .and_then(|v| v.to_str().ok()),
         Some("image/jpeg")
     );
-    assert!(thumb_resp
-        .headers()
-        .get("cache-control")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .contains("immutable"));
+    assert_eq!(
+        thumb_resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("private, max-age=31536000, immutable")
+    );
+    assert_eq!(
+        thumb_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        thumb_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert!(
+        thumb_resp.headers().get("content-disposition").is_none(),
+        "safe raster thumbnail should not force Content-Disposition: attachment"
+    );
     let thumb_bytes = thumb_resp.bytes().await.unwrap();
     assert!(thumb_bytes.starts_with(&[0xFF, 0xD8]), "expected JPEG magic bytes");
 
@@ -595,5 +614,131 @@ async fn server_multipart_attachment_upload_and_thumbnail_serving() {
             .and_then(|v| v.to_str().ok()),
         Some("image/png")
     );
+    assert_eq!(
+        full_resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("private, max-age=31536000, immutable")
+    );
+    assert_eq!(
+        full_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        full_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert!(full_resp.headers().get("content-disposition").is_none());
     assert_eq!(full_resp.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
+
+    // Unauthenticated upload and fetch must be rejected with 401.
+    let unauth_form = reqwest::multipart::Form::new().part(
+        "file",
+        reqwest::multipart::Part::bytes(b"hello".to_vec()).file_name("hello.txt"),
+    );
+    let unauth_upload = http
+        .post(format!("{}/api/attachments", base))
+        .multipart(unauth_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_upload.status(), 401);
+
+    let unauth_get = http
+        .get(format!("{}/api/attachments/{}", base, att_id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_get.status(), 401);
+
+    // Nonexistent attachment ID must return 404.
+    let missing_resp = http
+        .get(format!("{}/api/attachments/nonexistent-att-id", base))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "dev-att-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), 404);
+
+    // SVG and HTML attachments must be forced to Content-Disposition: attachment + sandboxed CSP.
+    for (filename, mime, body) in [
+        (
+            "xss.svg",
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".as_slice(),
+        ),
+        (
+            "page.html",
+            "text/html",
+            b"<html><body><script>alert(1)</script></body></html>".as_slice(),
+        ),
+    ] {
+        let part = reqwest::multipart::Part::bytes(body.to_vec())
+            .file_name(filename)
+            .mime_str(mime)
+            .unwrap();
+        let form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("mimeType", mime);
+        let up = http
+            .post(format!("{}/api/attachments", base))
+            .header("Authorization", format!("Bearer {}", token))
+            .header("X-Helix-Device-Id", "dev-att-1")
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status(), 200);
+        let meta: Value = up.json().await.unwrap();
+        let id = meta["id"].as_str().unwrap();
+
+        let fetched = http
+            .get(format!("{}/api/attachments/{}?variant=full", base, id))
+            .header("Authorization", format!("Bearer {}", token))
+            .header("X-Helix-Device-Id", "dev-att-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fetched.status(), 200);
+        assert_eq!(
+            fetched
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=31536000, immutable")
+        );
+        assert_eq!(
+            fetched
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            fetched
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; sandbox")
+        );
+        let disp = fetched
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            disp.starts_with("attachment"),
+            "expected Content-Disposition: attachment for {}, got '{}'",
+            mime,
+            disp
+        );
+    }
 }

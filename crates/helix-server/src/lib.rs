@@ -576,7 +576,7 @@ async fn get_attachment_http(
     }
 
     let variant = query.variant.as_deref().unwrap_or("full");
-    let (bytes, mime_type, _name, _actual_variant) = helix_core::attachments::read_attachment_bytes(
+    let (bytes, mime_type, name, _actual_variant) = helix_core::attachments::read_attachment_bytes(
         &state.db,
         &state.acp_manager.attachment_store,
         &id,
@@ -585,19 +585,78 @@ async fn get_attachment_http(
     .await
     .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
 
-    let resp = (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, mime_type),
-            (
-                header::CACHE_CONTROL,
-                "public, max-age=31536000, immutable".to_string(),
-            ),
-        ],
-        bytes,
+    let safe_mime = sanitize_attachment_mime(&mime_type);
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_str(&safe_mime)
+            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream")),
+    );
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    if !is_safe_inline_raster_mime(&safe_mime) {
+        let disposition = build_attachment_disposition(name.as_deref());
+        let val = axum::http::HeaderValue::from_str(&disposition)
+            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("attachment"));
+        resp_headers.insert(header::CONTENT_DISPOSITION, val);
+    }
+
+    Ok((StatusCode::OK, resp_headers, bytes).into_response())
+}
+
+fn sanitize_attachment_mime(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || axum::http::HeaderValue::from_str(trimmed).is_err()
+    {
+        "application/octet-stream".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_safe_inline_raster_mime(mime: &str) -> bool {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp"
     )
-        .into_response();
-    Ok(resp)
+}
+
+fn build_attachment_disposition(name: Option<&str>) -> String {
+    if let Some(raw_name) = name {
+        let safe_name: String = raw_name
+            .chars()
+            .filter(|c| {
+                c.is_ascii()
+                    && !c.is_ascii_control()
+                    && !matches!(c, '"' | '\\' | '/' | ';')
+            })
+            .take(128)
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if !safe_name.is_empty() {
+            return format!("attachment; filename=\"{}\"", safe_name);
+        }
+    }
+    "attachment".to_string()
 }
 
 async fn rpc_dispatch(
@@ -661,7 +720,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_project" => {
-            service::delete_project(db, str_arg(args, "id")?).await?;
+            service::delete_project(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
         "create_skill" => {
@@ -792,7 +851,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "delete_message" => {
-            service::delete_message(db, str_arg(args, "id")?).await?;
+            service::delete_message(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
         "create_agent_connection" => {

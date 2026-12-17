@@ -412,14 +412,256 @@ async fn disk_store_deduplicates_blobs_generates_thumbnails_and_cleans_up_on_del
     assert!(!blob_abs.exists(), "unreferenced blob should be deleted");
     assert!(!thumb_abs.exists(), "unreferenced thumbnail should be deleted");
 
-    // Write an orphan file and verify cleanup_attachments sweeps it.
+    // Write an orphan file: default cleanup_attachments respects the grace period so freshly
+    // written files aren't raced with in-flight uploads; zero-grace cleanup sweeps it.
     let orphan_path = store.root_dir().join("blobs").join("ff").join("orphan.bin");
     fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
     fs::write(&orphan_path, b"orphan-data").unwrap();
-    let cleanup = cleanup_attachments(&db, store, None).await.unwrap();
+    let grace_cleanup = cleanup_attachments(&db, store, None).await.unwrap();
+    assert_eq!(grace_cleanup.removed_blob_files, 0);
+    assert!(orphan_path.exists(), "freshly written file should be protected by grace window");
+
+    let cleanup = helix_core::attachments::cleanup_attachments_with_grace(
+        &db,
+        store,
+        None,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .unwrap();
     assert_eq!(cleanup.removed_blob_files, 1);
     assert!(cleanup.freed_bytes >= 11);
     assert!(!orphan_path.exists());
+
+    let _ = fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn attachment_store_validation_svg_corrupt_oversized_and_path_traversal() {
+    use helix_core::attachments::{AttachmentStore, MAX_ATTACHMENT_UPLOAD_BYTES};
+
+    let root = temp_uploads_dir("store-validation");
+    let store = AttachmentStore::new(root.clone());
+
+    // Empty bytes rejected.
+    assert!(store.store_bytes(b"", "text/plain", Some("empty.txt"), None).is_err());
+
+    // Oversized (>25 MB) payload rejected.
+    let oversized = vec![0u8; MAX_ATTACHMENT_UPLOAD_BYTES + 1];
+    assert!(store
+        .store_bytes(&oversized, "application/octet-stream", Some("big.bin"), None)
+        .is_err());
+
+    // SVG is stored as image without generating a raster thumbnail.
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>";
+    let svg_info = store
+        .store_bytes(svg, "image/svg+xml", Some("icon.svg"), Some("image"))
+        .unwrap();
+    assert_eq!(svg_info.kind, "image");
+    assert!(svg_info.thumb_rel_path.is_none(), "SVG should not generate a JPEG thumbnail");
+    assert!(store.resolve_path(&svg_info.blob_rel_path).unwrap().exists());
+
+    // Corrupt image bytes fall back gracefully without failing upload.
+    let corrupt_info = store
+        .store_bytes(b"not-a-valid-png", "image/png", Some("bad.png"), Some("image"))
+        .unwrap();
+    assert_eq!(corrupt_info.kind, "image");
+    assert!(corrupt_info.thumb_rel_path.is_none());
+    assert!(corrupt_info.width.is_none());
+    assert!(corrupt_info.height.is_none());
+
+    // Path traversal and absolute paths rejected by resolve_path.
+    assert!(store.resolve_path("../escape.txt").is_err());
+    assert!(store.resolve_path("blobs/../../escape.txt").is_err());
+    #[cfg(windows)]
+    assert!(store.resolve_path("C:\\Windows\\system.ini").is_err());
+    #[cfg(not(windows))]
+    assert!(store.resolve_path("/etc/passwd").is_err());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn independent_ref_counting_project_message_delete_and_empty_id_guard() {
+    use helix_core::attachments::{
+        cleanup_attachments_with_grace, save_attachment, AttachmentStore,
+    };
+    use helix_core::db::init_memory_db;
+    use helix_core::secrets::SecretStore;
+    use helix_core::service::{
+        create_message_with_store, create_project, create_session, delete_message, delete_project,
+        delete_session, AcpSessionManager,
+    };
+    use std::io::Cursor;
+    use std::sync::Arc;
+
+    let mut png_bytes = Vec::new();
+    {
+        let img = image::RgbaImage::from_fn(64, 64, |_, _| image::Rgba([10, 20, 30, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+    }
+
+    let data_dir = temp_uploads_dir("refcount-delete");
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::with_secret_store_and_data_dir(
+        Arc::new(SecretStore::default()),
+        data_dir.clone(),
+    );
+    let store: &AttachmentStore = &acp.attachment_store;
+
+    // 1. Same bytes uploaded with different extensions -> independent blob_rel_path & thumb_rel_path ref-counting.
+    let s1 = create_session(&db, None, "S1".to_string(), None).await.unwrap();
+    let s2 = create_session(&db, None, "S2".to_string(), None).await.unwrap();
+
+    let rec_png = save_attachment(
+        &db,
+        store,
+        Some(&s1.id),
+        None,
+        &png_bytes,
+        "image/png",
+        Some("photo.png"),
+        Some("image"),
+    )
+    .await
+    .unwrap();
+    let rec_bin = save_attachment(
+        &db,
+        store,
+        Some(&s2.id),
+        None,
+        &png_bytes,
+        "application/octet-stream",
+        Some("raw.bin"),
+        Some("file"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(rec_png.sha256, rec_bin.sha256);
+    assert_ne!(rec_png.blob_rel_path, rec_bin.blob_rel_path);
+    assert!(rec_png.thumb_rel_path.is_some());
+    assert!(rec_bin.thumb_rel_path.is_none());
+
+    let png_blob = store.resolve_path(&rec_png.blob_rel_path).unwrap();
+    let png_thumb = store
+        .resolve_path(rec_png.thumb_rel_path.as_deref().unwrap())
+        .unwrap();
+    let bin_blob = store.resolve_path(&rec_bin.blob_rel_path).unwrap();
+
+    // Deleting s1 must remove the .png blob & its thumbnail even though s2 shares sha256 via .bin.
+    delete_session(&db, &acp, s1.id.clone()).await.unwrap();
+    assert!(!png_blob.exists(), ".png blob should be deleted when no row references it");
+    assert!(!png_thumb.exists(), "thumbnail should be deleted when no row references it");
+    assert!(bin_blob.exists(), ".bin blob must remain while s2 references it");
+
+    delete_session(&db, &acp, s2.id.clone()).await.unwrap();
+    assert!(!bin_blob.exists());
+
+    // 2. delete_message cleans up linked attachment rows and disk blobs.
+    let s_msg = create_session(&db, None, "S-msg".to_string(), None).await.unwrap();
+    let msg = create_message_with_store(
+        &db,
+        &acp,
+        s_msg.id.clone(),
+        "user".to_string(),
+        "with empty id".to_string(),
+        Some(vec![PromptAttachment {
+            // Empty id must be ignored so inline data is persisted instead of stripped.
+            id: Some("   ".to_string()),
+            kind: "file".to_string(),
+            data: encode_base64(b"message-specific-payload"),
+            mime_type: "text/plain".to_string(),
+            name: Some("note.txt".to_string()),
+            size: Some(24),
+            ..Default::default()
+        }]),
+    )
+    .await
+    .unwrap();
+    let parsed_atts: Vec<PromptAttachment> = serde_json::from_str(&msg.attachments).unwrap();
+    assert_eq!(parsed_atts.len(), 1);
+    let stored_att_id = parsed_atts[0].id.as_deref().expect("empty id should be replaced with stored id");
+    assert!(!stored_att_id.trim().is_empty());
+    let att_rec = helix_core::attachments::get_attachment(&db, stored_att_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let msg_blob = store.resolve_path(&att_rec.blob_rel_path).unwrap();
+    assert!(msg_blob.exists());
+
+    delete_message(&db, &acp, msg.id.clone()).await.unwrap();
+    assert!(
+        helix_core::attachments::get_attachment(&db, stored_att_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "attachment row should be deleted on delete_message"
+    );
+    assert!(!msg_blob.exists(), "attachment blob should be deleted on delete_message");
+
+    // 3. delete_project cleans up attachments for all sessions in the project.
+    let proj = create_project(
+        &db,
+        "P1".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sp = create_session(&db, Some(proj.id.clone()), "SP".to_string(), None)
+        .await
+        .unwrap();
+    let proj_rec = save_attachment(
+        &db,
+        store,
+        Some(&sp.id),
+        None,
+        b"project-scoped-file",
+        "text/plain",
+        Some("proj.txt"),
+        Some("file"),
+    )
+    .await
+    .unwrap();
+    let proj_blob = store.resolve_path(&proj_rec.blob_rel_path).unwrap();
+    assert!(proj_blob.exists());
+
+    delete_project(&db, &acp, proj.id.clone()).await.unwrap();
+    assert!(!proj_blob.exists(), "project session attachment blob should be deleted");
+    assert!(helix_core::attachments::get_attachment(&db, &proj_rec.id)
+        .await
+        .unwrap()
+        .is_none());
+
+    // 4. cleanup_attachments prunes dangling rows whose session no longer exists.
+    let dangling_rec = save_attachment(
+        &db,
+        store,
+        Some("deleted-session-id"),
+        None,
+        b"dangling-file",
+        "text/plain",
+        Some("dangling.txt"),
+        Some("file"),
+    )
+    .await
+    .unwrap();
+    let dangling_blob = store.resolve_path(&dangling_rec.blob_rel_path).unwrap();
+    assert!(dangling_blob.exists());
+
+    let cleaned = cleanup_attachments_with_grace(&db, store, None, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(cleaned.removed_db_rows, 1);
+    assert_eq!(cleaned.removed_blob_files, 1);
+    assert!(!dangling_blob.exists());
 
     let _ = fs::remove_dir_all(&data_dir);
 }

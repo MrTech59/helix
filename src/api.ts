@@ -296,6 +296,31 @@ export const getAttachmentRemoteUrl = (
   return `${baseUrl}/api/attachments/${encodeURIComponent(attachmentId)}?${params.toString()}`;
 };
 
+export const fetchRemoteAttachmentBlob = async (
+  attachmentId: string,
+  variant: "thumb" | "full" = "full",
+): Promise<Blob | null> => {
+  const remote = getActiveRemoteBackend();
+  if (!remote) return null;
+  const baseUrl = normalizeServerUrl(remote.url);
+  const params = new URLSearchParams({ variant });
+  const resp = await fetch(
+    `${baseUrl}/api/attachments/${encodeURIComponent(attachmentId)}?${params.toString()}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${remote.token}`,
+        "X-Helix-Device-Id": getDeviceId(),
+      },
+    },
+  );
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(errText || `Attachment download failed (${resp.status})`);
+  }
+  return resp.blob();
+};
+
 export const getAttachmentData = (
   attachmentId: string,
   variant: "thumb" | "full" = "full",

@@ -645,7 +645,27 @@ pub async fn update_project(
         .map_err(|e| e.to_string())
 }
 
-pub async fn delete_project(db: &Db, id: String) -> Result<(), String> {
+pub async fn delete_project(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    id: String,
+) -> Result<(), String> {
+    let session_ids: Vec<(String,)> =
+        query_as("SELECT id FROM sessions WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let ids: Vec<String> = session_ids.into_iter().map(|(sid,)| sid).collect();
+    if !ids.is_empty() {
+        let _ = crate::attachments::delete_attachments_for_sessions(
+            db,
+            &acp_manager.attachment_store,
+            &ids,
+        )
+        .await;
+    }
+
     query("DELETE FROM projects WHERE id = ?")
         .bind(&id)
         .execute(db)
@@ -935,10 +955,16 @@ pub async fn create_message_with_store(
 
     if let Some(list) = attachments {
         for att in list {
-            if let Some(ref existing_id) = att.id {
+            if let Some(existing_id) = att
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let existing_id = existing_id.to_string();
                 linked_ids.push(existing_id.clone());
                 stored_metas.push(PromptAttachment {
-                    id: Some(existing_id.clone()),
+                    id: Some(existing_id),
                     kind: att.kind,
                     data: String::new(),
                     mime_type: att.mime_type,
@@ -1126,7 +1152,18 @@ pub async fn list_messages_for_session(
         .map_err(|e| e.to_string())
 }
 
-pub async fn delete_message(db: &Db, id: String) -> Result<(), String> {
+pub async fn delete_message(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    id: String,
+) -> Result<(), String> {
+    let _ = crate::attachments::delete_attachments_for_messages(
+        db,
+        &acp_manager.attachment_store,
+        &[id.clone()],
+    )
+    .await;
+
     query("DELETE FROM messages WHERE id = ?")
         .bind(&id)
         .execute(db)
