@@ -13,8 +13,9 @@ use helix_core::acp::transports::{
 use helix_core::db::init_memory_db;
 use helix_core::service::{
     connect_acp_session, create_agent_connection, create_project, create_session,
-    list_session_available_commands, session_supports_images, set_session_config_option,
-    ActiveTurnEntry, AcpSessionManager, CachedAcpSession, PendingPermission,
+    list_session_available_commands, probe_agent_config_options, session_supports_images,
+    set_session_config_option, ActiveTurnEntry, AcpSessionManager, CachedAcpSession,
+    PendingPermission,
 };
 use helix_core::teamwork::TeamworkSessionBinding;
 use serde_json::{json, Value};
@@ -474,4 +475,49 @@ async fn idle_reaper_evicts_in_background_and_stops_when_manager_dropped() {
         .await
         .expect("reaper task should exit after AcpSessionManager is dropped")
         .unwrap();
+}
+
+#[tokio::test]
+async fn agent_probe_lock_deduplicates_concurrent_probes_for_same_agent() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+
+    let lock_a1 = acp_manager.agent_probe_lock("agent-a").await;
+    let lock_a2 = acp_manager.agent_probe_lock("agent-a").await;
+    let lock_b = acp_manager.agent_probe_lock("agent-b").await;
+    assert!(Arc::ptr_eq(&lock_a1, &lock_a2));
+    assert!(!Arc::ptr_eq(&lock_a1, &lock_b));
+
+    // Hold the per-agent probe lock as if an in-flight probe is running.
+    let guard = lock_a1.lock().await;
+
+    let db_clone = db.clone();
+    let mgr_clone = acp_manager.clone();
+    let waiting_probe = tokio::spawn(async move {
+        probe_agent_config_options(&db_clone, &mgr_clone, "agent-a".to_string(), None).await
+    });
+
+    // Give the spawned task a moment to block on the per-agent probe lock.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(!waiting_probe.is_finished());
+
+    // Populate the cache as the first probe completes, then release the lock.
+    acp_manager
+        .probed_options
+        .lock()
+        .await
+        .insert("agent-a".to_string(), sample_config_options());
+    drop(guard);
+
+    // The waiting caller should immediately return the cached options without
+    // attempting to look up or spawn a second ACP process.
+    let result = tokio::time::timeout(Duration::from_secs(2), waiting_probe)
+        .await
+        .expect("waiting probe should complete once lock is released")
+        .unwrap()
+        .expect("waiting probe should return cached config options");
+
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].id, "model");
+    assert_eq!(result[0].current_value, "default-model");
 }

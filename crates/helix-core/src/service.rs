@@ -136,6 +136,7 @@ pub struct AcpSessionManager {
     pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
     pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub session_prompt_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
+    pub agent_probe_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
     pub probed_options: TokioMutex<HashMap<String, Vec<SessionConfigOption>>>,
     pub probed_mcp_http: TokioMutex<HashMap<String, bool>>,
@@ -174,6 +175,7 @@ impl Default for AcpSessionManager {
             sessions: TokioMutex::new(HashMap::new()),
             session_connect_locks: TokioMutex::new(HashMap::new()),
             session_prompt_locks: TokioMutex::new(HashMap::new()),
+            agent_probe_locks: TokioMutex::new(HashMap::new()),
             pending_permissions: Arc::new(TokioMutex::new(HashMap::new())),
             probed_options: TokioMutex::new(HashMap::new()),
             probed_mcp_http: TokioMutex::new(HashMap::new()),
@@ -220,6 +222,14 @@ impl AcpSessionManager {
         self.idle_timeout = idle_timeout;
         self.no_resume_idle_timeout = no_resume_idle_timeout;
         self
+    }
+
+    pub async fn agent_probe_lock(&self, agent_connection_id: &str) -> Arc<TokioMutex<()>> {
+        let mut locks = self.agent_probe_locks.lock().await;
+        locks
+            .entry(agent_connection_id.to_string())
+            .or_insert_with(|| Arc::new(TokioMutex::new(())))
+            .clone()
     }
 
     pub async fn evict_idle_sessions(&self) -> usize {
@@ -1585,12 +1595,19 @@ async fn check_devin_needs_auth(agent_config: &str) -> bool {
         return false;
     }
 
-    let resolved_cmd = crate::acp::discovery::resolve_executable_path(command)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| command.to_string());
+    let command_for_resolve = command.to_string();
+    let (resolved_cmd, enriched_path) = tokio::task::spawn_blocking(move || {
+        let resolved = crate::acp::discovery::resolve_executable_path(&command_for_resolve)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(command_for_resolve);
+        let path = crate::acp::transports::enriched_process_path(None);
+        (resolved, path)
+    })
+    .await
+    .unwrap_or_else(|_| (command.to_string(), None));
     let mut cmd = tokio::process::Command::new(&resolved_cmd);
     cmd.args(["auth", "status"]);
-    if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+    if let Some(enriched_path) = enriched_path {
         cmd.env("PATH", enriched_path);
     }
     #[cfg(windows)]
@@ -1718,6 +1735,19 @@ pub async fn probe_agent_config_options_with_timeout(
     working_dir: Option<String>,
     timeout: std::time::Duration,
 ) -> Result<Vec<SessionConfigOption>, String> {
+    if let Some(cached) = acp_manager
+        .probed_options
+        .lock()
+        .await
+        .get(&agent_connection_id)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+
+    let probe_lock = acp_manager.agent_probe_lock(&agent_connection_id).await;
+    let _probe_guard = probe_lock.lock().await;
+
     if let Some(cached) = acp_manager
         .probed_options
         .lock()

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
+import { clearAllSessionDrafts } from "../utils/sessionDrafts";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import {
@@ -141,6 +142,7 @@ describe("SessionView", () => {
       created_at: "2026-01-01T00:00:00Z",
     });
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    clearAllSessionDrafts();
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     vi.mocked(api.browserGetState).mockResolvedValue({
       url: "",
@@ -274,6 +276,7 @@ describe("SessionView", () => {
     ).not.toBeInTheDocument();
 
     unmount();
+    clearAllSessionDrafts();
 
     // Compact tiles keep only the heading and the team CTA.
     render(<SessionView session={baseSession} compact onBack={vi.fn()} />);
@@ -1918,6 +1921,7 @@ describe("SessionView", () => {
       },
     ]);
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+    clearAllSessionDrafts();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-side",
       session_id: "s1",
@@ -4637,6 +4641,48 @@ describe("SessionView", () => {
         }),
       );
       expect(await screen.findByText("Message number 0")).toBeInTheDocument();
+    });
+
+    it("preserves typed composer draft text when switching to another chat and back", async () => {
+      const user = userEvent.setup();
+      const sessionA: Session = {
+        ...baseSession,
+        id: "draft-s1",
+        title: "Chat A",
+      };
+      const sessionB: Session = {
+        ...baseSession,
+        id: "draft-s2",
+        title: "Chat B",
+      };
+
+      const { unmount } = render(<SessionView session={sessionA} />);
+      const composerA = screen.getByPlaceholderText("Type a message...");
+      await user.type(composerA, "Unsent note for Chat A");
+      expect(composerA).toHaveValue("Unsent note for Chat A");
+
+      // Switch to Chat B (unmounting Chat A)
+      unmount();
+      const viewB = render(<SessionView session={sessionB} />);
+      const composerB = screen.getByPlaceholderText("Type a message...");
+      expect(composerB).toHaveValue("");
+      await user.type(composerB, "Different text in Chat B");
+      expect(composerB).toHaveValue("Different text in Chat B");
+
+      // Switch back to Chat A — its draft should be restored
+      viewB.unmount();
+      render(<SessionView session={sessionA} />);
+      const restoredComposerA = screen.getByPlaceholderText("Type a message...");
+      expect(restoredComposerA).toHaveValue("Unsent note for Chat A");
+
+      // Sending clears the persisted draft
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled();
+      });
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => {
+        expect(restoredComposerA).toHaveValue("");
+      });
     });
   });
 });

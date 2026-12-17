@@ -91,6 +91,11 @@ pub fn run() {
                     Arc::new(secret_store),
                 ));
                 acp_manager.start_idle_reaper();
+                // Pre-warm shell/registry PATH discovery off the async executor so the first
+                // ACP subprocess spawn does not pay the cold shell-probe cost on a tab switch.
+                tokio::task::spawn_blocking(|| {
+                    let _ = helix_core::acp::discovery::enriched_search_dirs();
+                });
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
                 if cfg.enabled {

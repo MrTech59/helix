@@ -349,11 +349,19 @@ impl StdioTransport {
         env: HashMap<String, String>,
         on_stderr: Option<StderrCallback>,
     ) -> Result<Self> {
-        let resolved_command = resolve_stdio_command(&command);
         let override_path = env
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
             .map(|(_, v)| v.clone());
+        let command_for_resolve = command.clone();
+        let override_path_for_resolve = override_path.clone();
+        let (resolved_command, enriched_path) = tokio::task::spawn_blocking(move || {
+            let resolved = resolve_stdio_command(&command_for_resolve);
+            let path = enriched_process_path(override_path_for_resolve.as_deref());
+            (resolved, path)
+        })
+        .await
+        .unwrap_or_else(|_| (command.clone(), None));
         let mut cmd = Command::new(resolved_command);
         cmd.args(args)
             .envs(env)
@@ -361,7 +369,7 @@ impl StdioTransport {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
-        if let Some(enriched_path) = enriched_process_path(override_path.as_deref()) {
+        if let Some(enriched_path) = enriched_path {
             cmd.env("PATH", enriched_path);
         }
 

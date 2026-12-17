@@ -1,4 +1,10 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { backendListen as listen } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
@@ -146,6 +152,7 @@ import {
   usePendingMessages,
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
+import { getSessionDraft, setSessionDraft } from "../utils/sessionDrafts";
 import {
   buildSlashCommands,
   filterResumeTargets,
@@ -405,7 +412,19 @@ export default function SessionView({
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState("");
+  const [input, setInputState] = useState(() => getSessionDraft(session.id));
+  const sessionIdRef = useRef(session.id);
+  sessionIdRef.current = session.id;
+  const setInput = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      setInputState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        setSessionDraft(sessionIdRef.current, resolved);
+        return resolved;
+      });
+    },
+    [],
+  );
   const [title, setTitle] = useState(session.title);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(session.title);
@@ -445,8 +464,6 @@ export default function SessionView({
   );
   const [isLoading, setIsLoading] = useState(initialIsLoading);
   const pendingQueue = usePendingMessages(session.id);
-  const sessionIdRef = useRef(session.id);
-  sessionIdRef.current = session.id;
   const mountedRef = useRef(true);
   const sidePanelResizingRef = useRef(false);
   useEffect(() => {
@@ -891,6 +908,7 @@ export default function SessionView({
   useEffect(() => {
     let active = true;
     let liveStatsUpdated = false;
+    setInputState(getSessionDraft(session.id));
     setResponseDurations({});
     setPlanEntries([]);
     setLiveSubagents([]);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   Download,
@@ -81,6 +81,7 @@ import ProjectSidebar, {
 } from "./components/ProjectSidebar";
 import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
+import { clearSessionDraft } from "./utils/sessionDrafts";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
@@ -1108,20 +1109,22 @@ function App() {
   }, [draggedTileId]);
 
   const openSession = (session: Session, mode: "focus" | "tile") => {
-    setSelectedProjectId(session.project_id);
-    setOpenSessions((prev) => {
-      const exists = prev.some((s) => s.id === session.id);
-      const next = exists ? prev : [...prev, session];
-      if (mode === "tile") {
-        if (next.length === 2 && layoutMode === "single") {
-          setLayoutMode("split");
-        } else if (next.length >= 3 && layoutMode !== "grid") {
-          setLayoutMode("grid");
+    startTransition(() => {
+      setSelectedProjectId(session.project_id);
+      setOpenSessions((prev) => {
+        const exists = prev.some((s) => s.id === session.id);
+        const next = exists ? prev : [...prev, session];
+        if (mode === "tile") {
+          if (next.length === 2 && layoutMode === "single") {
+            setLayoutMode("split");
+          } else if (next.length >= 3 && layoutMode !== "grid") {
+            setLayoutMode("grid");
+          }
         }
-      }
-      return next;
+        return next;
+      });
+      setFocusedSessionId(session.id);
     });
-    setFocusedSessionId(session.id);
     if (isMobile) {
       setSidebarOpen(false);
     }
@@ -1201,6 +1204,7 @@ function App() {
 
   const handleDeleteSession = async (session: Session) => {
     await deleteSession(session.id);
+    clearSessionDraft(session.id);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== session.id);
       if (focusedSessionId === session.id) {
@@ -1658,8 +1662,10 @@ function App() {
             agentConnections={agentConnections}
             sessionActivity={sessionActivity}
             onSelectSession={(s) => {
-              setSelectedProjectId(s.project_id);
-              setFocusedSessionId(s.id);
+              startTransition(() => {
+                setSelectedProjectId(s.project_id);
+                setFocusedSessionId(s.id);
+              });
             }}
             onCloseSession={closeSession}
             onCloseManySessions={closeManySessions}
@@ -1682,6 +1688,7 @@ function App() {
               }}
               onSessionTiled={(session) => openSession(session, "tile")}
               onSessionDeleted={(id) => {
+                clearSessionDraft(id);
                 setOpenSessions((prev) => prev.filter((s) => s.id !== id));
                 if (focusedSessionId === id) {
                   setFocusedSessionId(null);

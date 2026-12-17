@@ -104,6 +104,9 @@ async fn main() {
     let secret_backend = secret_store.info().backend;
     let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(secret_store)));
     acp_manager.start_idle_reaper();
+    tokio::task::spawn_blocking(|| {
+        let _ = helix_core::acp::discovery::enriched_search_dirs();
+    });
     let state = ServerState::with_shared(db, acp_manager);
 
     let pairing = state.auth.generate_pairing_code().await;
