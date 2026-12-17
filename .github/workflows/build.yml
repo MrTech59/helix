@@ -223,3 +223,30 @@ jobs:
             TAG="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
           fi
           gh release edit "$TAG" --draft=false --latest
+
+      - name: Prune old GitHub Releases (keep latest 5)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP_RELEASES: "5"
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            CURRENT_TAG="${{ github.ref_name }}"
+          else
+            CURRENT_TAG="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          RELEASES_JSON="$(gh release list --exclude-drafts --limit 200 --json tagName,isLatest,publishedAt)"
+          OLD_TAGS="$(RELEASES_JSON="$RELEASES_JSON" CURRENT_TAG="$CURRENT_TAG" KEEP_RELEASES="$KEEP_RELEASES" node -e '
+            const keep = Math.max(1, Number(process.env.KEEP_RELEASES || 5));
+            const current = process.env.CURRENT_TAG || "";
+            const list = JSON.parse(process.env.RELEASES_JSON || "[]")
+              .sort((a, b) => Date.parse(b.publishedAt || 0) - Date.parse(a.publishedAt || 0));
+            const toDelete = list
+              .slice(keep)
+              .filter((r) => !r.isLatest && r.tagName && r.tagName !== current)
+              .map((r) => r.tagName);
+            for (const tag of toDelete) console.log(tag);
+          ')"
+          for old_tag in $OLD_TAGS; do
+            echo "Pruning old release: $old_tag (keeping git tag)"
+            gh release delete "$old_tag" --yes || true
+          done
