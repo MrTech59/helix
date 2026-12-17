@@ -2107,3 +2107,93 @@ pub async fn voice_transcribe(
 ) -> Result<helix_core::voice::VoiceTranscriptionResult, String> {
     service::voice_transcribe(&acp_manager, audio_base64, sample_rate).await
 }
+
+#[tauri::command]
+pub async fn get_project_devin_config(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<Option<helix_core::acp::devin_api::ProjectDevinConfig>, String> {
+    service::get_project_devin_config(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn update_project_devin_config(
+    db: State<'_, Db>,
+    config: helix_core::acp::devin_api::ProjectDevinConfig,
+) -> Result<helix_core::acp::devin_api::ProjectDevinConfig, String> {
+    service::update_project_devin_config(&db, config).await
+}
+
+#[tauri::command]
+pub async fn delete_project_devin_config(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<(), String> {
+    service::delete_project_devin_config(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn list_devin_org_resources(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    agent_connection_id: String,
+    org_id_override: Option<String>,
+) -> Result<helix_core::acp::devin_api::DevinOrgResources, String> {
+    service::list_devin_org_resources(&db, &acp_manager, agent_connection_id, org_id_override).await
+}
+
+#[tauri::command]
+pub async fn get_devin_session_status(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::acp::devin_api::DevinSessionInfo, String> {
+    service::get_devin_session_status(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn archive_devin_session(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<(), String> {
+    service::archive_devin_session(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn unarchive_devin_session(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<(), String> {
+    service::unarchive_devin_session(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn disconnect_session_acp(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<(), String> {
+    service::disconnect_session_acp(&acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn terminate_devin_session(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<(), String> {
+    service::terminate_devin_session(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn sync_devin_session_messages(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    remote_updated_at: Option<String>,
+    force: Option<bool>,
+) -> Result<usize, String> {
+    service::sync_devin_session_messages(&db, &acp_manager, session_id, remote_updated_at, force)
+        .await
+}

@@ -374,6 +374,16 @@ pub fn run() {
             commands::voice_cancel_download,
             commands::voice_delete_model,
             commands::voice_transcribe,
+            commands::get_project_devin_config,
+            commands::update_project_devin_config,
+            commands::delete_project_devin_config,
+            commands::list_devin_org_resources,
+            commands::get_devin_session_status,
+            commands::archive_devin_session,
+            commands::unarchive_devin_session,
+            commands::terminate_devin_session,
+            commands::disconnect_session_acp,
+            commands::sync_devin_session_messages,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

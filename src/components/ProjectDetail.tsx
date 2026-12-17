@@ -55,6 +55,7 @@ import { isLocalBackend } from "../backend";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import PullRequestsPanel from "./sourceControl/PullRequestsPanel";
 import IssuesPanel from "./sourceControl/IssuesPanel";
+import DevinProjectConfigCard from "./DevinProjectConfigCard";
 
 function parseMcpServerIds(raw?: string | null): string[] {
   if (!raw) return [];
@@ -1095,6 +1096,10 @@ export default function ProjectDetail({
         {/* Tab 3: Configuration */}
         {activeTab === "config" && (
           <div className="divide-y divide-border/60">
+              <DevinProjectConfigCard
+                projectId={project.id}
+                agents={agentConnections}
+              />
               <div className="space-y-2.5 py-4 first:pt-0">
                 <div className="flex items-center justify-between gap-2">
                   <div>

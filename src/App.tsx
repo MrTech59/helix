@@ -17,6 +17,7 @@ import {
   createSession,
   createSessionWorktree,
   deleteSession,
+  disconnectSessionAcp,
   listActiveSessions,
   listAgentConnections,
   listProjects,
@@ -1275,6 +1276,9 @@ function App() {
 
   const closeSession = (sessionId: string) => {
     discardEphemeralQuickChats([sessionId]);
+    if (typeof disconnectSessionAcp === "function") {
+      void disconnectSessionAcp(sessionId).catch(() => {});
+    }
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== sessionId);
       if (focusedSessionId === sessionId) {
@@ -1290,6 +1294,11 @@ function App() {
   const closeManySessions = (sessionIds: string[]) => {
     if (sessionIds.length === 0) return;
     discardEphemeralQuickChats(sessionIds);
+    if (typeof disconnectSessionAcp === "function") {
+      for (const sid of sessionIds) {
+        void disconnectSessionAcp(sid).catch(() => {});
+      }
+    }
     const toClose = new Set(sessionIds);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => !toClose.has(s.id));

@@ -48,6 +48,7 @@ vi.mock("./api", () => ({
   mergeTeamworkTaskWorktree: vi.fn(),
   createProject: vi.fn(),
   createSession: vi.fn(),
+  disconnectSessionAcp: vi.fn().mockResolvedValue(undefined),
   deleteSession: vi.fn(),
   getSession: vi.fn(),
   listProjects: vi.fn(),

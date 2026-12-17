@@ -71,6 +71,7 @@ interface AcpPreset {
   requiresLocalBinary?: boolean;
   requiresSshTarget?: boolean;
   requiresGatewayConfig?: boolean;
+  requiresDevinCloudConfig?: boolean;
   remoteCommand?: string;
 }
 
@@ -127,6 +128,13 @@ const ACP_PRESETS: AcpPreset[] = [
     config: { command: "omp", args: ["acp"] },
   },
   {
+    id: "devin-cloud",
+    label: "Devin Cloud",
+    transport: "devin-cloud",
+    config: { token: "", orgId: "" },
+    requiresDevinCloudConfig: true,
+  },
+  {
     id: "devin-cli",
     label: "Devin CLI",
     transport: "stdio",
@@ -169,6 +177,11 @@ function summarizeConfig(transport: Transport, rawConfig: string): string {
         ? parsed.args.filter((a): a is string => typeof a === "string").join(" ")
         : "";
       return args ? `${parsed.command} ${args}` : parsed.command;
+    }
+    if (transport === "devin-cloud") {
+      const org = typeof parsed.orgId === "string" && parsed.orgId.trim() ? ` (${parsed.orgId.trim()})` : "";
+      const ws = typeof parsed.wsUrl === "string" && parsed.wsUrl.trim() ? parsed.wsUrl.trim() : "wss://api.devin.ai/acp/live";
+      return `${ws}${org}`;
     }
     if (typeof parsed.url === "string") {
       return parsed.url;
@@ -251,6 +264,10 @@ export default function AgentConnectionPanel({
   const [gatewayResumeBotChat, setGatewayResumeBotChat] = useState(false);
   const [pendingGatewayPassword, setPendingGatewayPassword] = useState("");
   const [pendingGatewayToken, setPendingGatewayToken] = useState("");
+  const [devinToken, setDevinToken] = useState("");
+  const [pendingDevinToken, setPendingDevinToken] = useState("");
+  const [devinOrgId, setDevinOrgId] = useState("");
+  const [devinDefaultRepos, setDevinDefaultRepos] = useState("");
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [kvRows, setKvRows] = useState<KvSecretRow[]>([]);
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
@@ -372,6 +389,9 @@ export default function AgentConnectionPanel({
     if (t === "stdio") {
       return JSON.stringify({ command: "agy", args: ["acp"] }, null, 2);
     }
+    if (t === "devin-cloud") {
+      return JSON.stringify({ token: "", orgId: "" }, null, 2);
+    }
     return JSON.stringify({ url: "http://localhost:3000/acp" }, null, 2);
   };
 
@@ -401,6 +421,21 @@ export default function AgentConnectionPanel({
         2,
       ),
     );
+  };
+
+  const syncDevinCloudConfig = (
+    token: string,
+    orgId: string,
+    defaultReposRaw: string,
+  ) => {
+    const obj: Record<string, unknown> = { token: token.trim() };
+    if (orgId.trim()) obj.orgId = orgId.trim();
+    const repos = defaultReposRaw
+      .split(",")
+      .map((r) => r.trim())
+      .filter(Boolean);
+    if (repos.length > 0) obj.defaultRepos = repos;
+    setConfig(JSON.stringify(obj, null, 2));
   };
 
   const syncGatewayConfig = (
@@ -492,6 +527,16 @@ export default function AgentConnectionPanel({
       return;
     }
 
+    if (preset.requiresDevinCloudConfig) {
+      setExecutablePath("");
+      setDevinToken("");
+      setPendingDevinToken("");
+      setDevinOrgId("");
+      setDevinDefaultRepos("");
+      syncDevinCloudConfig("", "", "");
+      return;
+    }
+
     setExecutablePath("");
     setConfig(JSON.stringify(preset.config, null, 2));
     if (preset.transport === "stdio") {
@@ -547,6 +592,14 @@ export default function AgentConnectionPanel({
         setError('stdio config requires a non-empty "command" string.');
         return;
       }
+    } else if (transport === "devin-cloud") {
+      const hasToken =
+        (typeof parsed.token === "string" && parsed.token.trim().length > 0) ||
+        pendingDevinToken.trim().length > 0;
+      if (!hasToken) {
+        setError("Devin Cloud requires a Personal Access Token (cog_...).");
+        return;
+      }
     } else if (typeof parsed.url !== "string" || !parsed.url.trim()) {
       setError(`${transport} config requires a non-empty "url" string.`);
       return;
@@ -556,7 +609,25 @@ export default function AgentConnectionPanel({
       let createdAnySecret = false;
       const prefix = sanitizeSecretName(name.trim() || "agent");
 
-      if (transport === "hermes-gateway") {
+      if (transport === "devin-cloud") {
+        let nextTok = devinToken;
+        if (pendingDevinToken && !extractSecretRef(nextTok)) {
+          const tokSecretName = sanitizeSecretName(`${prefix}-devin-token`);
+          await upsertSecret(tokSecretName, pendingDevinToken);
+          nextTok = `{{secret:${tokSecretName}}}`;
+          createdAnySecret = true;
+        }
+        if (nextTok.trim()) parsed.token = nextTok.trim();
+        else delete parsed.token;
+        if (devinOrgId.trim()) parsed.orgId = devinOrgId.trim();
+        else delete parsed.orgId;
+        const repos = devinDefaultRepos
+          .split(",")
+          .map((r) => r.trim())
+          .filter(Boolean);
+        if (repos.length > 0) parsed.defaultRepos = repos;
+        else delete parsed.defaultRepos;
+      } else if (transport === "hermes-gateway") {
         let nextPw = gatewayPassword;
         if (pendingGatewayPassword && !extractSecretRef(nextPw)) {
           const pwSecretName = sanitizeSecretName(`${prefix}-password`);
@@ -630,6 +701,10 @@ export default function AgentConnectionPanel({
     setGatewayResumeBotChat(false);
     setPendingGatewayPassword("");
     setPendingGatewayToken("");
+    setDevinToken("");
+    setPendingDevinToken("");
+    setDevinOrgId("");
+    setDevinDefaultRepos("");
     setKvRows([]);
     setDetectWarning(null);
     setShowAdvanced(false);
@@ -703,7 +778,25 @@ export default function AgentConnectionPanel({
     );
     setShowAdvanced(false);
     setError(null);
-    if (conn.transport === "hermes-gateway") {
+    if (conn.transport === "devin-cloud") {
+      setPresetId("devin-cloud");
+      try {
+        const parsed = JSON.parse(conn.config) as Record<string, unknown>;
+        setDevinToken(typeof parsed.token === "string" ? parsed.token : "");
+        setDevinOrgId(typeof parsed.orgId === "string" ? parsed.orgId : "");
+        setDevinDefaultRepos(
+          Array.isArray(parsed.defaultRepos)
+            ? parsed.defaultRepos.filter((r): r is string => typeof r === "string").join(", ")
+            : "",
+        );
+      } catch {
+        setDevinToken("");
+        setDevinOrgId("");
+        setDevinDefaultRepos("");
+      }
+      setPendingDevinToken("");
+      setKvRows([]);
+    } else if (conn.transport === "hermes-gateway") {
       setPresetId("hermes-gateway");
       try {
         const parsed = JSON.parse(conn.config) as Record<string, unknown>;
@@ -1176,7 +1269,67 @@ export default function AgentConnectionPanel({
               </div>
             )}
 
-            {transport !== "hermes-gateway" && (
+            {selectedPreset?.requiresDevinCloudConfig && (
+              <div className="space-y-3 pt-1">
+                <SecretFieldInput
+                  label="Devin Personal Access Token (cog_...)"
+                  ariaLabel="Devin Cloud API token"
+                  value={devinToken}
+                  secrets={secrets}
+                  suggestedName={`${name || "devin-cloud"}-token`}
+                  placeholder="cog_..."
+                  pendingValue={pendingDevinToken}
+                  onPendingValueChange={setPendingDevinToken}
+                  onChange={(next) => {
+                    setDevinToken(next);
+                    setPendingDevinToken("");
+                    syncDevinCloudConfig(next, devinOrgId, devinDefaultRepos);
+                  }}
+                  onSecretCreated={loadSecrets}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Default Organization ID (optional)
+                    </label>
+                    <Input
+                      aria-label="Devin Cloud Organization ID"
+                      className="font-mono text-xs"
+                      placeholder="org-..."
+                      value={devinOrgId}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setDevinOrgId(next);
+                        syncDevinCloudConfig(devinToken, next, devinDefaultRepos);
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Default Repos (comma-separated, optional)
+                    </label>
+                    <Input
+                      aria-label="Devin Cloud Default Repos"
+                      className="font-mono text-xs"
+                      placeholder="my-org/desktop-app"
+                      value={devinDefaultRepos}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setDevinDefaultRepos(next);
+                        syncDevinCloudConfig(devinToken, devinOrgId, next);
+                      }}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Streams live sessions over{" "}
+                  <code className="font-mono">wss://api.devin.ai/acp/live</code>{" "}
+                  (ACP v2) and uses Devin REST v3 for playbooks, VM templates, ACU status, and lifecycle controls. You can override org, repos, playbook, and VM template per project.
+                </p>
+              </div>
+            )}
+
+            {transport !== "hermes-gateway" && transport !== "devin-cloud" && (
               <div className="pt-1 border-t border-border/60">
                 <KeyValueSecretsEditor
                   title={
@@ -1256,6 +1409,10 @@ export default function AgentConnectionPanel({
                       {
                         value: "hermes-gateway",
                         name: "hermes-gateway (Hermes HTTP/WS)",
+                      },
+                      {
+                        value: "devin-cloud",
+                        name: "devin-cloud (Devin Cloud ACP v2 + REST v3)",
                       },
                     ]}
                     value={transport}

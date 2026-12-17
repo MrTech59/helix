@@ -225,6 +225,7 @@ export default function SearchableConfigSelect({
         createPortal(
           <div
             ref={popoverRef}
+            data-searchable-select-popover="true"
             onClick={(e) => {
               if (stopPropagation) e.stopPropagation();
             }}

@@ -312,8 +312,6 @@ export function ToolCallGroup({
   }
 
   const currentTc = currentItem.toolCall;
-  const currentLabel = formatToolCallLabel(currentTc, workingDir);
-  const showExpandedSummary = isGroupExpanded && activeCount === 0;
 
   let summaryStatusText: string;
   let summaryBadgeClass: string;
@@ -349,21 +347,20 @@ export function ToolCallGroup({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
-          {showExpandedSummary ? (
+          <Wrench className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          {activeCount > 0 ? (
             <>
-              <Wrench className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span className="font-medium text-muted-foreground truncate">
-                Used {items.length} tools
+              <span className="font-medium text-foreground truncate">
+                Executing tools
               </span>
-            </>
-          ) : (
-            <>
-              <ToolKindIcon tc={currentTc} />
-              <span className="font-mono truncate">{currentLabel}</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0 tabular-nums">
                 {items.length} tools
               </span>
             </>
+          ) : (
+            <span className="font-medium text-muted-foreground truncate">
+              Used {items.length} tools
+            </span>
           )}
         </span>
         <span

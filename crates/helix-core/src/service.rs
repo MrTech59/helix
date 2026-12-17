@@ -2154,13 +2154,24 @@ async fn ensure_acp_session(
         cb
     });
 
+    let project_devin_cfg = if agent.transport == "devin-cloud" {
+        if let Some(pid) = session.project_id.as_deref() {
+            get_project_devin_config(db, pid.to_string()).await.ok().flatten()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let client = Arc::new(
-        build_acp_client(
+        build_acp_client_with_project_devin(
             db,
             &acp_manager.secret_store,
             &agent,
             Some(cwd.clone()),
             on_stderr,
+            project_devin_cfg,
         )
         .await?,
     );
@@ -2180,12 +2191,14 @@ async fn ensure_acp_session(
     let supports_audio = init_res.supports_audio_prompts();
     let supports_embedded_context = init_res.supports_embedded_context();
 
+    let is_cloud_agent = agent.transport == "devin-cloud";
     let mem_cfg = crate::memory::load_memory_config(db).await;
     let project_mem_override = project.as_ref().and_then(|p| p.memory_provider.as_deref());
     let mem_provider_active =
         crate::memory::resolve_provider(db.clone(), &mem_cfg, project_mem_override).is_some();
     let mut mcp_servers: Vec<Value> = Vec::new();
-    if mem_provider_active
+    if !is_cloud_agent
+        && mem_provider_active
         && (mem_cfg.retrieval_mode == "mcp" || mem_cfg.retrieval_mode == "both")
     {
         let mut mcp_guard = acp_manager.memory_mcp.lock().await;
@@ -2209,7 +2222,7 @@ async fn ensure_acp_session(
         session_browser.set_event_sink(Arc::clone(s)).await;
     }
     let browser_cfg = crate::browser::load_browser_config(db).await;
-    if browser_cfg.enabled {
+    if !is_cloud_agent && browser_cfg.enabled {
         let mut bmcp_guard = acp_manager.browser_mcp.lock().await;
         if bmcp_guard.is_none() {
             if let Ok(srv) = crate::browser::mcp::BrowserMcpServer::start_with_pool(
@@ -2231,23 +2244,25 @@ async fn ensure_acp_session(
         }
     }
 
-    if let Some(descriptor) =
-        resolve_app_control_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
-            .await
-    {
-        mcp_servers.push(descriptor);
-    }
+    if !is_cloud_agent {
+        if let Some(descriptor) =
+            resolve_app_control_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
+                .await
+        {
+            mcp_servers.push(descriptor);
+        }
 
-    if let Some(descriptor) = resolve_source_control_mcp_descriptor(
-        db,
-        acp_manager,
-        session.project_id.as_deref(),
-        session_id,
-        supports_mcp_http,
-    )
-    .await
-    {
-        mcp_servers.push(descriptor);
+        if let Some(descriptor) = resolve_source_control_mcp_descriptor(
+            db,
+            acp_manager,
+            session.project_id.as_deref(),
+            session_id,
+            supports_mcp_http,
+        )
+        .await
+        {
+            mcp_servers.push(descriptor);
+        }
     }
 
     let teamwork_binding = {
@@ -2307,27 +2322,33 @@ async fn ensure_acp_session(
         }
     }
 
-    if let Ok(all_mcp) = list_mcp_servers(db).await {
-        let proj_ids = project.as_ref().map(|p| p.enabled_mcp_server_ids.as_str());
-        let effective_ids = resolve_effective_mcp_server_ids(
-            session.enabled_mcp_server_ids.as_deref(),
-            proj_ids,
-            &all_mcp,
-        );
-        for srv in all_mcp {
-            if effective_ids.iter().any(|id| id == &srv.id) {
-                match build_acp_mcp_server_descriptor_resolved(db, &acp_manager.secret_store, &srv)
+    if !is_cloud_agent {
+        if let Ok(all_mcp) = list_mcp_servers(db).await {
+            let proj_ids = project.as_ref().map(|p| p.enabled_mcp_server_ids.as_str());
+            let effective_ids = resolve_effective_mcp_server_ids(
+                session.enabled_mcp_server_ids.as_deref(),
+                proj_ids,
+                &all_mcp,
+            );
+            for srv in all_mcp {
+                if effective_ids.iter().any(|id| id == &srv.id) {
+                    match build_acp_mcp_server_descriptor_resolved(
+                        db,
+                        &acp_manager.secret_store,
+                        &srv,
+                    )
                     .await
-                {
-                    Ok(desc) => mcp_servers.push(desc),
-                    Err(e) => {
-                        emit_console(
-                            sink,
-                            session_id,
-                            "mcp",
-                            Some(srv.name.clone()),
-                            format!("Skipped MCP server '{}': {}", srv.name, e),
-                        );
+                    {
+                        Ok(desc) => mcp_servers.push(desc),
+                        Err(e) => {
+                            emit_console(
+                                sink,
+                                session_id,
+                                "mcp",
+                                Some(srv.name.clone()),
+                                format!("Skipped MCP server '{}': {}", srv.name, e),
+                            );
+                        }
                     }
                 }
             }
@@ -2401,6 +2422,13 @@ async fn ensure_acp_session(
     };
 
     let acp_session_id = new_res.session_id.clone();
+    if agent.transport == "devin-cloud" {
+        if let Some(discovered_org) = client.resolved_org_id() {
+            let key = format!("devin_discovered_org:{}", agent.id);
+            let _ = set_app_setting(db, &key, &discovered_org).await;
+        }
+    }
+
     let mut config_options = new_res.resolved_config_options();
 
     if !context_sent {
@@ -2505,6 +2533,19 @@ async fn ensure_acp_session(
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+
+    if agent.transport == "devin-cloud" {
+        if let Some(bg_rx) = client.subscribe_background_frames() {
+            spawn_devin_background_listener(
+                db.clone(),
+                sink.cloned(),
+                acp_manager.active_turns.clone(),
+                session_id.to_string(),
+                Arc::downgrade(&client),
+                bg_rx,
+            );
+        }
+    }
 
     let cached = CachedAcpSession {
         agent_id,
@@ -3553,13 +3594,21 @@ pub async fn send_prompt(
         }
     }
 
+    let is_remote_agent = fetch_agent_connection(db, &cached.agent_id)
+        .await
+        .map(|a| is_remote_or_cloud_agent(&a))
+        .unwrap_or(false);
+
     let full_content = if is_slash {
         content.trim().to_string()
     } else if !cached.context_sent || cached.needs_context_reinjection {
-        let terminal_cfg = crate::terminal::load_terminal_config(db).await;
-        let detected_shells = crate::terminal::detect_available_shells();
-        let terminal_context =
-            crate::terminal::build_terminal_context(&terminal_cfg, &detected_shells);
+        let terminal_context = if is_remote_agent {
+            String::new()
+        } else {
+            let terminal_cfg = crate::terminal::load_terminal_config(db).await;
+            let detected_shells = crate::terminal::detect_available_shells();
+            crate::terminal::build_terminal_context(&terminal_cfg, &detected_shells)
+        };
         let proj_context = if let Some(ref pid) = session.project_id {
             let project = fetch_project(db, pid).await?;
             let skills = fetch_skills(db, pid).await?;
@@ -3981,7 +4030,7 @@ pub async fn send_prompt(
     let prompt_result = match cached
         .client
         .prompt_blocks_streaming_with_envelope_handlers(
-            cached.acp_session_id,
+            cached.acp_session_id.clone(),
             prompt_blocks,
             move |envelope| {
                 let is_child_session = envelope
@@ -4436,7 +4485,22 @@ pub async fn send_prompt(
         )
         .await
     {
-        Ok(res) => res,
+        Ok(res) => {
+            if let Some(resolved_sid) = cached.client.resolved_session_id() {
+                if resolved_sid != cached.acp_session_id {
+                    let _ = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+                        .bind(&resolved_sid)
+                        .bind(&session_id)
+                        .execute(db)
+                        .await;
+                    let mut map = acp_manager.sessions.lock().await;
+                    if let Some(entry) = map.get_mut(&session_id) {
+                        entry.acp_session_id = resolved_sid;
+                    }
+                }
+            }
+            res
+        }
         Err(e) => {
             let err_msg = e.to_string();
             emit_console(
@@ -4956,6 +5020,17 @@ async fn build_acp_client(
     working_dir: Option<String>,
     on_stderr: Option<StderrCallback>,
 ) -> Result<AcpClient, String> {
+    build_acp_client_with_project_devin(db, secret_store, agent, working_dir, on_stderr, None).await
+}
+
+async fn build_acp_client_with_project_devin(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    agent: &AgentConnection,
+    working_dir: Option<String>,
+    on_stderr: Option<StderrCallback>,
+    project_devin_config: Option<crate::acp::devin_api::ProjectDevinConfig>,
+) -> Result<AcpClient, String> {
     let raw_config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
     let (config, resolved_secrets) = secret_store.resolve_json_strings(db, &raw_config).await?;
     let res = match agent.transport.as_str() {
@@ -5013,6 +5088,13 @@ async fn build_acp_client(
             let gw_config: crate::acp::hermes_gateway::HermesGatewayConfig =
                 serde_json::from_value(config).map_err(|e| format!("Invalid hermes-gateway config: {}", e))?;
             AcpClient::hermes_gateway(gw_config)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "devin-cloud" => {
+            let devin_config: crate::acp::devin_api::DevinCloudConfig =
+                serde_json::from_value(config).map_err(|e| format!("Invalid devin-cloud config: {}", e))?;
+            AcpClient::devin_cloud(devin_config, project_devin_config)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -9545,4 +9627,591 @@ pub async fn voice_transcribe(
         .voice_manager
         .transcribe_base64_pcm16(&audio_base64, sample_rate)
         .await
+}
+
+// ---------------------------------------------------------------------------
+// Devin Cloud (project defaults, org resources, session status & lifecycle)
+// ---------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow)]
+struct ProjectDevinConfigRow {
+    project_id: String,
+    org_id: String,
+    repos_json: String,
+    playbook_id: String,
+    playbook_title: String,
+    snapshot_id: String,
+    snapshot_name: String,
+    max_acu_limit: Option<i64>,
+    tags_json: String,
+    updated_at: String,
+}
+
+impl From<ProjectDevinConfigRow> for crate::acp::devin_api::ProjectDevinConfig {
+    fn from(r: ProjectDevinConfigRow) -> Self {
+        let repos: Vec<String> = serde_json::from_str(&r.repos_json).unwrap_or_default();
+        let tags: Vec<String> = serde_json::from_str(&r.tags_json).unwrap_or_default();
+        Self {
+            project_id: r.project_id,
+            org_id: r.org_id,
+            repos,
+            playbook_id: r.playbook_id,
+            playbook_title: r.playbook_title,
+            snapshot_id: r.snapshot_id,
+            snapshot_name: r.snapshot_name,
+            max_acu_limit: r.max_acu_limit,
+            tags,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+pub async fn get_project_devin_config(
+    db: &Db,
+    project_id: String,
+) -> Result<Option<crate::acp::devin_api::ProjectDevinConfig>, String> {
+    let row = query_as::<_, ProjectDevinConfigRow>(
+        "SELECT project_id, org_id, repos_json, playbook_id, playbook_title, snapshot_id, snapshot_name, max_acu_limit, tags_json, updated_at FROM project_devin_config WHERE project_id = ?",
+    )
+    .bind(&project_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(Into::into))
+}
+
+pub async fn update_project_devin_config(
+    db: &Db,
+    mut config: crate::acp::devin_api::ProjectDevinConfig,
+) -> Result<crate::acp::devin_api::ProjectDevinConfig, String> {
+    let now = Utc::now().to_rfc3339();
+    config.updated_at = now.clone();
+    let repos_json = serde_json::to_string(&config.repos).map_err(|e| e.to_string())?;
+    let tags_json = serde_json::to_string(&config.tags).map_err(|e| e.to_string())?;
+    query(
+        "INSERT INTO project_devin_config (project_id, org_id, repos_json, playbook_id, playbook_title, snapshot_id, snapshot_name, max_acu_limit, tags_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           org_id = excluded.org_id,
+           repos_json = excluded.repos_json,
+           playbook_id = excluded.playbook_id,
+           playbook_title = excluded.playbook_title,
+           snapshot_id = excluded.snapshot_id,
+           snapshot_name = excluded.snapshot_name,
+           max_acu_limit = excluded.max_acu_limit,
+           tags_json = excluded.tags_json,
+           updated_at = excluded.updated_at",
+    )
+    .bind(&config.project_id)
+    .bind(config.org_id.trim())
+    .bind(&repos_json)
+    .bind(config.playbook_id.trim())
+    .bind(config.playbook_title.trim())
+    .bind(config.snapshot_id.trim())
+    .bind(config.snapshot_name.trim())
+    .bind(config.max_acu_limit)
+    .bind(&tags_json)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+pub async fn delete_project_devin_config(db: &Db, project_id: String) -> Result<(), String> {
+    query("DELETE FROM project_devin_config WHERE project_id = ?")
+        .bind(&project_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn resolve_devin_client_for_agent(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    agent: &AgentConnection,
+) -> Result<(crate::acp::devin_api::DevinApiClient, crate::acp::devin_api::DevinCloudConfig), String>
+{
+    if agent.transport != "devin-cloud" {
+        return Err("Selected agent is not a Devin Cloud connection".to_string());
+    }
+    let raw_config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
+    let (resolved, resolved_secrets) = secret_store.resolve_json_strings(db, &raw_config).await?;
+    let cfg: crate::acp::devin_api::DevinCloudConfig = serde_json::from_value(resolved)
+        .map_err(|e| crate::secrets::redact_secrets(&format!("Invalid devin-cloud config: {}", e), &resolved_secrets))?;
+    let client = crate::acp::devin_api::DevinApiClient::from_config(&cfg)
+        .map_err(|e| crate::secrets::redact_secrets(&e, &resolved_secrets))?;
+    Ok((client, cfg))
+}
+
+async fn resolve_devin_context_for_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+) -> Result<(crate::acp::devin_api::DevinApiClient, String, String), String> {
+    let session = fetch_session(db, session_id).await?;
+    let agent_id = session
+        .agent_connection_id
+        .as_deref()
+        .ok_or("Session has no agent connection")?;
+    let agent = fetch_agent_connection(db, agent_id).await?;
+    let (client, cfg) = resolve_devin_client_for_agent(db, &acp_manager.secret_store, &agent).await?;
+    let project_cfg = if let Some(pid) = session.project_id.as_deref() {
+        get_project_devin_config(db, pid.to_string()).await.ok().flatten()
+    } else {
+        None
+    };
+    let org_id = match cfg.effective_org_id(project_cfg.as_ref()) {
+        Some(id) => id,
+        None => {
+            let live_org = {
+                let map = acp_manager.sessions.lock().await;
+                map.get(session_id)
+                    .and_then(|s| s.client.resolved_org_id())
+                    .or_else(|| {
+                        map.values()
+                            .find(|s| s.agent_id == agent.id)
+                            .and_then(|s| s.client.resolved_org_id())
+                    })
+            };
+            if let Some(id) = live_org {
+                let key = format!("devin_discovered_org:{}", agent.id);
+                let _ = set_app_setting(db, &key, &id).await;
+                id
+            } else {
+                let key = format!("devin_discovered_org:{}", agent.id);
+                get_app_setting(db, &key)
+                    .await
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("No Devin Organization ID configured on this agent or project")?
+            }
+        }
+    };
+    let devin_id = session
+        .acp_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Devin Cloud session has not been started yet")?
+        .to_string();
+    Ok((client, org_id, devin_id))
+}
+
+pub async fn list_devin_org_resources(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_connection_id: String,
+    org_id_override: Option<String>,
+) -> Result<crate::acp::devin_api::DevinOrgResources, String> {
+    let agent = fetch_agent_connection(db, &agent_connection_id).await?;
+    let (client, cfg) = resolve_devin_client_for_agent(db, &acp_manager.secret_store, &agent).await?;
+    let org_id = match org_id_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| cfg.effective_org_id(None))
+    {
+        Some(id) => id,
+        None => {
+            let live_org = {
+                let map = acp_manager.sessions.lock().await;
+                map.values()
+                    .find(|s| s.agent_id == agent.id)
+                    .and_then(|s| s.client.resolved_org_id())
+            };
+            if let Some(id) = live_org {
+                id
+            } else {
+                let key = format!("devin_discovered_org:{}", agent.id);
+                get_app_setting(db, &key)
+                    .await
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Devin Organization ID is required to load repos, playbooks, and VM templates")?
+            }
+        }
+    };
+    Ok(client.list_org_resources(&org_id).await)
+}
+
+pub async fn get_devin_session_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<crate::acp::devin_api::DevinSessionInfo, String> {
+    let (client, org_id, devin_id) =
+        resolve_devin_context_for_session(db, acp_manager, &session_id).await?;
+    client.get_session(&org_id, &devin_id).await
+}
+
+pub async fn archive_devin_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<(), String> {
+    let (client, org_id, devin_id) =
+        resolve_devin_context_for_session(db, acp_manager, &session_id).await?;
+    client.archive_session(&org_id, &devin_id).await
+}
+
+pub async fn unarchive_devin_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<(), String> {
+    let (client, org_id, devin_id) =
+        resolve_devin_context_for_session(db, acp_manager, &session_id).await?;
+    client.unarchive_session(&org_id, &devin_id).await
+}
+
+pub async fn disconnect_session_acp(
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<(), String> {
+    let has_active_turn = acp_manager
+        .active_turns
+        .lock()
+        .map(|g| g.contains_key(&session_id))
+        .unwrap_or(false);
+    if has_active_turn {
+        return Ok(());
+    }
+    if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
+        let _ = cached.client.close().await;
+    }
+    Ok(())
+}
+
+pub async fn terminate_devin_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<(), String> {
+    let (client, org_id, devin_id) =
+        resolve_devin_context_for_session(db, acp_manager, &session_id).await?;
+    client.terminate_session(&org_id, &devin_id).await?;
+    // Close any cached live WebSocket for this session.
+    if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+        let _ = stale.client.close().await;
+    }
+    Ok(())
+}
+
+fn spawn_devin_background_listener(
+    db: Db,
+    sink: Option<Arc<dyn EventSink>>,
+    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    session_id: String,
+    client_weak: std::sync::Weak<AcpClient>,
+    mut rx: tokio::sync::broadcast::Receiver<String>,
+) {
+    tokio::spawn(async move {
+        let mut ext_user_buf = String::new();
+        let mut ext_assistant_buf = String::new();
+        let mut last_msg_id: Option<String> = None;
+        let mut saw_tool_between_text = false;
+
+        loop {
+            let line = match rx.recv().await {
+                Ok(l) => l,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+
+            let Some(client) = client_weak.upgrade() else {
+                break;
+            };
+
+            // If Helix itself is currently running a turn on this session,
+            // `send_message` is already handling all updates — do not duplicate.
+            let helix_turn_active = active_turns
+                .lock()
+                .map(|g| g.contains_key(&session_id))
+                .unwrap_or(false);
+            if helix_turn_active {
+                ext_user_buf.clear();
+                ext_assistant_buf.clear();
+                last_msg_id = None;
+                saw_tool_between_text = false;
+                continue;
+            }
+
+            let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if val.get("method").and_then(|v| v.as_str()) != Some("session/update") {
+                continue;
+            }
+            let params = val.get("params");
+            if let (Some(want), Some(got)) = (
+                client.resolved_session_id().as_deref(),
+                params.and_then(|p| p.get("sessionId")).and_then(|v| v.as_str()),
+            ) {
+                if want != got {
+                    continue;
+                }
+            }
+            let Some(upd) = params.and_then(|p| p.get("update")) else {
+                continue;
+            };
+            let kind = upd
+                .get("sessionUpdate")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+
+            match kind {
+                "user_message_chunk" => {
+                    if let Some(delta) = upd
+                        .get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                    {
+                        ext_user_buf.push_str(delta);
+                    }
+                }
+                "agent_message_chunk" => {
+                    if !ext_user_buf.trim().is_empty() {
+                        let user_text = std::mem::take(&mut ext_user_buf);
+                        persist_deduped_devin_message(&db, &session_id, "user", &user_text).await;
+                    }
+                    let msg_id = upd
+                        .get("messageId")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    if let Some(delta) = upd
+                        .get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                    {
+                        if !delta.is_empty() {
+                            let is_new_msg = !ext_assistant_buf.is_empty()
+                                && (saw_tool_between_text
+                                    || (msg_id.is_some()
+                                        && last_msg_id.is_some()
+                                        && msg_id != last_msg_id));
+                            let emitted = if is_new_msg && !delta.starts_with('\n') {
+                                format!("\n\n{}", delta)
+                            } else {
+                                delta.to_string()
+                            };
+                            ext_assistant_buf.push_str(&emitted);
+                            saw_tool_between_text = false;
+                            if msg_id.is_some() {
+                                last_msg_id = msg_id;
+                            }
+                            emit_event(
+                                sink.as_ref(),
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id.clone(),
+                                    update: PromptUpdate::Delta { delta: emitted },
+                                },
+                            );
+                        }
+                    }
+                }
+                "agent_thought_chunk" => {
+                    if let Some(delta) = upd
+                        .get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                    {
+                        if !delta.is_empty() {
+                            emit_event(
+                                sink.as_ref(),
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id.clone(),
+                                    update: PromptUpdate::ThoughtDelta {
+                                        delta: delta.to_string(),
+                                    },
+                                },
+                            );
+                        }
+                    }
+                }
+                "tool_call" | "tool_call_update" => {
+                    if !ext_assistant_buf.is_empty() {
+                        saw_tool_between_text = true;
+                    }
+                }
+                "state_update" => {
+                    let state = upd.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                    let stop_reason = upd
+                        .get("stopReason")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    if stop_reason.is_some()
+                        || matches!(state, "idle" | "finished" | "cancelled" | "error")
+                    {
+                        let mut persisted_any = false;
+                        if !ext_user_buf.trim().is_empty() {
+                            let user_text = std::mem::take(&mut ext_user_buf);
+                            if persist_deduped_devin_message(&db, &session_id, "user", &user_text)
+                                .await
+                            {
+                                persisted_any = true;
+                            }
+                        }
+                        if !ext_assistant_buf.trim().is_empty() {
+                            let asst_text = std::mem::take(&mut ext_assistant_buf);
+                            if persist_deduped_devin_message(
+                                &db,
+                                &session_id,
+                                "assistant",
+                                &asst_text,
+                            )
+                            .await
+                            {
+                                persisted_any = true;
+                            }
+                        }
+                        last_msg_id = None;
+                        saw_tool_between_text = false;
+                        if persisted_any {
+                            emit_event(
+                                sink.as_ref(),
+                                "prompt-update",
+                                PromptUpdateEvent {
+                                    session_id: session_id.clone(),
+                                    update: PromptUpdate::Stop {
+                                        stop_reason: stop_reason
+                                            .unwrap_or_else(|| "end_turn".to_string()),
+                                        steps: None,
+                                        llm_ms: None,
+                                        tool_ms: None,
+                                        ttft_ms: None,
+                                    },
+                                },
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+async fn persist_deduped_devin_message(
+    db: &Db,
+    session_id: &str,
+    role: &str,
+    raw_content: &str,
+) -> bool {
+    let cleaned = if role == "user" && raw_content.starts_with("[Host Environment]") {
+        raw_content
+            .split_once("\n\n")
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_else(|| raw_content.trim().to_string())
+    } else {
+        raw_content.trim().to_string()
+    };
+    if cleaned.is_empty() {
+        return false;
+    }
+    let existing = list_messages_for_session(db, session_id.to_string())
+        .await
+        .unwrap_or_default();
+    let already_exists = existing.iter().any(|m| {
+        m.role == role && (m.content.trim() == cleaned || m.content.contains(cleaned.as_str()))
+    });
+    if already_exists {
+        return false;
+    }
+    create_message(db, session_id.to_string(), role.to_string(), cleaned, None)
+        .await
+        .is_ok()
+}
+
+pub fn is_remote_or_cloud_agent(agent: &AgentConnection) -> bool {
+    if matches!(
+        agent.transport.as_str(),
+        "devin-cloud" | "hermes-gateway" | "http" | "websocket"
+    ) {
+        return true;
+    }
+    if agent.transport == "stdio" {
+        if let Ok(cfg) = serde_json::from_str::<Value>(&agent.config) {
+            if let Some(cmd) = cfg.get("command").and_then(|v| v.as_str()) {
+                let base = std::path::Path::new(cmd.trim())
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if base == "ssh" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub async fn sync_devin_session_messages(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    remote_updated_at: Option<String>,
+    force: Option<bool>,
+) -> Result<usize, String> {
+    let watermark_key = format!("devin_last_synced_at:{}", session_id);
+    let force_sync = force.unwrap_or(false);
+    let normalized_remote_ts = remote_updated_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    if !force_sync {
+        if let (Some(remote_ts), Some(last_ts)) = (
+            normalized_remote_ts.as_deref(),
+            get_app_setting(db, &watermark_key).await.as_deref(),
+        ) {
+            if remote_ts == last_ts.trim() {
+                return Ok(0);
+            }
+        }
+    }
+
+    let (client, org_id, devin_id) =
+        resolve_devin_context_for_session(db, acp_manager, &session_id).await?;
+    let remote_msgs = client.list_messages(&org_id, &devin_id, Some(100)).await?;
+    let mut existing = list_messages_for_session(db, session_id.clone()).await?;
+    let mut inserted = 0usize;
+    for msg in &remote_msgs {
+        // Strip Helix's `[Host Environment]...` preamble if present on synced user messages.
+        let cleaned = if msg.role == "user" && msg.content.starts_with("[Host Environment]") {
+            msg.content
+                .split_once("\n\n")
+                .map(|(_, rest)| rest.trim().to_string())
+                .unwrap_or_else(|| msg.content.trim().to_string())
+        } else {
+            msg.content.trim().to_string()
+        };
+        if cleaned.is_empty() {
+            continue;
+        }
+        let already_exists = existing.iter().any(|m| {
+            m.role == msg.role
+                && (m.content.trim() == cleaned || m.content.contains(cleaned.as_str()))
+        });
+        if !already_exists {
+            let created =
+                create_message(db, session_id.clone(), msg.role.clone(), cleaned, None).await?;
+            existing.push(created);
+            inserted += 1;
+        }
+    }
+
+    let next_watermark = normalized_remote_ts
+        .or_else(|| remote_msgs.last().and_then(|m| m.timestamp.clone()));
+    if let Some(ts) = next_watermark {
+        let _ = set_app_setting(db, &watermark_key, &ts).await;
+    }
+
+    Ok(inserted)
 }

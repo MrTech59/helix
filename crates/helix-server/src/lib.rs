@@ -1814,6 +1814,67 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 service::voice_transcribe(&state.acp_manager, audio_base64, sample_rate).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_project_devin_config" => {
+            let res =
+                service::get_project_devin_config(db, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_devin_config" => {
+            let config: helix_core::acp::devin_api::ProjectDevinConfig = serde_json::from_value(
+                args.get("config")
+                    .cloned()
+                    .ok_or_else(|| "Missing config".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::update_project_devin_config(db, config).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_project_devin_config" => {
+            service::delete_project_devin_config(db, str_arg(args, "projectId")?).await?;
+            Ok(Value::Null)
+        }
+        "list_devin_org_resources" => {
+            let res = service::list_devin_org_resources(
+                db,
+                acp,
+                str_arg(args, "agentConnectionId")?,
+                opt_str_arg(args, "orgIdOverride"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_devin_session_status" => {
+            let res =
+                service::get_devin_session_status(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "archive_devin_session" => {
+            service::archive_devin_session(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(Value::Null)
+        }
+        "unarchive_devin_session" => {
+            service::unarchive_devin_session(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(Value::Null)
+        }
+        "terminate_devin_session" => {
+            service::terminate_devin_session(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(Value::Null)
+        }
+        "disconnect_session_acp" => {
+            service::disconnect_session_acp(acp, str_arg(args, "sessionId")?).await?;
+            Ok(Value::Null)
+        }
+        "sync_devin_session_messages" => {
+            let res = service::sync_devin_session_messages(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "remoteUpdatedAt"),
+                args.get("force").and_then(|v| v.as_bool()),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

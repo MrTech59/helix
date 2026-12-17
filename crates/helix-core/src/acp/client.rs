@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use crate::acp::devin_api::{DevinCloudConfig, ProjectDevinConfig};
+use crate::acp::devin_cloud::DevinCloudTransport;
 use crate::acp::hermes_gateway::{HermesGatewayConfig, HermesGatewayTransport};
 use crate::acp::protocol::*;
 use crate::acp::transports::{
@@ -73,6 +75,26 @@ impl AcpClient {
     pub async fn hermes_gateway(config: HermesGatewayConfig) -> Result<Self, TransportError> {
         let transport = HermesGatewayTransport::connect(config).await?;
         Ok(Self::new(Arc::new(transport)))
+    }
+
+    pub async fn devin_cloud(
+        config: DevinCloudConfig,
+        project_config: Option<ProjectDevinConfig>,
+    ) -> Result<Self, TransportError> {
+        let transport = DevinCloudTransport::connect(config, project_config).await?;
+        Ok(Self::new(Arc::new(transport)))
+    }
+
+    pub fn resolved_session_id(&self) -> Option<String> {
+        self.transport.resolved_session_id()
+    }
+
+    pub fn resolved_org_id(&self) -> Option<String> {
+        self.transport.resolved_org_id()
+    }
+
+    pub fn subscribe_background_frames(&self) -> Option<tokio::sync::broadcast::Receiver<String>> {
+        self.transport.subscribe_background_frames()
     }
 
     pub fn from_transport(transport: Arc<dyn Transport>) -> Self {

@@ -68,6 +68,7 @@ import type {
   ChatMacro,
   CompactionItem,
   ConfigOptionChoice,
+  DevinSessionInfo,
   FileChangeEntry,
   McpServer,
   Message,
@@ -114,6 +115,7 @@ import { DiffReviewPanel } from "./DiffReviewPanel";
 import SessionSourceControlChips, {
   notifySessionSourceControlLinksChanged,
 } from "./sourceControl/SessionSourceControlChips";
+import DevinSessionControls from "./DevinSessionControls";
 import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   createPullRequest,
@@ -537,6 +539,15 @@ export default function SessionView({
   const [sessionStats, setSessionStats] = useState<SessionStats>(() =>
     createEmptySessionStats(),
   );
+  const [devinSessionInfo, setDevinSessionInfo] =
+    useState<DevinSessionInfo | null>(null);
+  const [devinRefreshTrigger, setDevinRefreshTrigger] = useState(0);
+  const prevLoadingForDevinRef = useRef(false);
+  const prevConnectingForDevinRef = useRef(false);
+
+  const isDevinCloudSession =
+    agentConnections.find((a) => a.id === selectedAgentId)?.transport ===
+    "devin-cloud";
   const turnTimingRef = useRef<{
     turnStartMs: number | null;
     firstTokenRecorded: boolean;
@@ -579,6 +590,31 @@ export default function SessionView({
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
+
+  useEffect(() => {
+    if (!isDevinCloudSession) {
+      setDevinSessionInfo(null);
+      prevLoadingForDevinRef.current = isLoading;
+      prevConnectingForDevinRef.current = isConnectingAgent;
+      return;
+    }
+    if (
+      (prevLoadingForDevinRef.current && !isLoading) ||
+      (prevConnectingForDevinRef.current && !isConnectingAgent)
+    ) {
+      setDevinRefreshTrigger((n) => n + 1);
+    }
+    prevLoadingForDevinRef.current = isLoading;
+    prevConnectingForDevinRef.current = isConnectingAgent;
+  }, [isDevinCloudSession, isLoading, isConnectingAgent]);
+
+  useEffect(() => {
+    if (!isDevinCloudSession || !isLoading) return;
+    const timer = window.setInterval(() => {
+      setDevinRefreshTrigger((n) => n + 1);
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [isDevinCloudSession, isLoading]);
   const [pendingPermissions, setPendingPermissions] = useState<
     PermissionRequestEvent[]
   >([]);
@@ -3401,6 +3437,10 @@ export default function SessionView({
   useEffect(() => {
     if (!openMenu) return;
     const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-searchable-select-popover="true"]')) {
+        return;
+      }
       if (
         composerMenuRef.current &&
         !composerMenuRef.current.contains(e.target as Node)
@@ -3858,6 +3898,19 @@ export default function SessionView({
             </span>
           )}
           <SessionSourceControlChips sessionId={session.id} />
+          {agentConnections.find((a) => a.id === selectedAgentId)?.transport ===
+            "devin-cloud" && (
+            <DevinSessionControls
+              sessionId={session.id}
+              acpSessionId={session.acp_session_id}
+              isLoading={isLoading}
+              refreshTrigger={devinRefreshTrigger}
+              onInfoChange={setDevinSessionInfo}
+              onMessagesSynced={() => {
+                void loadMessages();
+              }}
+            />
+          )}
           {isNarrowPane || isMobileViewport ? (
             <div ref={headerOverflowRef} className="relative">
               <Button
@@ -4986,7 +5039,44 @@ export default function SessionView({
                   </>
                 );
 
+                const isLastAssistantMsg =
+                  !isLoading &&
+                  Boolean(activeSettings.showThinking && streamingThought) &&
+                  (() => {
+                    for (let i = messages.length - 1; i >= 0; i--) {
+                      if (messages[i].role === "assistant") {
+                        return messages[i].id === msg.id;
+                      }
+                    }
+                    return false;
+                  })();
+
                 return (
+                <div className="w-full min-w-0 flex flex-col gap-2">
+                {isLastAssistantMsg && (
+                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+                    <button
+                      type="button"
+                      aria-expanded={showThought}
+                      aria-label="Thought process"
+                      onClick={() => setShowThought((v) => !v)}
+                      className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
+                    >
+                      <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                      <span>Thought process</span>
+                      {showThought ? (
+                        <ChevronDown className="h-3.5 w-3.5 ml-auto" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 ml-auto" />
+                      )}
+                    </button>
+                    {showThought && (
+                      <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                        {streamingThought}
+                      </pre>
+                    )}
+                  </div>
+                )}
                 <div
                   className={cn(
                     "group relative w-full min-w-0 text-foreground",
@@ -5059,6 +5149,7 @@ export default function SessionView({
                     </div>
                   </div>
                 </div>
+                </div>
                 );
               })()}
             </div>
@@ -5113,7 +5204,15 @@ export default function SessionView({
               tc.status.toLowerCase(),
             ),
           );
-          if (activeSettings.showThinking && streamingThought) {
+          const thoughtRenderedAboveLastAssistant =
+            !isLoading &&
+            Boolean(activeSettings.showThinking && streamingThought) &&
+            messages.some((m) => m.role === "assistant");
+          if (
+            activeSettings.showThinking &&
+            streamingThought &&
+            !thoughtRenderedAboveLastAssistant
+          ) {
             const label = isLoading
               ? hasRunningTool
                 ? "Running tool…"
@@ -6484,11 +6583,15 @@ export default function SessionView({
         </form>
 
         {!isInactiveTile && !isMobileCompactComposer && (() => {
+              const hasDevinInsights =
+                typeof devinSessionInfo?.acusConsumed === "number" ||
+                Boolean(devinSessionInfo?.sessionSize);
               const hasStats =
                 sessionStats.turns > 0 ||
                 sessionStats.steps > 0 ||
                 sessionStats.totalTokens > 0 ||
-                sessionStats.contextSize !== null;
+                sessionStats.contextSize !== null ||
+                hasDevinInsights;
               if (!hasStats) return null;
               const derived = computeDerivedStats(sessionStats);
               const turnsLabel = `${sessionStats.turns} ${sessionStats.turns === 1 ? "turn" : "turns"}`;
@@ -6582,6 +6685,55 @@ export default function SessionView({
                               </span>
                             </div>
                           )}
+                          {hasDevinInsights && (
+                            <div className="space-y-1.5 pt-1.5 border-t border-border/60">
+                              {devinSessionInfo?.sessionSize && (
+                                <div className="flex items-center justify-between">
+                                  <span className="text-muted-foreground">
+                                    Devin session size
+                                  </span>
+                                  <span className="font-mono uppercase font-medium">
+                                    {devinSessionInfo.sessionSize}
+                                  </span>
+                                </div>
+                              )}
+                              {typeof devinSessionInfo?.acusConsumed ===
+                                "number" && (
+                                <div className="flex items-center justify-between">
+                                  <span className="text-muted-foreground">
+                                    Devin ACUs consumed
+                                  </span>
+                                  <span className="font-mono">
+                                    {devinSessionInfo.acusConsumed.toFixed(2)}{" "}
+                                    ACU
+                                  </span>
+                                </div>
+                              )}
+                              {devinSessionInfo?.devinMode && (
+                                <div className="flex items-center justify-between">
+                                  <span className="text-muted-foreground">
+                                    Devin mode
+                                  </span>
+                                  <span className="font-mono capitalize">
+                                    {devinSessionInfo.devinMode}
+                                  </span>
+                                </div>
+                              )}
+                              {typeof devinSessionInfo?.numUserMessages ===
+                                "number" &&
+                                devinSessionInfo.numUserMessages > 0 && (
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-muted-foreground">
+                                      Devin messages (user / agent)
+                                    </span>
+                                    <span className="font-mono">
+                                      {devinSessionInfo.numUserMessages} /{" "}
+                                      {devinSessionInfo.numDevinMessages ?? 0}
+                                    </span>
+                                  </div>
+                                )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -6600,6 +6752,29 @@ export default function SessionView({
                           </span>
                         )}
                       </span>
+                    </span>
+                  )}
+
+                  {hasDevinInsights && (
+                    <span
+                      className="inline-flex items-center gap-1.5 font-mono"
+                      title="Devin Cloud session size & Autonomous Compute Units consumed"
+                    >
+                      {devinSessionInfo?.sessionSize && (
+                        <span className="px-1.5 py-0.5 rounded bg-muted/60 text-foreground/90 uppercase font-medium">
+                          Size {devinSessionInfo.sessionSize}
+                        </span>
+                      )}
+                      {typeof devinSessionInfo?.acusConsumed === "number" && (
+                        <span>
+                          {devinSessionInfo.acusConsumed.toFixed(2)} ACU
+                        </span>
+                      )}
+                      {devinSessionInfo?.status && (
+                        <span className="hidden sm:inline text-muted-foreground/80">
+                          · {devinSessionInfo.status}
+                        </span>
+                      )}
                     </span>
                   )}
 

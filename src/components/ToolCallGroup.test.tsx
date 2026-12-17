@@ -119,17 +119,17 @@ describe("ToolCallGroup", () => {
 
     render(<StatefulToolCallGroup items={items} />);
 
-    // Collapsed: shows only the latest tool call + count + status
+    // Collapsed: shows generic summary count + status without raw command clutter
     const summaryBtn = screen.getByRole("button", {
-      name: /run_command: cargo test/i,
+      name: /Used 3 tools/i,
     });
     expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("3 tools")).toBeInTheDocument();
     expect(screen.getByText("completed")).toBeInTheDocument();
+    expect(screen.queryByText(/run_command: cargo test/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/read_file: package\.json/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/edit_file: Cargo\.toml/i)).not.toBeInTheDocument();
 
-    // Expand group -> header switches to "Used 3 tools" and all individual calls appear
+    // Expand group -> all individual calls appear
     await user.click(summaryBtn);
     expect(
       screen.getByRole("button", { name: /Used 3 tools/i }),
@@ -149,7 +149,7 @@ describe("ToolCallGroup", () => {
     expect(screen.getByText('{"name":"helix"}')).toBeInTheDocument();
   });
 
-  it("prioritizes the currently running tool call on the summary line", () => {
+  it("shows generic executing summary while tool calls are running", () => {
     const items: ToolCallGroupItem[] = [
       {
         key: "tc-1",
@@ -184,7 +184,7 @@ describe("ToolCallGroup", () => {
     render(<StatefulToolCallGroup items={items} />);
 
     expect(
-      screen.getByRole("button", { name: /run_command: npm test/i }),
+      screen.getByRole("button", { name: /Executing tools/i }),
     ).toBeInTheDocument();
     expect(screen.getByText("3 tools")).toBeInTheDocument();
     expect(screen.getByText("running")).toBeInTheDocument();
@@ -214,12 +214,15 @@ describe("ToolCallGroup", () => {
 
     render(<StatefulToolCallGroup items={items} />);
 
-    expect(screen.getByText("2 tools")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Used 2 tools/i }),
+    ).toBeInTheDocument();
     const badge = screen.getByText("1 failed");
     expect(badge.className).toContain("text-destructive");
   });
 
-  it("shortens workspace-relative file paths and strips File prefix", () => {
+  it("shortens workspace-relative file paths and strips File prefix", async () => {
+    const user = userEvent.setup();
     expect(
       shortenToolTitle(
         "File /C:/dev/helix-acp/src-tauri/Cargo.toml",
@@ -261,6 +264,7 @@ describe("ToolCallGroup", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: /Used 2 tools/i }));
     expect(
       screen.getByRole("button", { name: /read_file: src-tauri\/Cargo\.toml/i }),
     ).toBeInTheDocument();

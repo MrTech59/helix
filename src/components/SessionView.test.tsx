@@ -5126,11 +5126,10 @@ describe("SessionView", () => {
 
       render(<SessionView session={baseSession} onBack={vi.fn()} />);
 
-      // Collapsed by default: shows latest tool call + count, hides earlier ones
+      // Collapsed by default: shows generic group count, hides individual calls
       const groupBtn = await screen.findByRole("button", {
-        name: /edit_file: Cargo\.toml/i,
+        name: /Used 3 tools/i,
       });
-      expect(screen.getByText("3 tools")).toBeInTheDocument();
       expect(screen.queryByText(/run_command: git status/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/read_file: package\.json/i)).not.toBeInTheDocument();
 

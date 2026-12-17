@@ -132,7 +132,12 @@ export interface Message {
   created_at: string;
 }
 
-export type Transport = "stdio" | "http" | "websocket" | "hermes-gateway";
+export type Transport =
+  | "stdio"
+  | "http"
+  | "websocket"
+  | "hermes-gateway"
+  | "devin-cloud";
 
 export interface AgentConnection {
   id: string;
@@ -1056,4 +1061,66 @@ export interface VoiceDownloadProgressEvent {
 export interface VoiceTranscriptionResult {
   text: string;
   durationMs: number;
+}
+
+export interface ProjectDevinConfig {
+  projectId: string;
+  orgId: string;
+  repos: string[];
+  playbookId: string;
+  playbookTitle: string;
+  snapshotId: string;
+  snapshotName: string;
+  maxAcuLimit?: number | null;
+  tags: string[];
+  updatedAt: string;
+}
+
+export interface DevinPullRequest {
+  prUrl: string;
+  prState?: string | null;
+}
+
+export interface DevinSessionInfo {
+  sessionId: string;
+  orgId?: string | null;
+  status: string;
+  statusDetail?: string | null;
+  title?: string | null;
+  url?: string | null;
+  acusConsumed?: number | null;
+  sessionSize?: string | null;
+  numUserMessages?: number | null;
+  numDevinMessages?: number | null;
+  devinMode?: string | null;
+  pullRequests: DevinPullRequest[];
+  tags: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DevinRepository {
+  id?: string | null;
+  fullName: string;
+  url?: string | null;
+  defaultBranch?: string | null;
+}
+
+export interface DevinPlaybook {
+  playbookId: string;
+  title: string;
+  body?: string | null;
+}
+
+export interface DevinBlueprint {
+  id: string;
+  name: string;
+  description?: string | null;
+  status?: string | null;
+}
+
+export interface DevinOrgResources {
+  repositories: DevinRepository[];
+  playbooks: DevinPlaybook[];
+  blueprints: DevinBlueprint[];
 }

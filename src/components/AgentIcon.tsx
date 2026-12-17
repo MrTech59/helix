@@ -46,7 +46,7 @@ export function resolveAgentBrand(
     if (pid === "codex") return "codex";
     if (pid === "gemini-cli") return "gemini-cli";
     if (pid === "deepseek-harness") return "deepseek";
-    if (pid === "devin-cli" || pid === "devin-desktop") return "devin";
+    if (pid === "devin-cli" || pid === "devin-desktop" || pid === "devin-cloud") return "devin";
     if (pid === "opencode") return "opencode";
     if (pid.startsWith("hermes")) return "hermes";
     if (pid === "omp") return "generic";
@@ -54,6 +54,7 @@ export function resolveAgentBrand(
 
   if (!agent) return "generic";
   if (agent.transport === "hermes-gateway") return "hermes";
+  if (agent.transport === "devin-cloud") return "devin";
 
   const haystack = `${agent.name} ${agent.config ?? ""}`.toLowerCase();
   if (haystack.includes("antigravity") || /\bagy\b/.test(haystack)) {

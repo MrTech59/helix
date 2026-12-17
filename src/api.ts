@@ -18,6 +18,8 @@ import type {
   DetectedAcpAgent,
   DetectedRepository,
   DetectedShell,
+  DevinOrgResources,
+  DevinSessionInfo,
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
   FileChangeEntry,
@@ -42,6 +44,7 @@ import type {
   PermissionRule,
   PermissionScope,
   Project,
+  ProjectDevinConfig,
   ProjectGitBranches,
   ProjectSourceControl,
   PromptAttachment,
@@ -1267,3 +1270,54 @@ export const transcribeVoiceAudio = (
   sampleRate = 16000,
 ): Promise<VoiceTranscriptionResult> =>
   invoke("voice_transcribe", { audioBase64, sampleRate });
+
+// Devin Cloud
+export const getProjectDevinConfig = (
+  projectId: string,
+): Promise<ProjectDevinConfig | null> =>
+  invoke("get_project_devin_config", { projectId });
+
+export const updateProjectDevinConfig = (
+  config: ProjectDevinConfig,
+): Promise<ProjectDevinConfig> =>
+  invoke("update_project_devin_config", { config });
+
+export const deleteProjectDevinConfig = (projectId: string): Promise<void> =>
+  invoke("delete_project_devin_config", { projectId });
+
+export const listDevinOrgResources = (
+  agentConnectionId: string,
+  orgIdOverride?: string | null,
+): Promise<DevinOrgResources> =>
+  invoke("list_devin_org_resources", {
+    agentConnectionId,
+    orgIdOverride: orgIdOverride ?? null,
+  });
+
+export const getDevinSessionStatus = (
+  sessionId: string,
+): Promise<DevinSessionInfo> =>
+  invoke("get_devin_session_status", { sessionId });
+
+export const archiveDevinSession = (sessionId: string): Promise<void> =>
+  invoke("archive_devin_session", { sessionId });
+
+export const unarchiveDevinSession = (sessionId: string): Promise<void> =>
+  invoke("unarchive_devin_session", { sessionId });
+
+export const terminateDevinSession = (sessionId: string): Promise<void> =>
+  invoke("terminate_devin_session", { sessionId });
+
+export const disconnectSessionAcp = (sessionId: string): Promise<void> =>
+  invoke("disconnect_session_acp", { sessionId });
+
+export const syncDevinSessionMessages = (
+  sessionId: string,
+  remoteUpdatedAt?: string | null,
+  force?: boolean,
+): Promise<number> =>
+  invoke("sync_devin_session_messages", {
+    sessionId,
+    remoteUpdatedAt: remoteUpdatedAt ?? null,
+    force: force ?? false,
+  });

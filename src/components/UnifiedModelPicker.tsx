@@ -12,6 +12,7 @@ import {
 import type { AgentConnection, SessionConfigOption } from "../types";
 import { cn } from "../lib/utils";
 import AgentIcon from "./AgentIcon";
+import SearchableConfigSelect from "./SearchableConfigSelect";
 
 const FAVORITES_STORAGE_KEY = "helix:favorite-models";
 
@@ -40,7 +41,12 @@ function isModelOption(opt: SessionConfigOption): boolean {
   const cat = (opt.category ?? "").toLowerCase();
   const id = opt.id.toLowerCase();
   const name = opt.name.toLowerCase();
-  return cat === "model" || id === "model" || name === "model";
+  return (
+    cat === "model" ||
+    id === "model" ||
+    id === "devin_version" ||
+    name === "model"
+  );
 }
 
 function isReasoningOption(opt: SessionConfigOption): boolean {
@@ -110,6 +116,12 @@ export default function UnifiedModelPicker({
       searchInputRef.current?.focus();
     }
     const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest?.('[data-searchable-select-popover="true"]')
+      ) {
+        return;
+      }
       if (
         containerRef.current &&
         !containerRef.current.contains(e.target as Node)
@@ -249,7 +261,7 @@ export default function UnifiedModelPicker({
             aria-label="Agent and model selector"
             className={cn(
               "fixed inset-x-2 bottom-2 z-[51] max-h-[82dvh] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col",
-              "md:absolute md:inset-x-auto md:bottom-full md:mb-2 md:z-50 md:rounded-xl md:w-auto md:max-w-[calc(100vw-1.5rem)] md:max-h-none",
+              "md:absolute md:inset-x-auto md:bottom-full md:mb-2 md:z-50 md:rounded-xl md:w-[640px] md:max-w-[calc(100vw-1.5rem)] md:max-h-[min(560px,calc(100dvh-6rem))]",
               align === "right" ? "md:right-0" : "md:left-0",
             )}
           >
@@ -267,9 +279,9 @@ export default function UnifiedModelPicker({
               </button>
             </div>
 
-            <div className="flex flex-col md:flex-row flex-1 min-h-0 md:min-h-[240px] md:max-h-[340px] overflow-hidden">
+            <div className="flex flex-col md:flex-row flex-1 min-h-0 md:flex-none md:h-[320px] overflow-hidden">
               {/* Left Rail (desktop) / Top Agent Pills (mobile): Favorites + ACP Agents + Manage */}
-              <div className="w-full max-h-[124px] overflow-y-auto md:max-h-none md:overflow-y-visible md:w-36 shrink-0 border-b md:border-b-0 md:border-r border-border/70 bg-muted/25 flex flex-wrap md:flex-col md:flex-nowrap items-center md:items-stretch p-2 md:py-2 md:px-1.5 gap-1.5 md:gap-1">
+              <div className="w-full max-h-[124px] overflow-y-auto md:max-h-none md:overflow-y-visible md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-border/70 bg-muted/25 flex flex-wrap md:flex-col md:flex-nowrap items-center md:items-stretch p-2 md:py-2 md:px-1.5 gap-1.5 md:gap-1">
                 <button
                   type="button"
                   aria-label="Filter favorite models"
@@ -360,7 +372,7 @@ export default function UnifiedModelPicker({
               </div>
 
               {/* Middle Pane: Searchable Models */}
-              <div className="w-full md:w-64 flex flex-col flex-1 min-w-0 min-h-0">
+              <div className="w-full flex flex-col flex-1 min-w-0 min-h-0">
                 <div className="p-2 border-b border-border/60 shrink-0">
                   <div className="relative">
                     <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 md:left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -532,47 +544,171 @@ export default function UnifiedModelPicker({
               )}
             </div>
 
-            {/* Footer: Active agent & extra config options (e.g. Mode) */}
-            <div className="border-t border-border/70 bg-muted/20 px-3 md:px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-              <span className="text-muted-foreground truncate">
-                {activeAgent
-                  ? `${activeAgent.name} (${activeAgent.transport})`
-                  : "Local only"}
-              </span>
-              {otherOpts.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {otherOpts.map((opt) => (
-                    <div
-                      key={opt.id}
-                      className="inline-flex items-center rounded-md border border-border/70 bg-background/70 p-0.5"
-                      role="group"
-                      aria-label={opt.name}
-                    >
-                      {opt.options.map((choice) => {
-                        const active = opt.currentValue === choice.value;
-                        return (
-                          <button
-                            key={choice.value}
-                            type="button"
-                            onClick={() =>
-                              onChangeConfigOption(opt.id, choice.value)
-                            }
-                            className={cn(
-                              "px-2.5 py-1 md:px-1.5 md:py-0.5 rounded text-xs md:text-[10px] transition-colors",
-                              active
-                                ? "bg-accent text-foreground font-medium"
-                                : "text-muted-foreground hover:text-foreground",
-                            )}
-                          >
-                            {choice.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
+            {/* Footer: Active agent & extra config options (e.g. Mode, Devin Cloud options) */}
+            {otherOpts.length >= 2 ? (
+              <div className="border-t border-border/70 bg-muted/20 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:py-2.5 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                  <span className="font-medium uppercase tracking-wider">
+                    Session Options
+                  </span>
+                  <span className="truncate opacity-80">
+                    {activeAgent
+                      ? `${activeAgent.name} (${activeAgent.transport})`
+                      : "Local only"}
+                  </span>
                 </div>
-              )}
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2.5 gap-y-2">
+                  {otherOpts.map((opt) => {
+                    const useSearchableDropdown =
+                      opt.options.length > 4 ||
+                      opt.id === "org_id" ||
+                      opt.id === "repos" ||
+                      opt.id === "playbook_id" ||
+                      opt.id === "snapshot_id" ||
+                      opt.id === "max_acu_limit";
+                    return (
+                      <div key={opt.id} className="space-y-1 min-w-0">
+                        <div className="text-[10px] font-medium text-muted-foreground truncate">
+                          {opt.name}
+                        </div>
+                        {useSearchableDropdown ? (
+                          <SearchableConfigSelect
+                            ariaLabel={opt.name}
+                            optionName={opt.name}
+                            optionId={opt.id}
+                            optionCategory={opt.category}
+                            choices={opt.options}
+                            value={opt.currentValue}
+                            emptyOptionLabel={
+                              opt.options.some((c) => c.value === "")
+                                ? undefined
+                                : "Default"
+                            }
+                            placeholder="Default"
+                            alwaysShowSearch={true}
+                            stopPropagation={true}
+                            variant="compact"
+                            triggerClassName="w-full h-7 text-[11px]"
+                            onChange={(val) =>
+                              onChangeConfigOption(opt.id, val)
+                            }
+                          />
+                        ) : (
+                          <div
+                            className="grid h-7 w-full items-center rounded border border-input bg-background p-0.5 gap-0.5"
+                            style={{
+                              gridTemplateColumns: `repeat(${Math.max(opt.options.length, 1)}, minmax(0, 1fr))`,
+                            }}
+                            role="group"
+                            aria-label={opt.name}
+                          >
+                            {opt.options.map((choice) => {
+                              const active = opt.currentValue === choice.value;
+                              return (
+                                <button
+                                  key={choice.value}
+                                  type="button"
+                                  onClick={() =>
+                                    onChangeConfigOption(opt.id, choice.value)
+                                  }
+                                  className={cn(
+                                    "h-full px-1.5 rounded-sm text-[11px] truncate transition-colors",
+                                    active
+                                      ? "bg-accent text-foreground font-medium"
+                                      : "text-muted-foreground hover:text-foreground",
+                                  )}
+                                  title={choice.name}
+                                >
+                                  {choice.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="border-t border-border/70 bg-muted/20 px-3 md:px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+                <span className="text-muted-foreground truncate">
+                  {activeAgent
+                    ? `${activeAgent.name} (${activeAgent.transport})`
+                    : "Local only"}
+                </span>
+                {otherOpts.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 max-w-full">
+                    {otherOpts.map((opt) => {
+                      const useSearchableDropdown =
+                        opt.options.length > 4 ||
+                        opt.id === "org_id" ||
+                        opt.id === "repos" ||
+                        opt.id === "playbook_id" ||
+                        opt.id === "snapshot_id" ||
+                        opt.id === "max_acu_limit";
+                      return useSearchableDropdown ? (
+                        <div
+                          key={opt.id}
+                          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground max-w-[220px]"
+                        >
+                          <span className="shrink-0">{opt.name}:</span>
+                          <SearchableConfigSelect
+                            ariaLabel={opt.name}
+                            optionName={opt.name}
+                            optionId={opt.id}
+                            optionCategory={opt.category}
+                            choices={opt.options}
+                            value={opt.currentValue}
+                            emptyOptionLabel={
+                              opt.options.some((c) => c.value === "")
+                                ? undefined
+                                : "Default"
+                            }
+                            placeholder="Default"
+                            alwaysShowSearch={true}
+                            stopPropagation={true}
+                            variant="pill"
+                            triggerClassName="text-[10px] max-w-[140px]"
+                            onChange={(val) =>
+                              onChangeConfigOption(opt.id, val)
+                            }
+                          />
+                        </div>
+                      ) : (
+                        <div
+                          key={opt.id}
+                          className="inline-flex items-center rounded-md border border-border/70 bg-background/70 p-0.5"
+                          role="group"
+                          aria-label={opt.name}
+                        >
+                          {opt.options.map((choice) => {
+                            const active = opt.currentValue === choice.value;
+                            return (
+                              <button
+                                key={choice.value}
+                                type="button"
+                                onClick={() =>
+                                  onChangeConfigOption(opt.id, choice.value)
+                                }
+                                className={cn(
+                                  "px-2.5 py-1 md:px-1.5 md:py-0.5 rounded text-xs md:text-[10px] transition-colors",
+                                  active
+                                    ? "bg-accent text-foreground font-medium"
+                                    : "text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                {choice.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </>
       )}

@@ -76,6 +76,23 @@ pub trait Transport: Send + Sync {
     ) -> Result<String>;
 
     async fn close(&self) -> Result<()>;
+
+    /// Optional resolved upstream session ID (for transports that upgrade a
+    /// placeholder session ID on first prompt, e.g. Devin Cloud REST launch).
+    fn resolved_session_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Optional auto-discovered organization ID (e.g. Devin Cloud `org_id` from `session/new`).
+    fn resolved_org_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Optional broadcast subscription for unsolicited background JSON-RPC frames
+    /// (used by cloud transports like Devin Cloud to stream external web/Slack turns).
+    fn subscribe_background_frames(&self) -> Option<tokio::sync::broadcast::Receiver<String>> {
+        None
+    }
 }
 
 fn extract_id(message: &str) -> Option<u64> {
