@@ -8,7 +8,7 @@ Helix is a local-first desktop and mobile/web harness for orchestrating **ACP (A
 
 ## Download & Install the Desktop App
 
-Download the latest precompiled desktop installer from [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest):
+Download the latest precompiled desktop installer from [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest):
 
 - **macOS**: `Helix_<version>_aarch64.dmg` (Apple Silicon) or `Helix_<version>_x64.dmg` (Intel)
 - **Linux**: `Helix_<version>_amd64.deb`, `Helix_<version>_amd64.AppImage`, or `Helix-<version>-1.x86_64.rpm`
@@ -28,7 +28,7 @@ If you want to access Helix from another browser or phone, you have two options:
 2. **Standalone `helix-server` Archive (no GUI or Rust toolchain required)**: Download the prebuilt archive for your platform (`helix-server-linux-x64.tar.gz`, `helix-server-macos-arm64.tar.gz`, `helix-server-macos-x64.tar.gz`, or `helix-server-windows-x64.zip`). It includes the `helix-server` binary and pre-built `dist/` web UI, which is auto-detected automatically:
 
 ```bash
-curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
 tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
 ./helix-server --host 0.0.0.0 --port 7878
 ```

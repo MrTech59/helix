@@ -47,7 +47,7 @@ jobs:
       - name: Build website
         working-directory: website
         env:
-          VITE_BASE_PATH: /helix-acp-harness/
+          VITE_BASE_PATH: /helix/
         run: npm run build
 
       - name: Verify built links and media assets

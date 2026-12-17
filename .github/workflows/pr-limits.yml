@@ -1,0 +1,212 @@
+name: PR Limits
+
+# Enforces contributor guidelines from CONTRIBUTING.md:
+# - Maximum of 3 open PRs per external contributor (maintainers & vouched contributors are exempt).
+# - Daily sweep labels conflicting PRs with `needs-rebase` and closes unresolved conflicts after 7 days.
+# Set repository variable PR_LIMITS_DRY_RUN=true to log actions without commenting, labeling, or closing.
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log actions without labeling, commenting, or closing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  open-limit:
+    name: Open PR limit
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted config
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+
+      - name: Enforce max 3 open PRs
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ vars.PR_LIMITS_DRY_RUN == 'true' }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const dryRun = process.env.DRY_RUN === "true";
+
+            function parseList(filePath, includeNegative = false) {
+              const set = new Set();
+              if (!fs.existsSync(filePath)) return set;
+              for (const line of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
+                const t = line.trim().toLowerCase();
+                if (!t || t.startsWith("#")) continue;
+                if (!includeNegative && t.startsWith("-")) continue;
+                set.add(t.replace(/^-/, "").trim());
+              }
+              return set;
+            }
+
+            const exempt = new Set([
+              ...parseList(".github/TRIAGE_EXEMPTIONS.td"),
+              ...parseList(".github/VOUCHED.td"),
+            ]);
+
+            const pr = context.payload.pull_request;
+            const author = (pr.user?.login || "").toLowerCase();
+            if (!author || pr.user?.type === "Bot" || exempt.has(author)) {
+              core.info(`Author ${author} is exempt.`);
+              return;
+            }
+
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              per_page: 100,
+            });
+            const authorOpen = openPrs.filter((p) => (p.user?.login || "").toLowerCase() === author);
+            core.info(`Author ${author} has ${authorOpen.length} open PR(s).`);
+
+            if (authorOpen.length > 3) {
+              if (dryRun) {
+                core.info(`[dry-run] Would close PR #${pr.number} (over limit of 3).`);
+                return;
+              }
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                body:
+                  `Thanks for contributing to Helix! To keep review queues manageable, contributors may have up to **3 open PRs** at a time (see [CONTRIBUTING.md](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md)).\n\n` +
+                  `Closing this PR for now — once one of your other open PRs is merged or closed, feel free to reopen it!`,
+              });
+              await github.rest.pulls.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.number,
+                state: "closed",
+              });
+            }
+
+  conflict-sweep:
+    name: Conflict window sweep
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: pr-limits-sweep
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted config
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+
+      - name: Check merge conflicts and stale rebases
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ vars.PR_LIMITS_DRY_RUN == 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const dryRun = process.env.DRY_RUN === "true";
+            const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+            function parseList(filePath) {
+              const set = new Set();
+              if (!fs.existsSync(filePath)) return set;
+              for (const line of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
+                const t = line.trim().toLowerCase();
+                if (!t || t.startsWith("#") || t.startsWith("-")) continue;
+                set.add(t);
+              }
+              return set;
+            }
+
+            const exempt = new Set([
+              ...parseList(".github/TRIAGE_EXEMPTIONS.td"),
+              ...parseList(".github/VOUCHED.td"),
+            ]);
+
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              per_page: 100,
+            });
+
+            for (const summary of openPrs) {
+              const author = (summary.user?.login || "").toLowerCase();
+              if (!author || summary.user?.type === "Bot" || exempt.has(author)) continue;
+
+              const { data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: summary.number,
+              });
+
+              const hasNeedsRebase = pr.labels.some((l) => l.name === "needs-rebase");
+
+              if (pr.mergeable === true && hasNeedsRebase) {
+                core.info(`PR #${pr.number} is now mergeable; removing needs-rebase.`);
+                if (!dryRun) {
+                  await github.rest.issues.removeLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: pr.number,
+                    name: "needs-rebase",
+                  });
+                }
+                continue;
+              }
+
+              if (pr.mergeable === false) {
+                const updatedAgeMs = Date.now() - new Date(pr.updated_at).getTime();
+                if (!hasNeedsRebase) {
+                  core.info(`PR #${pr.number} has conflicts; adding needs-rebase.`);
+                  if (!dryRun) {
+                    await github.rest.issues.addLabels({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: pr.number,
+                      labels: ["needs-rebase"],
+                    });
+                    await github.rest.issues.createComment({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: pr.number,
+                      body: "This PR currently has merge conflicts with the base branch. Please rebase or merge `main` within 7 days to keep it open.",
+                    });
+                  }
+                } else if (updatedAgeMs > SEVEN_DAYS_MS) {
+                  core.info(`PR #${pr.number} has had unresolved conflicts for >7 days; closing.`);
+                  if (!dryRun) {
+                    await github.rest.issues.createComment({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: pr.number,
+                      body: "Closing this PR due to unresolved merge conflicts for over 7 days. Feel free to reopen it once rebased on `main`!",
+                    });
+                    await github.rest.pulls.update({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      pull_number: pr.number,
+                      state: "closed",
+                    });
+                  }
+                }
+              }
+            }

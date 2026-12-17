@@ -1,6 +1,6 @@
-# Helix — ACP Agent Harness
+# Helix
 
-A local-first desktop and mobile/web harness for orchestrating **ACP (Agent Client Protocol)** coding agents. Built with **Tauri v2**, **React + TypeScript**, **Tailwind CSS**, **Rust** (`helix-core` / `helix-server`), and **SQLite**.
+A local-first desktop and mobile/web workspace for orchestrating coding agents (Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any Agent Client Protocol compatible agent). Built with **Tauri v2**, **React + TypeScript**, **Tailwind CSS**, **Rust** (`helix-core` / `helix-server`), and **SQLite**.
 
 ---
 
@@ -79,11 +79,11 @@ npm run tauri build
 ### Run Standalone Headless Server (`helix-server`)
 
 #### From GitHub Releases (no Rust/Node toolchain required)
-Download the `helix-server-<platform>` archive from the [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest) page (includes both the binary and pre-built `dist/` web UI, auto-detected automatically):
+Download the `helix-server-<platform>` archive from the [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest) page (includes both the binary and pre-built `dist/` web UI, auto-detected automatically):
 
 ```bash
 # Example for headless Linux (x64):
-curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
 tar -xzf helix-server-linux-x64.tar.gz
 cd helix-server-linux-x64
 ./helix-server --host 0.0.0.0 --port 7878
@@ -145,6 +145,12 @@ cargo test --workspace
 
 ---
 
+## Contributing & License
+
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs, propose ideas in [GitHub Discussions](https://github.com/toolsmith-dev/helix/discussions), and open pull requests.
+- See [SECURITY.md](SECURITY.md) for reporting security vulnerabilities.
+- Licensed under the [MIT License](LICENSE).
+
 ## Repository
 
-https://github.com/jodendaal/helix-acp-harness
+https://github.com/toolsmith-dev/helix

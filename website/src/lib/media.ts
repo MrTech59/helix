@@ -19,7 +19,7 @@ export interface MediaAsset {
 export const MEDIA_ASSETS: MediaAsset[] = mediaManifest.assets as MediaAsset[];
 
 export function getBaseUrl(): string {
-  const base = import.meta.env.BASE_URL || '/helix-acp-harness/';
+  const base = import.meta.env.BASE_URL || '/helix/';
   return base.endsWith('/') ? base : `${base}/`;
 }
 

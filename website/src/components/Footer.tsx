@@ -36,7 +36,7 @@ export function Footer({ onNavigate }: FooterProps) {
               </span>
             </div>
             <p className="max-w-md text-sm leading-relaxed text-zinc-400">
-              Local-first desktop and headless server harness for orchestrating ACP coding agents,
+              Local-first desktop and headless server workspace for orchestrating coding agents,
               multi-model Agent Teamwork, and disconnect-resilient Mobile PWA sessions.
             </p>
             <div className="pt-1">
@@ -47,7 +47,7 @@ export function Footer({ onNavigate }: FooterProps) {
                 className="inline-flex items-center gap-1.5 text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
               >
                 <Github className="h-4 w-4" aria-hidden="true" />
-                <span className="font-mono text-xs">jodendaal/helix-acp-harness</span>
+                <span className="font-mono text-xs">toolsmith-dev/helix</span>
               </a>
             </div>
           </div>

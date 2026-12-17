@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const base = process.env.VITE_BASE_PATH || '/helix-acp-harness/';
+const base = process.env.VITE_BASE_PATH || '/helix/';
 
 export default defineConfig({
   base,

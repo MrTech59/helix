@@ -1,0 +1,84 @@
+name: Vouch Check
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  vouch:
+    name: Check VOUCHED.td
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout trusted vouch list
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+
+      - name: Apply vouch status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(".github/VOUCHED.td", "utf8");
+            const vouched = new Set();
+            const denounced = new Set();
+
+            for (const line of raw.split(/\r?\n/)) {
+              const trimmed = line.trim().toLowerCase();
+              if (!trimmed || trimmed.startsWith("#")) continue;
+              if (trimmed.startsWith("-")) {
+                denounced.add(trimmed.slice(1).trim());
+              } else {
+                vouched.add(trimmed);
+              }
+            }
+
+            const isPr = Boolean(context.payload.pull_request);
+            const item = isPr ? context.payload.pull_request : context.payload.issue;
+            const author = (item.user?.login || "").toLowerCase();
+            if (!author) return;
+
+            if (denounced.has(author)) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: item.number,
+                body: "This account is listed in `.github/VOUCHED.td` as restricted from contributing to this repository. Closing automatically.",
+              });
+              if (isPr) {
+                await github.rest.pulls.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: item.number,
+                  state: "closed",
+                });
+              } else {
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: item.number,
+                  state: "closed",
+                  state_reason: "not_planned",
+                });
+              }
+              return;
+            }
+
+            if (isPr && vouched.has(author)) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: item.number,
+                labels: ["vouched"],
+              });
+            }

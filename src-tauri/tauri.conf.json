@@ -41,7 +41,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM2NTdGQzMwRjVENTE0RDgKUldUWUZOWDFNUHhYeG1NeWNtNUZXa0N5aW56ZkQxQVcxdysvT2JmTllZWjRpcUl3OUVsbjhLQkEK",
       "endpoints": [
-        "https://github.com/jodendaal/helix-acp-harness/releases/latest/download/latest.json"
+        "https://github.com/toolsmith-dev/helix/releases/latest/download/latest.json"
       ]
     }
   }
