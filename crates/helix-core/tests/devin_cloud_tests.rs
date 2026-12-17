@@ -939,6 +939,503 @@ async fn devin_cloud_ws_prompt_uploads_embedded_blob_resources_and_strips_local_
     );
 }
 
+async fn spawn_mock_devin_ws_server_with_caps(
+    prompt_caps: Value,
+    captured_rpc: Arc<Mutex<Vec<Value>>>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let rpc_log = captured_rpc.clone();
+            let caps = prompt_caps.clone();
+            tokio::spawn(async move {
+                let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (mut sink, mut rx) = ws_stream.split();
+                while let Some(Ok(msg)) = rx.next().await {
+                    let WsMessage::Text(text) = msg else { continue };
+                    let Ok(req) = serde_json::from_str::<Value>(&text) else { continue };
+                    rpc_log.lock().unwrap().push(req.clone());
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                    match method {
+                        "initialize" => {
+                            let resp = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": 2,
+                                    "info": { "name": "devin", "title": "Devin", "version": "1.0.0" },
+                                    "capabilities": {
+                                        "session": {
+                                            "prompt": caps
+                                        }
+                                    }
+                                }
+                            });
+                            let _ = sink.send(WsMessage::Text(resp.to_string().into())).await;
+                        }
+                        "session/new" => {
+                            let resp = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "sessionId": "devin-ws-caps-1",
+                                    "configOptions": []
+                                }
+                            });
+                            let _ = sink.send(WsMessage::Text(resp.to_string().into())).await;
+                        }
+                        "session/prompt" => {
+                            let sid = req
+                                .get("params")
+                                .and_then(|p| p.get("sessionId"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("devin-ws-caps-1");
+                            let ack = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {}
+                            });
+                            let _ = sink.send(WsMessage::Text(ack.to_string().into())).await;
+                            let done = json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "state_update",
+                                        "state": "idle",
+                                        "stopReason": "end_turn"
+                                    }
+                                }
+                            });
+                            let _ = sink.send(WsMessage::Text(done.to_string().into())).await;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+    format!("ws://{}/acp/live", addr)
+}
+
+async fn spawn_failing_upload_devin_http_server(
+    captured_requests: Arc<Mutex<Vec<(String, String)>>>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let cap = captured_requests.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16384];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = raw.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET").to_string();
+                let path = parts.next().unwrap_or("/").to_string();
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                cap.lock().unwrap().push((format!("{} {}", method, path), body));
+
+                let (status, resp_body) = if method == "POST" && path.ends_with("/attachments") {
+                    (
+                        "500 Internal Server Error",
+                        json!({ "detail": "Attachment storage unavailable" }).to_string(),
+                    )
+                } else {
+                    ("200 OK", json!({ "items": [] }).to_string())
+                };
+                let http_resp = format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{}/v3", addr)
+}
+
+#[tokio::test]
+async fn devin_cloud_rest_first_prompt_inlines_embedded_text_resource_and_preserves_unrelated_fallback_notes()
+{
+    let captured_auth = Arc::new(Mutex::new(None));
+    let captured_rpc = Arc::new(Mutex::new(Vec::new()));
+    let captured_http = Arc::new(Mutex::new(Vec::new()));
+
+    let ws_url = spawn_mock_devin_ws_server(captured_auth, captured_rpc).await;
+    let api_base = spawn_mock_devin_http_server(captured_http.clone()).await;
+
+    let cfg = DevinCloudConfig {
+        token: "cog_rest_text".to_string(),
+        org_id: Some("org-work".to_string()),
+        ws_url: Some(ws_url),
+        api_base_url: Some(api_base),
+        default_repos: vec![],
+    };
+    let proj_cfg = ProjectDevinConfig {
+        project_id: "proj-text".to_string(),
+        org_id: "org-work".to_string(),
+        repos: vec![],
+        playbook_id: "pb-desktop-tests".to_string(),
+        playbook_title: "Tests".to_string(),
+        snapshot_id: String::new(),
+        snapshot_name: String::new(),
+        max_acu_limit: None,
+        tags: vec![],
+        updated_at: String::new(),
+    };
+
+    let client = AcpClient::devin_cloud(cfg, Some(proj_cfg)).await.unwrap();
+    client.initialize().await.unwrap();
+    let new_res = client.session_new("".to_string()).await.unwrap();
+
+    let blocks = vec![
+        helix_core::acp::protocol::PromptContentBlock::text("Please review these files"),
+        helix_core::acp::protocol::PromptContentBlock::embedded_text_resource(
+            "file:///tmp/helix/main.rs",
+            Some("text/x-rust".to_string()),
+            "fn main() { println!(\"hello\"); }",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::embedded_blob_resource(
+            "file:///tmp/helix/small.pdf",
+            Some("application/pdf".to_string()),
+            "JVBERi0xLjQ=",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::text(
+            "[Attached file: small.pdf (application/pdf, 8 bytes) saved at: /tmp/helix/small.pdf. You can inspect or read this file from that path.]",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::text(
+            "[Attached file: huge.zip (application/zip, 15000000 bytes) saved at: /tmp/helix/huge.zip. You can inspect or read this file from that path.]",
+        ),
+    ];
+
+    let res = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            new_res.session_id.clone(),
+            blocks,
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    let http_calls = captured_http.lock().unwrap().clone();
+    let upload_count = http_calls
+        .iter()
+        .filter(|(req, _)| req == "POST /v3/organizations/org-work/attachments")
+        .count();
+    assert_eq!(upload_count, 1, "only the binary PDF should be uploaded");
+
+    let create_req = http_calls
+        .iter()
+        .find(|(req, _)| req == "POST /v3/organizations/org-work/sessions")
+        .expect("expected POST /sessions");
+    let body: Value = serde_json::from_str(&create_req.1).unwrap();
+    let prompt_str = body["prompt"].as_str().unwrap();
+    assert!(
+        prompt_str.contains("Please review these files"),
+        "prompt missing user text: {}",
+        prompt_str
+    );
+    assert!(
+        prompt_str.contains("[Attached file: main.rs (text/x-rust)]")
+            && prompt_str.contains("```rs\nfn main() { println!(\"hello\"); }\n```"),
+        "REST v3 prompt must include embedded_text_resource content, got: {}",
+        prompt_str
+    );
+    assert!(
+        !prompt_str.contains("small.pdf"),
+        "local staged note for uploaded small.pdf should be stripped, got: {}",
+        prompt_str
+    );
+    assert!(
+        prompt_str.contains("huge.zip"),
+        "unrelated >10 MB binary fallback note must be preserved, got: {}",
+        prompt_str
+    );
+    assert_eq!(
+        body["attachment_urls"],
+        json!(["https://attachments.devin.ai/uploaded/test-1.png"])
+    );
+}
+
+#[tokio::test]
+async fn devin_cloud_ws_fallback_uploads_image_audio_and_rewrites_text_resource_when_native_caps_false()
+{
+    let captured_rpc = Arc::new(Mutex::new(Vec::new()));
+    let captured_http = Arc::new(Mutex::new(Vec::new()));
+
+    let ws_url = spawn_mock_devin_ws_server_with_caps(
+        json!({
+            "image": false,
+            "audio": false,
+            "embeddedContext": false
+        }),
+        captured_rpc.clone(),
+    )
+    .await;
+    let api_base = spawn_mock_devin_http_server(captured_http.clone()).await;
+
+    let cfg = DevinCloudConfig {
+        token: "cog_ws_fallback".to_string(),
+        org_id: Some("org-work".to_string()),
+        ws_url: Some(ws_url),
+        api_base_url: Some(api_base),
+        default_repos: vec![],
+    };
+
+    let client = AcpClient::devin_cloud(cfg, None).await.unwrap();
+    let init = client.initialize().await.unwrap();
+    assert!(init.supports_image_prompts());
+    assert!(init.supports_audio_prompts());
+    assert!(init.supports_embedded_context());
+
+    let new_res = client.session_new("".to_string()).await.unwrap();
+    let blocks = vec![
+        helix_core::acp::protocol::PromptContentBlock::text("Check every attachment"),
+        helix_core::acp::protocol::PromptContentBlock::image("aGVsbG8=", "image/png"),
+        helix_core::acp::protocol::PromptContentBlock::audio("UklGRg==", "audio/wav"),
+        helix_core::acp::protocol::PromptContentBlock::embedded_text_resource(
+            "file:///tmp/helix/notes.md",
+            Some("text/markdown".to_string()),
+            "# Notes\nLine 1",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::embedded_blob_resource(
+            "file:///tmp/helix/report.pdf",
+            Some("application/pdf".to_string()),
+            "JVBERi0xLjQ=",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::text(
+            "[Attached file: report.pdf (application/pdf, 8 bytes) saved at: /tmp/helix/report.pdf. You can inspect or read this file from that path.]",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::text(
+            "[Attached file: archive.tar.gz (application/gzip, 20000000 bytes) saved at: /tmp/helix/archive.tar.gz. You can inspect or read this file from that path.]",
+        ),
+    ];
+
+    let res = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            new_res.session_id.clone(),
+            blocks,
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    let http_calls = captured_http.lock().unwrap().clone();
+    let upload_count = http_calls
+        .iter()
+        .filter(|(req, _)| req == "POST /v3/organizations/org-work/attachments")
+        .count();
+    assert_eq!(
+        upload_count, 3,
+        "expected image, audio, and resource blob to be uploaded when native caps are false"
+    );
+
+    let rpc_calls = captured_rpc.lock().unwrap().clone();
+    let prompt_rpc = rpc_calls
+        .iter()
+        .find(|v| v.get("method").and_then(|m| m.as_str()) == Some("session/prompt"))
+        .expect("expected WS session/prompt");
+    let prompt_arr = prompt_rpc["params"]["prompt"].as_array().unwrap();
+    assert!(
+        prompt_arr
+            .iter()
+            .all(|b| b.get("type").and_then(|t| t.as_str()) == Some("text")),
+        "no raw image/audio/resource blocks should be sent when native caps are false, got: {:?}",
+        prompt_arr
+    );
+
+    let texts: Vec<&str> = prompt_arr
+        .iter()
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect();
+    let attachment_refs = texts
+        .iter()
+        .filter(|t| t.contains("ATTACHMENT:\"https://attachments.devin.ai/uploaded/test-1.png\""))
+        .count();
+    assert_eq!(attachment_refs, 3, "expected 3 ATTACHMENT URL blocks: {:?}", texts);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("[Attached file: notes.md (text/markdown)]") && t.contains("# Notes\nLine 1")),
+        "embedded_text_resource should be rewritten to fenced text block: {:?}",
+        texts
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("report.pdf")),
+        "uploaded blob's local staged note should be stripped: {:?}",
+        texts
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("archive.tar.gz")),
+        "unrelated >10 MB binary fallback note should be preserved: {:?}",
+        texts
+    );
+}
+
+#[tokio::test]
+async fn devin_cloud_propagates_invalid_base64_and_upload_http_errors() {
+    // 1. Invalid base64 fails before REST POST /sessions
+    let captured_auth = Arc::new(Mutex::new(None));
+    let captured_rpc = Arc::new(Mutex::new(Vec::new()));
+    let captured_http = Arc::new(Mutex::new(Vec::new()));
+
+    let ws_url = spawn_mock_devin_ws_server(captured_auth, captured_rpc).await;
+    let api_base = spawn_mock_devin_http_server(captured_http.clone()).await;
+
+    let cfg = DevinCloudConfig {
+        token: "cog_bad_b64".to_string(),
+        org_id: Some("org-work".to_string()),
+        ws_url: Some(ws_url),
+        api_base_url: Some(api_base),
+        default_repos: vec![],
+    };
+    let proj_cfg = ProjectDevinConfig {
+        project_id: "proj-b64".to_string(),
+        org_id: "org-work".to_string(),
+        repos: vec![],
+        playbook_id: "pb-1".to_string(),
+        playbook_title: "PB".to_string(),
+        snapshot_id: String::new(),
+        snapshot_name: String::new(),
+        max_acu_limit: None,
+        tags: vec![],
+        updated_at: String::new(),
+    };
+    let client = AcpClient::devin_cloud(cfg, Some(proj_cfg)).await.unwrap();
+    client.initialize().await.unwrap();
+    let new_res = client.session_new("".to_string()).await.unwrap();
+
+    let err = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            new_res.session_id.clone(),
+            vec![
+                helix_core::acp::protocol::PromptContentBlock::text("Bad image"),
+                helix_core::acp::protocol::PromptContentBlock::image("!!!not-base64!!!", "image/png"),
+            ],
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .expect_err("invalid base64 must fail");
+    assert!(
+        err.to_string().contains("Failed to decode attachment"),
+        "unexpected error: {}",
+        err
+    );
+    assert!(
+        !captured_http
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(req, _)| req.ends_with("/sessions")),
+        "POST /sessions must not be called after decode failure"
+    );
+
+    // 2. HTTP 500 from upload endpoint aborts WS session/prompt
+    let captured_rpc2 = Arc::new(Mutex::new(Vec::new()));
+    let captured_http2 = Arc::new(Mutex::new(Vec::new()));
+    let ws_url2 = spawn_mock_devin_ws_server_with_caps(
+        json!({ "image": false, "audio": false, "embeddedContext": false }),
+        captured_rpc2.clone(),
+    )
+    .await;
+    let api_base2 = spawn_failing_upload_devin_http_server(captured_http2).await;
+
+    let client2 = AcpClient::devin_cloud(
+        DevinCloudConfig {
+            token: "cog_upload_err".to_string(),
+            org_id: Some("org-work".to_string()),
+            ws_url: Some(ws_url2),
+            api_base_url: Some(api_base2),
+            default_repos: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    client2.initialize().await.unwrap();
+    let new_res2 = client2.session_new("".to_string()).await.unwrap();
+
+    let err2 = client2
+        .prompt_blocks_streaming_with_envelope_handlers(
+            new_res2.session_id.clone(),
+            vec![
+                helix_core::acp::protocol::PromptContentBlock::text("Upload will fail"),
+                helix_core::acp::protocol::PromptContentBlock::image("aGVsbG8=", "image/png"),
+            ],
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .expect_err("HTTP 500 upload must fail");
+    assert!(
+        err2.to_string().contains("500") || err2.to_string().contains("Attachment"),
+        "unexpected upload error: {}",
+        err2
+    );
+    assert!(
+        !captured_rpc2
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.get("method").and_then(|m| m.as_str()) == Some("session/prompt")),
+        "WS session/prompt must not be sent after upload failure"
+    );
+}
+
+#[test]
+fn build_prompt_blocks_emits_fallback_when_stored_attachment_has_empty_data() {
+    let blocks = service::build_prompt_blocks_for_attachments(
+        "sess-1",
+        "Check attachment".to_string(),
+        Some(vec![service::PromptAttachment {
+            id: Some("att-missing-42".to_string()),
+            kind: "image".to_string(),
+            data: String::new(),
+            mime_type: "image/png".to_string(),
+            name: Some("screenshot.png".to_string()),
+            size: Some(1234),
+            has_thumbnail: None,
+        }]),
+        service::PromptAttachmentCapabilities {
+            supports_images: true,
+            supports_audio: true,
+            supports_embedded_context: true,
+        },
+        std::path::Path::new("."),
+    );
+    assert_eq!(blocks.len(), 2);
+    let val = serde_json::to_value(&blocks[1]).unwrap();
+    assert_eq!(val["type"], "text");
+    let text = val["text"].as_str().unwrap();
+    assert!(
+        text.contains("screenshot.png") && text.contains("att-missing-42"),
+        "expected fallback warning block, got: {}",
+        text
+    );
+}
+
 #[tokio::test]
 #[ignore = "Requires live DEVIN_PAT env var"]
 async fn live_devin_cloud_smoke_test() {

@@ -1120,17 +1120,40 @@ async fn hydrate_prompt_attachments(
     for mut att in list {
         if att.data.trim().is_empty() {
             if let Some(ref id) = att.id {
-                if let Ok(Some(rec)) = crate::attachments::get_attachment(db, id).await {
-                    if let Ok(bytes) = store.read_blob(&rec.blob_rel_path) {
-                        att.data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        if att.mime_type.trim().is_empty() {
-                            att.mime_type = rec.mime_type;
+                let trimmed_id = id.trim();
+                if !trimmed_id.is_empty() {
+                    match crate::attachments::get_attachment(db, trimmed_id).await {
+                        Ok(Some(rec)) => match store.read_blob(&rec.blob_rel_path) {
+                            Ok(bytes) => {
+                                att.data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                if att.mime_type.trim().is_empty() {
+                                    att.mime_type = rec.mime_type;
+                                }
+                                if att.name.is_none() {
+                                    att.name = rec.name;
+                                }
+                                if att.size.is_none() {
+                                    att.size = Some(rec.size as u64);
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[helix] Warning: failed to read attachment blob {} (id={}): {}",
+                                    rec.blob_rel_path, trimmed_id, err
+                                );
+                            }
+                        },
+                        Ok(None) => {
+                            eprintln!(
+                                "[helix] Warning: attachment id={} not found during prompt hydration",
+                                trimmed_id
+                            );
                         }
-                        if att.name.is_none() {
-                            att.name = rec.name;
-                        }
-                        if att.size.is_none() {
-                            att.size = Some(rec.size as u64);
+                        Err(err) => {
+                            eprintln!(
+                                "[helix] Warning: failed to query attachment id={} during prompt hydration: {}",
+                                trimmed_id, err
+                            );
                         }
                     }
                 }
@@ -1571,6 +1594,20 @@ pub fn build_prompt_blocks_for_attachments(
 
     for att in atts {
         if att.data.trim().is_empty() {
+            if let Some(ref id) = att.id {
+                let trimmed_id = id.trim();
+                if !trimmed_id.is_empty() {
+                    let display_name = att
+                        .name
+                        .as_deref()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or("attachment");
+                    prompt_blocks.push(PromptContentBlock::text(format!(
+                        "[Attached file: {} (id: {}) could not be loaded from disk storage.]",
+                        display_name, trimmed_id
+                    )));
+                }
+            }
             continue;
         }
         let mime_lower = att.mime_type.to_ascii_lowercase();

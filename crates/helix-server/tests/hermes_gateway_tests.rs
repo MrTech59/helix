@@ -1,4 +1,4 @@
-﻿use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex};
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
@@ -1122,6 +1122,282 @@ async fn hermes_gateway_uploads_images_and_audio_before_prompt_submit() {
         u,
         SessionUpdate::TextDelta { delta } if delta == "I can see the screenshot!"
     )));
+
+    let _ = client.close().await;
+}
+
+#[tokio::test]
+async fn hermes_gateway_forwards_profile_and_aborts_on_attach_error_or_disconnect() {
+    // 1. Profile forwarding in image.attach_bytes and media.attach_bytes
+    let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_ws = calls.clone();
+    let fail_method: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+    let fail_method_ws = fail_method.clone();
+    let disconnect_on_attach = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let disconnect_ws = disconnect_on_attach.clone();
+
+    let router = Router::new().route(
+        "/api/ws",
+        get(move |ws: WebSocketUpgrade| {
+            let calls_ws = calls_ws.clone();
+            let fail_method_ws = fail_method_ws.clone();
+            let disconnect_ws = disconnect_ws.clone();
+            async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (mut sender, mut receiver) = socket.split();
+                    while let Some(Ok(WsMessage::Text(text))) = receiver.next().await {
+                        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        let params = req.get("params").cloned().unwrap_or(Value::Null);
+                        calls_ws
+                            .lock()
+                            .unwrap()
+                            .push((method.to_string(), params.clone()));
+
+                        match method {
+                            "profiles.list" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "profiles": [
+                                                    { "name": "proxmox-bot", "display_name": "Proxmox Bot", "is_default": false }
+                                                ]
+                                            }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "session.create" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "session_id": "sess-prof-1" }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "model.options" | "config.get" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                            }
+                            "image.attach_bytes" | "media.attach_bytes" => {
+                                if disconnect_ws.load(std::sync::atomic::Ordering::SeqCst) {
+                                    // Drop connection mid-attach without replying.
+                                    let _ = sender.send(WsMessage::Close(None)).await;
+                                    break;
+                                }
+                                if fail_method_ws.lock().unwrap().as_deref() == Some(method) {
+                                    let _ = sender
+                                        .send(WsMessage::Text(
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "error": {
+                                                    "code": -32000,
+                                                    "message": format!("{} failed: quota exceeded", method)
+                                                }
+                                            })
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await;
+                                } else {
+                                    let _ = sender
+                                        .send(WsMessage::Text(
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "result": { "attached": true, "path": "cache/ok.bin" }
+                                            })
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await;
+                                }
+                            }
+                            "prompt.submit" => {
+                                let sid = params
+                                    .get("session_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("sess-prof-1");
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "method": "event",
+                                            "params": {
+                                                "type": "message.complete",
+                                                "session_id": sid,
+                                                "payload": { "text": "ok" }
+                                            }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let client = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: format!("http://{}", addr),
+        username: None,
+        password: None,
+        token: Some("tok".to_string()),
+        profile: Some("proxmox-bot".to_string()),
+        resume_bot_chat: false,
+    })
+    .await
+    .expect("connect");
+
+    client.initialize().await.expect("init");
+    let sess = client.session_new("/workspace".to_string()).await.expect("session_new");
+
+    // 1. Happy path verifies profile forwarding on both attach calls
+    let res = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            sess.session_id.clone(),
+            vec![
+                helix_core::acp::protocol::PromptContentBlock::text("With profile"),
+                helix_core::acp::protocol::PromptContentBlock::image("iVBORw0KGgo=", "image/png"),
+                helix_core::acp::protocol::PromptContentBlock::audio("UklGRg==", "audio/wav"),
+            ],
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .expect("prompt with profile");
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    {
+        let recorded = calls.lock().unwrap();
+        let img_params = &recorded
+            .iter()
+            .find(|(m, _)| m == "image.attach_bytes")
+            .expect("image.attach_bytes")
+            .1;
+        assert_eq!(img_params["profile"], "proxmox-bot");
+        let media_params = &recorded
+            .iter()
+            .find(|(m, _)| m == "media.attach_bytes")
+            .expect("media.attach_bytes")
+            .1;
+        assert_eq!(media_params["profile"], "proxmox-bot");
+    }
+
+    // 2. JSON-RPC error on image.attach_bytes aborts before prompt.submit
+    calls.lock().unwrap().clear();
+    *fail_method.lock().unwrap() = Some("image.attach_bytes");
+    let err = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            sess.session_id.clone(),
+            vec![
+                helix_core::acp::protocol::PromptContentBlock::text("Should abort"),
+                helix_core::acp::protocol::PromptContentBlock::image("iVBORw0KGgo=", "image/png"),
+            ],
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .expect_err("image.attach_bytes error must abort prompt");
+    assert!(
+        err.to_string().contains("image.attach_bytes failed: quota exceeded"),
+        "unexpected error: {}",
+        err
+    );
+    assert!(
+        !calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"),
+        "prompt.submit must not be called when image.attach_bytes fails"
+    );
+
+    // 3. JSON-RPC error on media.attach_bytes aborts before prompt.submit
+    calls.lock().unwrap().clear();
+    *fail_method.lock().unwrap() = Some("media.attach_bytes");
+    let err = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            sess.session_id.clone(),
+            vec![
+                helix_core::acp::protocol::PromptContentBlock::text("Should abort audio"),
+                helix_core::acp::protocol::PromptContentBlock::audio("UklGRg==", "audio/wav"),
+            ],
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .expect_err("media.attach_bytes error must abort prompt");
+    assert!(
+        err.to_string().contains("media.attach_bytes failed: quota exceeded"),
+        "unexpected error: {}",
+        err
+    );
+    assert!(
+        !calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"),
+        "prompt.submit must not be called when media.attach_bytes fails"
+    );
+
+    // 4. WS disconnect mid-attach aborts with error and never calls prompt.submit
+    calls.lock().unwrap().clear();
+    *fail_method.lock().unwrap() = None;
+    disconnect_on_attach.store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            sess.session_id.clone(),
+            vec![
+                helix_core::acp::protocol::PromptContentBlock::text("Disconnect mid-attach"),
+                helix_core::acp::protocol::PromptContentBlock::image("iVBORw0KGgo=", "image/png"),
+            ],
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .expect_err("WS disconnect mid-attach must fail");
+    assert!(
+        !err.to_string().is_empty(),
+        "expected non-empty transport error on WS disconnect"
+    );
+    assert!(
+        !calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"),
+        "prompt.submit must not be called when WS disconnects mid-attach"
+    );
 
     let _ = client.close().await;
 }

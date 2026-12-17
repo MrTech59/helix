@@ -40,7 +40,7 @@ type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, WsMessage>;
 
 struct LiveConnection {
     sink: Arc<Mutex<WsSink>>,
-    frames_tx: broadcast::Sender<Value>,
+    frames_tx: broadcast::Sender<Option<Value>>,
     closed: Arc<AtomicBool>,
     reader_task: JoinHandle<()>,
     heartbeat_task: JoinHandle<()>,
@@ -61,7 +61,7 @@ impl LiveConnection {
         let (ws_stream, _) = connect_async(ws_url.as_str()).await?;
         let (sink, mut stream) = ws_stream.split();
         let sink = Arc::new(Mutex::new(sink));
-        let (frames_tx, _) = broadcast::channel::<Value>(256);
+        let (frames_tx, _) = broadcast::channel::<Option<Value>>(256);
         let closed = Arc::new(AtomicBool::new(false));
 
         let reader_sink = sink.clone();
@@ -78,7 +78,7 @@ impl LiveConnection {
                     }
                     Ok(WsMessage::Text(text)) => {
                         if let Ok(val) = serde_json::from_str::<Value>(&text) {
-                            let _ = reader_tx.send(val);
+                            let _ = reader_tx.send(Some(val));
                         }
                     }
                     Ok(WsMessage::Close(_)) | Err(_) => break,
@@ -86,6 +86,8 @@ impl LiveConnection {
                 }
             }
             reader_closed.store(true, Ordering::SeqCst);
+            // Notify all active receivers that the WebSocket connection has closed.
+            let _ = reader_tx.send(None);
         });
 
         let hb_sink = sink.clone();
@@ -417,12 +419,12 @@ async fn resolve_ws_auth_param(
     Ok(None)
 }
 
-async fn recv_frame(rx: &mut broadcast::Receiver<Value>) -> Option<Value> {
+async fn recv_frame(rx: &mut broadcast::Receiver<Option<Value>>) -> Option<Value> {
     loop {
         match rx.recv().await {
-            Ok(val) => return Some(val),
+            Ok(Some(val)) => return Some(val),
+            Ok(None) | Err(broadcast::error::RecvError::Closed) => return None,
             Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => return None,
         }
     }
 }
@@ -461,7 +463,7 @@ impl HermesGatewayTransport {
     async fn ensure_connected(
         &self,
         acp_sid: Option<&str>,
-    ) -> Result<(Arc<Mutex<WsSink>>, broadcast::Receiver<Value>)> {
+    ) -> Result<(Arc<Mutex<WsSink>>, broadcast::Receiver<Option<Value>>)> {
         let mut conn_guard = self.conn.lock().await;
         if !conn_guard.closed.load(Ordering::SeqCst) {
             let rx = conn_guard.frames_tx.subscribe();
