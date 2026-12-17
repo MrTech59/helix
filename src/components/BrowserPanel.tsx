@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowDown,
   ArrowLeft,
@@ -28,6 +27,7 @@ import {
   nativeBrowserNav,
   nativeBrowserOpen,
   nativeBrowserSetBounds,
+  openExternalBrowserUrl,
 } from "../api";
 import { backendListen, isTauriEnv } from "../backend";
 import type { BrowserState, PromptAttachment } from "../types";
@@ -41,10 +41,20 @@ export function clearNativeBrowserCacheForTest() {
 }
 
 export function normalizeBrowserUrlInput(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
   if (!trimmed) return "";
   if (/^file:\/\//i.test(trimmed)) {
     const rest = trimmed.slice(7).replace(/\\/g, "/").replace(/ /g, "%20");
+    if (/^[a-zA-Z]:\//.test(rest)) {
+      return `file:///${rest}`;
+    }
     return `file://${rest}`;
   }
   if (/^https?:\/\//i.test(trimmed)) {
@@ -356,8 +366,16 @@ export default function BrowserPanel({
   };
 
   const resolvedCurrentUrl = (() => {
-    const raw = (state.url || urlInput).trim();
-    if (!raw || raw === "https://" || raw === "http://") return "";
+    const clean = (val: string) => {
+      const trimmed = val.trim();
+      return !trimmed || trimmed === "https://" || trimmed === "http://"
+        ? ""
+        : trimmed;
+    };
+    const raw = useNativeWebview
+      ? clean(urlInput) || clean(state.url)
+      : clean(state.url) || clean(urlInput);
+    if (!raw) return "";
     return normalizeBrowserUrlInput(raw);
   })();
 
@@ -365,7 +383,9 @@ export default function BrowserPanel({
     if (!resolvedCurrentUrl) return;
     setError(null);
     if (isTauriEnv()) {
-      void openUrl(resolvedCurrentUrl).catch((err) => setError(String(err)));
+      void openExternalBrowserUrl(resolvedCurrentUrl).catch((err) =>
+        setError(String(err)),
+      );
     } else {
       window.open(resolvedCurrentUrl, "_blank", "noopener,noreferrer");
     }

@@ -8,6 +8,7 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileCode2,
   FileJson,
@@ -26,9 +27,11 @@ import {
 } from "lucide-react";
 import {
   listSessionWorkspaceFiles,
+  openExternalBrowserUrl,
   readSessionWorkspaceFile,
   revealSessionWorkspaceFile,
 } from "../api";
+import { isLocalBackend } from "../backend";
 import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import type { WorkspaceFileContent } from "../types";
@@ -1561,12 +1564,38 @@ export default function WorkspaceFilesView({
                   </div>
                 ) : activeFileTab.viewMode === "preview" &&
                   activePreviewKind === "html" ? (
-                  <iframe
-                    sandbox=""
-                    srcDoc={activeFileTab.data.content}
-                    title={activeFileTab.label}
-                    className="w-full h-[70vh] rounded-lg border border-border bg-white"
-                  />
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/70 bg-muted/40 text-[11px] text-muted-foreground">
+                      <span>
+                        Scripts are disabled in inline HTML preview for safety.
+                      </span>
+                      {isLocalBackend() && activeFileTab.data.path && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openExternalBrowserUrl(
+                              activeFileTab.data!.path,
+                            ).catch((err) => {
+                              console.error(
+                                "Failed to open in external browser:",
+                                err,
+                              );
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-background text-foreground hover:bg-accent transition-colors text-[11px] font-medium shrink-0"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Open in external browser
+                        </button>
+                      )}
+                    </div>
+                    <iframe
+                      sandbox=""
+                      srcDoc={activeFileTab.data.content}
+                      title={activeFileTab.label}
+                      className="w-full h-[70vh] rounded-lg border border-border bg-white"
+                    />
+                  </div>
                 ) : activeFileTab.viewMode === "preview" &&
                   activePreviewKind === "json" ? (
                   <ShikiCodeBlock

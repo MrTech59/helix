@@ -1043,6 +1043,11 @@ pub fn parse_native_browser_url(url: &str) -> Result<tauri::Url, String> {
     let parsed = tauri::Url::parse(&target).map_err(|e| format!("Invalid URL: {}", e))?;
     let scheme = parsed.scheme();
     if scheme == "file" {
+        if let Some(host) = parsed.host_str() {
+            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                return Err("Remote file:// hosts are not allowed".to_string());
+            }
+        }
         if parsed.path().trim_start_matches('/').is_empty() {
             return Err("file:// URL is missing a path".to_string());
         }
@@ -1052,6 +1057,67 @@ pub fn parse_native_browser_url(url: &str) -> Result<tauri::Url, String> {
         return Err("Only http://, https://, and file:// URLs are allowed".to_string());
     }
     Ok(parsed)
+}
+
+const ALLOWED_EXTERNAL_BROWSER_FILE_EXTENSIONS: &[&str] = &[
+    "html", "htm", "xhtml", "svg", "pdf", "txt", "md", "xml", "json", "png", "jpg", "jpeg",
+    "gif", "webp",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalBrowserTarget {
+    Url(String),
+    FilePath(std::path::PathBuf),
+}
+
+pub fn resolve_external_browser_target(url: &str) -> Result<ExternalBrowserTarget, String> {
+    let parsed = parse_native_browser_url(url)?;
+    if parsed.as_str() == "about:blank" {
+        return Err("URL cannot be empty".to_string());
+    }
+    if parsed.scheme() == "file" {
+        if let Some(host) = parsed.host_str() {
+            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                return Err("Remote file:// hosts are not allowed".to_string());
+            }
+        }
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| "Invalid file:// URL path".to_string())?;
+        let clean = service::strip_windows_verbatim_prefix(&path);
+        let clean_path = std::path::PathBuf::from(clean);
+        let ext = clean_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !ALLOWED_EXTERNAL_BROWSER_FILE_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!(
+                "File type '{}' cannot be opened in the external browser",
+                if ext.is_empty() {
+                    "<none>".to_string()
+                } else {
+                    format!(".{}", ext)
+                }
+            ));
+        }
+        return Ok(ExternalBrowserTarget::FilePath(clean_path));
+    }
+    Ok(ExternalBrowserTarget::Url(parsed.as_str().to_string()))
+}
+
+#[tauri::command]
+pub fn open_external_browser_url(app: AppHandle, url: String) -> Result<(), String> {
+    match resolve_external_browser_target(&url)? {
+        ExternalBrowserTarget::Url(target) => app
+            .opener()
+            .open_url(target, None::<&str>)
+            .map_err(|e| e.to_string()),
+        ExternalBrowserTarget::FilePath(path) => app
+            .opener()
+            .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|e| e.to_string()),
+    }
 }
 
 #[tauri::command]

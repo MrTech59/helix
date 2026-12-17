@@ -11,6 +11,7 @@ vi.mock("../backend", async (importOriginal) => {
   return {
     ...actual,
     isLocalBackend: vi.fn(() => false),
+    isTauriEnv: vi.fn(() => false),
   };
 });
 
@@ -67,6 +68,7 @@ vi.mock("../api", () => ({
     };
   }),
   revealSessionWorkspaceFile: vi.fn().mockResolvedValue(undefined),
+  openExternalBrowserUrl: vi.fn().mockResolvedValue(undefined),
   openFileLink: vi.fn().mockResolvedValue(undefined),
   openFileInDefaultApp: vi.fn().mockResolvedValue(undefined),
   downloadSessionWorkspaceFile: vi.fn(async (_sid: string, path: string) => ({
@@ -85,6 +87,9 @@ vi.mock("../api", () => ({
 describe("WorkspaceFilesView", () => {
   beforeEach(() => {
     clearFileDownloadsForTest();
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(api.openExternalBrowserUrl).mockClear();
   });
 
   it("renders folder tree, modified badges, filters files, opens files, and supports Raw/Preview toggles", async () => {
@@ -643,5 +648,76 @@ describe("WorkspaceFilesView", () => {
     expect(
       screen.getByRole("textbox", { name: "Filter workspace files" }),
     ).toBeInTheDocument();
+  });
+
+  it("shows an Open in external browser button for HTML previews on a local backend", async () => {
+    vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["index.html"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "C:\\dev\\flappbird2\\index.html",
+      relativePath: "index.html",
+      content: "<!doctype html><html><body><canvas></canvas></body></html>",
+      sizeBytes: 58,
+      truncated: false,
+      isBinary: false,
+      language: "html",
+      imageDataUrl: null,
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s-html"
+        workspaceDir="C:\\dev\\flappbird2"
+        requestedFile={{ path: "index.html", nonce: 1 }}
+        isVisible={true}
+      />,
+    );
+
+    const previewBtn = await screen.findByRole("button", { name: "Preview" });
+    fireEvent.click(previewBtn);
+
+    const openBtn = await screen.findByRole("button", {
+      name: "Open in external browser",
+    });
+    fireEvent.click(openBtn);
+
+    expect(api.openExternalBrowserUrl).toHaveBeenCalledWith(
+      "C:\\dev\\flappbird2\\index.html",
+    );
+  });
+
+  it("hides the Open in external browser button for HTML previews when connected to a remote backend in Tauri", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    vi.mocked(api.listSessionWorkspaceFiles).mockResolvedValue(["index.html"]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValue({
+      path: "/srv/remote/index.html",
+      relativePath: "index.html",
+      content: "<!doctype html><html><body><canvas></canvas></body></html>",
+      sizeBytes: 58,
+      truncated: false,
+      isBinary: false,
+      language: "html",
+      imageDataUrl: null,
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s-html-remote"
+        workspaceDir="/srv/remote"
+        requestedFile={{ path: "index.html", nonce: 1 }}
+        isVisible={true}
+      />,
+    );
+
+    const previewBtn = await screen.findByRole("button", { name: "Preview" });
+    fireEvent.click(previewBtn);
+
+    await screen.findByText(
+      "Scripts are disabled in inline HTML preview for safety.",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Open in external browser" }),
+    ).not.toBeInTheDocument();
   });
 });

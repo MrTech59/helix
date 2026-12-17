@@ -6,14 +6,9 @@ import BrowserPanel, {
   formatDisplayUrl,
   normalizeBrowserUrlInput,
 } from "./BrowserPanel";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import * as api from "../api";
 import * as backend from "../backend";
 import type { BrowserState } from "../types";
-
-vi.mock("@tauri-apps/plugin-opener", () => ({
-  openUrl: vi.fn(async () => {}),
-}));
 
 vi.mock("../backend", () => ({
   isTauriEnv: vi.fn(() => false),
@@ -39,6 +34,7 @@ vi.mock("../api", () => ({
   nativeBrowserHide: vi.fn(async () => {}),
   nativeBrowserNav: vi.fn(async () => {}),
   nativeBrowserClose: vi.fn(async () => {}),
+  openExternalBrowserUrl: vi.fn(async () => {}),
 }));
 
 const initialState: BrowserState = {
@@ -270,7 +266,9 @@ describe("BrowserPanel", () => {
     await user.click(
       screen.getByRole("button", { name: "Open in external browser" }),
     );
-    expect(openUrl).toHaveBeenCalledWith("https://www.google.com/");
+    expect(api.openExternalBrowserUrl).toHaveBeenCalledWith(
+      "https://portal.office.com",
+    );
 
     unmount();
     expect(api.nativeBrowserHide).toHaveBeenCalledWith("chat-abc");
@@ -397,10 +395,17 @@ describe("BrowserPanel", () => {
     }
   });
 
-  it("navigates to local HTML files via file:// URLs and Windows paths without prepending https://", async () => {
+  it("navigates to local HTML files via file:// URLs, quoted Windows paths, and opens them in external browser", async () => {
     const user = userEvent.setup();
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue(null);
+
+    expect(normalizeBrowserUrlInput('"C:\\dev\\flappbird2\\index.html"')).toBe(
+      "file:///C:/dev/flappbird2/index.html",
+    );
+    expect(normalizeBrowserUrlInput("file://C:\\dev\\flappbird2\\index.html")).toBe(
+      "file:///C:/dev/flappbird2/index.html",
+    );
 
     render(
       <BrowserPanel
@@ -417,15 +422,22 @@ describe("BrowserPanel", () => {
 
     const urlInput = screen.getByLabelText("Browser URL");
     await user.clear(urlInput);
-    await user.type(urlInput, "C:\\dev\\report.html");
+    await user.type(urlInput, '"C:\\dev\\flappbird2\\index.html"');
     await user.click(screen.getByRole("button", { name: "Go" }));
 
     await waitFor(() => {
       expect(api.nativeBrowserOpen).toHaveBeenCalledWith(
         "chat-local-file",
-        "file:///C:/dev/report.html",
+        "file:///C:/dev/flappbird2/index.html",
         expect.any(Object),
       );
     });
+
+    await user.click(
+      screen.getByRole("button", { name: "Open in external browser" }),
+    );
+    expect(api.openExternalBrowserUrl).toHaveBeenCalledWith(
+      "file:///C:/dev/flappbird2/index.html",
+    );
   });
 });

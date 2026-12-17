@@ -295,6 +295,7 @@ pub fn run() {
             commands::native_browser_get_url,
             commands::native_browser_nav,
             commands::native_browser_close,
+            commands::open_external_browser_url,
             commands::pick_executable_file,
             commands::pick_directory,
             commands::list_filesystem_entries,

@@ -699,4 +699,48 @@ describe("api Tauri invoke wrappers", () => {
       localStorage.clear();
     }
   });
+
+  it("openExternalBrowserUrl calls local Tauri invoke directly even when connected to a remote backend", async () => {
+    const origFetch = globalThis.fetch;
+    const origTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    const mockFetch = vi.fn();
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      // Non-Tauri environment should no-op without calling Tauri invoke or fetch
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      await api.openExternalBrowserUrl("https://example.com");
+      expect(mockedInvoke).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      // Tauri desktop app connected to a remote helix-server should still invoke locally
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      localStorage.setItem(
+        "helix_remote_backends",
+        JSON.stringify([
+          {
+            id: "rem-1",
+            name: "Workstation",
+            url: "https://helix.example.com",
+            token: "tok-secret",
+          },
+        ]),
+      );
+      localStorage.setItem("helix_active_backend", "rem-1");
+
+      await api.openExternalBrowserUrl("https://example.com/docs");
+      expect(mockedInvoke).toHaveBeenCalledWith("open_external_browser_url", {
+        url: "https://example.com/docs",
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = origTauri;
+      }
+      localStorage.clear();
+    }
+  });
 });

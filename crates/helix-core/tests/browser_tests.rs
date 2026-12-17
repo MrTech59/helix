@@ -81,6 +81,23 @@ fn normalize_browser_url_converts_local_paths_to_file_urls() {
         "file:///C:/Users/dev/my%20report.html"
     );
     assert_eq!(
+        normalize_browser_url(r#""C:\dev\flappbird2\index.html""#),
+        "file:///C:/dev/flappbird2/index.html"
+    );
+    assert_eq!(
+        normalize_browser_url(r"'C:\dev\index.html'"),
+        "file:///C:/dev/index.html"
+    );
+    assert_eq!(
+        normalize_browser_url(r#""/tmp/index.html""#),
+        "file:///tmp/index.html"
+    );
+    assert_eq!(normalize_browser_url(r#""""#), "");
+    assert_eq!(
+        normalize_browser_url(r"file://C:\dev\flappbird2\index.html"),
+        "file:///C:/dev/flappbird2/index.html"
+    );
+    assert_eq!(
         normalize_browser_url("D:/games/snake.html"),
         "file:///D:/games/snake.html"
     );

@@ -395,7 +395,13 @@ pub fn detect_system_browser_executable() -> Option<String> {
 }
 
 pub fn normalize_browser_url(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
     if trimmed.is_empty() {
         return String::new();
     }
@@ -403,6 +409,14 @@ pub fn normalize_browser_url(raw: &str) -> String {
     if lower.starts_with("file://") {
         let rest = &trimmed[7..];
         let normalized_rest = rest.replace('\\', "/").replace(' ', "%20");
+        let rest_bytes = normalized_rest.as_bytes();
+        if rest_bytes.len() >= 3
+            && rest_bytes[0].is_ascii_alphabetic()
+            && rest_bytes[1] == b':'
+            && rest_bytes[2] == b'/'
+        {
+            return format!("file:///{}", normalized_rest);
+        }
         return format!("file://{}", normalized_rest);
     }
     let bytes = trimmed.as_bytes();

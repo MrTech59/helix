@@ -1,3 +1,4 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   backendInvoke as invoke,
   getActiveRemoteBackend,
@@ -965,6 +966,11 @@ export const nativeBrowserNav = (
 export const nativeBrowserClose = (sessionId: string): Promise<void> =>
   isTauriEnv()
     ? invoke("native_browser_close", { sessionId })
+    : Promise.resolve();
+
+export const openExternalBrowserUrl = (url: string): Promise<void> =>
+  isTauriEnv()
+    ? tauriInvoke("open_external_browser_url", { url })
     : Promise.resolve();
 
 export const pickExecutableFile = (): Promise<string | null> =>
