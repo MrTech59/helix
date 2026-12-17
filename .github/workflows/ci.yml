@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -72,6 +72,18 @@ jobs:
       - name: Ensure dist/index.html exists for tauri-build
         shell: bash
         run: mkdir -p dist && touch dist/index.html
+
+      - name: Prepare Windows ort-sys build directories
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Workaround for ort-sys 2.0.0-rc.12 copy_dylibs assuming Cargo < 1.96
+          # build-dir layout with pre-existing examples/ and deps/ directories.
+          New-Item -ItemType Directory -Force -Path `
+            "target/release/build/examples", `
+            "target/release/build/deps", `
+            "target/debug/build/examples", `
+            "target/debug/build/deps" | Out-Null
 
       - name: Run workspace tests
         run: cargo test --workspace

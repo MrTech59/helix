@@ -211,3 +211,12 @@ async fn voice_manager_cleans_up_on_http_error() {
     server_task.await.expect("server task finished");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn voice_transcription_support_matches_target_arch() {
+    let expected = !cfg!(all(target_os = "macos", target_arch = "x86_64"));
+    assert_eq!(
+        helix_core::voice::is_voice_transcription_supported(),
+        expected
+    );
+}

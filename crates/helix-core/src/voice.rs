@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{watch, Mutex as TokioMutex};
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use transcribe_rs::onnx::Quantization;
 
 use crate::events::EventSink;
@@ -56,6 +58,10 @@ pub fn approx_total_model_bytes() -> u64 {
     VOICE_MODEL_FILES.iter().map(|f| f.approx_bytes).sum()
 }
 
+pub fn is_voice_transcription_supported() -> bool {
+    !cfg!(all(target_os = "macos", target_arch = "x86_64"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceModelStatus {
@@ -91,8 +97,14 @@ pub struct VoiceTranscriptionResult {
     pub duration_ms: u64,
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 struct LoadedVoiceModel {
     model: ParakeetModel,
+    last_used: Instant,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+struct LoadedVoiceModel {
     last_used: Instant,
 }
 
@@ -557,37 +569,49 @@ impl VoiceManager {
             return Err("Voice model is not downloaded yet".to_string());
         }
 
-        let model_dir = self.model_dir();
-        let loaded_arc = self.loaded_model.clone();
-        let started = Instant::now();
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        {
+            let _ = samples;
+            Err(
+                "Local voice dictation (ONNX Runtime) is not supported on Intel macOS (x86_64)."
+                    .to_string(),
+            )
+        }
 
-        let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let mut guard = loaded_arc.blocking_lock();
-            if guard.is_none() {
-                let model = ParakeetModel::load(&model_dir, &Quantization::Int8)
-                    .map_err(|e| format!("Failed to load Parakeet voice model: {}", e))?;
-                *guard = Some(LoadedVoiceModel {
-                    model,
-                    last_used: Instant::now(),
-                });
-            }
+        #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+        {
+            let model_dir = self.model_dir();
+            let loaded_arc = self.loaded_model.clone();
+            let started = Instant::now();
 
-            let entry = guard.as_mut().expect("model just loaded");
-            let params = ParakeetParams::default();
-            let result = entry
-                .model
-                .transcribe_with(&samples, &params)
-                .map_err(|e| format!("Voice transcription failed: {}", e))?;
-            entry.last_used = Instant::now();
-            Ok(result.text.trim().to_string())
-        })
-        .await
-        .map_err(|e| format!("Voice transcription task panicked: {}", e))??;
+            let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let mut guard = loaded_arc.blocking_lock();
+                if guard.is_none() {
+                    let model = ParakeetModel::load(&model_dir, &Quantization::Int8)
+                        .map_err(|e| format!("Failed to load Parakeet voice model: {}", e))?;
+                    *guard = Some(LoadedVoiceModel {
+                        model,
+                        last_used: Instant::now(),
+                    });
+                }
 
-        Ok(VoiceTranscriptionResult {
-            text,
-            duration_ms: started.elapsed().as_millis() as u64,
-        })
+                let entry = guard.as_mut().expect("model just loaded");
+                let params = ParakeetParams::default();
+                let result = entry
+                    .model
+                    .transcribe_with(&samples, &params)
+                    .map_err(|e| format!("Voice transcription failed: {}", e))?;
+                entry.last_used = Instant::now();
+                Ok(result.text.trim().to_string())
+            })
+            .await
+            .map_err(|e| format!("Voice transcription task panicked: {}", e))??;
+
+            Ok(VoiceTranscriptionResult {
+                text,
+                duration_ms: started.elapsed().as_millis() as u64,
+            })
+        }
     }
 }
 
