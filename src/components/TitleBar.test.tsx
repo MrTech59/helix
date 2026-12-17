@@ -182,6 +182,14 @@ describe("TitleBar", () => {
     }
   });
 
+  it("renders icon-only Helix brand badge with tooltip and no visible wordmark", () => {
+    render(<TitleBar onToggleSidebar={vi.fn()} />);
+
+    const brand = screen.getByTitle("Helix");
+    expect(brand).toHaveTextContent("H");
+    expect(screen.queryByRole("heading", { name: "Helix" })).not.toBeInTheDocument();
+  });
+
   it("displays Command shortcut hint on macOS and Ctrl elsewhere", () => {
     const originalPlatform = navigator.platform;
     try {

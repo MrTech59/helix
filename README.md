@@ -1,6 +1,12 @@
-# Helix
+<p align="center">
+  <img src="public/icon-512.png" alt="Helix" width="84" height="84" />
+</p>
 
-A local-first desktop and mobile/web workspace for orchestrating coding agents (Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any Agent Client Protocol compatible agent). Built with **Tauri v2**, **React + TypeScript**, **Tailwind CSS**, **Rust** (`helix-core` / `helix-server`), and **SQLite**.
+<h1 align="center">Helix</h1>
+
+<p align="center">
+  A local-first desktop and mobile/web workspace for orchestrating coding agents (Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any Agent Client Protocol compatible agent). Built with <strong>Tauri v2</strong>, <strong>React + TypeScript</strong>, <strong>Tailwind CSS</strong>, <strong>Rust</strong> (<code>helix-core</code> / <code>helix-server</code>), and <strong>SQLite</strong>.
+</p>
 
 ---
 
