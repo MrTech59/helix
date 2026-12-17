@@ -87,9 +87,12 @@ pub fn run() {
                     .expect("failed to resolve app data directory");
                 let secret_store = helix_core::secrets::SecretStore::init(Some(&app_dir))
                     .expect("failed to initialize secret store");
-                let acp_manager = Arc::new(commands::AcpSessionManager::with_secret_store(
-                    Arc::new(secret_store),
-                ));
+                let acp_manager = Arc::new(
+                    commands::AcpSessionManager::with_secret_store_and_data_dir(
+                        Arc::new(secret_store),
+                        app_dir.clone(),
+                    ),
+                );
                 acp_manager.start_idle_reaper();
                 // Pre-warm shell/registry PATH discovery off the async executor so the first
                 // ACP subprocess spawn does not pay the cold shell-probe cost on a tab switch.
@@ -366,6 +369,11 @@ pub fn run() {
             commands::create_chat_macro,
             commands::update_chat_macro,
             commands::delete_chat_macro,
+            commands::voice_get_status,
+            commands::voice_download_model,
+            commands::voice_cancel_download,
+            commands::voice_delete_model,
+            commands::voice_transcribe,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

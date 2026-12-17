@@ -175,6 +175,7 @@ pub struct AcpSessionManager {
     pub source_control: Arc<crate::source_control::SourceControlManager>,
     pub source_control_mcp:
         TokioMutex<Option<Arc<crate::source_control::mcp::SourceControlMcpServer>>>,
+    pub voice_manager: Arc<crate::voice::VoiceManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -212,6 +213,7 @@ impl Default for AcpSessionManager {
             auth_manager: Arc::new(crate::acp::auth_flow::AgentAuthManager::default()),
             source_control: Arc::new(crate::source_control::SourceControlManager::default()),
             source_control_mcp: TokioMutex::new(None),
+            voice_manager: Arc::new(crate::voice::VoiceManager::default()),
         }
     }
 }
@@ -220,6 +222,17 @@ impl AcpSessionManager {
     pub fn with_secret_store(secret_store: Arc<crate::secrets::SecretStore>) -> Self {
         Self {
             secret_store,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_secret_store_and_data_dir(
+        secret_store: Arc<crate::secrets::SecretStore>,
+        data_dir: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            secret_store,
+            voice_manager: Arc::new(crate::voice::VoiceManager::new(data_dir)),
             ..Self::default()
         }
     }
@@ -5391,6 +5404,26 @@ fn is_allowed_teamwork_artifact_path(canonical: &std::path::Path) -> bool {
     false
 }
 
+fn is_allowed_agent_artifact_path(canonical: &std::path::Path) -> bool {
+    if let Some(home) = user_home_dir() {
+        for subdir in [
+            ".gemini",
+            ".helix",
+            ".claude",
+            ".codex",
+            ".cursor",
+            ".agents",
+        ] {
+            if let Ok(root) = std::fs::canonicalize(home.join(subdir)) {
+                if canonical.starts_with(&root) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
@@ -5467,6 +5500,7 @@ pub fn read_workspace_file_at(
     if !canonical.starts_with(&root)
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
+        && !is_allowed_agent_artifact_path(&canonical)
     {
         return Err("Path is outside the workspace directory".to_string());
     }
@@ -5685,6 +5719,7 @@ pub fn resolve_workspace_path_at(
     if !canonical.starts_with(&root)
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
+        && !is_allowed_agent_artifact_path(&canonical)
     {
         return Err("Path is outside the workspace directory".to_string());
     }
@@ -9473,4 +9508,41 @@ pub async fn delete_chat_macro(db: &Db, id: String) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+// Voice (Local STT)
+pub async fn voice_get_status(
+    manager: &AcpSessionManager,
+) -> Result<crate::voice::VoiceModelStatus, String> {
+    Ok(manager.voice_manager.get_status().await)
+}
+
+pub async fn voice_download_model(
+    manager: &AcpSessionManager,
+    sink: Arc<dyn EventSink>,
+) -> Result<crate::voice::VoiceModelStatus, String> {
+    manager.voice_manager.download_model(sink).await
+}
+
+pub async fn voice_cancel_download(
+    manager: &AcpSessionManager,
+) -> Result<crate::voice::VoiceModelStatus, String> {
+    Ok(manager.voice_manager.cancel_download().await)
+}
+
+pub async fn voice_delete_model(
+    manager: &AcpSessionManager,
+) -> Result<crate::voice::VoiceModelStatus, String> {
+    manager.voice_manager.delete_model().await
+}
+
+pub async fn voice_transcribe(
+    manager: &AcpSessionManager,
+    audio_base64: String,
+    sample_rate: u32,
+) -> Result<crate::voice::VoiceTranscriptionResult, String> {
+    manager
+        .voice_manager
+        .transcribe_base64_pcm16(&audio_base64, sample_rate)
+        .await
 }

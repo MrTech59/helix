@@ -24,3 +24,6 @@ zeroize = { version = "1", features = ["derive"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 portable-pty = "0.8"
 url = "2"
+base64 = "0.22"
+ort = "=2.0.0-rc.12"
+transcribe-rs = { version = "0.3", features = ["onnx"] }

@@ -91,6 +91,11 @@ import TeamworkComposerControl, {
   buildDefaultTeamRoles,
   type TeamworkDraftConfig,
 } from "./teamwork/TeamworkComposerControl";
+import VoiceInputButton, {
+  type VoiceInputHandle,
+  type VoiceInputState,
+} from "./VoiceInputButton";
+import VoiceWaveform from "./VoiceWaveform";
 import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
@@ -667,6 +672,18 @@ export default function SessionView({
   const [fileSearchFilter, setFileSearchFilter] = useState("");
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const voiceInputRef = useRef<VoiceInputHandle>(null);
+  const [voiceState, setVoiceState] = useState<VoiceInputState>({
+    phase: "idle",
+    levels: [],
+    durationMs: 0,
+    downloadPercent: 0,
+  });
+  const isVoiceRecording = voiceState.phase === "recording";
+  const showInlineVoiceWaveform =
+    isVoiceRecording && input.trim().length === 0 && !isInactiveTile;
+  const showPillVoiceWaveform =
+    isVoiceRecording && input.trim().length > 0 && !isInactiveTile;
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [browserComments, setBrowserComments] = useState<
@@ -2912,6 +2929,68 @@ export default function SessionView({
     const timer = window.setTimeout(() => setComposerNotice(null), 6000);
     return () => window.clearTimeout(timer);
   }, [composerNotice]);
+
+  const handleVoiceTranscript = useCallback(
+    (transcript: string) => {
+      const clean = transcript.trim();
+      if (!clean) return;
+      setInput((prev) => {
+        const pos = Math.max(0, Math.min(composerCursor, prev.length));
+        const before = prev.slice(0, pos);
+        const after = prev.slice(pos);
+        const needLeadingSpace = before.length > 0 && !/\s$/.test(before);
+        const needTrailingSpace = after.length > 0 && !/^\s/.test(after);
+        const inserted = `${needLeadingSpace ? " " : ""}${clean}${needTrailingSpace ? " " : ""}`;
+        const nextCursor = before.length + inserted.length;
+        window.requestAnimationFrame(() => {
+          setComposerCursor(nextCursor);
+          const el = composerInputRef.current;
+          if (el) {
+            el.focus();
+            try {
+              el.setSelectionRange(nextCursor, nextCursor);
+            } catch {
+              // ignore selection errors on detached inputs
+            }
+          }
+        });
+        return `${before}${inserted}${after}`;
+      });
+      onDraftActivity?.();
+    },
+    [composerCursor, onDraftActivity],
+  );
+
+  const handleVoiceNotice = useCallback(
+    (notice: { kind: "info" | "error"; text: string }) => {
+      setComposerNotice({
+        message: notice.text,
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (isInactiveTile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "d"
+      ) {
+        e.preventDefault();
+        voiceInputRef.current?.toggle();
+        return;
+      }
+      if (e.key === "Escape" && voiceState.phase === "recording") {
+        e.preventDefault();
+        voiceInputRef.current?.discard();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isInactiveTile, voiceState.phase]);
 
   useEffect(() => {
     linkableLoadedProjectRef.current = null;
@@ -5716,6 +5795,11 @@ export default function SessionView({
           onSendNow={(id) => void handleSendNow(id)}
           onRemove={handleRemovePending}
         />
+        {showPillVoiceWaveform && (
+          <div className="flex justify-center mb-2">
+            <VoiceWaveform variant="pill" levels={voiceState.levels} />
+          </div>
+        )}
         <form
           data-composer-compact={isMobileCompactComposer ? "true" : "false"}
           className={cn(
@@ -5904,6 +5988,9 @@ export default function SessionView({
                 }
               }}
             />
+            {showInlineVoiceWaveform ? (
+              <VoiceWaveform variant="inline" levels={voiceState.levels} />
+            ) : (
             <textarea
               ref={composerInputRef}
               rows={1}
@@ -5987,6 +6074,7 @@ export default function SessionView({
                 }
               }}
             />
+            )}
             {isMobileCompactComposer &&
               (isLoading ? (
                 <Button
@@ -6294,6 +6382,13 @@ export default function SessionView({
                   setShowAgents(true);
                 }
               }}
+            />
+
+            <VoiceInputButton
+              ref={voiceInputRef}
+              onTranscript={handleVoiceTranscript}
+              onNotice={handleVoiceNotice}
+              onVoiceStateChange={setVoiceState}
             />
 
             {isLoading ? (

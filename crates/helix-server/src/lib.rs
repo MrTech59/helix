@@ -1786,6 +1786,34 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::delete_chat_macro(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        "voice_get_status" => {
+            let res = service::voice_get_status(&state.acp_manager).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "voice_download_model" => {
+            let res =
+                service::voice_download_model(&state.acp_manager, state.event_sink.clone()).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "voice_cancel_download" => {
+            let res = service::voice_cancel_download(&state.acp_manager).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "voice_delete_model" => {
+            let res = service::voice_delete_model(&state.acp_manager).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "voice_transcribe" => {
+            let audio_base64 = str_arg(args, "audioBase64")?;
+            let sample_rate = args
+                .get("sampleRate")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .unwrap_or(helix_core::voice::VOICE_SAMPLE_RATE_HZ);
+            let res =
+                service::voice_transcribe(&state.acp_manager, audio_base64, sample_rate).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

@@ -102,7 +102,15 @@ async fn main() {
     let secret_store = SecretStore::init(db_path.parent())
         .expect("failed to initialize helix-server secret store");
     let secret_backend = secret_store.info().backend;
-    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(secret_store)));
+    let data_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store_and_data_dir(
+        Arc::new(secret_store),
+        data_dir,
+    ));
     acp_manager.start_idle_reaper();
     tokio::task::spawn_blocking(|| {
         let _ = helix_core::acp::discovery::enriched_search_dirs();

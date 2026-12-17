@@ -13,3 +13,4 @@ pub mod service;
 pub mod source_control;
 pub mod teamwork;
 pub mod terminal;
+pub mod voice;

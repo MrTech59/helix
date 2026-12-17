@@ -74,6 +74,8 @@ import type {
   UpsertTeamworkTaskInput,
   UsageReport,
   UsageTimeframe,
+  VoiceModelStatus,
+  VoiceTranscriptionResult,
   WorkspaceFileContent,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
@@ -1246,3 +1248,22 @@ export const updateChatMacro = (
 
 export const deleteChatMacro = (id: string): Promise<void> =>
   invoke("delete_chat_macro", { id });
+
+// Voice (Local STT)
+export const getVoiceStatus = (): Promise<VoiceModelStatus> =>
+  invoke("voice_get_status");
+
+export const downloadVoiceModel = (): Promise<VoiceModelStatus> =>
+  invoke("voice_download_model");
+
+export const cancelVoiceDownload = (): Promise<VoiceModelStatus> =>
+  invoke("voice_cancel_download");
+
+export const deleteVoiceModel = (): Promise<VoiceModelStatus> =>
+  invoke("voice_delete_model");
+
+export const transcribeVoiceAudio = (
+  audioBase64: string,
+  sampleRate = 16000,
+): Promise<VoiceTranscriptionResult> =>
+  invoke("voice_transcribe", { audioBase64, sampleRate });

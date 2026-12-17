@@ -1,0 +1,354 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import { Loader2, Mic, X } from "lucide-react";
+import {
+  cancelVoiceDownload,
+  downloadVoiceModel,
+  getVoiceStatus,
+  transcribeVoiceAudio,
+} from "../api";
+import { backendListen } from "../backend";
+import { cn } from "../lib/utils";
+import type { VoiceDownloadProgressEvent } from "../types";
+import { VoiceRecorder } from "../utils/voiceRecorder";
+
+export type VoiceInputPhase =
+  | "idle"
+  | "downloading"
+  | "recording"
+  | "transcribing";
+
+export interface VoiceInputState {
+  phase: VoiceInputPhase;
+  levels: number[];
+  durationMs: number;
+  downloadPercent: number;
+}
+
+export interface VoiceInputHandle {
+  toggle: () => void;
+  discard: () => void;
+  stopAndTranscribe: () => Promise<string | null>;
+}
+
+interface VoiceInputButtonProps {
+  disabled?: boolean;
+  onTranscript: (text: string) => void;
+  onNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
+  onVoiceStateChange?: (state: VoiceInputState) => void;
+  className?: string;
+}
+
+const MAX_WAVEFORM_SAMPLES = 96;
+
+const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
+  function VoiceInputButton(
+    { disabled = false, onTranscript, onNotice, onVoiceStateChange, className },
+    ref,
+  ) {
+    const [phase, setPhase] = useState<VoiceInputPhase>("idle");
+    const [downloadPercent, setDownloadPercent] = useState(0);
+    const [levels, setLevels] = useState<number[]>([]);
+    const [durationMs, setDurationMs] = useState(0);
+
+    const recorderRef = useRef<VoiceRecorder | null>(null);
+    const phaseRef = useRef<VoiceInputPhase>("idle");
+    const downloadCancelledRef = useRef(false);
+    const lastLevelPushRef = useRef(0);
+
+    const updatePhase = useCallback((next: VoiceInputPhase) => {
+      phaseRef.current = next;
+      setPhase(next);
+    }, []);
+
+    useEffect(() => {
+      onVoiceStateChange?.({
+        phase,
+        levels,
+        durationMs,
+        downloadPercent,
+      });
+    }, [phase, levels, durationMs, downloadPercent, onVoiceStateChange]);
+
+    // Subscribe to backend download progress events.
+    useEffect(() => {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void backendListen<VoiceDownloadProgressEvent>(
+        "voice-model-progress",
+        ({ payload }) => {
+          if (!active) return;
+          if (payload.status === "downloading") {
+            setDownloadPercent(payload.percent);
+          } else if (payload.status === "ready") {
+            setDownloadPercent(100);
+          }
+        },
+      ).then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    }, []);
+
+    // Clean up any active recording on unmount.
+    useEffect(() => {
+      return () => {
+        recorderRef.current?.cancel();
+        recorderRef.current = null;
+      };
+    }, []);
+
+    const stopAndTranscribe = useCallback(async (): Promise<string | null> => {
+      const recorder = recorderRef.current;
+      if (!recorder || phaseRef.current !== "recording") {
+        return null;
+      }
+      recorderRef.current = null;
+      const recorded = recorder.stop();
+      setLevels([]);
+      setDurationMs(0);
+
+      if (recorded.pcm16.length < 1600) {
+        updatePhase("idle");
+        onNotice?.({
+          kind: "info",
+          text: "Recording was too short to transcribe.",
+        });
+        return null;
+      }
+
+      updatePhase("transcribing");
+      try {
+        const result = await transcribeVoiceAudio(
+          recorded.base64,
+          recorded.sampleRate,
+        );
+        const text = result.text.trim();
+        updatePhase("idle");
+        if (!text) {
+          onNotice?.({
+            kind: "info",
+            text: "No speech detected in recording.",
+          });
+          return null;
+        }
+        onTranscript(text);
+        return text;
+      } catch (err) {
+        updatePhase("idle");
+        const msg = err instanceof Error ? err.message : String(err);
+        onNotice?.({
+          kind: "error",
+          text: `Voice transcription failed: ${msg}`,
+        });
+        return null;
+      }
+    }, [onNotice, onTranscript, updatePhase]);
+
+    const startRecording = useCallback(async () => {
+      const recorder = new VoiceRecorder();
+      recorderRef.current = recorder;
+      setLevels([]);
+      setDurationMs(0);
+      lastLevelPushRef.current = 0;
+
+      try {
+        await recorder.start({
+          onLevel: (level) => {
+            const now = Date.now();
+            if (now - lastLevelPushRef.current < 45) return;
+            lastLevelPushRef.current = now;
+            setLevels((prev) => {
+              const next =
+                prev.length >= MAX_WAVEFORM_SAMPLES
+                  ? prev.slice(prev.length - MAX_WAVEFORM_SAMPLES + 1)
+                  : prev.slice();
+              next.push(level);
+              return next;
+            });
+          },
+          onDurationMs: (ms) => setDurationMs(ms),
+          onMaxDurationReached: () => {
+            void stopAndTranscribe();
+          },
+        });
+        updatePhase("recording");
+      } catch (err) {
+        recorder.cancel();
+        recorderRef.current = null;
+        updatePhase("idle");
+        const msg = err instanceof Error ? err.message : String(err);
+        onNotice?.({ kind: "error", text: msg });
+      }
+    }, [onNotice, stopAndTranscribe, updatePhase]);
+
+    const startDictation = useCallback(async () => {
+      if (disabled || phaseRef.current !== "idle") return;
+      downloadCancelledRef.current = false;
+
+      try {
+        const status = await getVoiceStatus();
+        if (!status.installed) {
+          setDownloadPercent(
+            status.totalBytes > 0
+              ? Math.min(
+                  99,
+                  Math.floor((status.downloadedBytes * 100) / status.totalBytes),
+                )
+              : 0,
+          );
+          updatePhase("downloading");
+          await downloadVoiceModel();
+          if (downloadCancelledRef.current) {
+            updatePhase("idle");
+            return;
+          }
+        }
+      } catch (err) {
+        updatePhase("idle");
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!downloadCancelledRef.current && !/cancelled/i.test(msg)) {
+          onNotice?.({
+            kind: "error",
+            text: `Failed to download voice model: ${msg}`,
+          });
+        }
+        return;
+      }
+
+      await startRecording();
+    }, [disabled, onNotice, startRecording, updatePhase]);
+
+    const discard = useCallback(() => {
+      if (phaseRef.current === "recording") {
+        recorderRef.current?.cancel();
+        recorderRef.current = null;
+        setLevels([]);
+        setDurationMs(0);
+        updatePhase("idle");
+      } else if (phaseRef.current === "downloading") {
+        downloadCancelledRef.current = true;
+        void cancelVoiceDownload().catch(() => {});
+        updatePhase("idle");
+      }
+    }, [updatePhase]);
+
+    const toggle = useCallback(() => {
+      if (phaseRef.current === "recording") {
+        void stopAndTranscribe();
+      } else if (phaseRef.current === "idle") {
+        void startDictation();
+      }
+    }, [startDictation, stopAndTranscribe]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        toggle,
+        discard,
+        stopAndTranscribe,
+      }),
+      [toggle, discard, stopAndTranscribe],
+    );
+
+    if (phase === "downloading") {
+      return (
+        <div
+          className={cn(
+            "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-muted/70 text-xs text-foreground shrink-0",
+            className,
+          )}
+          title="Downloading Parakeet voice model…"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+          <span className="tabular-nums whitespace-nowrap">
+            Model {downloadPercent}%
+          </span>
+          <button
+            type="button"
+            aria-label="Cancel voice model download"
+            title="Cancel download"
+            onClick={(e) => {
+              e.stopPropagation();
+              discard();
+            }}
+            className="ml-0.5 p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      );
+    }
+
+    if (phase === "recording") {
+      return (
+        <button
+          type="button"
+          aria-label="Stop recording"
+          title="Stop recording and transcribe (Esc to discard)"
+          onClick={(e) => {
+            e.stopPropagation();
+            void stopAndTranscribe();
+          }}
+          className={cn(
+            "h-8 w-8 rounded-lg inline-flex items-center justify-center border border-border/70 bg-muted/80 hover:bg-muted transition-colors shrink-0",
+            className,
+          )}
+        >
+          <span className="h-2.5 w-2.5 rounded-[2px] bg-red-500 block" />
+        </button>
+      );
+    }
+
+    if (phase === "transcribing") {
+      return (
+        <button
+          type="button"
+          disabled
+          aria-label="Transcribing voice input"
+          title="Transcribing…"
+          className={cn(
+            "h-8 w-8 rounded-lg inline-flex items-center justify-center border border-border/60 bg-muted/60 text-muted-foreground shrink-0",
+            className,
+          )}
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label="Voice input"
+        title="Dictate (Ctrl+Shift+D)"
+        onClick={(e) => {
+          e.stopPropagation();
+          void startDictation();
+        }}
+        className={cn(
+          "h-8 w-8 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0",
+          className,
+        )}
+      >
+        <Mic className="h-4 w-4" />
+      </button>
+    );
+  },
+);
+
+export default VoiceInputButton;

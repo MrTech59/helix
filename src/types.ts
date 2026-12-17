@@ -1028,3 +1028,32 @@ export interface ChatMacro {
   created_at: string;
   updated_at: string;
 }
+
+export interface VoiceModelStatus {
+  modelId: string;
+  modelName: string;
+  installed: boolean;
+  loaded: boolean;
+  downloading: boolean;
+  downloadedBytes: number;
+  totalBytes: number;
+  sizeOnDiskBytes: number;
+  modelDir: string;
+  currentFile?: string | null;
+  error?: string | null;
+}
+
+export interface VoiceDownloadProgressEvent {
+  modelId: string;
+  status: "downloading" | "ready" | "cancelled" | "error" | string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  currentFile?: string | null;
+  error?: string | null;
+}
+
+export interface VoiceTranscriptionResult {
+  text: string;
+  durationMs: number;
+}

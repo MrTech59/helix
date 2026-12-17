@@ -2069,3 +2069,41 @@ pub async fn update_chat_macro(
 pub async fn delete_chat_macro(db: State<'_, Db>, id: String) -> Result<(), String> {
     service::delete_chat_macro(&db, id).await
 }
+
+#[tauri::command]
+pub async fn voice_get_status(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::voice::VoiceModelStatus, String> {
+    service::voice_get_status(&acp_manager).await
+}
+
+#[tauri::command]
+pub async fn voice_download_model(
+    app: AppHandle,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::voice::VoiceModelStatus, String> {
+    service::voice_download_model(&acp_manager, sink_for(&app)).await
+}
+
+#[tauri::command]
+pub async fn voice_cancel_download(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::voice::VoiceModelStatus, String> {
+    service::voice_cancel_download(&acp_manager).await
+}
+
+#[tauri::command]
+pub async fn voice_delete_model(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::voice::VoiceModelStatus, String> {
+    service::voice_delete_model(&acp_manager).await
+}
+
+#[tauri::command]
+pub async fn voice_transcribe(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    audio_base64: String,
+    sample_rate: u32,
+) -> Result<helix_core::voice::VoiceTranscriptionResult, String> {
+    service::voice_transcribe(&acp_manager, audio_base64, sample_rate).await
+}

@@ -685,6 +685,43 @@ fn read_workspace_file_at_reads_normalizes_detects_binary_and_blocks_traversal()
 }
 
 #[test]
+fn read_workspace_file_at_allows_agent_artifact_markdown_files() {
+    let tmp_ws = std::env::temp_dir().join(format!("helix-ws-art-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_ws).unwrap();
+
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .expect("home dir should exist");
+    let artifact_dir = home
+        .join(".gemini")
+        .join(format!("helix-test-artifact-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&artifact_dir).unwrap();
+    let plan_file = artifact_dir.join("implementation_plan.md");
+    std::fs::write(&plan_file, "# Plan\nAll good.\n").unwrap();
+
+    let res = helix_core::service::read_workspace_file_at(
+        tmp_ws.to_str().unwrap(),
+        plan_file.to_str().unwrap(),
+    )
+    .expect("should allow reading markdown artifact under ~/.gemini");
+    assert_eq!(res.language, "markdown");
+    assert_eq!(res.content, "# Plan\nAll good.\n");
+    assert!(!res.is_binary);
+
+    let resolved = helix_core::service::resolve_workspace_path_at(
+        tmp_ws.to_str().unwrap(),
+        plan_file.to_str().unwrap(),
+        false,
+    )
+    .expect("should resolve markdown artifact under ~/.gemini");
+    assert!(resolved.ends_with("implementation_plan.md"));
+
+    let _ = std::fs::remove_dir_all(&tmp_ws);
+    let _ = std::fs::remove_dir_all(&artifact_dir);
+}
+
+#[test]
 fn read_workspace_file_at_supports_workspace_and_temp_images() {
     let tmp_dir = std::env::temp_dir().join(format!("helix-img-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp_dir).unwrap();

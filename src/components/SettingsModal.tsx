@@ -11,6 +11,7 @@ import {
   KeyRound,
   Keyboard,
   MessageSquare,
+  Mic,
   Palette,
   RotateCcw,
   Settings,
@@ -70,11 +71,13 @@ import AgentConnectionPanel from "./AgentConnectionPanel";
 import SecretsPanel from "./SecretsPanel";
 import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
+import VoiceSettingsPanel from "./VoiceSettingsPanel";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
 
 export type SettingsTab =
   | "chat"
   | "macros"
+  | "voice"
   | "agents"
   | "secrets"
   | "source_control"
@@ -167,6 +170,7 @@ const SHORTCUTS: Array<{ keys: string; description: string }> = [
   { keys: "Shift+Enter", description: "Insert new line in message" },
   { keys: "/", description: "Trigger slash command picker" },
   { keys: "@", description: "Mention workspace files" },
+  { keys: "Ctrl+Shift+D", description: "Start / stop voice dictation" },
 ];
 
 export default function SettingsModal({
@@ -419,6 +423,7 @@ export default function SettingsModal({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "macros", label: "Macros", icon: Zap },
+    { id: "voice", label: "Voice", icon: Mic },
     { id: "agents", label: "ACP Agents", icon: Bot },
     { id: "secrets", label: "Secrets", icon: KeyRound },
     { id: "source_control", label: "Source Control", icon: GitBranch },
@@ -494,6 +499,7 @@ export default function SettingsModal({
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
+            {activeTab === "voice" && <VoiceSettingsPanel />}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div className="mb-1">
