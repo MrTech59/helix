@@ -115,3 +115,13 @@ pub struct SecretSummary {
 pub struct SecretStoreInfo {
     pub backend: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ChatMacro {
+    pub id: String,
+    pub trigger: String,
+    pub description: String,
+    pub template: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}

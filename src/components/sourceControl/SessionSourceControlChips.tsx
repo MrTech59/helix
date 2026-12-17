@@ -7,6 +7,14 @@ interface SessionSourceControlChipsProps {
   sessionId: string;
 }
 
+export const SESSION_SC_LINKS_CHANGED_EVENT = "helix:sc-links-changed";
+
+export function notifySessionSourceControlLinksChanged(sessionId: string) {
+  window.dispatchEvent(
+    new CustomEvent(SESSION_SC_LINKS_CHANGED_EVENT, { detail: { sessionId } }),
+  );
+}
+
 export default function SessionSourceControlChips({
   sessionId,
 }: SessionSourceControlChipsProps) {
@@ -14,15 +22,26 @@ export default function SessionSourceControlChips({
 
   useEffect(() => {
     let cancelled = false;
-    listSessionSourceControlLinks(sessionId)
-      .then((rows) => {
-        if (!cancelled) setLinks(rows);
-      })
-      .catch(() => {
-        if (!cancelled) setLinks([]);
-      });
+    const load = () => {
+      listSessionSourceControlLinks(sessionId)
+        .then((rows) => {
+          if (!cancelled) setLinks(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setLinks([]);
+        });
+    };
+    load();
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ sessionId?: string }>).detail;
+      if (!detail?.sessionId || detail.sessionId === sessionId) {
+        load();
+      }
+    };
+    window.addEventListener(SESSION_SC_LINKS_CHANGED_EVENT, onChanged);
     return () => {
       cancelled = true;
+      window.removeEventListener(SESSION_SC_LINKS_CHANGED_EVENT, onChanged);
     };
   }, [sessionId]);
 

@@ -1757,6 +1757,35 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::unlink_session_source_control_item(db, str_arg(args, "linkId")?).await?;
             Ok(Value::Null)
         }
+        "list_chat_macros" => {
+            let res = service::list_chat_macros(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_chat_macro" => {
+            let res = service::create_chat_macro(
+                db,
+                str_arg(args, "trigger")?,
+                opt_str_arg(args, "description").unwrap_or_default(),
+                str_arg(args, "template")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_chat_macro" => {
+            let res = service::update_chat_macro(
+                db,
+                str_arg(args, "id")?,
+                str_arg(args, "trigger")?,
+                opt_str_arg(args, "description").unwrap_or_default(),
+                str_arg(args, "template")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_chat_macro" => {
+            service::delete_chat_macro(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

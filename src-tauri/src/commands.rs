@@ -2036,3 +2036,36 @@ pub async fn unlink_session_source_control_item(
 ) -> Result<(), String> {
     service::unlink_session_source_control_item(&db, link_id).await
 }
+
+#[tauri::command]
+pub async fn list_chat_macros(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::models::ChatMacro>, String> {
+    service::list_chat_macros(&db).await
+}
+
+#[tauri::command]
+pub async fn create_chat_macro(
+    db: State<'_, Db>,
+    trigger: String,
+    description: String,
+    template: String,
+) -> Result<helix_core::models::ChatMacro, String> {
+    service::create_chat_macro(&db, trigger, description, template).await
+}
+
+#[tauri::command]
+pub async fn update_chat_macro(
+    db: State<'_, Db>,
+    id: String,
+    trigger: String,
+    description: String,
+    template: String,
+) -> Result<helix_core::models::ChatMacro, String> {
+    service::update_chat_macro(&db, id, trigger, description, template).await
+}
+
+#[tauri::command]
+pub async fn delete_chat_macro(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_chat_macro(&db, id).await
+}

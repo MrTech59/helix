@@ -1019,3 +1019,12 @@ export interface CreateIssueInput {
   labels?: string[];
   workItemType?: string;
 }
+
+export interface ChatMacro {
+  id: string;
+  trigger: string;
+  description: string;
+  template: string;
+  created_at: string;
+  updated_at: string;
+}

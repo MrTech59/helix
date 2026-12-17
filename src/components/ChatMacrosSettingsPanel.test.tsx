@@ -1,0 +1,78 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
+import * as api from "../api";
+
+vi.mock("../api", () => ({
+  listChatMacros: vi.fn(),
+  createChatMacro: vi.fn(),
+  updateChatMacro: vi.fn(),
+  deleteChatMacro: vi.fn(),
+}));
+
+describe("ChatMacrosSettingsPanel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("lists, creates, edits, and deletes global chat macros", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listChatMacros)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: "m1",
+          trigger: "mergerelease",
+          description: "Release flow",
+          template: "commit merge and tag for release",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    vi.mocked(api.createChatMacro).mockResolvedValue({
+      id: "m1",
+      trigger: "mergerelease",
+      description: "Release flow",
+      template: "commit merge and tag for release",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.deleteChatMacro).mockResolvedValue(undefined);
+
+    render(<ChatMacrosSettingsPanel />);
+
+    expect(
+      await screen.findByText(/No global macros yet/i),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Trigger/i), "mergerelease");
+    await user.type(screen.getByLabelText(/Description/i), "Release flow");
+    await user.type(
+      screen.getByLabelText(/Expanded Message/i),
+      "commit merge and tag for release",
+    );
+    await user.click(screen.getByRole("button", { name: /Add Macro/i }));
+
+    await waitFor(() => {
+      expect(api.createChatMacro).toHaveBeenCalledWith(
+        "mergerelease",
+        "Release flow",
+        "commit merge and tag for release",
+      );
+    });
+
+    expect(await screen.findByText("!mergerelease")).toBeInTheDocument();
+    expect(
+      screen.getByText("commit merge and tag for release"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Delete !mergerelease/i }),
+    );
+    await waitFor(() => {
+      expect(api.deleteChatMacro).toHaveBeenCalledWith("m1");
+    });
+  });
+});

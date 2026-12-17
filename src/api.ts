@@ -12,6 +12,7 @@ import type {
   BrowserConfig,
   BrowserState,
   BulkAgentSpec,
+  ChatMacro,
   CreateIssueInput,
   CreatePullRequestInput,
   DetectedAcpAgent,
@@ -1223,3 +1224,25 @@ export const linkSessionSourceControlItem = (
 export const unlinkSessionSourceControlItem = (
   linkId: string,
 ): Promise<void> => invoke("unlink_session_source_control_item", { linkId });
+
+// Chat Macros
+export const listChatMacros = (): Promise<ChatMacro[]> =>
+  invoke("list_chat_macros");
+
+export const createChatMacro = (
+  trigger: string,
+  description: string,
+  template: string,
+): Promise<ChatMacro> =>
+  invoke("create_chat_macro", { trigger, description, template });
+
+export const updateChatMacro = (
+  id: string,
+  trigger: string,
+  description: string,
+  template: string,
+): Promise<ChatMacro> =>
+  invoke("update_chat_macro", { id, trigger, description, template });
+
+export const deleteChatMacro = (id: string): Promise<void> =>
+  invoke("delete_chat_macro", { id });

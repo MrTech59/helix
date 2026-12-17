@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  CircleDot,
   Clock,
   Copy,
   Database,
@@ -33,6 +34,7 @@ import {
   Gauge,
   GitBranch,
   GitFork,
+  GitPullRequest,
   Globe,
   GripVertical,
   LayoutGrid,
@@ -53,6 +55,7 @@ import {
   Terminal,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   AcpConsoleEntry,
@@ -62,6 +65,7 @@ import type {
   AgentConnection,
   AvailableCommand,
   BrowserState,
+  ChatMacro,
   CompactionItem,
   ConfigOptionChoice,
   FileChangeEntry,
@@ -102,12 +106,23 @@ import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
-import SessionSourceControlChips from "./sourceControl/SessionSourceControlChips";
+import SessionSourceControlChips, {
+  notifySessionSourceControlLinksChanged,
+} from "./sourceControl/SessionSourceControlChips";
+import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   createPullRequest,
+  getIssue,
   getProjectSourceControl,
+  getPullRequest,
+  linkSessionSourceControlItem,
+  listChatMacros,
+  listIssues,
+  listPullRequests,
+  listSessionSourceControlLinks,
   pushSessionGitBranch,
 } from "../api";
+import type { ProjectSourceControl } from "../types";
 import PermissionRequestCard from "./PermissionRequestCard";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -170,15 +185,24 @@ import {
 } from "../utils/sessionScrollState";
 import { setPerfContext } from "../utils/perfMonitor";
 import {
+  buildLinkableSourceControlItems,
   buildSlashCommands,
   filterResumeTargets,
   matchConfigChoice,
   parseSlashArgAutocomplete,
+  parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
   resolveConfigOptionForCommand,
+  type LinkableSourceControlItem,
   type ResumeTarget,
   type SlashCommandItem,
 } from "../utils/slashCommands";
+import {
+  expandMacrosInMessage,
+  filterChatMacros,
+  findActiveMacroToken,
+  replaceActiveMacroToken,
+} from "../utils/chatMacros";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -621,6 +645,22 @@ export default function SessionView({
   const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [linkableItems, setLinkableItems] = useState<
+    LinkableSourceControlItem[]
+  >([]);
+  const [linkableBinding, setLinkableBinding] =
+    useState<ProjectSourceControl | null>(null);
+  const [linkableLoading, setLinkableLoading] = useState(false);
+  const linkableLoadedProjectRef = useRef<string | null>(null);
+  const [chatMacros, setChatMacros] = useState<ChatMacro[]>([]);
+  const [selectedMacroIndex, setSelectedMacroIndex] = useState(0);
+  const [macroDismissed, setMacroDismissed] = useState(false);
+  const [composerCursor, setComposerCursor] = useState(0);
+  const macroItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [composerNotice, setComposerNotice] = useState<{
+    message: string;
+    url?: string;
+  } | null>(null);
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
   const [fileSearchFilter, setFileSearchFilter] = useState("");
@@ -1972,12 +2012,13 @@ export default function SessionView({
         visibleMessageCount: visibleMessageCountRef.current,
       });
     }
-    const text =
+    const rawText =
       stringOverride !== null
         ? stringOverride.trim()
         : payloadOverride !== null
           ? payloadOverride.text.trim()
           : input.trim();
+    const text = expandMacrosInMessage(rawText, chatMacros);
     const pendingAttachments =
       stringOverride !== null
         ? []
@@ -2087,6 +2128,149 @@ export default function SessionView({
         }
         try {
           await navigator.clipboard?.writeText(lastAssistant.content);
+        } catch (err) {
+          setError(String(err));
+        }
+        return;
+      }
+    }
+
+    const linkCmdMatch = text.match(/^\/(helix:link|link)(?:\s+([\s\S]+))?$/i);
+    if (linkCmdMatch) {
+      const cmdName = linkCmdMatch[1].toLowerCase();
+      const agentHasLink = availableCommands.some(
+        (c) => c.name.toLowerCase() === "link",
+      );
+      if (cmdName === "helix:link" || !agentHasLink) {
+        const arg = (linkCmdMatch[2] ?? "").trim();
+        setError(null);
+        if (!session.project_id) {
+          setError("Link requires a session inside a project.");
+          return;
+        }
+        if (!arg) {
+          setInput(`/${cmdName} `);
+          setSlashDismissed(false);
+          setSelectedSlashIndex(0);
+          composerInputRef.current?.focus();
+          return;
+        }
+        if (!usingOverride) {
+          setInput("");
+          setFileResults([]);
+          setSlashDismissed(false);
+        }
+        try {
+          const matchedFromCache = parseSlashLinkAutocomplete(
+            `/link ${arg}`,
+            linkableItems,
+          )?.items[0];
+          if (matchedFromCache) {
+            await linkItemToSession(matchedFromCache);
+            return;
+          }
+          const pid = session.project_id;
+          const binding =
+            linkableBinding ?? (await getProjectSourceControl(pid));
+          if (!binding) {
+            setError(
+              "No source control repository is configured for this project.",
+            );
+            return;
+          }
+          const prNumMatch = arg.match(/^pr\s*#?(\d+)$/i);
+          if (prNumMatch) {
+            const detail = await getPullRequest(pid, Number(prNumMatch[1]));
+            await linkItemToSession(
+              {
+                kind: "pull_request",
+                key: String(detail.summary.number),
+                displayKey: `PR #${detail.summary.number}`,
+                title: detail.summary.title,
+                url: detail.summary.url,
+                state: detail.summary.state,
+                provider: detail.summary.provider,
+              },
+              binding,
+            );
+            return;
+          }
+          const issueKey = arg.replace(/^#/, "").trim();
+          const detail = await getIssue(pid, issueKey);
+          await linkItemToSession(
+            {
+              kind: "issue",
+              key: detail.summary.key,
+              displayKey: detail.summary.displayKey || `#${detail.summary.key}`,
+              title: detail.summary.title,
+              url: detail.summary.url,
+              state: detail.summary.state,
+              provider: detail.summary.provider,
+            },
+            binding,
+          );
+        } catch (err) {
+          setError(String(err));
+        }
+        return;
+      }
+    }
+
+    const prCmdMatch = text.match(/^\/(helix:pr|pr)(?:\s+([\s\S]+))?$/i);
+    if (prCmdMatch) {
+      const cmdName = prCmdMatch[1].toLowerCase();
+      const agentHasPr = availableCommands.some(
+        (c) => c.name.toLowerCase() === "pr",
+      );
+      if (cmdName === "helix:pr" || !agentHasPr) {
+        if (!usingOverride) {
+          setInput("");
+          setFileResults([]);
+          setSlashDismissed(false);
+        }
+        setError(null);
+        if (!session.project_id) {
+          setError("Create PR requires a session inside a project.");
+          return;
+        }
+        try {
+          const pid = session.project_id;
+          let rawTitle = (prCmdMatch[2] ?? "").trim();
+          let isDraft = false;
+          if (/^draft(?:\s+|$)/i.test(rawTitle)) {
+            isDraft = true;
+            rawTitle = rawTitle.replace(/^draft\s*/i, "").trim();
+          }
+          const branch = await pushSessionGitBranch(session.id);
+          const binding = await getProjectSourceControl(pid);
+          const baseBranch = binding?.defaultBranch || "main";
+          const links = await listSessionSourceControlLinks(session.id).catch(
+            () => [],
+          );
+          const issueCloses = links
+            .filter((l) => l.linkType === "issue")
+            .map((l) =>
+              l.provider === "azure_devops"
+                ? `AB#${l.itemKey}`
+                : `Closes #${l.itemKey}`,
+            )
+            .join("\n");
+          const pr = await createPullRequest(
+            pid,
+            {
+              title: rawTitle || title || branch,
+              body: issueCloses,
+              headBranch: branch,
+              baseBranch,
+              isDraft,
+            },
+            session.id,
+          );
+          notifySessionSourceControlLinksChanged(session.id);
+          setComposerNotice({
+            message: `Created ${isDraft ? "draft " : ""}PR #${pr.number}: ${pr.title}`,
+            url: pr.url || undefined,
+          });
         } catch (err) {
           setError(String(err));
         }
@@ -2633,6 +2817,7 @@ export default function SessionView({
     hasBtw: Boolean(onBtwQuestion),
     hasNewSession: Boolean(onNewSession),
     hasResume: Boolean(onResumeSession),
+    hasSourceControl: Boolean(session.project_id),
   });
   const matchingSlashCommands = slashMatch
     ? allSlashCommands.filter((cmd) =>
@@ -2648,6 +2833,9 @@ export default function SessionView({
         externalAcpSessions,
       )
     : null;
+  const slashLinkMatch = session.project_id
+    ? parseSlashLinkAutocomplete(input, linkableItems)
+    : null;
   const isSlashArgOpen =
     slashArgMatch !== null &&
     !slashDismissed &&
@@ -2656,17 +2844,26 @@ export default function SessionView({
     slashResumeMatch !== null &&
     !slashDismissed &&
     slashResumeMatch.targets.length > 0;
+  const isSlashLinkOpen =
+    slashLinkMatch !== null &&
+    !slashDismissed &&
+    (linkableLoading || slashLinkMatch.items.length > 0);
   const isSlashCommandOpen =
     slashMatch !== null &&
     !slashDismissed &&
     matchingSlashCommands.length > 0;
   const isSlashOpen =
-    isSlashCommandOpen || isSlashArgOpen || isSlashResumeOpen;
+    isSlashCommandOpen ||
+    isSlashArgOpen ||
+    isSlashResumeOpen ||
+    isSlashLinkOpen;
   const activeSlashCount = isSlashArgOpen
     ? slashArgMatch.choices.length
     : isSlashResumeOpen
       ? slashResumeMatch.targets.length
-      : matchingSlashCommands.length;
+      : isSlashLinkOpen
+        ? slashLinkMatch.items.length
+        : matchingSlashCommands.length;
 
   useEffect(() => {
     setSelectedSlashIndex(0);
@@ -2678,7 +2875,124 @@ export default function SessionView({
     slashArgMatch?.choices.length,
     slashResumeMatch?.query,
     slashResumeMatch?.targets.length,
+    slashLinkMatch?.query,
+    slashLinkMatch?.items.length,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadMacros = () => {
+      listChatMacros()
+        .then((rows) => {
+          if (!cancelled) setChatMacros(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setChatMacros([]);
+        });
+    };
+    loadMacros();
+    window.addEventListener(CHAT_MACROS_CHANGED_EVENT, loadMacros);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(CHAT_MACROS_CHANGED_EVENT, loadMacros);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!composerNotice) return;
+    const timer = window.setTimeout(() => setComposerNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [composerNotice]);
+
+  useEffect(() => {
+    linkableLoadedProjectRef.current = null;
+    setLinkableItems([]);
+    setLinkableBinding(null);
+  }, [session.project_id]);
+
+  const isTypingLinkCommand =
+    Boolean(session.project_id) && /^\/(?:helix:)?link(?:\s|$)/i.test(input);
+
+  useEffect(() => {
+    const pid = session.project_id;
+    if (!pid || !isTypingLinkCommand) return;
+    if (linkableLoadedProjectRef.current === pid) return;
+    let cancelled = false;
+    setLinkableLoading(true);
+    Promise.all([
+      getProjectSourceControl(pid).catch(() => null),
+      listIssues(pid, { state: "open", limit: 30 }).catch(() => null),
+      listPullRequests(pid, { state: "open", limit: 30 }).catch(() => null),
+    ])
+      .then(([binding, issuePage, prPage]) => {
+        if (cancelled) return;
+        linkableLoadedProjectRef.current = pid;
+        setLinkableBinding(binding);
+        setLinkableItems(
+          buildLinkableSourceControlItems(
+            issuePage?.items ?? [],
+            prPage?.items ?? [],
+          ),
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLinkableLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.project_id, isTypingLinkCommand]);
+
+  const linkItemToSession = async (
+    item: LinkableSourceControlItem,
+    bindingOverride?: ProjectSourceControl | null,
+  ) => {
+    if (!session.project_id) {
+      setError("Link requires a session inside a project.");
+      return;
+    }
+    const binding =
+      bindingOverride ??
+      linkableBinding ??
+      (await getProjectSourceControl(session.project_id));
+    if (!binding) {
+      setError("No source control repository is configured for this project.");
+      return;
+    }
+    const scope =
+      item.kind === "pull_request"
+        ? binding.repoPath
+        : binding.issueScope || binding.repoPath;
+    await linkSessionSourceControlItem(
+      session.id,
+      item.kind,
+      binding.provider,
+      binding.host,
+      scope,
+      item.key,
+      item.title,
+      item.url,
+      item.state,
+    );
+    notifySessionSourceControlLinksChanged(session.id);
+    setComposerNotice({
+      message: `Linked ${item.displayKey}: ${item.title}`,
+      url: item.url || undefined,
+    });
+  };
+
+  const selectLinkTarget = async (item: LinkableSourceControlItem) => {
+    setInput("");
+    setSelectedSlashIndex(0);
+    setSlashDismissed(true);
+    setError(null);
+    composerInputRef.current?.focus();
+    try {
+      await linkItemToSession(item);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
 
   useEffect(() => {
     if (!isSlashOpen) return;
@@ -2700,7 +3014,9 @@ export default function SessionView({
     setInput(`/${cmd.name} `);
     setSelectedSlashIndex(0);
     setSlashDismissed(
-      cmd.source !== "config" && cmd.localAction !== "resume",
+      cmd.source !== "config" &&
+        cmd.localAction !== "resume" &&
+        cmd.localAction !== "link",
     );
     composerInputRef.current?.focus();
   };
@@ -2754,6 +3070,49 @@ export default function SessionView({
 
   const isMentionOpen =
     mentionQuery !== null && !mentionDismissed && fileResults.length > 0;
+
+  const activeMacroToken =
+    !isSlashOpen && !isMentionOpen
+      ? findActiveMacroToken(input, composerCursor)
+      : null;
+  const matchingMacros = activeMacroToken
+    ? filterChatMacros(chatMacros, activeMacroToken.query)
+    : [];
+  const isMacroOpen =
+    activeMacroToken !== null &&
+    !macroDismissed &&
+    matchingMacros.length > 0;
+
+  useEffect(() => {
+    setSelectedMacroIndex(0);
+  }, [activeMacroToken?.query, matchingMacros.length]);
+
+  useEffect(() => {
+    if (!isMacroOpen) return;
+    macroItemRefs.current[selectedMacroIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isMacroOpen, selectedMacroIndex]);
+
+  const selectMacroItem = (macro: ChatMacro) => {
+    if (!activeMacroToken) return;
+    const { nextInput, nextCursor } = replaceActiveMacroToken(
+      input,
+      activeMacroToken,
+      macro,
+    );
+    setInput(nextInput);
+    setComposerCursor(nextCursor);
+    setSelectedMacroIndex(0);
+    setMacroDismissed(true);
+    requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   useEffect(() => {
     if (mentionQuery === null) {
@@ -2826,12 +3185,12 @@ export default function SessionView({
 
   const handleComposerKeyDown = (e: React.KeyboardEvent) => {
     if (isSlashOpen) {
-      if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown" && activeSlashCount > 0) {
         e.preventDefault();
         setSelectedSlashIndex((prev) => (prev + 1) % activeSlashCount);
         return;
       }
-      if (e.key === "ArrowUp") {
+      if (e.key === "ArrowUp" && activeSlashCount > 0) {
         e.preventDefault();
         setSelectedSlashIndex(
           (prev) => (prev - 1 + activeSlashCount) % activeSlashCount,
@@ -2857,6 +3216,15 @@ export default function SessionView({
           void selectResumeTarget(target);
           return;
         }
+        if (isSlashLinkOpen && slashLinkMatch) {
+          const target =
+            slashLinkMatch.items[selectedSlashIndex] ??
+            slashLinkMatch.items[0];
+          if (!target) return;
+          e.preventDefault();
+          void selectLinkTarget(target);
+          return;
+        }
         const target =
           matchingSlashCommands[selectedSlashIndex] ?? matchingSlashCommands[0];
         if (!target) return;
@@ -2867,6 +3235,48 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setSlashDismissed(true);
+        composerInputRef.current?.focus();
+        return;
+      }
+    }
+    if (isMacroOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedMacroIndex((prev) => (prev + 1) % matchingMacros.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedMacroIndex(
+          (prev) => (prev - 1 + matchingMacros.length) % matchingMacros.length,
+        );
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        const target =
+          matchingMacros[selectedMacroIndex] ?? matchingMacros[0];
+        if (!target) return;
+        if (
+          e.key === "Enter" &&
+          activeMacroToken &&
+          activeMacroToken.query.toLowerCase() ===
+            target.trigger.toLowerCase() &&
+          !target.template.includes("{{args}}")
+        ) {
+          e.preventDefault();
+          setMacroDismissed(true);
+          if (!isConnectingAgent) {
+            void send();
+          }
+          return;
+        }
+        e.preventDefault();
+        selectMacroItem(target);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMacroDismissed(true);
         composerInputRef.current?.focus();
         return;
       }
@@ -4714,6 +5124,32 @@ export default function SessionView({
             {error}
           </div>
         )}
+        {composerNotice && (
+          <div className="p-2.5 rounded border border-primary/30 bg-primary/10 text-xs text-foreground flex items-center justify-between gap-2">
+            <div className="min-w-0 truncate">
+              {composerNotice.url ? (
+                <a
+                  href={composerNotice.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:underline text-primary font-medium"
+                >
+                  {composerNotice.message}
+                </a>
+              ) : (
+                <span>{composerNotice.message}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setComposerNotice(null)}
+              className="text-muted-foreground hover:text-foreground shrink-0"
+              aria-label="Dismiss notice"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         <div ref={bottomRef} />
             </div>
       </OverlayScrollArea>
@@ -5019,6 +5455,70 @@ export default function SessionView({
                   })}
                 </div>
               </>
+            ) : isSlashLinkOpen && slashLinkMatch ? (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Link Issue or Pull Request
+                  </span>
+                  <span className="text-[10px] font-mono text-muted-foreground">
+                    {linkableLoading
+                      ? "Loading..."
+                      : `(${slashLinkMatch.items.length})`}
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  aria-label="Linkable issues and pull requests"
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {linkableLoading && slashLinkMatch.items.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs text-muted-foreground flex items-center gap-2">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Loading open issues and pull requests...
+                    </div>
+                  ) : (
+                    slashLinkMatch.items.map((item, idx) => {
+                      const isSelected = idx === selectedSlashIndex;
+                      const isPr = item.kind === "pull_request";
+                      return (
+                        <button
+                          key={`${item.kind}:${item.key}`}
+                          ref={(el) => {
+                            slashItemRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setSelectedSlashIndex(idx)}
+                          onClick={() => void selectLinkTarget(item)}
+                          className={cn(
+                            "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                            isSelected
+                              ? "bg-accent text-accent-foreground"
+                              : "hover:bg-accent/60",
+                          )}
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            {isPr ? (
+                              <GitPullRequest className="h-3.5 w-3.5 text-primary shrink-0" />
+                            ) : (
+                              <CircleDot className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                            )}
+                            <span className="font-mono font-semibold shrink-0">
+                              {item.displayKey}
+                            </span>
+                            <span className="truncate">{item.title}</span>
+                          </div>
+                          <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                            {item.state}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
             ) : (
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
@@ -5083,6 +5583,62 @@ export default function SessionView({
                 </div>
               </>
             )}
+          </div>
+        )}
+
+        {isMacroOpen && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
+            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                <Zap className="h-3 w-3 text-primary" />
+                Chat Macros
+              </span>
+              <span className="text-[10px] font-mono text-muted-foreground">
+                ({matchingMacros.length})
+              </span>
+            </div>
+            <div
+              role="listbox"
+              aria-label="Chat macros"
+              className="max-h-56 overflow-y-auto p-1"
+            >
+              {matchingMacros.map((macro, idx) => {
+                const isSelected = idx === selectedMacroIndex;
+                return (
+                  <button
+                    key={macro.id}
+                    ref={(el) => {
+                      macroItemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setSelectedMacroIndex(idx)}
+                    onClick={() => selectMacroItem(macro)}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                      isSelected
+                        ? "bg-accent text-accent-foreground"
+                        : "hover:bg-accent/60",
+                    )}
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="font-mono font-semibold text-primary shrink-0">
+                        !{macro.trigger}
+                      </span>
+                      {macro.description && (
+                        <span className="text-muted-foreground truncate">
+                          {macro.description}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-muted-foreground truncate max-w-[45%]">
+                      {macro.template}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -5367,11 +5923,23 @@ export default function SessionView({
               onChange={(e) => {
                 const next = e.target.value;
                 setInput(next);
+                setComposerCursor(e.target.selectionStart ?? next.length);
                 if (next.trim().length > 0) {
                   onDraftActivity?.();
                 }
                 setMentionDismissed(false);
                 setSlashDismissed(false);
+                setMacroDismissed(false);
+              }}
+              onClick={(e) => {
+                setComposerCursor(
+                  e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                );
+              }}
+              onKeyUp={(e) => {
+                setComposerCursor(
+                  e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                );
               }}
               onKeyDown={handleComposerKeyDown}
               onPaste={(e) => {
@@ -6366,6 +6934,7 @@ export default function SessionView({
                             },
                             session.id,
                           );
+                          notifySessionSourceControlLinksChanged(session.id);
                           return `Created PR #${pr.number}: ${pr.title}`;
                         }
                       : undefined

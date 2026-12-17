@@ -6,6 +6,7 @@ import type {
   SessionConfigOption,
 } from "../types";
 import {
+  buildLinkableSourceControlItems,
   buildSlashCommands,
   filterConfigChoices,
   filterResumeSessions,
@@ -13,6 +14,7 @@ import {
   formatExternalSessionTitle,
   matchConfigChoice,
   parseSlashArgAutocomplete,
+  parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
   resolveConfigOptionForCommand,
 } from "./slashCommands";
@@ -217,5 +219,81 @@ describe("slashCommands", () => {
     });
     expect(items.find((i) => i.name === "resume")?.source).toBe("helix");
     expect(items.find((i) => i.name === "team")?.localAction).toBe("team");
+  });
+
+  it("includes /link and /pr when hasSourceControl is true and filters linkable items", () => {
+    const commands = buildSlashCommands({
+      availableCommands: [{ name: "pr", description: "Agent PR" }],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      hasSourceControl: true,
+    });
+    expect(commands.find((c) => c.localAction === "link")?.name).toBe("link");
+    expect(commands.find((c) => c.localAction === "pr")?.name).toBe("helix:pr");
+
+    const items = buildLinkableSourceControlItems(
+      [
+        {
+          provider: "github",
+          key: "1",
+          displayKey: "#1",
+          title: "Fix sidebar timestamp",
+          state: "open",
+          stateCategory: "open",
+          url: "https://github.com/org/repo/issues/1",
+          author: { login: "alice" },
+          assignees: [],
+          labels: [],
+          commentCount: 0,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          provider: "github",
+          key: "12",
+          displayKey: "#12",
+          title: "Add macro autocomplete",
+          state: "open",
+          stateCategory: "open",
+          url: "https://github.com/org/repo/issues/12",
+          author: { login: "bob" },
+          assignees: [],
+          labels: [],
+          commentCount: 0,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      [
+        {
+          provider: "github",
+          number: 2,
+          title: "Test PR workflow",
+          state: "open",
+          isDraft: false,
+          headBranch: "test/pr",
+          baseBranch: "main",
+          url: "https://github.com/org/repo/pull/2",
+          author: { login: "alice" },
+          labels: [],
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    );
+
+    expect(
+      parseSlashLinkAutocomplete("/link #1", items)?.items.map((i) => i.key),
+    ).toEqual(["1", "12"]);
+    expect(
+      parseSlashLinkAutocomplete("/link macro", items)?.items.map((i) => i.key),
+    ).toEqual(["12"]);
+    expect(
+      parseSlashLinkAutocomplete("/link pr 2", items)?.items.map(
+        (i) => i.displayKey,
+      ),
+    ).toEqual(["PR #2"]);
+    expect(parseSlashLinkAutocomplete("/other 1", items)).toBeNull();
   });
 });

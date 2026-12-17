@@ -362,6 +362,10 @@ pub fn run() {
             commands::list_session_source_control_links,
             commands::link_session_source_control_item,
             commands::unlink_session_source_control_item,
+            commands::list_chat_macros,
+            commands::create_chat_macro,
+            commands::update_chat_macro,
+            commands::delete_chat_macro,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

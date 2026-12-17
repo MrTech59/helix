@@ -9338,3 +9338,139 @@ pub async fn link_session_source_control_item(
 pub async fn unlink_session_source_control_item(db: &Db, link_id: String) -> Result<(), String> {
     crate::source_control::delete_session_source_control_link(db, &link_id).await
 }
+
+fn normalize_macro_trigger(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_start_matches('!').trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err("Macro trigger cannot be empty".to_string());
+    }
+    if trimmed.len() > 48 {
+        return Err("Macro trigger must be 48 characters or fewer".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(
+            "Macro trigger may only contain letters, numbers, hyphens, and underscores".to_string(),
+        );
+    }
+    Ok(trimmed)
+}
+
+pub async fn list_chat_macros(db: &Db) -> Result<Vec<crate::models::ChatMacro>, String> {
+    sqlx::query_as::<_, crate::models::ChatMacro>(
+        "SELECT id, trigger, description, template, created_at, updated_at
+         FROM chat_macros
+         ORDER BY trigger ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn create_chat_macro(
+    db: &Db,
+    trigger: String,
+    description: String,
+    template: String,
+) -> Result<crate::models::ChatMacro, String> {
+    let trigger = normalize_macro_trigger(&trigger)?;
+    let template = template.trim().to_string();
+    if template.is_empty() {
+        return Err("Macro text cannot be empty".to_string());
+    }
+    let description = description.trim().to_string();
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+
+    sqlx::query(
+        "INSERT INTO chat_macros (id, trigger, description, template, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&trigger)
+    .bind(&description)
+    .bind(&template)
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            format!("A macro named '!{}' already exists", trigger)
+        } else {
+            msg
+        }
+    })?;
+
+    Ok(crate::models::ChatMacro {
+        id,
+        trigger,
+        description,
+        template,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub async fn update_chat_macro(
+    db: &Db,
+    id: String,
+    trigger: String,
+    description: String,
+    template: String,
+) -> Result<crate::models::ChatMacro, String> {
+    let trigger = normalize_macro_trigger(&trigger)?;
+    let template = template.trim().to_string();
+    if template.is_empty() {
+        return Err("Macro text cannot be empty".to_string());
+    }
+    let description = description.trim().to_string();
+    let now = Utc::now();
+
+    let result = sqlx::query(
+        "UPDATE chat_macros
+         SET trigger = ?, description = ?, template = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&trigger)
+    .bind(&description)
+    .bind(&template)
+    .bind(now)
+    .bind(&id)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            format!("A macro named '!{}' already exists", trigger)
+        } else {
+            msg
+        }
+    })?;
+
+    if result.rows_affected() == 0 {
+        return Err("Macro not found".to_string());
+    }
+
+    sqlx::query_as::<_, crate::models::ChatMacro>(
+        "SELECT id, trigger, description, template, created_at, updated_at
+         FROM chat_macros
+         WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn delete_chat_macro(db: &Db, id: String) -> Result<(), String> {
+    sqlx::query("DELETE FROM chat_macros WHERE id = ?")
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}

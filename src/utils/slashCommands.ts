@@ -2,6 +2,8 @@ import type {
   AcpListedSession,
   AvailableCommand,
   ConfigOptionChoice,
+  IssueSummary,
+  PullRequestSummary,
   Session,
   SessionConfigOption,
 } from "../types";
@@ -11,7 +13,16 @@ export type SlashCommandSource = "config" | "helix" | "agent";
 export interface SlashCommandItem extends AvailableCommand {
   source: SlashCommandSource;
   configOptionId?: string;
-  localAction?: "browse" | "btw" | "rename" | "new" | "copy" | "resume" | "team";
+  localAction?:
+    | "browse"
+    | "btw"
+    | "rename"
+    | "new"
+    | "copy"
+    | "resume"
+    | "team"
+    | "link"
+    | "pr";
 }
 
 export interface SlashArgMatch {
@@ -112,6 +123,7 @@ export function buildSlashCommands(params: {
   hasBtw: boolean;
   hasNewSession: boolean;
   hasResume?: boolean;
+  hasSourceControl?: boolean;
 }): SlashCommandItem[] {
   const {
     availableCommands,
@@ -119,6 +131,7 @@ export function buildSlashCommands(params: {
     hasBtw,
     hasNewSession,
     hasResume = false,
+    hasSourceControl = false,
   } = params;
   const agentNames = new Set(
     availableCommands.map((cmd) => cmd.name.toLowerCase()),
@@ -237,6 +250,28 @@ export function buildSlashCommands(params: {
     source: "helix",
     localAction: "team",
   });
+
+  if (hasSourceControl) {
+    const linkName = agentNames.has("link") ? "helix:link" : "link";
+    claimed.add(linkName.toLowerCase());
+    helixItems.push({
+      name: linkName,
+      description: "Link a GitHub/ADO issue or PR to this session",
+      inputHint: "[#key or title]",
+      source: "helix",
+      localAction: "link",
+    });
+
+    const prName = agentNames.has("pr") ? "helix:pr" : "pr";
+    claimed.add(prName.toLowerCase());
+    helixItems.push({
+      name: prName,
+      description: "Create a pull request from this session's branch",
+      inputHint: "[title]",
+      source: "helix",
+      localAction: "pr",
+    });
+  }
 
   const agentItems: SlashCommandItem[] = [];
   for (const cmd of availableCommands) {
@@ -433,5 +468,113 @@ export function parseSlashResumeAutocomplete(
       currentSessionId,
       match[1],
     ),
+  };
+}
+
+export interface LinkableSourceControlItem {
+  kind: "issue" | "pull_request";
+  key: string;
+  displayKey: string;
+  title: string;
+  url: string;
+  state: string;
+  provider: string;
+}
+
+export function buildLinkableSourceControlItems(
+  issues: IssueSummary[],
+  pullRequests: PullRequestSummary[],
+): LinkableSourceControlItem[] {
+  const issueItems: LinkableSourceControlItem[] = issues.map((issue) => ({
+    kind: "issue",
+    key: issue.key,
+    displayKey: issue.displayKey || `#${issue.key}`,
+    title: issue.title,
+    url: issue.url,
+    state: issue.state,
+    provider: issue.provider,
+  }));
+
+  const prItems: LinkableSourceControlItem[] = pullRequests.map((pr) => ({
+    kind: "pull_request",
+    key: String(pr.number),
+    displayKey: `PR #${pr.number}`,
+    title: pr.title,
+    url: pr.url,
+    state: pr.state,
+    provider: pr.provider,
+  }));
+
+  return [...issueItems, ...prItems];
+}
+
+export function filterLinkableSourceControlItems(
+  items: LinkableSourceControlItem[],
+  rawQuery: string,
+): LinkableSourceControlItem[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return items;
+
+  const stripped = query.replace(/^pr\s*/i, "").replace(/^#/, "").trim();
+  const wantsPr = /^pr\b/i.test(query);
+
+  const ranked: Array<{
+    item: LinkableSourceControlItem;
+    rank: number;
+    index: number;
+  }> = [];
+
+  items.forEach((item, index) => {
+    const keyLower = item.key.toLowerCase();
+    const displayLower = item.displayKey.toLowerCase();
+    const titleLower = item.title.toLowerCase();
+
+    if (wantsPr && item.kind !== "pull_request" && !titleLower.includes(query)) {
+      return;
+    }
+
+    let rank: number | null = null;
+    if (
+      keyLower === query ||
+      displayLower === query ||
+      (stripped && keyLower === stripped)
+    ) {
+      rank = 0;
+    } else if (
+      displayLower.startsWith(query) ||
+      keyLower.startsWith(query) ||
+      (stripped && keyLower.startsWith(stripped)) ||
+      titleLower.startsWith(query)
+    ) {
+      rank = 1;
+    } else if (
+      titleLower.includes(query) ||
+      displayLower.includes(query) ||
+      keyLower.includes(query) ||
+      (stripped && (keyLower.includes(stripped) || titleLower.includes(stripped)))
+    ) {
+      rank = 2;
+    }
+
+    if (rank !== null) {
+      ranked.push({ item, rank, index });
+    }
+  });
+
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.map((r) => r.item);
+}
+
+export function parseSlashLinkAutocomplete(
+  input: string,
+  items: LinkableSourceControlItem[],
+): { commandName: string; query: string; items: LinkableSourceControlItem[] } | null {
+  const match = input.match(/^\/((?:helix:)?link)\s+(.*)$/i);
+  if (!match) return null;
+
+  return {
+    commandName: match[1],
+    query: match[2],
+    items: filterLinkableSourceControlItems(items, match[2]),
   };
 }

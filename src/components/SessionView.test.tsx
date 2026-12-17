@@ -75,13 +75,19 @@ vi.mock("../api", () => ({
   createSessionWorktree: vi.fn(),
   getProject: vi.fn(),
   getProjectSourceControl: vi.fn().mockResolvedValue(null),
+  getIssue: vi.fn(),
+  getPullRequest: vi.fn(),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn(),
   importAcpSession: vi.fn(),
+  linkSessionSourceControlItem: vi.fn(),
   listAgentAcpSessions: vi.fn(),
   listAgentConnections: vi.fn(),
+  listChatMacros: vi.fn().mockResolvedValue([]),
+  listIssues: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
   listMcpServers: vi.fn(),
   listMessagesForSession: vi.fn(),
+  listPullRequests: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
   listSessionSourceControlLinks: vi.fn().mockResolvedValue([]),
   probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
   pushSessionGitBranch: vi.fn(),
@@ -4843,6 +4849,206 @@ describe("SessionView", () => {
         }),
       ).toBeInTheDocument();
       expect(screen.getByText("10%")).toBeInTheDocument();
+    });
+  });
+
+  describe("source control /link, /pr, and !macros", () => {
+    it("autocompletes and links an issue via /link", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getProjectSourceControl).mockResolvedValue({
+        projectId: "p1",
+        provider: "github",
+        host: "github.com",
+        repoPath: "org/repo",
+        issueScope: "org/repo",
+        defaultBranch: "main",
+        autoDetected: true,
+        enabled: true,
+        updatedAt: "2026-01-01T00:00:00Z",
+      });
+      vi.mocked(api.listIssues).mockResolvedValue({
+        items: [
+          {
+            provider: "github",
+            key: "42",
+            displayKey: "#42",
+            title: "Fix sidebar timestamp",
+            state: "open",
+            stateCategory: "open",
+            url: "https://github.com/org/repo/issues/42",
+            author: { login: "alice" },
+            assignees: [],
+            labels: [],
+            commentCount: 0,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+        hasMore: false,
+        capabilities: {
+          create: true,
+          comment: true,
+          setState: true,
+          labels: true,
+          workItemTypes: false,
+          linkedPullRequests: true,
+        },
+      });
+      vi.mocked(api.listPullRequests).mockResolvedValue({
+        items: [],
+        hasMore: false,
+        capabilities: {
+          create: true,
+          comment: true,
+          review: true,
+          merge: true,
+          diff: true,
+          checks: true,
+          draft: true,
+        },
+      });
+      vi.mocked(api.linkSessionSourceControlItem).mockResolvedValue({
+        id: "link-1",
+        sessionId: "s1",
+        linkType: "issue",
+        provider: "github",
+        host: "github.com",
+        scope: "org/repo",
+        itemKey: "42",
+        title: "Fix sidebar timestamp",
+        url: "https://github.com/org/repo/issues/42",
+        state: "open",
+        linkSource: "manual",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      });
+
+      render(<SessionView session={baseSession} />);
+      const input = await screen.findByPlaceholderText(/Message/i);
+
+      await user.type(input, "/link side");
+      const option = await screen.findByRole("option", {
+        name: /#42.*Fix sidebar timestamp/i,
+      });
+      await user.click(option);
+
+      await waitFor(() => {
+        expect(api.linkSessionSourceControlItem).toHaveBeenCalledWith(
+          "s1",
+          "issue",
+          "github",
+          "github.com",
+          "org/repo",
+          "42",
+          "Fix sidebar timestamp",
+          "https://github.com/org/repo/issues/42",
+          "open",
+        );
+      });
+      expect(
+        await screen.findByText(/Linked #42: Fix sidebar timestamp/i),
+      ).toBeInTheDocument();
+    });
+
+    it("creates a pull request via /pr and includes linked issue Closes line", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.pushSessionGitBranch).mockResolvedValue("feat/my-branch");
+      vi.mocked(api.getProjectSourceControl).mockResolvedValue({
+        projectId: "p1",
+        provider: "github",
+        host: "github.com",
+        repoPath: "org/repo",
+        issueScope: "org/repo",
+        defaultBranch: "main",
+        autoDetected: true,
+        enabled: true,
+        updatedAt: "2026-01-01T00:00:00Z",
+      });
+      vi.mocked(api.listSessionSourceControlLinks).mockResolvedValue([
+        {
+          id: "l1",
+          sessionId: "s1",
+          linkType: "issue",
+          provider: "github",
+          host: "github.com",
+          scope: "org/repo",
+          itemKey: "7",
+          title: "Issue 7",
+          url: "https://github.com/org/repo/issues/7",
+          state: "open",
+          linkSource: "manual",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      vi.mocked(api.createPullRequest).mockResolvedValue({
+        provider: "github",
+        number: 99,
+        title: "Add slash PR command",
+        state: "open",
+        isDraft: false,
+        headBranch: "feat/my-branch",
+        baseBranch: "main",
+        url: "https://github.com/org/repo/pull/99",
+        author: { login: "alice" },
+        labels: [],
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      });
+
+      render(<SessionView session={baseSession} />);
+      const input = await screen.findByPlaceholderText(/Message/i);
+
+      await user.type(input, "/pr Add slash PR command{Enter}");
+
+      await waitFor(() => {
+        expect(api.createPullRequest).toHaveBeenCalledWith(
+          "p1",
+          {
+            title: "Add slash PR command",
+            body: "Closes #7",
+            headBranch: "feat/my-branch",
+            baseBranch: "main",
+            isDraft: false,
+          },
+          "s1",
+        );
+      });
+      expect(
+        await screen.findByText(/Created PR #99: Add slash PR command/i),
+      ).toBeInTheDocument();
+    });
+
+    it("autocompletes and expands !macro on send", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listChatMacros).mockResolvedValue([
+        {
+          id: "m1",
+          trigger: "mergerelease",
+          description: "Merge & tag",
+          template: "commit merge and tag for release",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} />);
+      const input = await screen.findByPlaceholderText(/Message/i);
+
+      await user.type(input, "!mergerelease");
+      expect(
+        await screen.findByRole("option", { name: /!mergerelease/i }),
+      ).toBeInTheDocument();
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalledWith(
+          "s1",
+          "user",
+          "commit merge and tag for release",
+        );
+      });
     });
   });
 });
