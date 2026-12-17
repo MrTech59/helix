@@ -16,7 +16,7 @@ describe("ChatMacrosSettingsPanel", () => {
     vi.clearAllMocks();
   });
 
-  it("lists, creates, edits, and deletes global chat macros", async () => {
+  it("lists macros and opens a modal dialog to add and delete macros", async () => {
     const user = userEvent.setup();
     vi.mocked(api.listChatMacros)
       .mockResolvedValueOnce([])
@@ -46,14 +46,23 @@ describe("ChatMacrosSettingsPanel", () => {
     expect(
       await screen.findByText(/No global macros yet/i),
     ).toBeInTheDocument();
+    // Form should not be rendered inline
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Add your first macro/i }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: /Add macro/i }),
+    ).toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/Trigger/i), "mergerelease");
     await user.type(screen.getByLabelText(/Description/i), "Release flow");
     await user.type(
-      screen.getByLabelText(/Expanded Message/i),
+      screen.getByLabelText(/Prompt Template/i),
       "commit merge and tag for release",
     );
-    await user.click(screen.getByRole("button", { name: /Add Macro/i }));
+    await user.click(screen.getByRole("button", { name: /Save Macro/i }));
 
     await waitFor(() => {
       expect(api.createChatMacro).toHaveBeenCalledWith(
@@ -63,6 +72,7 @@ describe("ChatMacrosSettingsPanel", () => {
       );
     });
 
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(await screen.findByText("!mergerelease")).toBeInTheDocument();
     expect(
       screen.getByText("commit merge and tag for release"),

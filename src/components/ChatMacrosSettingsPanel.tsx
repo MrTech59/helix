@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2, Zap } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { Pencil, Plus, Trash2, X, Zap } from "lucide-react";
 import type { ChatMacro } from "../types";
 import {
   createChatMacro,
@@ -21,6 +22,7 @@ export default function ChatMacrosSettingsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [trigger, setTrigger] = useState("");
   const [description, setDescription] = useState("");
@@ -44,21 +46,45 @@ export default function ChatMacrosSettingsPanel() {
     void load();
   }, []);
 
-  const resetForm = () => {
+  const closeModal = useCallback(() => {
+    setIsModalOpen(false);
     setEditingId(null);
     setTrigger("");
     setDescription("");
     setTemplate("");
     setError(null);
+  }, []);
+
+  const openAddModal = () => {
+    setEditingId(null);
+    setTrigger("");
+    setDescription("");
+    setTemplate("");
+    setError(null);
+    setIsModalOpen(true);
   };
 
-  const startEdit = (macro: ChatMacro) => {
+  const openEditModal = (macro: ChatMacro) => {
     setEditingId(macro.id);
     setTrigger(macro.trigger);
     setDescription(macro.description);
     setTemplate(macro.template);
     setError(null);
+    setIsModalOpen(true);
   };
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isModalOpen, closeModal]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,7 +100,7 @@ export default function ChatMacrosSettingsPanel() {
       } else {
         await createChatMacro(trigger, description, template);
       }
-      resetForm();
+      closeModal();
       await load();
       notifyChatMacrosChanged();
     } catch (err) {
@@ -88,7 +114,6 @@ export default function ChatMacrosSettingsPanel() {
     setError(null);
     try {
       await deleteChatMacro(macro.id);
-      if (editingId === macro.id) resetForm();
       await load();
       notifyChatMacrosChanged();
     } catch (err) {
@@ -97,164 +122,310 @@ export default function ChatMacrosSettingsPanel() {
   };
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold">Global Chat Macros</h3>
-        <p className="text-xs text-muted-foreground">
-          Define reusable shortcuts you can type in any chat using{" "}
-          <code className="px-1 py-0.5 rounded bg-muted font-mono text-[11px]">
-            !trigger
-          </code>
-          . Use{" "}
-          <code className="px-1 py-0.5 rounded bg-muted font-mono text-[11px]">
-            {"{{args}}"}
-          </code>{" "}
-          to insert optional arguments (e.g.{" "}
-          <code className="font-mono text-[11px]">!release v0.1.46</code>).
-        </p>
+    <div className="space-y-5">
+      <div className="flex items-start justify-between gap-3 border-b border-border/60 pb-3">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Zap className="h-4 w-4 text-primary" />
+            <h4 className="text-sm font-medium text-foreground">
+              Global Chat Macros
+            </h4>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Define reusable shortcuts you can insert in any chat by typing{" "}
+            <code className="px-1 py-0.5 rounded bg-muted font-mono text-[11px]">
+              !trigger
+            </code>
+            . Use{" "}
+            <code className="px-1 py-0.5 rounded bg-muted font-mono text-[11px]">
+              {"{{args}}"}
+            </code>{" "}
+            to substitute extra text you type after the macro chip.
+          </p>
+        </div>
       </div>
 
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="rounded-lg border border-border/70 bg-muted/20 p-3 space-y-2.5"
-      >
-        <div className="text-xs font-medium flex items-center justify-between">
-          <span>{editingId ? "Edit Macro" : "New Macro"}</span>
-          {editingId && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="text-[11px] text-muted-foreground hover:text-foreground"
-            >
-              Cancel edit
-            </button>
+      {!isModalOpen && error && (
+        <div
+          className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30"
+          role="alert"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Saved Macros ({macros.length})
+          </h4>
+          {macros.length > 0 && (
+            <Button type="button" size="sm" onClick={openAddModal}>
+              <Plus className="h-3.5 w-3.5" />
+              Add Macro
+            </Button>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <label
-              htmlFor="macro-trigger-input"
-              className="block text-[11px] text-muted-foreground mb-1"
-            >
-              Trigger
-            </label>
-            <div className="relative">
-              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-mono text-muted-foreground">
-                !
-              </span>
-              <Input
-                id="macro-trigger-input"
-                value={trigger}
-                onChange={(e) => setTrigger(e.target.value)}
-                placeholder="mergerelease"
-                className="pl-6 h-8 text-xs font-mono"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="macro-description-input"
-              className="block text-[11px] text-muted-foreground mb-1"
-            >
-              Description (optional)
-            </label>
-            <Input
-              id="macro-description-input"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Commit, merge, and tag a release"
-              className="h-8 text-xs"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="macro-template-input"
-            className="block text-[11px] text-muted-foreground mb-1"
-          >
-            Expanded Message
-          </label>
-          <textarea
-            id="macro-template-input"
-            value={template}
-            onChange={(e) => setTemplate(e.target.value)}
-            placeholder="commit merge and tag for release"
-            rows={3}
-            className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
-          />
-        </div>
-
-        {error && (
-          <div className="text-xs text-destructive" role="alert">
-            {error}
-          </div>
-        )}
-
-        <div className="flex justify-end">
-          <Button type="submit" size="sm" disabled={saving} className="h-7 text-xs gap-1">
-            <Plus className="h-3.5 w-3.5" />
-            {editingId ? "Save Changes" : "Add Macro"}
-          </Button>
-        </div>
-      </form>
-
-      <div className="space-y-1.5">
         {loading ? (
-          <div className="text-xs text-muted-foreground py-4 text-center">
+          <div className="text-xs text-muted-foreground py-6 text-center">
             Loading macros...
           </div>
         ) : macros.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/70 py-6 px-4 text-center text-xs text-muted-foreground">
-            <Zap className="h-4 w-4 mx-auto mb-1.5 opacity-60" />
-            No global macros yet. Add one above and type{" "}
-            <code className="font-mono">!</code> in any chat to use it.
+          <div className="py-8 px-4 text-center space-y-2.5">
+            <p className="text-xs text-muted-foreground">
+              No global macros yet. Create reusable prompt shortcuts once, then
+              type <code className="font-mono">!</code> in any chat to attach
+              them as a chip.
+            </p>
+            <Button type="button" size="sm" onClick={openAddModal}>
+              <Plus className="h-3.5 w-3.5" />
+              Add your first macro
+            </Button>
           </div>
         ) : (
-          macros.map((macro) => (
-            <div
-              key={macro.id}
-              className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 flex items-start justify-between gap-3"
-            >
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-xs font-semibold text-primary">
-                    !{macro.trigger}
-                  </span>
-                  {macro.description && (
-                    <span className="text-xs text-muted-foreground">
-                      {macro.description}
+          <div className="space-y-1.5">
+            {macros.map((macro) => (
+              <div
+                key={macro.id}
+                className="rounded-lg border border-border/70 bg-card/60 px-3 py-2.5 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-xs font-semibold text-primary">
+                      !{macro.trigger}
                     </span>
-                  )}
+                    {macro.description && (
+                      <span className="text-xs text-muted-foreground">
+                        {macro.description}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-foreground/90 whitespace-pre-wrap break-words line-clamp-3">
+                    {macro.template}
+                  </p>
                 </div>
-                <p className="text-xs text-foreground/90 whitespace-pre-wrap break-words line-clamp-3">
-                  {macro.template}
-                </p>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={`Edit !${macro.trigger}`}
+                    onClick={() => openEditModal(macro)}
+                    className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete !${macro.trigger}`}
+                    onClick={() => void handleDelete(macro)}
+                    className="p-1.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  aria-label={`Edit !${macro.trigger}`}
-                  onClick={() => startEdit(macro)}
-                  className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete !${macro.trigger}`}
-                  onClick={() => void handleDelete(macro)}
-                  className="p-1.5 rounded hover:bg-destructive/15 text-muted-foreground hover:text-destructive transition-colors"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
       </div>
+
+      {isModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) closeModal();
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={editingId ? "Edit macro" : "Add macro"}
+              className="w-full max-w-lg max-h-[92dvh] sm:max-h-[85dvh] flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-2xl overflow-hidden"
+            >
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Zap className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold leading-tight truncate">
+                      {editingId ? "Edit Macro" : "Add Macro"}
+                    </h2>
+                    <p className="text-xs text-muted-foreground truncate">
+                      Insert this shortcut in any chat with !trigger
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close macro modal"
+                  onClick={closeModal}
+                  className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleSubmit(e)}
+                className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5"
+              >
+                <div>
+                  <label
+                    htmlFor="macro-trigger-input"
+                    className="block text-xs font-medium mb-1"
+                  >
+                    Trigger
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-mono text-muted-foreground">
+                      !
+                    </span>
+                    <Input
+                      id="macro-trigger-input"
+                      autoFocus
+                      value={trigger}
+                      onChange={(e) => setTrigger(e.target.value)}
+                      placeholder="mergerelease"
+                      className="pl-6 h-9 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="macro-description-input"
+                    className="block text-xs font-medium mb-1"
+                  >
+                    Description{" "}
+                    <span className="text-muted-foreground font-normal">
+                      (optional)
+                    </span>
+                  </label>
+                  <Input
+                    id="macro-description-input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Shown in the ! autocomplete menu"
+                    className="h-9 text-xs"
+                  />
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Menu label only — not sent to the agent.
+                  </p>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="macro-template-input"
+                      className="block text-xs font-medium"
+                    >
+                      Prompt Template
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTemplate((prev) => {
+                          if (!prev) return "{{args}}";
+                          return /\s$/.test(prev)
+                            ? `${prev}{{args}}`
+                            : `${prev} {{args}}`;
+                        })
+                      }
+                      className="text-[11px] font-mono text-primary hover:underline"
+                    >
+                      + Insert {"{{args}}"}
+                    </button>
+                  </div>
+                  <textarea
+                    id="macro-template-input"
+                    value={template}
+                    onChange={(e) => setTemplate(e.target.value)}
+                    placeholder="e.g. Commit, merge to main, and tag release {{args}}"
+                    rows={5}
+                    className="w-full rounded-md border border-input bg-background px-2.5 py-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                  />
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Write the full message sent to the agent. Place{" "}
+                    <code className="font-mono">{"{{args}}"}</code> where extra
+                    text typed after the chip should go (otherwise extra text is
+                    appended at the end).
+                  </p>
+                  {template.trim() && (
+                    <div className="mt-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-[11px] space-y-1">
+                      <div className="font-medium text-muted-foreground">
+                        Preview{" "}
+                        {template.includes("{{args}}") ? (
+                          <span>
+                            (extra text replaces{" "}
+                            <code className="font-mono text-primary">
+                              {"{{args}}"}
+                            </code>
+                            )
+                          </span>
+                        ) : (
+                          <span>(sent to agent)</span>
+                        )}
+                      </div>
+                      <div className="text-foreground whitespace-pre-wrap break-words">
+                        {template.split(/(\{\{args\}\})/g).map((part, idx) =>
+                          part === "{{args}}" ? (
+                            <code
+                              key={idx}
+                              className="px-1 py-0.5 rounded bg-primary/15 text-primary font-mono text-[10px]"
+                            >
+                              {"{{args}}"}
+                            </code>
+                          ) : (
+                            <span key={idx}>{part}</span>
+                          ),
+                        )}
+                      </div>
+                      {template.trim() === "{{args}}" && (
+                        <div className="text-amber-600 dark:text-amber-400">
+                          Tip: add your prompt text around{" "}
+                          <code className="font-mono">{"{{args}}"}</code> (for
+                          example:{" "}
+                          <code className="font-mono">
+                            Commit, merge, and tag {"{{args}}"}
+                          </code>
+                          ).
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {error && (
+                  <div
+                    className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30"
+                    role="alert"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={closeModal}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" disabled={saving}>
+                    {editingId ? "Save Changes" : "Save Macro"}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

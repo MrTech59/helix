@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMacro } from "../types";
 import {
+  composeMessageWithMacros,
   expandMacrosInMessage,
   filterChatMacros,
   findActiveMacroToken,
   replaceActiveMacroToken,
+  stripActiveMacroToken,
 } from "./chatMacros";
 
 const sampleMacros: ChatMacro[] = [
@@ -78,6 +80,26 @@ describe("chatMacros utilities", () => {
     ).toBe("Fix lint then commit merge and tag for release please");
     expect(expandMacrosInMessage("Unknown !nope stays", sampleMacros)).toBe(
       "Unknown !nope stays",
+    );
+  });
+
+  it("strips active token cleanly and composes attached macro chips with appended text", () => {
+    const token = findActiveMacroToken("please !mer", 11)!;
+    expect(stripActiveMacroToken("please !mer", token)).toEqual({
+      nextInput: "please ",
+      nextCursor: 7,
+    });
+
+    expect(
+      composeMessageWithMacros([sampleMacros[0]], "for v0.1.46", sampleMacros),
+    ).toBe("commit merge and tag for release\n\nfor v0.1.46");
+
+    expect(
+      composeMessageWithMacros([sampleMacros[1]], "v0.1.46", sampleMacros),
+    ).toBe("commit, merge to main, and tag release v0.1.46");
+
+    expect(composeMessageWithMacros([sampleMacros[0]], "", sampleMacros)).toBe(
+      "commit merge and tag for release",
     );
   });
 });

@@ -61,6 +61,59 @@ export function filterChatMacros(
   return ranked.map((r) => r.macro);
 }
 
+export function stripActiveMacroToken(
+  input: string,
+  token: ActiveMacroToken,
+): { nextInput: string; nextCursor: number } {
+  const before = input.slice(0, token.start);
+  const after = input.slice(token.end);
+  if (before.endsWith(" ") && after.startsWith(" ")) {
+    return {
+      nextInput: `${before}${after.slice(1)}`,
+      nextCursor: before.length,
+    };
+  }
+  if (!before && after.startsWith(" ")) {
+    return {
+      nextInput: after.slice(1),
+      nextCursor: 0,
+    };
+  }
+  return {
+    nextInput: `${before}${after}`,
+    nextCursor: before.length,
+  };
+}
+
+export function composeMessageWithMacros(
+  attachedMacros: ChatMacro[],
+  rawText: string,
+  allMacros: ChatMacro[],
+): string {
+  const expandedText = expandMacrosInMessage(rawText, allMacros).trim();
+  if (attachedMacros.length === 0) {
+    return expandedText;
+  }
+
+  if (
+    attachedMacros.length === 1 &&
+    attachedMacros[0].template.includes("{{args}}")
+  ) {
+    return attachedMacros[0].template
+      .replace(/\{\{args\}\}/g, expandedText)
+      .trim();
+  }
+
+  const macroBlocks = attachedMacros
+    .map((m) => m.template.replace(/\{\{args\}\}/g, "").trim())
+    .filter(Boolean);
+
+  if (!expandedText) {
+    return macroBlocks.join("\n\n");
+  }
+  return [...macroBlocks, expandedText].join("\n\n");
+}
+
 export function replaceActiveMacroToken(
   input: string,
   token: ActiveMacroToken,

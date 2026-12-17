@@ -198,10 +198,10 @@ import {
   type SlashCommandItem,
 } from "../utils/slashCommands";
 import {
-  expandMacrosInMessage,
+  composeMessageWithMacros,
   filterChatMacros,
   findActiveMacroToken,
-  replaceActiveMacroToken,
+  stripActiveMacroToken,
 } from "../utils/chatMacros";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -653,6 +653,7 @@ export default function SessionView({
   const [linkableLoading, setLinkableLoading] = useState(false);
   const linkableLoadedProjectRef = useRef<string | null>(null);
   const [chatMacros, setChatMacros] = useState<ChatMacro[]>([]);
+  const [attachedMacros, setAttachedMacros] = useState<ChatMacro[]>([]);
   const [selectedMacroIndex, setSelectedMacroIndex] = useState(0);
   const [macroDismissed, setMacroDismissed] = useState(false);
   const [composerCursor, setComposerCursor] = useState(0);
@@ -974,6 +975,7 @@ export default function SessionView({
     input.trim() ||
       attachments.length > 0 ||
       quotedSnippets.length > 0 ||
+      attachedMacros.length > 0 ||
       browserComments.length > 0,
   );
   const isMobileCompactComposer =
@@ -2018,7 +2020,11 @@ export default function SessionView({
         : payloadOverride !== null
           ? payloadOverride.text.trim()
           : input.trim();
-    const text = expandMacrosInMessage(rawText, chatMacros);
+    const text = composeMessageWithMacros(
+      usingOverride ? [] : attachedMacros,
+      rawText,
+      chatMacros,
+    );
     const pendingAttachments =
       stringOverride !== null
         ? []
@@ -2344,6 +2350,7 @@ export default function SessionView({
           setInput("");
           setAttachments([]);
           setQuotedSnippets([]);
+          setAttachedMacros([]);
           setBrowserComments([]);
           setFileResults([]);
         }
@@ -2391,6 +2398,7 @@ export default function SessionView({
         setInput("");
         setAttachments([]);
         setQuotedSnippets([]);
+        setAttachedMacros([]);
         setBrowserComments([]);
         setFileResults([]);
         setSlashDismissed(false);
@@ -2408,6 +2416,7 @@ export default function SessionView({
       setInput("");
       setAttachments([]);
       setQuotedSnippets([]);
+      setAttachedMacros([]);
       setBrowserComments([]);
       setFileResults([]);
       if (isMobileViewport) {
@@ -3096,15 +3105,18 @@ export default function SessionView({
 
   const selectMacroItem = (macro: ChatMacro) => {
     if (!activeMacroToken) return;
-    const { nextInput, nextCursor } = replaceActiveMacroToken(
+    const { nextInput, nextCursor } = stripActiveMacroToken(
       input,
       activeMacroToken,
-      macro,
     );
     setInput(nextInput);
     setComposerCursor(nextCursor);
+    setAttachedMacros((prev) =>
+      prev.some((m) => m.id === macro.id) ? prev : [...prev, macro],
+    );
     setSelectedMacroIndex(0);
     setMacroDismissed(true);
+    composerInputRef.current?.focus();
     requestAnimationFrame(() => {
       const el = composerInputRef.current;
       if (el) {
@@ -3256,21 +3268,8 @@ export default function SessionView({
         const target =
           matchingMacros[selectedMacroIndex] ?? matchingMacros[0];
         if (!target) return;
-        if (
-          e.key === "Enter" &&
-          activeMacroToken &&
-          activeMacroToken.query.toLowerCase() ===
-            target.trigger.toLowerCase() &&
-          !target.template.includes("{{args}}")
-        ) {
-          e.preventDefault();
-          setMacroDismissed(true);
-          if (!isConnectingAgent) {
-            void send();
-          }
-          return;
-        }
         e.preventDefault();
+        e.stopPropagation();
         selectMacroItem(target);
         return;
       }
@@ -3451,6 +3450,7 @@ export default function SessionView({
 
   useEffect(() => {
     setQuotedSnippets([]);
+    setAttachedMacros([]);
     setPendingParentContext(null);
     setOpenSidePanelTabs([]);
     setSidePanelTab("launcher");
@@ -4405,7 +4405,7 @@ export default function SessionView({
               <p className="text-sm font-medium text-foreground/80">
                 What would you like to work on?
               </p>
-              {!compact && input.trim().length === 0 && (
+              {!compact && !hasComposerDraft && (
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   {[
                     "Explain this codebase",
@@ -4426,7 +4426,7 @@ export default function SessionView({
                   ))}
                 </div>
               )}
-              {input.trim().length === 0 && (
+              {!hasComposerDraft && (
                 <button
                   type="button"
                   onClick={() => {
@@ -4441,7 +4441,7 @@ export default function SessionView({
               )}
               {!compact && (
                 <p className="text-[11px] text-muted-foreground/70">
-                  Type / for commands · @ to mention files
+                  Type / for commands · @ to mention files · ! for macros
                 </p>
               )}
             </div>
@@ -5613,6 +5613,7 @@ export default function SessionView({
                     type="button"
                     role="option"
                     aria-selected={isSelected}
+                    onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedMacroIndex(idx)}
                     onClick={() => selectMacroItem(macro)}
                     className={cn(
@@ -5778,6 +5779,34 @@ export default function SessionView({
               >
                 <X className="h-3 w-3" />
               </button>
+            </div>
+          )}
+          {attachedMacros.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+              {attachedMacros.map((macro) => (
+                <div
+                  key={macro.id}
+                  title={macro.template}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[240px]"
+                >
+                  <Zap className="h-3 w-3 shrink-0 opacity-80" />
+                  <span className="font-mono font-medium truncate">
+                    !{macro.trigger}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove macro !${macro.trigger}`}
+                    onClick={() =>
+                      setAttachedMacros((prev) =>
+                        prev.filter((m) => m.id !== macro.id),
+                      )
+                    }
+                    className="hover:text-foreground shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
           {quotedSnippets.length > 0 && (
@@ -5996,6 +6025,7 @@ export default function SessionView({
                 input.trim() ||
                   attachments.length > 0 ||
                   quotedSnippets.length > 0 ||
+                  attachedMacros.length > 0 ||
                   browserComments.length > 0,
               ) && (
                 <Button
@@ -6282,6 +6312,7 @@ export default function SessionView({
                     input.trim() ||
                       attachments.length > 0 ||
                       quotedSnippets.length > 0 ||
+                      attachedMacros.length > 0 ||
                       browserComments.length > 0,
                   ) && (
                     <Button

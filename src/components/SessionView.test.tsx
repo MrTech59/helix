@@ -5019,7 +5019,7 @@ describe("SessionView", () => {
       ).toBeInTheDocument();
     });
 
-    it("autocompletes and expands !macro on send", async () => {
+    it("attaches !macro as a chip and expands it with appended text on send", async () => {
       const user = userEvent.setup();
       vi.mocked(api.listChatMacros).mockResolvedValue([
         {
@@ -5035,18 +5035,27 @@ describe("SessionView", () => {
       render(<SessionView session={baseSession} />);
       const input = await screen.findByPlaceholderText(/Message/i);
 
-      await user.type(input, "!mergerelease");
+      await user.type(input, "!merge");
       expect(
         await screen.findByRole("option", { name: /!mergerelease/i }),
       ).toBeInTheDocument();
 
-      await user.keyboard("{Enter}");
+      // Selecting from autocomplete with Tab attaches a compact chip and keeps focus in composer
+      await user.keyboard("{Tab}");
+      expect(
+        screen.getByRole("button", { name: /Remove macro !mergerelease/i }),
+      ).toBeInTheDocument();
+      expect(input).toHaveValue("");
+      expect(input).toHaveFocus();
+
+      // User can immediately continue typing without clicking back into the input
+      await user.keyboard("for v0.1.46{Enter}");
 
       await waitFor(() => {
         expect(api.createMessage).toHaveBeenCalledWith(
           "s1",
           "user",
-          "commit merge and tag for release",
+          "commit merge and tag for release\n\nfor v0.1.46",
         );
       });
     });
