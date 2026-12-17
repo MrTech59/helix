@@ -3805,6 +3805,45 @@ describe("SessionView", () => {
     expect(within(sidePanel).getByText("README.md")).toBeVisible();
   });
 
+  it("distinguishes the session close button tooltip from the side panel collapse button", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} onClose={onClose} />,
+    );
+
+    const closeSessionBtn = await screen.findByRole("button", {
+      name: "Close session",
+    });
+    expect(closeSessionBtn).toHaveAttribute("title", "Close chat");
+
+    await user.click(
+      screen.getByRole("button", { name: "Toggle side panel" }),
+    );
+    const sidePanel = screen.getByRole("complementary");
+    const collapseBtn = within(sidePanel).getByRole("button", {
+      name: "Collapse side panel",
+    });
+    expect(collapseBtn).toHaveAttribute("title", "Collapse side panel");
+
+    await user.click(collapseBtn);
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        onClose={onClose}
+        onExpandTile={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Close session" }),
+    ).toHaveAttribute("title", "Close pane");
+  });
+
   it("hydrates live mid-turn streaming state on mount and re-syncs on ws-reconnected", async () => {
     let reconnectCb: ((event: { payload: unknown }) => void) | undefined;
     vi.mocked(listen).mockImplementation(async (eventName, cb) => {

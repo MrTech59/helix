@@ -44,6 +44,7 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   PanelRight,
+  PanelRightClose,
   Paperclip,
   Pencil,
   Plug,
@@ -4143,6 +4144,12 @@ export default function SessionView({
               </Button>
             </>
           )}
+          {!compact && (onExpandTile || onClose) && (
+            <span
+              className="h-4 w-px bg-border/70 mx-0.5 shrink-0"
+              aria-hidden="true"
+            />
+          )}
           {onExpandTile && (
             <Button
               type="button"
@@ -4164,11 +4171,15 @@ export default function SessionView({
               variant="ghost"
               size="icon"
               aria-label="Close session"
+              title={onExpandTile ? "Close pane" : "Close chat"}
               onClick={(e) => {
                 e.stopPropagation();
                 onClose();
               }}
-              className={compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7"}
+              className={cn(
+                compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7",
+                "text-muted-foreground hover:text-foreground",
+              )}
             >
               <X className="h-3.5 w-3.5" />
             </Button>
@@ -7132,10 +7143,11 @@ export default function SessionView({
                 <button
                   type="button"
                   onClick={() => setShowSidePanel(false)}
-                  aria-label="Close console panel"
+                  aria-label="Collapse side panel"
+                  title="Collapse side panel"
                   className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 >
-                  <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                  <PanelRightClose className="h-4 w-4 md:h-3.5 md:w-3.5" />
                 </button>
               </div>
             </div>
