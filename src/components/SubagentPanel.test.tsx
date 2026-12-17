@@ -804,4 +804,46 @@ describe("SubagentPanel", () => {
     expect(refreshBtn.className).toContain("h-9");
     expect(refreshBtn.className).toContain("w-9");
   });
+
+  it("keeps completed subagent showing completed icon even if transcript snapshot still reports running", async () => {
+    vi.mocked(api.readSubagentActivity).mockResolvedValue({
+      conversationId: "conv-done-1",
+      status: "running",
+      entries: [
+        {
+          stepIndex: 1,
+          kind: "tool",
+          title: "generate_image",
+          status: "DONE",
+          text: "Saved image",
+          timestamp: "",
+        },
+      ],
+    });
+
+    const { container } = render(
+      <SubagentPanel
+        runs={[
+          {
+            toolCallId: "tc-done-1",
+            role: "Cursor Style Designer",
+            typeName: "image-generator",
+            prompt: "Generate styles",
+            conversationId: "conv-done-1",
+            status: "completed",
+            source: "tool",
+          },
+        ]}
+        selectedId="tc-done-1"
+        onSelect={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("generate_image")).toBeInTheDocument();
+    });
+
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(container.querySelector(".text-emerald-400")).not.toBeNull();
+  });
 });

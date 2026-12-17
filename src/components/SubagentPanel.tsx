@@ -816,8 +816,8 @@ export function SubagentPanel({
         if (cancelled) return;
         setSnapshot(next);
         const shouldContinue =
-          activeIsRunning ||
-          (activeRun?.source !== "acp" && next.status === "running");
+          activeIsRunning &&
+          (activeRun?.source === "acp" || next.status === "running");
         if (shouldContinue) {
           timer = setTimeout(poll, 2000);
         }
@@ -845,10 +845,11 @@ export function SubagentPanel({
   }
 
   const effectiveStatus =
-    snapshot && snapshot.entries.length > 0
-      ? activeRun.source === "acp"
-        ? activeRun.status
-        : snapshot.status
+    snapshot &&
+    snapshot.entries.length > 0 &&
+    activeRun.source !== "acp" &&
+    activeIsRunning
+      ? snapshot.status
       : activeRun.status;
   const statusLower = effectiveStatus.toLowerCase();
   const isRunning = ["running", "pending", "in_progress"].includes(statusLower);
