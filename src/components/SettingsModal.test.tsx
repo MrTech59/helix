@@ -637,4 +637,42 @@ describe("SettingsModal", () => {
       spy.mockRestore();
     }
   });
+
+  it("does not query listHindsightBanks until the Memory tab is active", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getMemoryConfig).mockResolvedValueOnce({
+      provider: "hindsight",
+      retrievalMode: "both",
+      autoRetain: true,
+      maxRecallItems: 5,
+      hindsightBaseUrl: "http://localhost:8888",
+      hindsightApiKey: "",
+      hindsightDefaultBank: "helix-default",
+    });
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="chat"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await new Promise((r) => setTimeout(r, 450));
+    expect(api.listHindsightBanks).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("tab", { name: "Memory" }));
+    await waitFor(() => {
+      expect(api.listHindsightBanks).toHaveBeenCalledWith(
+        "http://localhost:8888",
+        "",
+      );
+    });
+  });
 });

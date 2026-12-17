@@ -263,6 +263,9 @@ export default function SettingsModal({
   ).every((key) => settings[key] === DEFAULT_SETTINGS[key]);
 
   useEffect(() => {
+    if (activeTab !== "memory") {
+      return;
+    }
     if (memConfig.provider !== "hindsight") {
       setHindsightBanks([]);
       setBanksLoaded(false);
@@ -299,6 +302,7 @@ export default function SettingsModal({
       window.clearTimeout(timer);
     };
   }, [
+    activeTab,
     memConfig.provider,
     memConfig.hindsightBaseUrl,
     memConfig.hindsightApiKey,
