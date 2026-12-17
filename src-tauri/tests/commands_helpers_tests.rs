@@ -929,3 +929,26 @@ fn copy_file_to_dir_unique_deduplicates_filenames_and_preserves_extensions() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn tauri_commands_use_arc_managed_acp_session_manager_state() {
+    fn assert_command_signature<'a, F, Fut>(_f: F)
+    where
+        F: Fn(
+            tauri::State<'a, helix_core::db::Db>,
+            tauri::State<'a, std::sync::Arc<helix_core::service::AcpSessionManager>>,
+            String,
+        ) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>> + 'a,
+    {
+    }
+
+    assert_command_signature(helix_acp_harness_lib::commands::delete_project);
+    assert_command_signature(helix_acp_harness_lib::commands::delete_message);
+
+    let commands_src = include_str!("../src/commands.rs");
+    assert!(
+        !commands_src.contains("State<'_, AcpSessionManager>"),
+        "All Tauri commands must extract State<'_, Arc<AcpSessionManager>> to match lib.rs managed state"
+    );
+}

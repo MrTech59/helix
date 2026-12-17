@@ -109,7 +109,7 @@ pub async fn update_project(
 #[tauri::command]
 pub async fn delete_project(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
     service::delete_project(&db, &acp_manager, id).await
@@ -283,7 +283,7 @@ pub async fn list_messages_for_session(
 #[tauri::command]
 pub async fn delete_message(
     db: State<'_, Db>,
-    acp_manager: State<'_, AcpSessionManager>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     id: String,
 ) -> Result<(), String> {
     service::delete_message(&db, &acp_manager, id).await
