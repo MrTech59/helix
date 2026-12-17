@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SessionTabBar from "./SessionTabBar";
 import type { AgentConnection, Project, Session } from "../types";
@@ -102,7 +102,7 @@ describe("SessionTabBar", () => {
   });
 
   it("hides the horizontal scrollbar on the tab strip", () => {
-    const { container } = render(
+    render(
       <SessionTabBar
         openSessions={[projectSession]}
         focusedSessionId="s1"
@@ -114,9 +114,9 @@ describe("SessionTabBar", () => {
       />,
     );
 
-    const header = container.querySelector("header");
-    expect(header!.className).toContain("overflow-x-auto");
-    expect(header!.className).toContain("no-scrollbar");
+    const strip = screen.getByTestId("session-tab-strip");
+    expect(strip.className).toContain("overflow-x-auto");
+    expect(strip.className).toContain("no-scrollbar");
   });
 
   it("shows Quick chat, fallback model, and live status for a standalone tab", () => {
@@ -387,5 +387,246 @@ describe("SessionTabBar", () => {
     expect(closeBtn.className).toContain("w-7");
     expect(closeBtn.className).toContain("opacity-70");
     expect(closeBtn.className).toContain("md:opacity-0");
+  });
+
+  it("gives desktop tabs a uniform flex basis so they shrink evenly down to 50px", () => {
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const focusedTab = screen.getByRole("button", {
+      name: projectSession.title,
+    }).parentElement!;
+    const inactiveTab = screen.getByRole("button", {
+      name: quickChatSession.title,
+    }).parentElement!;
+
+    expect(focusedTab.className).toContain("md:flex-[0_1_200px]");
+    expect(focusedTab.className).toContain("md:min-w-[50px]");
+    expect(inactiveTab.className).toContain("md:flex-[0_1_200px]");
+    expect(inactiveTab.className).toContain("md:min-w-[50px]");
+  });
+
+  it("auto-scrolls the focused tab into view when it is outside the visible strip", () => {
+    const thirdSession: Session = {
+      ...quickChatSession,
+      id: "s3",
+      title: "Offscreen active tab",
+    };
+
+    const { rerender } = render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const strip = screen.getByTestId("session-tab-strip");
+    Object.defineProperty(strip, "clientWidth", {
+      configurable: true,
+      value: 300,
+    });
+    Object.defineProperty(strip, "scrollWidth", {
+      configurable: true,
+      value: 700,
+    });
+    strip.scrollLeft = 0;
+
+    const firstTab = screen.getByRole("button", {
+      name: projectSession.title,
+    }).parentElement!;
+    const thirdTab = screen.getByRole("button", {
+      name: thirdSession.title,
+    }).parentElement!;
+    Object.defineProperty(firstTab, "offsetLeft", {
+      configurable: true,
+      value: 0,
+    });
+    Object.defineProperty(firstTab, "offsetWidth", {
+      configurable: true,
+      value: 150,
+    });
+    Object.defineProperty(thirdTab, "offsetLeft", {
+      configurable: true,
+      value: 520,
+    });
+    Object.defineProperty(thirdTab, "offsetWidth", {
+      configurable: true,
+      value: 150,
+    });
+
+    // Focus off-screen tab to the right -> scrolls right
+    rerender(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession]}
+        focusedSessionId="s3"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+    expect(strip.scrollLeft).toBe(378);
+
+    // Focus off-screen tab to the left -> scrolls back left
+    rerender(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+    expect(strip.scrollLeft).toBe(0);
+  });
+
+  it("shows scroll buttons and all-tabs dropdown only when overflowing, and supports wheel and chevron scrolling", async () => {
+    const user = userEvent.setup();
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    // Not overflowing initially
+    expect(
+      screen.queryByRole("button", { name: "Show all open tabs" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Scroll tabs left" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Scroll tabs right" }),
+    ).not.toBeInTheDocument();
+
+    const strip = screen.getByTestId("session-tab-strip");
+    Object.defineProperty(strip, "clientWidth", {
+      configurable: true,
+      value: 300,
+    });
+    Object.defineProperty(strip, "scrollWidth", {
+      configurable: true,
+      value: 900,
+    });
+    strip.scrollLeft = 0;
+
+    fireEvent(window, new Event("resize"));
+
+    expect(
+      screen.getByRole("button", { name: "Show all open tabs" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Scroll tabs left" }),
+    ).not.toBeInTheDocument();
+    const scrollRightBtn = screen.getByRole("button", {
+      name: "Scroll tabs right",
+    });
+
+    await user.click(scrollRightBtn);
+    expect(strip.scrollLeft).toBe(225);
+    expect(
+      screen.getByRole("button", { name: "Scroll tabs left" }),
+    ).toBeInTheDocument();
+
+    // Vertical mouse wheel scrolls horizontally
+    fireEvent.wheel(strip, { deltaY: 120, deltaX: 0 });
+    expect(strip.scrollLeft).toBe(345);
+
+    await user.click(screen.getByRole("button", { name: "Scroll tabs left" }));
+    expect(strip.scrollLeft).toBe(120);
+  });
+
+  it("opens the searchable all-open-tabs popover with status dot, filtering, switching, and closing", async () => {
+    const user = userEvent.setup();
+    const onSelectSession = vi.fn();
+    const onCloseSession = vi.fn();
+    const onCloseManySessions = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s2: { isLoading: true, hasPendingPermission: true },
+        }}
+        onSelectSession={onSelectSession}
+        onCloseSession={onCloseSession}
+        onCloseManySessions={onCloseManySessions}
+      />,
+    );
+
+    const strip = screen.getByTestId("session-tab-strip");
+    Object.defineProperty(strip, "clientWidth", {
+      configurable: true,
+      value: 200,
+    });
+    Object.defineProperty(strip, "scrollWidth", {
+      configurable: true,
+      value: 600,
+    });
+    fireEvent(window, new Event("resize"));
+
+    // Status dot appears on the overflow trigger when a tab needs attention
+    expect(screen.getByTestId("overflow-tabs-status-dot")).toBeInTheDocument();
+
+    const trigger = screen.getByRole("button", { name: "Show all open tabs" });
+    expect(trigger).toHaveTextContent("2");
+    await user.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "All open tabs" });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(projectSession.title);
+    expect(dialog).toHaveTextContent("Helix Core");
+    expect(dialog).toHaveTextContent(quickChatSession.title);
+    expect(dialog).toHaveTextContent("Quick chat");
+
+    // Filter by project/title
+    const filterInput = screen.getByLabelText("Filter open tabs");
+    await user.type(filterInput, "Quick server");
+    expect(dialog).not.toHaveTextContent(projectSession.title);
+    expect(dialog).toHaveTextContent(quickChatSession.title);
+
+    // Close a tab directly from the popover list
+    await user.click(
+      screen.getByRole("button", {
+        name: `Close tab ${quickChatSession.title} from list`,
+      }),
+    );
+    expect(onCloseSession).toHaveBeenCalledWith("s2");
+
+    // Clear filter and select a tab
+    await user.clear(filterInput);
+    await user.click(
+      within(dialog).getByRole("button", { name: /^Quick server check/i }),
+    );
+    expect(onSelectSession).toHaveBeenCalledWith(quickChatSession);
+    expect(
+      screen.queryByRole("dialog", { name: "All open tabs" }),
+    ).not.toBeInTheDocument();
   });
 });

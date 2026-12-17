@@ -46,4 +46,49 @@ describe("AppTooltipLayer", () => {
       vi.useRealTimers();
     }
   });
+
+  it("right-aligns tooltips near the right viewport edge so they do not wrap into narrow columns", () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 1024,
+      });
+
+      render(
+        <div>
+          <AppTooltipLayer />
+          <button type="button" title="All open tabs (32)">
+            32
+          </button>
+        </div>,
+      );
+
+      const trigger = screen.getByRole("button", { name: "32" });
+      vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue({
+        left: 980,
+        right: 1020,
+        top: 10,
+        bottom: 36,
+        width: 40,
+        height: 26,
+        x: 980,
+        y: 10,
+        toJSON: () => {},
+      });
+
+      fireEvent.mouseOver(trigger);
+      act(() => {
+        vi.advanceTimersByTime(160);
+      });
+
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip).toHaveTextContent("All open tabs (32)");
+      expect(tooltip.className).toContain("w-max");
+      expect(tooltip.style.right).toBe("8px");
+      expect(tooltip.style.left).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

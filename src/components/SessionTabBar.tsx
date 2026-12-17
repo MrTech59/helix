@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   FolderOpen,
   GitBranch,
   Plus,
+  Search,
   Sparkles,
   X,
 } from "lucide-react";
@@ -68,6 +73,19 @@ export default function SessionTabBar({
   );
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const allTabsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const allTabsMenuRef = useRef<HTMLDivElement | null>(null);
+  const allTabsSearchRef = useRef<HTMLInputElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const [isCompactTabs, setIsCompactTabs] = useState(false);
+  const [allTabsMenuPos, setAllTabsMenuPos] = useState<{
+    right: number;
+    top: number;
+  } | null>(null);
+  const [allTabsQuery, setAllTabsQuery] = useState("");
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [dragGhost, setDragGhost] = useState<{
@@ -88,6 +106,140 @@ export default function SessionTabBar({
     width: number;
     height: number;
   } | null>(null);
+
+  const updateScrollState = useCallback(() => {
+    const strip = scrollContainerRef.current;
+    const header = headerRef.current;
+    if (!strip) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      setIsOverflowing(false);
+      setIsCompactTabs(false);
+      return;
+    }
+    const maxScrollLeft = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    const overflowing = maxScrollLeft > 1;
+    setIsOverflowing(overflowing);
+    setCanScrollLeft(strip.scrollLeft > 1);
+    setCanScrollRight(strip.scrollLeft < maxScrollLeft - 1);
+    const availableWidth = header?.clientWidth || strip.clientWidth;
+    setIsCompactTabs(
+      availableWidth > 0 && openSessions.length * 110 > availableWidth,
+    );
+  }, [openSessions.length]);
+
+  useEffect(() => {
+    updateScrollState();
+  }, [updateScrollState, openSessions, focusedSessionId]);
+
+  useEffect(() => {
+    if (!isOverflowing && allTabsMenuPos) {
+      setAllTabsMenuPos(null);
+    }
+  }, [isOverflowing, allTabsMenuPos]);
+
+  useEffect(() => {
+    const strip = scrollContainerRef.current;
+    const header = headerRef.current;
+    if (!strip) return;
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        updateScrollState();
+      });
+      observer.observe(strip);
+      if (header) observer.observe(header);
+    }
+
+    window.addEventListener("resize", updateScrollState);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateScrollState);
+    };
+  }, [updateScrollState, openSessions.length]);
+
+  useEffect(() => {
+    const strip = scrollContainerRef.current;
+    if (!strip) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (strip.scrollWidth <= strip.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        setHoveredTab(null);
+        const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+        strip.scrollLeft = Math.max(
+          0,
+          Math.min(maxScroll, strip.scrollLeft + e.deltaY),
+        );
+        updateScrollState();
+      }
+    };
+
+    strip.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      strip.removeEventListener("wheel", handleWheel);
+    };
+  }, [updateScrollState, openSessions.length]);
+
+  useEffect(() => {
+    if (!focusedSessionId) return;
+    const strip = scrollContainerRef.current;
+    if (!strip) return;
+    const tabEls = Array.from(
+      strip.querySelectorAll<HTMLElement>("[data-session-id]"),
+    );
+    const activeEl = tabEls.find(
+      (el) => el.getAttribute("data-session-id") === focusedSessionId,
+    );
+    if (!activeEl) return;
+
+    const tabLeft = activeEl.offsetLeft;
+    const tabRight = tabLeft + activeEl.offsetWidth;
+    const viewLeft = strip.scrollLeft;
+    const viewRight = viewLeft + strip.clientWidth;
+
+    let targetLeft: number | null = null;
+    if (tabLeft < viewLeft) {
+      targetLeft = Math.max(0, tabLeft - 8);
+    } else if (tabRight > viewRight) {
+      targetLeft = Math.max(0, tabRight - strip.clientWidth + 8);
+    }
+
+    if (targetLeft !== null) {
+      if (typeof strip.scrollTo === "function") {
+        strip.scrollTo({ left: targetLeft, behavior: "smooth" });
+      } else {
+        strip.scrollLeft = targetLeft;
+      }
+      updateScrollState();
+    }
+  }, [focusedSessionId, openSessions, updateScrollState]);
+
+  useEffect(() => {
+    if (!allTabsMenuPos) return;
+    allTabsSearchRef.current?.focus();
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        allTabsMenuRef.current?.contains(target) ||
+        allTabsButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setAllTabsMenuPos(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAllTabsMenuPos(null);
+    };
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [allTabsMenuPos]);
 
   useEffect(() => {
     if (
@@ -158,7 +310,7 @@ export default function SessionTabBar({
 
       if (activeFromIdx === null) return;
 
-      const container = headerRef.current;
+      const container = scrollContainerRef.current;
       if (!container) return;
       const tabEls = Array.from(
         container.querySelectorAll<HTMLElement>("[data-tab-index]"),
@@ -313,167 +465,267 @@ export default function SessionTabBar({
 
   const hoveredMeta = hoveredSession ? resolveMeta(hoveredSession) : null;
 
+  const hasAnyPendingPermission = openSessions.some(
+    (s) => sessionActivity[s.id]?.hasPendingPermission,
+  );
+  const hasAnyLoading = openSessions.some(
+    (s) => sessionActivity[s.id]?.isLoading,
+  );
+  const hasAnyAttention = hasAnyPendingPermission || hasAnyLoading;
+
+  const scrollTabsBy = (direction: -1 | 1) => {
+    const strip = scrollContainerRef.current;
+    if (!strip) return;
+    setHoveredTab(null);
+    const step = Math.max(200, Math.round(strip.clientWidth * 0.75));
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    const nextLeft = Math.max(
+      0,
+      Math.min(maxScroll, strip.scrollLeft + direction * step),
+    );
+    if (typeof strip.scrollTo === "function") {
+      strip.scrollTo({ left: nextLeft, behavior: "smooth" });
+    } else {
+      strip.scrollLeft = nextLeft;
+    }
+    updateScrollState();
+  };
+
+  const normalizedQuery = allTabsQuery.trim().toLowerCase();
+  const filteredOpenSessions = normalizedQuery
+    ? openSessions.filter((s) => {
+        if (s.title.toLowerCase().includes(normalizedQuery)) return true;
+        const proj = s.project_id
+          ? projects.find((p) => p.id === s.project_id)
+          : undefined;
+        const projectLabel = proj?.name ?? "quick chat";
+        return projectLabel.toLowerCase().includes(normalizedQuery);
+      })
+    : openSessions;
+
   return (
     <>
       <header
         ref={headerRef}
-        onScroll={() => setHoveredTab(null)}
-        className="h-10 md:h-9 bg-muted/25 flex items-stretch min-w-0 overflow-x-auto no-scrollbar shrink-0 select-none"
+        className="h-10 md:h-9 bg-muted/25 flex items-stretch min-w-0 shrink-0 select-none"
       >
-        {openSessions.map((s, idx) => {
-          const isFocused = focusedSessionId === s.id;
-          const act = sessionActivity[s.id];
-          const isHovered = hoveredTab?.sessionId === s.id;
-          const isDraggingThis = draggedIdx === idx;
-          const showDropBefore =
-            draggedIdx !== null && dragOverIdx === idx && draggedIdx > idx;
-          const showDropAfter =
-            draggedIdx !== null && dragOverIdx === idx && draggedIdx < idx;
+        {canScrollLeft && (
+          <button
+            type="button"
+            aria-label="Scroll tabs left"
+            title="Scroll tabs left"
+            onClick={() => scrollTabsBy(-1)}
+            className="h-full px-1.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-r border-border/50 border-b border-border transition-colors shrink-0"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+        )}
 
-          return (
-            <div
-              key={s.id}
-              data-tab-index={idx}
-              onPointerEnter={(e) => {
-                lastPointerTypeRef.current = e.pointerType || "mouse";
-              }}
-              onPointerDown={(e) => {
-                lastPointerTypeRef.current = e.pointerType || "mouse";
-                if (e.pointerType === "touch") {
-                  setHoveredTab(null);
-                  return;
-                }
-                if (e.button !== 0 || !onReorderSessions || openSessions.length <= 1) {
-                  return;
-                }
-                const target = e.target as HTMLElement | null;
-                if (target?.closest('button[aria-label^="Close tab"]')) {
-                  return;
-                }
-                const rect = e.currentTarget.getBoundingClientRect();
-                pendingDragRef.current = {
-                  index: idx,
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  offsetX: e.clientX - rect.left,
-                  top: rect.top,
-                  width: rect.width,
-                  height: rect.height,
-                };
-              }}
-              onMouseDown={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                }
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setHoveredTab(null);
-                  setContextMenu(null);
-                  onCloseSession(s.id);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setHoveredTab(null);
-                const vw = typeof window !== "undefined" ? window.innerWidth : 800;
-                const vh = typeof window !== "undefined" ? window.innerHeight : 600;
-                const x = Math.max(8, Math.min(e.clientX, vw - 200));
-                const y = Math.max(8, Math.min(e.clientY, vh - 160));
-                setContextMenu({ sessionId: s.id, x, y });
-              }}
-              onMouseEnter={(e) => {
-                if (!contextMenu && lastPointerTypeRef.current !== "touch") {
-                  showTooltipFor(s.id, e.currentTarget);
-                }
-              }}
-              onMouseLeave={() =>
-                setHoveredTab((prev) =>
-                  prev?.sessionId === s.id ? null : prev,
-                )
-              }
-              onFocus={(e) => {
-                if (lastPointerTypeRef.current !== "touch") {
-                  showTooltipFor(s.id, e.currentTarget);
-                }
-              }}
-              onBlur={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                  setHoveredTab((prev) =>
-                    prev?.sessionId === s.id ? null : prev,
-                  );
-                }
-              }}
-              className={cn(
-                "group relative flex items-center gap-2 pl-3 pr-2 h-full text-xs transition-colors shrink-0 min-w-[110px] max-w-[220px] border-r border-border/50 border-t-2 border-b",
-                isFocused
-                  ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
-                  : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
-                isDraggingThis && "opacity-40",
-              )}
-            >
-              {showDropBefore && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-0 top-0 bottom-0 w-0.5 bg-primary z-20"
-                />
-              )}
-              {showDropAfter && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-primary z-20"
-                />
-              )}
-              {(act?.hasPendingPermission || act?.isLoading) && (
-                <span
-                  data-testid={`tab-status-dot-${s.id}`}
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
-                    act?.hasPendingPermission
-                      ? "bg-amber-500"
-                      : "bg-primary",
-                  )}
-                />
-              )}
-              <button
-                type="button"
-                aria-describedby={
-                  isHovered ? `tab-tooltip-${s.id}` : undefined
-                }
-                onClick={() => {
-                  if (suppressClickRef.current) {
-                    suppressClickRef.current = false;
+        <div
+          ref={scrollContainerRef}
+          data-testid="session-tab-strip"
+          onScroll={() => {
+            setHoveredTab(null);
+            updateScrollState();
+          }}
+          className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar"
+        >
+          {openSessions.map((s, idx) => {
+            const isFocused = focusedSessionId === s.id;
+            const act = sessionActivity[s.id];
+            const isHovered = hoveredTab?.sessionId === s.id;
+            const isDraggingThis = draggedIdx === idx;
+            const showDropBefore =
+              draggedIdx !== null && dragOverIdx === idx && draggedIdx > idx;
+            const showDropAfter =
+              draggedIdx !== null && dragOverIdx === idx && draggedIdx < idx;
+
+            return (
+              <div
+                key={s.id}
+                data-tab-index={idx}
+                data-session-id={s.id}
+                onPointerEnter={(e) => {
+                  lastPointerTypeRef.current = e.pointerType || "mouse";
+                }}
+                onPointerDown={(e) => {
+                  lastPointerTypeRef.current = e.pointerType || "mouse";
+                  if (e.pointerType === "touch") {
+                    setHoveredTab(null);
                     return;
                   }
-                  onSelectSession(s);
+                  if (
+                    e.button !== 0 ||
+                    !onReorderSessions ||
+                    openSessions.length <= 1
+                  ) {
+                    return;
+                  }
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest('button[aria-label^="Close tab"]')) {
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  pendingDragRef.current = {
+                    index: idx,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    offsetX: e.clientX - rect.left,
+                    top: rect.top,
+                    width: rect.width,
+                    height: rect.height,
+                  };
                 }}
-                className="truncate flex-1 text-left"
-              >
-                {s.title}
-              </button>
-              <button
-                type="button"
-                aria-label={`Close tab ${s.title}`}
-                onClick={() => {
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setHoveredTab(null);
+                    setContextMenu(null);
+                    onCloseSession(s.id);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setHoveredTab(null);
+                  setAllTabsMenuPos(null);
+                  const vw =
+                    typeof window !== "undefined" ? window.innerWidth : 800;
+                  const vh =
+                    typeof window !== "undefined" ? window.innerHeight : 600;
+                  const x = Math.max(8, Math.min(e.clientX, vw - 200));
+                  const y = Math.max(8, Math.min(e.clientY, vh - 160));
+                  setContextMenu({ sessionId: s.id, x, y });
+                }}
+                onMouseEnter={(e) => {
+                  if (
+                    !contextMenu &&
+                    !allTabsMenuPos &&
+                    lastPointerTypeRef.current !== "touch"
+                  ) {
+                    showTooltipFor(s.id, e.currentTarget);
+                  }
+                }}
+                onMouseLeave={() =>
                   setHoveredTab((prev) =>
                     prev?.sessionId === s.id ? null : prev,
-                  );
-                  onCloseSession(s.id);
+                  )
+                }
+                onFocus={(e) => {
+                  if (
+                    !allTabsMenuPos &&
+                    lastPointerTypeRef.current !== "touch"
+                  ) {
+                    showTooltipFor(s.id, e.currentTarget);
+                  }
+                }}
+                onBlur={(e) => {
+                  if (
+                    !e.currentTarget.contains(e.relatedTarget as Node | null)
+                  ) {
+                    setHoveredTab((prev) =>
+                      prev?.sessionId === s.id ? null : prev,
+                    );
+                  }
                 }}
                 className={cn(
-                  "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                  "group relative flex items-center h-full text-xs transition-colors shrink-0 min-w-[110px] max-w-[220px] md:flex-[0_1_200px] md:min-w-[50px] border-r border-border/50 border-t-2 border-b",
+                  isCompactTabs
+                    ? "gap-2 pl-3 pr-2 md:gap-1 md:px-1.5"
+                    : "gap-2 pl-3 pr-2",
                   isFocused
-                    ? "opacity-80 md:opacity-70 hover:opacity-100"
-                    : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                    ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
+                    : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+                  isDraggingThis && "opacity-40",
                 )}
               >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          );
-        })}
+                {showDropBefore && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 top-0 bottom-0 w-0.5 bg-primary z-20"
+                  />
+                )}
+                {showDropAfter && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-primary z-20"
+                  />
+                )}
+                {(act?.hasPendingPermission || act?.isLoading) && (
+                  <span
+                    data-testid={`tab-status-dot-${s.id}`}
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
+                      act?.hasPendingPermission
+                        ? "bg-amber-500"
+                        : "bg-primary",
+                    )}
+                  />
+                )}
+                <button
+                  type="button"
+                  aria-describedby={
+                    isHovered ? `tab-tooltip-${s.id}` : undefined
+                  }
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    onSelectSession(s);
+                  }}
+                  className="truncate flex-1 min-w-0 text-left"
+                >
+                  {s.title}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Close tab ${s.title}`}
+                  onClick={() => {
+                    setHoveredTab((prev) =>
+                      prev?.sessionId === s.id ? null : prev,
+                    );
+                    onCloseSession(s.id);
+                  }}
+                  className={cn(
+                    "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                    isFocused
+                      ? cn(
+                          "opacity-80 md:opacity-70 hover:opacity-100",
+                          isCompactTabs &&
+                            "md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 md:absolute md:right-1 md:bg-background/90 md:shadow-sm",
+                        )
+                      : cn(
+                          "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                          isCompactTabs &&
+                            "md:absolute md:right-1 md:bg-background/90 md:shadow-sm",
+                        ),
+                  )}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {canScrollRight && (
+          <button
+            type="button"
+            aria-label="Scroll tabs right"
+            title="Scroll tabs right"
+            onClick={() => scrollTabsBy(1)}
+            className="h-full px-1.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-l border-border/50 border-b border-border transition-colors shrink-0"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+
         {onNewTab && (
           <button
             type="button"
@@ -485,10 +737,64 @@ export default function SessionTabBar({
             <Plus className="h-3.5 w-3.5" />
           </button>
         )}
-        <div aria-hidden="true" className="flex-1 min-w-2 border-b border-border" />
+
+        {isOverflowing && (
+          <button
+            ref={allTabsButtonRef}
+            type="button"
+            aria-label="Show all open tabs"
+            aria-expanded={Boolean(allTabsMenuPos)}
+            aria-haspopup="dialog"
+            title={`All open tabs (${openSessions.length})`}
+            onClick={() => {
+              setHoveredTab(null);
+              setContextMenu(null);
+              if (allTabsMenuPos) {
+                setAllTabsMenuPos(null);
+                return;
+              }
+              const rect = allTabsButtonRef.current?.getBoundingClientRect();
+              const vw =
+                typeof window !== "undefined" ? window.innerWidth : 800;
+              const right = rect ? Math.max(8, vw - rect.right) : 8;
+              const top = rect ? rect.bottom + 4 : 40;
+              setAllTabsQuery("");
+              setAllTabsMenuPos({ right, top });
+            }}
+            className={cn(
+              "h-full px-2 flex items-center gap-1 text-xs border-l border-border/50 border-b border-border transition-colors shrink-0",
+              allTabsMenuPos
+                ? "bg-background text-foreground"
+                : "text-muted-foreground hover:text-foreground hover:bg-background/40",
+            )}
+          >
+            {hasAnyAttention && (
+              <span
+                data-testid="overflow-tabs-status-dot"
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
+                  hasAnyPendingPermission ? "bg-amber-500" : "bg-primary",
+                )}
+              />
+            )}
+            <span className="tabular-nums font-medium">
+              {openSessions.length}
+            </span>
+            <ChevronDown className="h-3 w-3 shrink-0" />
+          </button>
+        )}
+
+        <div
+          aria-hidden="true"
+          className="flex-1 min-w-0 border-b border-border"
+        />
       </header>
 
-      {!contextMenu && hoveredTab && hoveredSession && hoveredMeta && (
+      {!contextMenu &&
+        !allTabsMenuPos &&
+        hoveredTab &&
+        hoveredSession &&
+        hoveredMeta && (
         <div
           id={`tab-tooltip-${hoveredSession.id}`}
           role="tooltip"
@@ -638,6 +944,127 @@ export default function SessionTabBar({
             </div>
           );
         })()}
+
+      {allTabsMenuPos && (
+        <div
+          ref={allTabsMenuRef}
+          role="dialog"
+          aria-label="All open tabs"
+          style={{ right: allTabsMenuPos.right, top: allTabsMenuPos.top }}
+          className="fixed z-50 w-80 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-card text-card-foreground shadow-xl overflow-hidden text-xs"
+        >
+          <div className="px-3 py-2 border-b border-border flex items-center gap-2">
+            <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <input
+              ref={allTabsSearchRef}
+              type="text"
+              value={allTabsQuery}
+              onChange={(e) => setAllTabsQuery(e.target.value)}
+              placeholder="Filter open tabs…"
+              aria-label="Filter open tabs"
+              className="w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+            />
+          </div>
+          <div className="max-h-[min(60vh,28rem)] overflow-y-auto py-1">
+            {filteredOpenSessions.length === 0 ? (
+              <div className="px-3 py-4 text-center text-muted-foreground">
+                No matching tabs
+              </div>
+            ) : (
+              filteredOpenSessions.map((s) => {
+                const isFocused = focusedSessionId === s.id;
+                const act = sessionActivity[s.id];
+                const proj = s.project_id
+                  ? projects.find((p) => p.id === s.project_id)
+                  : undefined;
+
+                return (
+                  <div
+                    key={s.id}
+                    className={cn(
+                      "group flex items-center gap-2 px-3 py-1.5 transition-colors",
+                      isFocused
+                        ? "bg-accent text-accent-foreground font-medium"
+                        : "hover:bg-accent/60 text-foreground",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllTabsMenuPos(null);
+                        onSelectSession(s);
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                    >
+                      <span className="w-3 flex items-center justify-center shrink-0">
+                        {act?.hasPendingPermission || act?.isLoading ? (
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full animate-pulse",
+                              act?.hasPendingPermission
+                                ? "bg-amber-500"
+                                : "bg-primary",
+                            )}
+                          />
+                        ) : isFocused ? (
+                          <Check className="h-3 w-3 text-primary" />
+                        ) : null}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{s.title}</span>
+                        <span className="block truncate text-[11px] text-muted-foreground font-normal">
+                          {proj ? proj.name : "Quick chat"}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Close tab ${s.title} from list`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseSession(s.id);
+                      }}
+                      className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground opacity-60 group-hover:opacity-100 transition-opacity shrink-0"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {openSessions.length > 1 && (
+            <div className="border-t border-border px-3 py-2 flex items-center justify-between gap-2 bg-muted/20">
+              <button
+                type="button"
+                disabled={!focusedSessionId}
+                onClick={() => {
+                  if (!focusedSessionId) return;
+                  const otherIds = openSessions
+                    .filter((s) => s.id !== focusedSessionId)
+                    .map((s) => s.id);
+                  setAllTabsMenuPos(null);
+                  closeBatch(otherIds);
+                }}
+                className="text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors"
+              >
+                Close other tabs
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const allIds = openSessions.map((s) => s.id);
+                  setAllTabsMenuPos(null);
+                  closeBatch(allIds);
+                }}
+                className="text-[11px] text-destructive hover:underline transition-colors"
+              >
+                Close all
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {draggedIdx !== null && dragGhost && openSessions[draggedIdx] && (
         <div

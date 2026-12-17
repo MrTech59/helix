@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 
 interface TooltipState {
   text: string;
-  left: number;
+  left?: number;
+  right?: number;
   top: number;
+  align: "left" | "center" | "right";
   placement: "top" | "bottom";
 }
 
@@ -80,17 +82,32 @@ export default function AppTooltipLayer() {
           typeof window !== "undefined" ? window.innerWidth : 1024;
         const placement: "top" | "bottom" = rect.top < 44 ? "bottom" : "top";
         const centerX = rect.left + rect.width / 2;
-        const clampedLeft = Math.max(
-          12,
-          Math.min(centerX, Math.max(12, viewportWidth - 12)),
-        );
         const top = placement === "top" ? rect.top - 8 : rect.bottom + 8;
-        setTooltip({
-          text: rawTitle,
-          left: clampedLeft,
-          top,
-          placement,
-        });
+        if (centerX > viewportWidth - 140) {
+          setTooltip({
+            text: rawTitle,
+            right: Math.max(8, viewportWidth - rect.right),
+            top,
+            align: "right",
+            placement,
+          });
+        } else if (centerX < 140) {
+          setTooltip({
+            text: rawTitle,
+            left: Math.max(8, rect.left),
+            top,
+            align: "left",
+            placement,
+          });
+        } else {
+          setTooltip({
+            text: rawTitle,
+            left: centerX,
+            top,
+            align: "center",
+            placement,
+          });
+        }
       };
 
       if (immediate) {
@@ -160,18 +177,25 @@ export default function AppTooltipLayer() {
 
   if (!tooltip) return null;
 
+  const transform =
+    tooltip.align === "center"
+      ? tooltip.placement === "top"
+        ? "translate(-50%, -100%)"
+        : "translate(-50%, 0)"
+      : tooltip.placement === "top"
+        ? "translateY(-100%)"
+        : undefined;
+
   return (
     <div
       role="tooltip"
       style={{
         left: tooltip.left,
+        right: tooltip.right,
         top: tooltip.top,
-        transform:
-          tooltip.placement === "top"
-            ? "translate(-50%, -100%)"
-            : "translate(-50%, 0)",
+        transform,
       }}
-      className="fixed z-[9999] pointer-events-none rounded-lg bg-popover text-popover-foreground px-2.5 py-1 text-[11px] font-medium leading-snug shadow-xl border border-border max-w-[260px] break-words"
+      className="fixed z-[9999] pointer-events-none w-max max-w-[260px] rounded-lg bg-popover text-popover-foreground px-2.5 py-1 text-[11px] font-medium leading-snug shadow-xl border border-border break-words"
     >
       {tooltip.text}
     </div>
