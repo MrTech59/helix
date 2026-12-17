@@ -1897,96 +1897,88 @@ function App() {
               );
             };
 
-            const colSeparator = (
+            const isSinglePane =
+              layoutMode === "single" || visibleSessions.length === 1;
+            const paneCount = isSinglePane ? 1 : visibleSessions.length;
+            const hasTwoCols = paneCount >= 2;
+            const hasTwoRows = paneCount >= 3;
+
+            const gridStyle: React.CSSProperties = {
+              gridTemplateColumns: hasTwoCols
+                ? `minmax(0, ${splitColRatio}fr) 4px minmax(0, ${100 - splitColRatio}fr)`
+                : "minmax(0, 1fr)",
+              gridTemplateRows: hasTwoRows
+                ? `minmax(0, ${splitRowRatio}fr) 4px minmax(0, ${100 - splitRowRatio}fr)`
+                : "minmax(0, 1fr)",
+            };
+
+            const getPaneGridStyle = (index: number): React.CSSProperties => {
+              if (paneCount === 1) {
+                return { gridColumn: "1", gridRow: "1" };
+              }
+              if (paneCount === 2) {
+                return {
+                  gridColumn: index === 0 ? "1" : "3",
+                  gridRow: "1",
+                };
+              }
+              if (index === 0) return { gridColumn: "1", gridRow: "1" };
+              if (index === 1) return { gridColumn: "3", gridRow: "1" };
+              if (index === 2) {
+                return {
+                  gridColumn: paneCount >= 4 ? "1" : "1 / -1",
+                  gridRow: "3",
+                };
+              }
+              return { gridColumn: "3", gridRow: "3" };
+            };
+
+            const renderColSeparator = (key: string, gridRow: string) => (
               <div
+                key={key}
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize chat panes"
                 title="Drag to resize (double-click to reset)"
                 onMouseDown={startSplitColResize}
                 onDoubleClick={() => setSplitColRatio(50)}
-                className="w-1 cursor-col-resize bg-border hover:bg-primary/60 active:bg-primary transition-colors shrink-0"
+                style={{ gridColumn: "2", gridRow }}
+                className="w-1 h-full cursor-col-resize bg-border hover:bg-primary/60 active:bg-primary transition-colors"
               />
             );
 
             const rowSeparator = (
               <div
+                key="__tile-row-sep"
                 role="separator"
                 aria-orientation="horizontal"
                 aria-label="Resize chat rows"
                 title="Drag to resize (double-click to reset)"
                 onMouseDown={startSplitRowResize}
                 onDoubleClick={() => setSplitRowRatio(50)}
-                className="h-1 cursor-row-resize bg-border hover:bg-primary/60 active:bg-primary transition-colors shrink-0"
+                style={{ gridColumn: "1 / -1", gridRow: "2" }}
+                className="h-1 w-full cursor-row-resize bg-border hover:bg-primary/60 active:bg-primary transition-colors"
               />
             );
 
             return (
               <div
                 ref={tilesContainerRef}
+                style={gridStyle}
                 className={cn(
-                  "h-full w-full flex flex-col min-h-0 min-w-0 bg-background",
+                  "h-full w-full grid min-h-0 min-w-0 bg-background",
                   layoutMode !== "single" &&
                     visibleSessions.length > 1 &&
                     "p-0.5",
                 )}
               >
-                {layoutMode === "single" || visibleSessions.length === 1 ? (
-                  renderSessionPane(visibleSessions[0], undefined, "flex-1")
-                ) : visibleSessions.length === 2 ? (
-                  <div className="flex-1 flex min-h-0 min-w-0">
-                    {renderSessionPane(
-                      visibleSessions[0],
-                      { width: `${splitColRatio}%` },
-                      "shrink-0",
-                    )}
-                    {colSeparator}
-                    {renderSessionPane(visibleSessions[1], undefined, "flex-1")}
-                  </div>
-                ) : (
-                  <>
-                    <div
-                      style={{ height: `${splitRowRatio}%` }}
-                      className="shrink-0 flex min-h-0 min-w-0"
-                    >
-                      {renderSessionPane(
-                        visibleSessions[0],
-                        { width: `${splitColRatio}%` },
-                        "shrink-0",
-                      )}
-                      {colSeparator}
-                      {renderSessionPane(
-                        visibleSessions[1],
-                        undefined,
-                        "flex-1",
-                      )}
-                    </div>
-                    {rowSeparator}
-                    <div className="flex-1 flex min-h-0 min-w-0">
-                      {visibleSessions.length >= 4 ? (
-                        <>
-                          {renderSessionPane(
-                            visibleSessions[2],
-                            { width: `${splitColRatio}%` },
-                            "shrink-0",
-                          )}
-                          {colSeparator}
-                          {renderSessionPane(
-                            visibleSessions[3],
-                            undefined,
-                            "flex-1",
-                          )}
-                        </>
-                      ) : (
-                        renderSessionPane(
-                          visibleSessions[2],
-                          undefined,
-                          "flex-1",
-                        )
-                      )}
-                    </div>
-                  </>
+                {visibleSessions.map((sess, idx) =>
+                  renderSessionPane(sess, getPaneGridStyle(idx)),
                 )}
+                {hasTwoCols && renderColSeparator("__tile-col-sep-top", "1")}
+                {hasTwoRows && rowSeparator}
+                {paneCount >= 4 &&
+                  renderColSeparator("__tile-col-sep-bottom", "3")}
                 {draggedTileId && tileDragCursor && (
                   <div
                     aria-hidden="true"

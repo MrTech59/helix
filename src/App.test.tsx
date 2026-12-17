@@ -902,21 +902,151 @@ describe("App", () => {
     const separator = await screen.findByRole("separator", {
       name: "Resize chat panes",
     });
-    const leftPane = separator.previousElementSibling as HTMLElement;
+    const gridContainer = separator.parentElement as HTMLElement;
+    const leftPane = gridContainer.querySelector(
+      '[data-tile-session-id="s1"]',
+    ) as HTMLElement;
     expect(leftPane).not.toHaveClass("rounded-xl");
-    expect(leftPane.style.width).toBe("50%");
+    expect(gridContainer.style.gridTemplateColumns).toBe(
+      "minmax(0, 50fr) 4px minmax(0, 50fr)",
+    );
 
     // In jsdom, container width falls back to 1000px when rect width is 0, so +150px => +15%
     fireEvent.mouseDown(separator, { clientX: 500 });
     fireEvent.mouseMove(window, { clientX: 650 });
     fireEvent.mouseUp(window);
 
-    expect(leftPane.style.width).toBe("65%");
+    expect(gridContainer.style.gridTemplateColumns).toBe(
+      "minmax(0, 65fr) 4px minmax(0, 35fr)",
+    );
     expect(localStorage.getItem("helix_split_col_ratio")).toBe("65");
 
     fireEvent.doubleClick(separator);
-    expect(leftPane.style.width).toBe("50%");
+    expect(gridContainer.style.gridTemplateColumns).toBe(
+      "minmax(0, 50fr) 4px minmax(0, 50fr)",
+    );
     expect(localStorage.getItem("helix_split_col_ratio")).toBe("50");
+  });
+
+  it("keeps existing chat panes mounted without refetching when tile count changes (1 -> 2 -> 3 -> 2 -> 1)", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Pane One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "s2",
+        project_id: "p1",
+        title: "Pane Two",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "s3",
+        project_id: "p1",
+        title: "Pane Three",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    const { container } = render(<App />);
+
+    // 1 pane: open Pane One
+    await user.click(await screen.findByText("Pane One"));
+    await waitFor(() => {
+      expect(container.querySelector('[data-tile-session-id="s1"]')).not.toBeNull();
+    });
+    const s1TileEl = container.querySelector('[data-tile-session-id="s1"]');
+    const s1InitialFetches = vi
+      .mocked(api.listMessagesForSession)
+      .mock.calls.filter(([id]) => id === "s1").length;
+    expect(s1InitialFetches).toBeGreaterThanOrEqual(1);
+
+    // 1 -> 2 panes: tile Pane Two
+    await user.click(screen.getByRole("button", { name: "Tile Pane Two" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-tile-session-id="s2"]')).not.toBeNull();
+    });
+    const s2TileEl = container.querySelector('[data-tile-session-id="s2"]');
+    expect(container.querySelector('[data-tile-session-id="s1"]')).toBe(s1TileEl);
+    expect(
+      vi.mocked(api.listMessagesForSession).mock.calls.filter(([id]) => id === "s1")
+        .length,
+    ).toBe(s1InitialFetches);
+
+    const s2InitialFetches = vi
+      .mocked(api.listMessagesForSession)
+      .mock.calls.filter(([id]) => id === "s2").length;
+    expect(s2InitialFetches).toBeGreaterThanOrEqual(1);
+
+    // 2 -> 3 panes: tile Pane Three
+    await user.click(screen.getByRole("button", { name: "Tile Pane Three" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-tile-session-id="s3"]')).not.toBeNull();
+    });
+    expect(container.querySelector('[data-tile-session-id="s1"]')).toBe(s1TileEl);
+    expect(container.querySelector('[data-tile-session-id="s2"]')).toBe(s2TileEl);
+    expect(
+      vi.mocked(api.listMessagesForSession).mock.calls.filter(([id]) => id === "s1")
+        .length,
+    ).toBe(s1InitialFetches);
+    expect(
+      vi.mocked(api.listMessagesForSession).mock.calls.filter(([id]) => id === "s2")
+        .length,
+    ).toBe(s2InitialFetches);
+
+    // 3 -> 2 panes: close Pane Three
+    const s3TileEl = container.querySelector('[data-tile-session-id="s3"]') as HTMLElement;
+    await user.click(within(s3TileEl).getByRole("button", { name: "Close session" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-tile-session-id="s3"]')).toBeNull();
+    });
+    expect(container.querySelector('[data-tile-session-id="s1"]')).toBe(s1TileEl);
+    expect(container.querySelector('[data-tile-session-id="s2"]')).toBe(s2TileEl);
+    expect(
+      vi.mocked(api.listMessagesForSession).mock.calls.filter(([id]) => id === "s1")
+        .length,
+    ).toBe(s1InitialFetches);
+    expect(
+      vi.mocked(api.listMessagesForSession).mock.calls.filter(([id]) => id === "s2")
+        .length,
+    ).toBe(s2InitialFetches);
+
+    // 2 -> 1 pane: close Pane Two
+    await user.click(within(s2TileEl as HTMLElement).getByRole("button", { name: "Close session" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-tile-session-id="s2"]')).toBeNull();
+    });
+    expect(container.querySelector('[data-tile-session-id="s1"]')).toBe(s1TileEl);
+    expect(
+      vi.mocked(api.listMessagesForSession).mock.calls.filter(([id]) => id === "s1")
+        .length,
+    ).toBe(s1InitialFetches);
   });
 
   it("shows update banner and title bar button when an app update is available, keeping button after banner dismiss", async () => {

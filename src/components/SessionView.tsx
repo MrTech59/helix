@@ -4164,7 +4164,10 @@ export default function SessionView({
               variant="ghost"
               size="icon"
               aria-label="Close session"
-              onClick={onClose}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+              }}
               className={compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7"}
             >
               <X className="h-3.5 w-3.5" />
