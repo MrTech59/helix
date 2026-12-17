@@ -536,9 +536,43 @@ function App() {
     }
   };
 
+  const touchSessionTimestamp = (sessionId: string) => {
+    const nowIso = new Date().toISOString();
+    setOpenSessions((prev) =>
+      prev.some((item) => item.id === sessionId)
+        ? prev.map((item) =>
+            item.id === sessionId ? { ...item, updated_at: nowIso } : item,
+          )
+        : prev,
+    );
+    setStandaloneSessions((prev) =>
+      prev.some((item) => item.id === sessionId)
+        ? prev.map((item) =>
+            item.id === sessionId ? { ...item, updated_at: nowIso } : item,
+          )
+        : prev,
+    );
+    setSessionsByProject((prev) => {
+      let changed = false;
+      const next: Record<string, Session[]> = {};
+      for (const [pid, list] of Object.entries(prev)) {
+        if (list.some((item) => item.id === sessionId)) {
+          changed = true;
+          next[pid] = list.map((item) =>
+            item.id === sessionId ? { ...item, updated_at: nowIso } : item,
+          );
+        } else {
+          next[pid] = list;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
   useEffect(() => {
     if (needsWebPairing) return;
     let active = true;
+    const touchedInFlightTurns = new Set<string>();
     const unlisteners: Array<() => void> = [];
     const register = (promise: Promise<() => void>) => {
       promise
@@ -575,7 +609,18 @@ function App() {
           (payload.type === "subagentUpdate" &&
             payload.subagent?.status === "running");
         const ends = payload.type === "stop" || payload.type === "error";
+        if (payload.type === "compactionUpdate") {
+          touchSessionTimestamp(sessionId);
+        }
         if (!startsOrStreams && !ends) return;
+
+        if (startsOrStreams && !touchedInFlightTurns.has(sessionId)) {
+          touchedInFlightTurns.add(sessionId);
+          touchSessionTimestamp(sessionId);
+        } else if (ends) {
+          touchedInFlightTurns.delete(sessionId);
+          touchSessionTimestamp(sessionId);
+        }
 
         setSessionActivity((prev) => {
           const existing = prev[sessionId];
@@ -600,6 +645,7 @@ function App() {
       backendListen<TeamworkRun>("teamwork:run_updated", (event) => {
         const run = event.payload;
         if (!run?.session_id) return;
+        touchSessionTimestamp(run.session_id);
         const working = isTeamworkStatusWorking(run.status);
         setSessionActivity((prev) => {
           const existing = prev[run.session_id];

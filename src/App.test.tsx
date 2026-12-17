@@ -1552,4 +1552,74 @@ describe("App", () => {
       );
     });
   });
+
+  it("updates session updated_at in Recent sidebar immediately on prompt-update activity", async () => {
+    const listeners: Record<string, Array<(e: { payload: unknown }) => void>> =
+      {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      (listeners[eventName] ??= []).push(
+        cb as (e: { payload: unknown }) => void,
+      );
+      return () => {};
+    });
+
+    const olderIso = new Date(Date.now() - 15 * 60_000).toISOString();
+    const newerIso = new Date(Date.now() - 5 * 60_000).toISOString();
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        instructions: "",
+        working_dir: "/tmp",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: olderIso,
+        updated_at: olderIso,
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s-old",
+        project_id: "p1",
+        title: "Older Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: olderIso,
+        updated_at: olderIso,
+      },
+      {
+        id: "s-mid",
+        project_id: "p1",
+        title: "Middle Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: newerIso,
+        updated_at: newerIso,
+      },
+    ]);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Older Chat")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Recent$/i }));
+    expect(screen.getByText("15m")).toBeInTheDocument();
+
+    for (const cb of listeners["prompt-update"] ?? []) {
+      cb({
+        payload: {
+          session_id: "s-old",
+          type: "stop",
+          stop_reason: "end_turn",
+        },
+      });
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText("now")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("15m")).toBeNull();
+  });
 });
