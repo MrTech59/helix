@@ -24,7 +24,7 @@ You can view and revoke **Paired devices** at any time from the same panel.
 
 ## Option 2: Standalone Headless Server (`helix-server`)
 
-For headless Linux boxes, home servers, or cloud VMs (no GUI libraries, Rust, or Node toolchain required), download the standalone archive from [GitHub Releases](https://github.com/jodendaal/helix-acp-harness/releases/latest):
+For headless Linux boxes, home servers, or cloud VMs (no GUI libraries, Rust, or Node toolchain required), download the standalone archive from [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest):
 
 - **Linux (x64)**: `helix-server-linux-x64.tar.gz`
 - **macOS (Apple Silicon)**: `helix-server-macos-arm64.tar.gz`
@@ -35,7 +35,7 @@ Each archive includes the `helix-server` binary and the pre-built `dist/` web UI
 
 ```bash
 # Quick start on a headless Linux box
-curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
 tar -xzf helix-server-linux-x64.tar.gz
 cd helix-server-linux-x64
 ./helix-server --host 0.0.0.0 --port 7878

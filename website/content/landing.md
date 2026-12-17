@@ -2,7 +2,7 @@
 
 <!-- Page Metadata -->
 - **Product**: Helix (ACP Agent Harness)
-- **Repository**: https://github.com/jodendaal/helix-acp-harness
+- **Repository**: https://github.com/toolsmith-dev/helix
 - **Stack**: Tauri v2 · React 19 · TypeScript · Rust (`helix-core` / `helix-server`) · SQLite
 - **Tagline**: Stop juggling incompatible AI coding tools. Orchestrate every ACP agent, run multi-model Agent Teamwork, and reconnect from anywhere.
 
@@ -15,7 +15,7 @@
 - **Subheadline**: Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.
 - **Primary CTA**: Get Started (`docs/getting-started`)
 - **Secondary CTA**: Watch Demos (`#demos`)
-- **Tertiary Link**: Star on GitHub (`https://github.com/jodendaal/helix-acp-harness`)
+- **Tertiary Link**: Star on GitHub (`https://github.com/toolsmith-dev/helix`)
 
 ### Hero Media
 - **Video**: `media/demo-unified-harness.mp4`
@@ -91,10 +91,10 @@ Install the precompiled Helix desktop app from GitHub Releases or run the standa
 ```bash
 # Desktop App (macOS, Linux, Windows)
 # Download .dmg, .deb / .AppImage / .rpm, or .exe / .msi from GitHub Releases
-# https://github.com/jodendaal/helix-acp-harness/releases/latest
+# https://github.com/toolsmith-dev/helix/releases/latest
 
 # Standalone Headless Server (Linux x64 — includes pre-built dist/ web UI)
-curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
 tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
 ./helix-server --host 0.0.0.0 --port 7878
 ```

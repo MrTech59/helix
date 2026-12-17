@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { App, resolveRoute } from './App';
 import { withBase } from './lib/media';
 
-const SITE_ORIGIN = 'https://jodendaal.github.io';
+const SITE_ORIGIN = 'https://toolsmith-dev.github.io';
 
 function escapeAttr(val: string): string {
   return val
@@ -25,7 +25,7 @@ export function render(routePath: string) {
     routePath === '/' ? withBase('') : withBase(routePath.replace(/^\/+/, ''));
   const canonicalUrl = `${SITE_ORIGIN}${canonicalPath}`;
   const ogImageUrl = `${SITE_ORIGIN}${withBase('media/demo-unified-harness-poster.png')}`;
-  const ogImageAlt = `${route.title} — Helix ACP Harness preview`;
+  const ogImageAlt = `${route.title} — Helix preview`;
 
   const head = [
     `<link rel="canonical" href="${escapeAttr(canonicalUrl)}" />`,

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
-const basePath = process.env.VITE_BASE_PATH || '/helix-acp-harness/';
+const basePath = process.env.VITE_BASE_PATH || '/helix/';
 
 const docsIndex = JSON.parse(
   fs.readFileSync(path.join(rootDir, 'content', 'docs', 'index.json'), 'utf-8')

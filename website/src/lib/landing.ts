@@ -1,10 +1,10 @@
 import landingRaw from '../../content/landing.md?raw';
 
-export const REPO_URL = 'https://github.com/jodendaal/helix-acp-harness';
-export const RELEASES_URL = 'https://github.com/jodendaal/helix-acp-harness/releases/latest';
-export const SITE_TITLE = 'Helix — One Unified Harness for Every ACP Coding Agent';
+export const REPO_URL = 'https://github.com/toolsmith-dev/helix';
+export const RELEASES_URL = 'https://github.com/toolsmith-dev/helix/releases/latest';
+export const SITE_TITLE = 'Helix — One Unified Workspace for Every Coding Agent';
 export const SITE_DESCRIPTION =
-  'Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from anywhere.';
+  'Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and other coding agents in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from anywhere.';
 
 export type WhyHelixIconKey = 'terminal' | 'cpu' | 'wifi-off';
 
@@ -232,7 +232,7 @@ export const CAPABILITIES: CapabilityRow[] = [
   },
 ];
 
-export const QUICKSTART_SERVER_CMD = `curl -LO https://github.com/jodendaal/helix-acp-harness/releases/latest/download/helix-server-linux-x64.tar.gz
+export const QUICKSTART_SERVER_CMD = `curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
 tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
 ./helix-server --host 0.0.0.0 --port 7878`;
 

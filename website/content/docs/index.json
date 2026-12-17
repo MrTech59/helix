@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "repository": "https://github.com/jodendaal/helix-acp-harness",
-  "basePath": "/helix-acp-harness/",
+  "repository": "https://github.com/toolsmith-dev/helix",
+  "basePath": "/helix/",
   "articles": [
     {
       "slug": "getting-started",

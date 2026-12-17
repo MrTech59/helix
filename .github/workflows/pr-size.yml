@@ -1,0 +1,51 @@
+name: PR Size
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  label-size:
+    name: Label PR size
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Apply size label
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const total = (pr.additions || 0) + (pr.deletions || 0);
+
+            let sizeLabel = "size/XL";
+            if (total < 30) sizeLabel = "size/XS";
+            else if (total < 150) sizeLabel = "size/S";
+            else if (total < 500) sizeLabel = "size/M";
+            else if (total < 1000) sizeLabel = "size/L";
+
+            const allSizeLabels = ["size/XS", "size/S", "size/M", "size/L", "size/XL"];
+            const currentLabels = (pr.labels || []).map((l) => l.name);
+
+            for (const lbl of currentLabels) {
+              if (allSizeLabels.includes(lbl) && lbl !== sizeLabel) {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  name: lbl,
+                });
+              }
+            }
+
+            if (!currentLabels.includes(sizeLabel)) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                labels: [sizeLabel],
+              });
+            }
