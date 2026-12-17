@@ -82,8 +82,23 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         &existing
     ));
     assert!(is_preset_already_configured(
+        "omp",
+        "/usr/local/bin/omp",
+        &["acp".to_string()],
+        &existing
+    ));
+    assert!(is_preset_already_configured(
         "claude-code",
         "/usr/local/bin/npx",
+        &[
+            "-y".to_string(),
+            "@agentclientprotocol/claude-agent-acp".to_string()
+        ],
+        &existing
+    ));
+    assert!(is_preset_already_configured(
+        "claude-code",
+        r"C:\Program Files\nodejs\NPX.CMD",
         &[
             "-y".to_string(),
             "@agentclientprotocol/claude-agent-acp".to_string()

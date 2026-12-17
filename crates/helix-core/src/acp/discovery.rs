@@ -429,10 +429,11 @@ async fn probe_cli_version(executable: &str) -> Option<String> {
 }
 
 fn normalized_command_stem(cmd: &str) -> String {
-    let trimmed = cmd.trim();
-    let base = Path::new(trimmed)
-        .file_name()
-        .and_then(|s| s.to_str())
+    let trimmed = cmd.trim().trim_end_matches(['/', '\\']);
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
         .unwrap_or(trimmed);
     let lower = base.to_ascii_lowercase();
     for ext in [".exe", ".cmd", ".bat", ".com"] {
