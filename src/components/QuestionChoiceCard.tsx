@@ -90,6 +90,27 @@ function parseMarkdownBracketChoices(content: string): ParsedQuestion[] {
   ];
 }
 
+function hasRecordedQuestionAnswer(output: unknown): boolean {
+  if (typeof output !== "string") return false;
+  const trimmed = output.trim();
+  if (!trimmed) return false;
+  // ACP ask_question responses return structured answer lines like "A1: ..."
+  if (/^A\d+:/m.test(trimmed)) return true;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      ("answers" in parsed || "answer" in parsed || "selected" in parsed)
+    ) {
+      return true;
+    }
+  } catch {
+    // not JSON
+  }
+  return false;
+}
+
 export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -104,14 +125,20 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
   for (let i = tail.length - 1; i >= 0; i--) {
     const msg = tail[i];
     if (msg.role !== "tool") continue;
+    // Only the latest tool call in the turn can still be awaiting a user answer;
+    // if subsequent tool calls ran after ask_question, the question was already answered.
     try {
       const tc = JSON.parse(msg.content) as {
         name?: string;
         title?: string;
         command?: string;
+        output?: string;
       };
       const label = `${tc.name ?? ""} ${tc.title ?? ""}`;
       if (/ask.*question/i.test(label) || tc.command?.includes('"questions"')) {
+        if (hasRecordedQuestionAnswer(tc.output)) {
+          break;
+        }
         if (typeof tc.command === "string") {
           const parsed = parseQuestionsFromToolCommand(tc.command);
           if (parsed.length > 0) return parsed;
@@ -120,6 +147,7 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
     } catch {
       // ignore invalid tool JSON
     }
+    break;
   }
 
   for (let i = tail.length - 1; i >= 0; i--) {

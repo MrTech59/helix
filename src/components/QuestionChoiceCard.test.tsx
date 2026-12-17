@@ -61,6 +61,77 @@ describe("extractPendingQuestions", () => {
     expect(afterReply).toEqual([]);
   });
 
+  it("does not re-show ask_question after subsequent tool calls or recorded answers in the same turn", () => {
+    const askTool = mkMsg(
+      "m-ask",
+      "tool",
+      JSON.stringify({
+        toolCallId: "tc1",
+        name: "ask_question",
+        title: "Run ask_question",
+        status: "completed",
+        command: JSON.stringify({
+          questions: [
+            {
+              question: "Which feature?",
+              is_multi_select: false,
+              options: ["All of them", "Just macros"],
+            },
+          ],
+        }),
+      }),
+    );
+
+    const laterTool = mkMsg(
+      "m-edit",
+      "tool",
+      JSON.stringify({
+        toolCallId: "tc2",
+        name: "edit_file",
+        title: "Edit file",
+        status: "completed",
+      }),
+    );
+
+    expect(
+      extractPendingQuestions([
+        mkMsg("m0", "user", "go"),
+        askTool,
+        laterTool,
+        mkMsg("m2", "assistant", "Done implementing!"),
+      ]),
+    ).toEqual([]);
+
+    const answeredAskTool = mkMsg(
+      "m-ask-answered",
+      "tool",
+      JSON.stringify({
+        toolCallId: "tc3",
+        name: "ask_question",
+        title: "Run ask_question",
+        status: "completed",
+        command: JSON.stringify({
+          questions: [
+            {
+              question: "Which feature?",
+              is_multi_select: false,
+              options: ["All of them", "Just macros"],
+            },
+          ],
+        }),
+        output: "Duration: 1m25s\nA1: 1. Which feature?: All of them",
+      }),
+    );
+
+    expect(
+      extractPendingQuestions([
+        mkMsg("m0", "user", "go"),
+        answeredAskTool,
+        mkMsg("m2", "assistant", "Got it!"),
+      ]),
+    ).toEqual([]);
+  });
+
   it("falls back to markdown [1] / [2] choices from assistant message", () => {
     const parsed = extractPendingQuestions([
       mkMsg("u1", "user", "next?"),
