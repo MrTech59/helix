@@ -564,4 +564,25 @@ describe("api Tauri invoke wrappers", () => {
       errorMessage: "Bad theme",
     });
   });
+
+  it("uses camelCase keys for attachment data, stats, and cleanup commands", async () => {
+    await api.getAttachmentData("att-1", "thumb");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_attachment_data", {
+      attachmentId: "att-1",
+      variant: "thumb",
+    });
+
+    await api.getAttachmentStorageStats();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_attachment_storage_stats");
+
+    await api.cleanupAttachments(30);
+    expect(mockedInvoke).toHaveBeenCalledWith("cleanup_attachments", {
+      maxAgeDays: 30,
+    });
+
+    await api.cleanupAttachments();
+    expect(mockedInvoke).toHaveBeenCalledWith("cleanup_attachments", {
+      maxAgeDays: null,
+    });
+  });
 });

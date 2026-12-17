@@ -6,7 +6,7 @@ edition = "2024"
 
 [dependencies]
 helix-core = { path = "../helix-core" }
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -16,6 +16,6 @@ chrono = { version = "0.4", features = ["serde"] }
 qrcode = "0.14"
 
 [dev-dependencies]
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "multipart"] }
 tokio-tungstenite = "0.26"
 sha2 = "0.10"

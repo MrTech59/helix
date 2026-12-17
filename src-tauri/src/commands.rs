@@ -206,12 +206,66 @@ pub async fn delete_session(
 #[tauri::command]
 pub async fn create_message(
     db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     role: String,
     content: String,
     attachments: Option<Vec<service::PromptAttachment>>,
 ) -> Result<Message, String> {
-    service::create_message(&db, session_id, role, content, attachments).await
+    service::create_message_with_store(&db, &acp, session_id, role, content, attachments).await
+}
+
+#[tauri::command]
+pub async fn upload_attachment(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
+    data: String,
+    mime_type: String,
+    name: Option<String>,
+    kind: Option<String>,
+) -> Result<service::PromptAttachment, String> {
+    service::upload_attachment_base64(&db, &acp, session_id, data, mime_type, name, kind).await
+}
+
+#[tauri::command]
+pub async fn upload_attachment_bytes(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
+    bytes: Vec<u8>,
+    mime_type: String,
+    name: Option<String>,
+    kind: Option<String>,
+) -> Result<service::PromptAttachment, String> {
+    service::upload_attachment_bytes(&db, &acp, session_id, &bytes, mime_type, name, kind).await
+}
+
+#[tauri::command]
+pub async fn get_attachment_data(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    attachment_id: String,
+    variant: Option<String>,
+) -> Result<helix_core::attachments::AttachmentDataResponse, String> {
+    service::get_attachment_data(&db, &acp, attachment_id, variant).await
+}
+
+#[tauri::command]
+pub async fn get_attachment_storage_stats(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::attachments::AttachmentStorageStats, String> {
+    service::get_attachment_storage_stats(&db, &acp).await
+}
+
+#[tauri::command]
+pub async fn cleanup_attachments(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    max_age_days: Option<u32>,
+) -> Result<helix_core::attachments::AttachmentCleanupStats, String> {
+    service::cleanup_attachments(&db, &acp, max_age_days).await
 }
 
 #[tauri::command]

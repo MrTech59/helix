@@ -122,6 +122,8 @@ import DevinSessionControls from "./DevinSessionControls";
 import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   createPullRequest,
+  getAttachmentData,
+  getAttachmentRemoteUrl,
   getIssue,
   getProjectSourceControl,
   getPullRequest,
@@ -131,6 +133,7 @@ import {
   listPullRequests,
   listSessionSourceControlLinks,
   pushSessionGitBranch,
+  uploadAttachmentFile,
 } from "../api";
 import type { ProjectSourceControl } from "../types";
 import PermissionRequestCard from "./PermissionRequestCard";
@@ -396,13 +399,89 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function downloadAttachment(att: PromptAttachment): void {
+const attachmentDataUrlCache = new Map<string, string>();
+
+async function resolveAttachmentSrc(
+  att: PromptAttachment,
+  variant: "thumb" | "full",
+): Promise<string | null> {
+  if (att.data) {
+    return `data:${att.mimeType || "application/octet-stream"};base64,${att.data}`;
+  }
+  if (!att.id) return null;
+  const remoteUrl = getAttachmentRemoteUrl(att.id, variant);
+  if (remoteUrl) return remoteUrl;
+  const cacheKey = `${att.id}:${variant}`;
+  const cached = attachmentDataUrlCache.get(cacheKey);
+  if (cached) return cached;
+  try {
+    const res = await getAttachmentData(att.id, variant);
+    if (res?.dataUrl) {
+      attachmentDataUrlCache.set(cacheKey, res.dataUrl);
+      return res.dataUrl;
+    }
+  } catch {
+    // ignore fetch error
+  }
+  return null;
+}
+
+function AttachmentThumbnail({
+  att,
+  alt,
+  className,
+}: {
+  att: PromptAttachment;
+  alt: string;
+  className?: string;
+}) {
+  const inlineSrc = att.data
+    ? `data:${att.mimeType};base64,${att.data}`
+    : att.id
+      ? getAttachmentRemoteUrl(att.id, "thumb") ??
+        attachmentDataUrlCache.get(`${att.id}:thumb`) ??
+        null
+      : null;
+  const [src, setSrc] = useState<string | null>(inlineSrc);
+
+  useEffect(() => {
+    if (inlineSrc) {
+      setSrc(inlineSrc);
+      return;
+    }
+    if (!att.id) return;
+    let cancelled = false;
+    void resolveAttachmentSrc(att, "thumb").then((resolved) => {
+      if (!cancelled && resolved) setSrc(resolved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [att, inlineSrc]);
+
+  if (!src) {
+    return (
+      <span
+        aria-label={alt}
+        className={cn(
+          "inline-block rounded bg-muted/60 animate-pulse shrink-0",
+          className,
+        )}
+      />
+    );
+  }
+  return <img src={src} alt={alt} loading="lazy" className={className} />;
+}
+
+async function downloadAttachment(att: PromptAttachment): Promise<void> {
+  const href = await resolveAttachmentSrc(att, "full");
+  if (!href) return;
   const link = document.createElement("a");
-  link.href = `data:${att.mimeType || "application/octet-stream"};base64,${att.data}`;
+  link.href = href;
   link.download = att.name ?? "attachment";
   document.body.appendChild(link);
   link.click();
-  link.remove();
+  document.body.removeChild(link);
 }
 
 function parseMessageAttachments(raw?: string): PromptAttachment[] {
@@ -414,7 +493,7 @@ function parseMessageAttachments(raw?: string): PromptAttachment[] {
         (item): item is PromptAttachment =>
           Boolean(item) &&
           (item.kind === "image" || item.kind === "file") &&
-          typeof item.data === "string" &&
+          (typeof item.data === "string" || typeof item.id === "string") &&
           typeof item.mimeType === "string" &&
           (item.size === undefined || typeof item.size === "number"),
       );
@@ -2894,8 +2973,16 @@ export default function SessionView({
     }
     if (valid.length === 0) return;
     const loaded = await Promise.all(
-      valid.map(async (file) => {
+      valid.map(async (file): Promise<PromptAttachment> => {
         const isImg = file.type.startsWith("image/");
+        try {
+          const uploaded = await uploadAttachmentFile(file, session.id);
+          if (uploaded && (uploaded.id || uploaded.data)) {
+            return uploaded;
+          }
+        } catch {
+          // Fall back to inline base64 (e.g. mocked/legacy backends)
+        }
         return {
           kind: (isImg ? "image" : "file") as "image" | "file",
           data: await fileToBase64(file),
@@ -4945,18 +5032,23 @@ export default function SessionView({
                               (isImageAttachment(att) ? "Attached image" : "Attached file");
                             const sizeText = formatFileSize(att.size);
                             if (isImageAttachment(att)) {
-                              const src = `data:${att.mimeType};base64,${att.data}`;
                               return (
                                 <button
-                                  key={`${label}-${idx}`}
+                                  key={`${att.id ?? label}-${idx}`}
                                   type="button"
-                                  onClick={() => setPreviewImage({ src, alt: label })}
+                                  onClick={() => {
+                                    void resolveAttachmentSrc(att, "full").then((fullSrc) => {
+                                      if (fullSrc) {
+                                        setPreviewImage({ src: fullSrc, alt: label });
+                                      }
+                                    });
+                                  }}
                                   title={`Preview ${label}`}
                                   aria-label={`Preview ${label}`}
                                   className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[200px]"
                                 >
-                                  <img
-                                    src={src}
+                                  <AttachmentThumbnail
+                                    att={att}
                                     alt={label}
                                     className="h-5 w-5 rounded object-cover shrink-0 bg-black/20"
                                   />
@@ -4966,9 +5058,11 @@ export default function SessionView({
                             }
                             return (
                               <button
-                                key={`${label}-${idx}`}
+                                key={`${att.id ?? label}-${idx}`}
                                 type="button"
-                                onClick={() => downloadAttachment(att)}
+                                onClick={() => {
+                                  void downloadAttachment(att);
+                                }}
                                 title={`Download ${label}`}
                                 aria-label={`Download ${label}`}
                                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[240px]"
@@ -6175,8 +6269,8 @@ export default function SessionView({
                     className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
                   >
                     {isImg ? (
-                      <img
-                        src={`data:${att.mimeType};base64,${att.data}`}
+                      <AttachmentThumbnail
+                        att={att}
                         alt={label}
                         className="h-5 w-5 rounded object-cover"
                       />

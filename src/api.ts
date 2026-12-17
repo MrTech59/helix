@@ -1,4 +1,11 @@
-import { backendInvoke as invoke, isTauriEnv } from "./backend";
+import {
+  backendInvoke as invoke,
+  getActiveRemoteBackend,
+  getDeviceId,
+  isLocalBackend,
+  isTauriEnv,
+  normalizeServerUrl,
+} from "./backend";
 import type {
   AcpListedSession,
   ActiveSessionsSummary,
@@ -47,6 +54,9 @@ import type {
   ProjectDevinConfig,
   ProjectGitBranches,
   ProjectSourceControl,
+  AttachmentCleanupStats,
+  AttachmentDataResponse,
+  AttachmentStorageStats,
   PromptAttachment,
   PullRequestComment,
   PullRequestDetail,
@@ -206,6 +216,99 @@ export const createMessage = (
 
 export const listMessagesForSession = (sessionId: string): Promise<Message[]> =>
   invoke("list_messages_for_session", { sessionId });
+
+// Attachments (content-addressed disk store + generated thumbnails)
+export const uploadAttachmentFile = async (
+  file: File,
+  sessionId?: string,
+): Promise<PromptAttachment> => {
+  const isImg = file.type.startsWith("image/");
+  const kind: "image" | "file" = isImg ? "image" : "file";
+  const name = file.name || (isImg ? "pasted-image.png" : "attachment");
+  const mimeType = file.type || "application/octet-stream";
+
+  const remote = getActiveRemoteBackend();
+  if (remote) {
+    const baseUrl = normalizeServerUrl(remote.url);
+    const form = new FormData();
+    form.append("file", file, name);
+    form.append("kind", kind);
+    form.append("name", name);
+    form.append("mimeType", mimeType);
+    if (sessionId) {
+      form.append("sessionId", sessionId);
+    }
+    const resp = await fetch(`${baseUrl}/api/attachments`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${remote.token}`,
+        "X-Helix-Device-Id": getDeviceId(),
+      },
+      body: form,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      throw new Error(errText || `Attachment upload failed (${resp.status})`);
+    }
+    return (await resp.json()) as PromptAttachment;
+  }
+
+  if (isLocalBackend() && typeof file.arrayBuffer === "function") {
+    const buf = await file.arrayBuffer();
+    return invoke<PromptAttachment>("upload_attachment_bytes", {
+      sessionId: sessionId ?? null,
+      bytes: Array.from(new Uint8Array(buf)),
+      mimeType,
+      name,
+      kind,
+    });
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+  const idx = dataUrl.indexOf(",");
+  const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+  return invoke<PromptAttachment>("upload_attachment", {
+    sessionId: sessionId ?? null,
+    data: b64,
+    mimeType,
+    name,
+    kind,
+  });
+};
+
+export const getAttachmentRemoteUrl = (
+  attachmentId: string,
+  variant: "thumb" | "full" = "thumb",
+): string | null => {
+  const remote = getActiveRemoteBackend();
+  if (!remote) return null;
+  const baseUrl = normalizeServerUrl(remote.url);
+  const params = new URLSearchParams({
+    variant,
+    token: remote.token,
+    device_id: getDeviceId(),
+  });
+  return `${baseUrl}/api/attachments/${encodeURIComponent(attachmentId)}?${params.toString()}`;
+};
+
+export const getAttachmentData = (
+  attachmentId: string,
+  variant: "thumb" | "full" = "full",
+): Promise<AttachmentDataResponse> =>
+  invoke("get_attachment_data", { attachmentId, variant });
+
+export const getAttachmentStorageStats = (): Promise<AttachmentStorageStats> =>
+  invoke("get_attachment_storage_stats");
+
+export const cleanupAttachments = (
+  maxAgeDays?: number,
+): Promise<AttachmentCleanupStats> =>
+  invoke("cleanup_attachments", { maxAgeDays: maxAgeDays ?? null });
 
 export const connectAcpSession = (
   sessionId: string,

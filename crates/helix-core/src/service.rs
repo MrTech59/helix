@@ -176,6 +176,7 @@ pub struct AcpSessionManager {
     pub source_control_mcp:
         TokioMutex<Option<Arc<crate::source_control::mcp::SourceControlMcpServer>>>,
     pub voice_manager: Arc<crate::voice::VoiceManager>,
+    pub attachment_store: Arc<crate::attachments::AttachmentStore>,
 }
 
 impl Default for AcpSessionManager {
@@ -214,6 +215,7 @@ impl Default for AcpSessionManager {
             source_control: Arc::new(crate::source_control::SourceControlManager::default()),
             source_control_mcp: TokioMutex::new(None),
             voice_manager: Arc::new(crate::voice::VoiceManager::default()),
+            attachment_store: Arc::new(crate::attachments::AttachmentStore::default()),
         }
     }
 }
@@ -230,9 +232,13 @@ impl AcpSessionManager {
         secret_store: Arc<crate::secrets::SecretStore>,
         data_dir: std::path::PathBuf,
     ) -> Self {
+        let attachment_store = Arc::new(crate::attachments::AttachmentStore::from_data_dir(
+            &data_dir,
+        ));
         Self {
             secret_store,
             voice_manager: Arc::new(crate::voice::VoiceManager::new(data_dir)),
+            attachment_store,
             ..Self::default()
         }
     }
@@ -878,6 +884,17 @@ pub async fn delete_session(
     acp_manager.session_agent_ids.lock().await.remove(&id);
     acp_manager.session_connect_locks.lock().await.remove(&id);
 
+    let mut deleted_session_ids = vec![id.clone()];
+    for (child_id,) in &child_ids {
+        deleted_session_ids.push(child_id.clone());
+    }
+    let _ = crate::attachments::delete_attachments_for_sessions(
+        db,
+        &acp_manager.attachment_store,
+        &deleted_session_ids,
+    )
+    .await;
+
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
         .execute(db)
@@ -903,6 +920,199 @@ pub async fn create_message(
     };
     create_message_internal_with_attachments(db, &session_id, &role, &content, &attachments_json)
         .await
+}
+
+pub async fn create_message_with_store(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    role: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+) -> Result<Message, String> {
+    let mut stored_metas: Vec<PromptAttachment> = Vec::new();
+    let mut linked_ids: Vec<String> = Vec::new();
+
+    if let Some(list) = attachments {
+        for att in list {
+            if let Some(ref existing_id) = att.id {
+                linked_ids.push(existing_id.clone());
+                stored_metas.push(PromptAttachment {
+                    id: Some(existing_id.clone()),
+                    kind: att.kind,
+                    data: String::new(),
+                    mime_type: att.mime_type,
+                    name: att.name,
+                    size: att.size,
+                    has_thumbnail: att.has_thumbnail,
+                });
+            } else if !att.data.trim().is_empty() {
+                if let Ok(bytes) = decode_base64(&att.data) {
+                    match crate::attachments::save_attachment(
+                        db,
+                        &acp_manager.attachment_store,
+                        Some(&session_id),
+                        None,
+                        &bytes,
+                        &att.mime_type,
+                        att.name.as_deref(),
+                        Some(&att.kind),
+                    )
+                    .await
+                    {
+                        Ok(rec) => {
+                            linked_ids.push(rec.id.clone());
+                            stored_metas.push(PromptAttachment {
+                                id: Some(rec.id),
+                                kind: rec.kind,
+                                data: String::new(),
+                                mime_type: rec.mime_type,
+                                name: rec.name,
+                                size: Some(rec.size as u64),
+                                has_thumbnail: Some(rec.thumb_rel_path.is_some()),
+                            });
+                            continue;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                // Fallback if decode/store failed: keep original attachment.
+                stored_metas.push(att);
+            }
+        }
+    }
+
+    let attachments_json = if stored_metas.is_empty() {
+        "[]".to_string()
+    } else {
+        serde_json::to_string(&stored_metas).map_err(|e| e.to_string())?
+    };
+    let msg = create_message_internal_with_attachments(
+        db,
+        &session_id,
+        &role,
+        &content,
+        &attachments_json,
+    )
+    .await?;
+
+    if !linked_ids.is_empty() {
+        let _ = crate::attachments::link_attachments_to_message(
+            db,
+            &linked_ids,
+            &session_id,
+            &msg.id,
+        )
+        .await;
+    }
+
+    Ok(msg)
+}
+
+pub async fn upload_attachment_bytes(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
+    bytes: &[u8],
+    mime_type: String,
+    name: Option<String>,
+    kind: Option<String>,
+) -> Result<PromptAttachment, String> {
+    let rec = crate::attachments::save_attachment(
+        db,
+        &acp_manager.attachment_store,
+        session_id.as_deref(),
+        None,
+        bytes,
+        &mime_type,
+        name.as_deref(),
+        kind.as_deref(),
+    )
+    .await?;
+    Ok(PromptAttachment {
+        id: Some(rec.id),
+        kind: rec.kind,
+        data: String::new(),
+        mime_type: rec.mime_type,
+        name: rec.name,
+        size: Some(rec.size as u64),
+        has_thumbnail: Some(rec.thumb_rel_path.is_some()),
+    })
+}
+
+pub async fn upload_attachment_base64(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
+    data: String,
+    mime_type: String,
+    name: Option<String>,
+    kind: Option<String>,
+) -> Result<PromptAttachment, String> {
+    let bytes = decode_base64(&data)?;
+    upload_attachment_bytes(db, acp_manager, session_id, &bytes, mime_type, name, kind).await
+}
+
+pub async fn get_attachment_data(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    attachment_id: String,
+    variant: Option<String>,
+) -> Result<crate::attachments::AttachmentDataResponse, String> {
+    crate::attachments::get_attachment_data(
+        db,
+        &acp_manager.attachment_store,
+        &attachment_id,
+        variant.as_deref(),
+    )
+    .await
+}
+
+pub async fn get_attachment_storage_stats(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<crate::attachments::AttachmentStorageStats, String> {
+    crate::attachments::get_storage_stats(db, &acp_manager.attachment_store).await
+}
+
+pub async fn cleanup_attachments(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    max_age_days: Option<u32>,
+) -> Result<crate::attachments::AttachmentCleanupStats, String> {
+    crate::attachments::cleanup_attachments(db, &acp_manager.attachment_store, max_age_days).await
+}
+
+async fn hydrate_prompt_attachments(
+    db: &Db,
+    store: &crate::attachments::AttachmentStore,
+    attachments: Option<Vec<PromptAttachment>>,
+) -> Option<Vec<PromptAttachment>> {
+    use base64::Engine as _;
+    let list = attachments?;
+    let mut out = Vec::with_capacity(list.len());
+    for mut att in list {
+        if att.data.trim().is_empty() {
+            if let Some(ref id) = att.id {
+                if let Ok(Some(rec)) = crate::attachments::get_attachment(db, id).await {
+                    if let Ok(bytes) = store.read_blob(&rec.blob_rel_path) {
+                        att.data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        if att.mime_type.trim().is_empty() {
+                            att.mime_type = rec.mime_type;
+                        }
+                        if att.name.is_none() {
+                            att.name = rec.name;
+                        }
+                        if att.size.is_none() {
+                            att.size = Some(rec.size as u64);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(att);
+    }
+    Some(out)
 }
 
 pub async fn list_messages_for_session(
@@ -1104,16 +1314,21 @@ struct PromptUpdateEvent {
     update: PromptUpdate,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data: String,
     pub mime_type: String,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_thumbnail: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4012,11 +4227,13 @@ pub async fn send_prompt(
     let metric_tracker_cb = metric_tracker.clone();
     emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
 
+    let hydrated_attachments =
+        hydrate_prompt_attachments(db, &acp_manager.attachment_store, attachments).await;
     let uploads_root = std::env::temp_dir().join("helix-uploads");
     let prompt_blocks = build_prompt_blocks_for_attachments(
         &session_id,
         full_content,
-        attachments,
+        hydrated_attachments,
         PromptAttachmentCapabilities {
             supports_images: cached.supports_images,
             supports_audio: cached.supports_audio,

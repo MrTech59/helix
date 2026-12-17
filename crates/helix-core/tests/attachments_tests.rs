@@ -58,6 +58,7 @@ fn image_uses_native_block_when_supported_and_stages_when_not() {
         mime_type: "image/png".to_string(),
         name: Some("shot.png".to_string()),
         size: Some(3),
+        ..Default::default()
     };
 
     let supported = build_prompt_blocks_for_attachments(
@@ -104,6 +105,7 @@ fn audio_uses_native_block_when_supported() {
         mime_type: "audio/mpeg".to_string(),
         name: Some("clip.mp3".to_string()),
         size: Some(3),
+        ..Default::default()
     };
 
     let blocks = build_prompt_blocks_for_attachments(
@@ -134,6 +136,7 @@ fn text_file_inlines_as_fenced_text_or_embedded_resource() {
         mime_type: "text/plain".to_string(),
         name: Some("main.rs".to_string()),
         size: Some(content.len() as u64),
+        ..Default::default()
     };
 
     let inline_blocks = build_prompt_blocks_for_attachments(
@@ -186,6 +189,7 @@ fn binary_file_stages_bytes_and_adds_blob_when_embedded_context_supported() {
         mime_type: "application/pdf".to_string(),
         name: Some("report.pdf".to_string()),
         size: Some(pdf_bytes.len() as u64),
+        ..Default::default()
     };
 
     let blocks_no_ec = build_prompt_blocks_for_attachments(
@@ -248,6 +252,7 @@ fn path_traversal_filename_is_sanitized_inside_uploads_root() {
         mime_type: "text/plain".to_string(),
         name: Some("../../evil.txt".to_string()),
         size: Some(4),
+        ..Default::default()
     };
 
     let blocks = build_prompt_blocks_for_attachments(
@@ -272,4 +277,149 @@ fn path_traversal_filename_is_sanitized_inside_uploads_root() {
     assert!(entries[0].ends_with("evil.txt"));
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn disk_store_deduplicates_blobs_generates_thumbnails_and_cleans_up_on_delete() {
+    use helix_core::attachments::{
+        cleanup_attachments, get_storage_stats, read_attachment_bytes, save_attachment,
+        AttachmentStore,
+    };
+    use helix_core::db::init_memory_db;
+    use helix_core::secrets::SecretStore;
+    use helix_core::service::{
+        create_message_with_store, create_session, delete_session, AcpSessionManager,
+    };
+    use std::io::Cursor;
+    use std::sync::Arc;
+
+    // Create a real 640x480 PNG image in memory.
+    let mut png_bytes = Vec::new();
+    {
+        let img = image::RgbaImage::from_fn(640, 480, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
+        });
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode PNG");
+    }
+
+    let data_dir = temp_uploads_dir("disk-store");
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::with_secret_store_and_data_dir(
+        Arc::new(SecretStore::default()),
+        data_dir.clone(),
+    );
+    let store: &AttachmentStore = &acp.attachment_store;
+
+    let s1 = create_session(&db, None, "S1".to_string(), None)
+        .await
+        .unwrap();
+    let s2 = create_session(&db, None, "S2".to_string(), None)
+        .await
+        .unwrap();
+
+    // Save the same PNG to two different sessions -> deduplicated on disk, JPEG thumbnail generated.
+    let rec1 = save_attachment(
+        &db,
+        store,
+        Some(&s1.id),
+        None,
+        &png_bytes,
+        "image/png",
+        Some("screen.png"),
+        Some("image"),
+    )
+    .await
+    .unwrap();
+    let rec2 = save_attachment(
+        &db,
+        store,
+        Some(&s2.id),
+        None,
+        &png_bytes,
+        "image/png",
+        Some("screen-copy.png"),
+        Some("image"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(rec1.sha256, rec2.sha256);
+    assert_eq!(rec1.width, Some(640));
+    assert_eq!(rec1.height, Some(480));
+    assert!(rec1.thumb_rel_path.is_some(), "expected JPEG thumbnail");
+
+    let (thumb_bytes, thumb_mime, _, thumb_variant) =
+        read_attachment_bytes(&db, store, &rec1.id, "thumb")
+            .await
+            .unwrap();
+    assert_eq!(thumb_mime, "image/jpeg");
+    assert_eq!(thumb_variant, "thumb");
+    let thumb_img = image::load_from_memory(&thumb_bytes).unwrap();
+    assert!(thumb_img.width() <= 360 && thumb_img.height() <= 360);
+
+    let (full_bytes, full_mime, _, full_variant) =
+        read_attachment_bytes(&db, store, &rec1.id, "full")
+            .await
+            .unwrap();
+    assert_eq!(full_mime, "image/png");
+    assert_eq!(full_variant, "full");
+    assert_eq!(full_bytes, png_bytes);
+
+    // create_message_with_store should persist inline base64 to disk and strip `data` from SQLite.
+    let inline_b64 = encode_base64(&png_bytes);
+    let msg = create_message_with_store(
+        &db,
+        &acp,
+        s1.id.clone(),
+        "user".to_string(),
+        "Check this".to_string(),
+        Some(vec![PromptAttachment {
+            kind: "image".to_string(),
+            data: inline_b64,
+            mime_type: "image/png".to_string(),
+            name: Some("inline.png".to_string()),
+            size: Some(png_bytes.len() as u64),
+            ..Default::default()
+        }]),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !msg.attachments.contains("\"data\""),
+        "SQLite message row should not contain inline base64 data: {}",
+        msg.attachments
+    );
+    assert!(msg.attachments.contains("\"hasThumbnail\":true"));
+
+    let stats = get_storage_stats(&db, store).await.unwrap();
+    assert_eq!(stats.total_count, 3);
+    assert_eq!(stats.unique_blob_count, 1);
+    assert!(stats.total_blob_bytes > 0);
+    assert!(stats.total_thumb_bytes > 0);
+
+    // Deleting s1 leaves the shared blob on disk because s2 still references it.
+    let blob_abs = store.resolve_path(&rec1.blob_rel_path).unwrap();
+    let thumb_abs = store
+        .resolve_path(rec1.thumb_rel_path.as_deref().unwrap())
+        .unwrap();
+    delete_session(&db, &acp, s1.id.clone()).await.unwrap();
+    assert!(blob_abs.exists(), "shared blob must remain while s2 references it");
+
+    // Deleting s2 removes the last reference -> blob & thumbnail deleted from disk.
+    delete_session(&db, &acp, s2.id.clone()).await.unwrap();
+    assert!(!blob_abs.exists(), "unreferenced blob should be deleted");
+    assert!(!thumb_abs.exists(), "unreferenced thumbnail should be deleted");
+
+    // Write an orphan file and verify cleanup_attachments sweeps it.
+    let orphan_path = store.root_dir().join("blobs").join("ff").join("orphan.bin");
+    fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
+    fs::write(&orphan_path, b"orphan-data").unwrap();
+    let cleanup = cleanup_attachments(&db, store, None).await.unwrap();
+    assert_eq!(cleanup.removed_blob_files, 1);
+    assert!(cleanup.freed_bytes >= 11);
+    assert!(!orphan_path.exists());
+
+    let _ = fs::remove_dir_all(&data_dir);
 }

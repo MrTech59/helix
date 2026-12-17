@@ -176,6 +176,7 @@ async fn migrations_and_crud_work_across_all_tables() {
                 mime_type: "image/png".to_string(),
                 name: Some("shot.png".to_string()),
                 size: Some(3),
+                ..Default::default()
             },
             helix_core::service::PromptAttachment {
                 kind: "file".to_string(),
@@ -183,6 +184,7 @@ async fn migrations_and_crud_work_across_all_tables() {
                 mime_type: "text/plain".to_string(),
                 name: Some("notes.txt".to_string()),
                 size: Some(5),
+                ..Default::default()
             },
         ]),
     )

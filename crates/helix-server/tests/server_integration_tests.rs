@@ -490,3 +490,110 @@ async fn live_state_and_active_sessions_rpcs_report_running_turns_and_teamwork()
     assert_eq!(active["teamworkSessionIds"], json!([]));
     assert_eq!(active["pendingPermissionSessionIds"], json!(["s-live"]));
 }
+
+#[tokio::test]
+async fn server_multipart_attachment_upload_and_thumbnail_serving() {
+    let db = init_memory_db().await.unwrap();
+    let state = ServerState::new(db);
+    let app = build_router(state.clone(), None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let base = format!("http://{}", addr);
+    let http = reqwest::Client::new();
+
+    // Pair a device.
+    let code = state.auth.generate_pairing_code().await.code;
+    let pair_resp: Value = http
+        .post(format!("{}/api/auth/pair", base))
+        .json(&json!({
+            "code": code,
+            "deviceId": "dev-att-1",
+            "deviceName": "Test Phone"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = pair_resp["token"].as_str().unwrap().to_string();
+
+    // Standard valid 1x1 PNG bytes.
+    let png_bytes: Vec<u8> = helix_core::service::decode_base64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    )
+    .unwrap();
+
+    let part = reqwest::multipart::Part::bytes(png_bytes.clone())
+        .file_name("tiny.png")
+        .mime_str("image/png")
+        .unwrap();
+    let form = reqwest::multipart::Form::new()
+        .part("file", part)
+        .text("kind", "image");
+
+    let upload_resp = http
+        .post(format!("{}/api/attachments", base))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "dev-att-1")
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_resp.status(), 200);
+    let uploaded: Value = upload_resp.json().await.unwrap();
+    let att_id = uploaded["id"].as_str().expect("expected attachment id");
+    assert_eq!(uploaded["kind"], json!("image"));
+    assert_eq!(uploaded["mimeType"], json!("image/png"));
+    assert_eq!(uploaded["hasThumbnail"], json!(true));
+    assert!(uploaded.get("data").is_none(), "upload response should not echo base64");
+
+    // Fetch thumbnail via query-string auth (used by <img> tags).
+    let thumb_resp = http
+        .get(format!(
+            "{}/api/attachments/{}?variant=thumb&token={}&device_id=dev-att-1",
+            base, att_id, token
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(thumb_resp.status(), 200);
+    assert_eq!(
+        thumb_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/jpeg")
+    );
+    assert!(thumb_resp
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("immutable"));
+    let thumb_bytes = thumb_resp.bytes().await.unwrap();
+    assert!(thumb_bytes.starts_with(&[0xFF, 0xD8]), "expected JPEG magic bytes");
+
+    // Fetch full-resolution original.
+    let full_resp = http
+        .get(format!("{}/api/attachments/{}?variant=full", base, att_id))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("X-Helix-Device-Id", "dev-att-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full_resp.status(), 200);
+    assert_eq!(
+        full_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(full_resp.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
+}

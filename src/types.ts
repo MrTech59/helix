@@ -291,11 +291,37 @@ export interface AcpListedSession {
 }
 
 export interface PromptAttachment {
+  id?: string;
   kind: "image" | "file";
-  data: string;
+  data?: string;
   mimeType: string;
   name?: string;
   size?: number;
+  hasThumbnail?: boolean;
+}
+
+export interface AttachmentDataResponse {
+  id: string;
+  dataUrl: string;
+  mimeType: string;
+  name?: string | null;
+  size: number;
+  variant: "thumb" | "full" | string;
+}
+
+export interface AttachmentStorageStats {
+  totalCount: number;
+  uniqueBlobCount: number;
+  totalBlobBytes: number;
+  totalThumbBytes: number;
+  rootDir: string;
+}
+
+export interface AttachmentCleanupStats {
+  removedDbRows: number;
+  removedBlobFiles: number;
+  removedThumbFiles: number;
+  freedBytes: number;
 }
 
 export interface FileChangeEntry {

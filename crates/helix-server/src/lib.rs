@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
-use axum::extract::{Path, Query, State, WebSocketUpgrade};
+use axum::extract::{Multipart, Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -80,6 +80,8 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/devices", get(get_devices))
         .route("/api/devices/{id}", delete(remove_device))
         .route("/api/rpc/{command}", post(rpc_dispatch))
+        .route("/api/attachments", post(upload_attachment_http))
+        .route("/api/attachments/{id}", get(get_attachment_http))
         .route("/api/events", get(ws_events))
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
@@ -427,6 +429,177 @@ fn opt_json_arg<T: serde::de::DeserializeOwned>(
     }
 }
 
+#[derive(Deserialize)]
+struct AttachmentQuery {
+    variant: Option<String>,
+    token: Option<String>,
+    device_id: Option<String>,
+}
+
+async fn upload_attachment_http(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&headers, &state).await?;
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_name: Option<String> = None;
+    let mut mime_type: Option<String> = None;
+    let mut session_id: Option<String> = None;
+    let mut kind: Option<String> = None;
+
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("Invalid multipart upload: {}", e) })),
+        )
+    })? {
+        let field_name = field.name().unwrap_or("").to_string();
+        match field_name.as_str() {
+            "file" => {
+                if file_name.is_none() {
+                    file_name = field.file_name().map(String::from);
+                }
+                if mime_type.is_none() {
+                    mime_type = field.content_type().map(String::from);
+                }
+                let data = field.bytes().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": format!("Failed to read uploaded file: {}", e) })),
+                    )
+                })?;
+                file_bytes = Some(data.to_vec());
+            }
+            "sessionId" | "session_id" => {
+                if let Ok(txt) = field.text().await {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        session_id = Some(trimmed.to_string());
+                    }
+                }
+            }
+            "kind" => {
+                if let Ok(txt) = field.text().await {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        kind = Some(trimmed.to_string());
+                    }
+                }
+            }
+            "name" => {
+                if let Ok(txt) = field.text().await {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        file_name = Some(trimmed.to_string());
+                    }
+                }
+            }
+            "mimeType" | "mime_type" => {
+                if let Ok(txt) = field.text().await {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        mime_type = Some(trimmed.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing 'file' field in multipart upload" })),
+        )
+    })?;
+    let effective_mime = mime_type.unwrap_or_else(|| "application/octet-stream".to_string());
+    let stored = service::upload_attachment_bytes(
+        &state.db,
+        &state.acp_manager,
+        session_id,
+        &bytes,
+        effective_mime,
+        file_name,
+        kind,
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+
+    let val = serde_json::to_value(stored).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(val))
+}
+
+async fn get_attachment_http(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+    Query(query): Query<AttachmentQuery>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let header_token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(str::trim)
+        .unwrap_or("");
+    let header_device = headers
+        .get("x-helix-device-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let token = if !header_token.is_empty() {
+        header_token
+    } else {
+        query.token.as_deref().map(str::trim).unwrap_or("")
+    };
+    let device_id = if !header_device.is_empty() {
+        header_device
+    } else {
+        query.device_id.as_deref().map(str::trim).unwrap_or("")
+    };
+
+    let ok = verify_device_token(&state.db, token, device_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+    if !ok {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        ));
+    }
+
+    let variant = query.variant.as_deref().unwrap_or("full");
+    let (bytes, mime_type, _name, _actual_variant) = helix_core::attachments::read_attachment_bytes(
+        &state.db,
+        &state.acp_manager.attachment_store,
+        &id,
+        variant,
+    )
+    .await
+    .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+
+    let resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime_type),
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_string(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response();
+    Ok(resp)
+}
+
 async fn rpc_dispatch(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
@@ -568,14 +741,50 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .map_err(|e| e.to_string())?;
-            let res = service::create_message(
+            let res = service::create_message_with_store(
                 db,
+                acp,
                 str_arg(args, "sessionId")?,
                 str_arg(args, "role")?,
                 str_arg(args, "content")?,
                 attachments,
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "upload_attachment" => {
+            let res = service::upload_attachment_base64(
+                db,
+                acp,
+                opt_str_arg(args, "sessionId"),
+                str_arg(args, "data")?,
+                str_arg(args, "mimeType")?,
+                opt_str_arg(args, "name"),
+                opt_str_arg(args, "kind"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_attachment_data" => {
+            let res = service::get_attachment_data(
+                db,
+                acp,
+                str_arg(args, "attachmentId")?,
+                opt_str_arg(args, "variant"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_attachment_storage_stats" => {
+            let res = service::get_attachment_storage_stats(db, acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cleanup_attachments" => {
+            let max_age_days = args
+                .get("maxAgeDays")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32);
+            let res = service::cleanup_attachments(db, acp, max_age_days).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_messages_for_session" => {

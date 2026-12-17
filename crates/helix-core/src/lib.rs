@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod app_control;
+pub mod attachments;
 pub mod auth;
 pub mod browser;
 pub mod db;
