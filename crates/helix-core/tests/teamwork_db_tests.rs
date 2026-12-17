@@ -528,6 +528,7 @@ async fn list_active_sessions_reports_prompt_turns_and_running_teamwork() {
             tool_calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             plan: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             subagents: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            compactions: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         };
         acp_manager
             .active_turns

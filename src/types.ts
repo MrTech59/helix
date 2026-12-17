@@ -714,6 +714,15 @@ export interface SecretStoreInfo {
   backend: string;
 }
 
+export interface CompactionItem {
+  compactionId: string;
+  status: "in_progress" | "completed" | "failed" | "cancelled" | string;
+  summary?: string | null;
+  error?: string | null;
+  beforeTokens?: number | null;
+  afterTokens?: number | null;
+}
+
 export interface SessionLiveState {
   sessionId: string;
   isRunning: boolean;
@@ -723,6 +732,7 @@ export interface SessionLiveState {
   toolCalls: ToolCallState[];
   plan: PlanEntry[];
   subagents: AcpSubagentState[];
+  compactions?: CompactionItem[];
   pendingPermissions?: PermissionRequestEvent[];
 }
 

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
@@ -40,6 +41,7 @@ pub struct CachedAcpSession {
     pub acp_session_id: String,
     pub config_options: Vec<SessionConfigOption>,
     pub context_sent: bool,
+    pub needs_context_reinjection: bool,
     pub supports_images: bool,
     pub supports_audio: bool,
     pub supports_embedded_context: bool,
@@ -78,6 +80,7 @@ pub struct ActiveTurnEntry {
     pub tool_calls: Arc<StdMutex<Vec<PersistedToolCall>>>,
     pub plan: Arc<StdMutex<Vec<PlanEntry>>>,
     pub subagents: Arc<StdMutex<Vec<PersistedSubagent>>>,
+    pub compactions: Arc<StdMutex<Vec<PersistedCompaction>>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -91,6 +94,8 @@ pub struct SessionLiveState {
     pub tool_calls: Vec<PersistedToolCall>,
     pub plan: Vec<PlanEntry>,
     pub subagents: Vec<PersistedSubagent>,
+    #[serde(default)]
+    pub compactions: Vec<PersistedCompaction>,
     #[serde(default)]
     pub pending_permissions: Vec<Value>,
 }
@@ -418,6 +423,11 @@ pub async fn get_session_live_state(
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let compactions = entry
+            .compactions
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         return Some(SessionLiveState {
             session_id,
             is_running: true,
@@ -427,6 +437,7 @@ pub async fn get_session_live_state(
             tool_calls,
             plan,
             subagents,
+            compactions,
             pending_permissions,
         });
     }
@@ -441,6 +452,7 @@ pub async fn get_session_live_state(
             tool_calls: Vec::new(),
             plan: Vec::new(),
             subagents: Vec::new(),
+            compactions: Vec::new(),
             pending_permissions,
         });
     }
@@ -1436,6 +1448,10 @@ enum PromptUpdate {
     },
     Usage {
         usage: Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    CompactionUpdate {
+        compaction: PersistedCompaction,
     },
     #[serde(rename_all = "camelCase")]
     Stop {
@@ -2483,6 +2499,7 @@ async fn ensure_acp_session(
         acp_session_id,
         config_options,
         context_sent,
+        needs_context_reinjection: false,
         supports_images,
         supports_audio,
         supports_embedded_context,
@@ -3236,6 +3253,115 @@ async fn persist_turn_subagents(db: &Db, session_id: &str, subagents: &[Persiste
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedCompaction {
+    pub compaction_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_tokens: Option<u64>,
+}
+
+pub fn is_slash_command(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    rest.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+pub fn is_compact_command(content: &str) -> bool {
+    let trimmed = content.trim();
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    match rest.split_once(char::is_whitespace) {
+        Some((cmd, _)) => cmd.eq_ignore_ascii_case("compact"),
+        None => rest.eq_ignore_ascii_case("compact"),
+    }
+}
+
+pub fn apply_compaction_update(
+    compactions: &mut Vec<PersistedCompaction>,
+    compaction_id: String,
+    status: String,
+    summary: Option<String>,
+    error: Option<String>,
+    before_tokens: Option<u64>,
+    after_tokens: Option<u64>,
+) -> PersistedCompaction {
+    if let Some(existing) = compactions
+        .iter_mut()
+        .find(|c| c.compaction_id == compaction_id)
+    {
+        existing.status = status;
+        if let Some(s) = summary {
+            existing.summary = Some(s);
+        }
+        if let Some(e) = error {
+            existing.error = Some(e);
+        }
+        if let Some(b) = before_tokens {
+            existing.before_tokens = Some(b);
+        }
+        if let Some(a) = after_tokens {
+            existing.after_tokens = Some(a);
+        }
+        return existing.clone();
+    }
+    let item = PersistedCompaction {
+        compaction_id,
+        status,
+        summary,
+        error,
+        before_tokens,
+        after_tokens,
+    };
+    compactions.push(item.clone());
+    item
+}
+
+pub fn append_compaction_summary_chunk(
+    compactions: &mut Vec<PersistedCompaction>,
+    compaction_id: String,
+    delta: &str,
+) -> PersistedCompaction {
+    if let Some(existing) = compactions
+        .iter_mut()
+        .find(|c| c.compaction_id == compaction_id)
+    {
+        let buf = existing.summary.get_or_insert_with(String::new);
+        buf.push_str(delta);
+        return existing.clone();
+    }
+    let item = PersistedCompaction {
+        compaction_id,
+        status: "in_progress".to_string(),
+        summary: Some(delta.to_string()),
+        error: None,
+        before_tokens: None,
+        after_tokens: None,
+    };
+    compactions.push(item.clone());
+    item
+}
+
+async fn persist_turn_compactions(db: &Db, session_id: &str, compactions: &[PersistedCompaction]) {
+    for compaction in compactions {
+        if let Ok(json) = serde_json::to_string(compaction) {
+            let _ = create_message_internal(db, session_id, "compaction", &json).await;
+        }
+    }
+}
+
 async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
     if entries.is_empty() {
         return;
@@ -3331,8 +3457,10 @@ pub async fn send_prompt(
         project_opt.as_ref().and_then(|p| p.memory_provider.as_deref()),
     );
 
+    let is_slash = is_slash_command(&original_content);
     let mut memory_prefix = String::new();
-    if let Some(ref provider) = mem_provider {
+    if !is_slash {
+        if let Some(ref provider) = mem_provider {
         if cached.context_sent
             && (mem_cfg.retrieval_mode == "mcp" || mem_cfg.retrieval_mode == "both")
             && crate::memory::current_memory_version() > cached.last_seen_memory_version
@@ -3351,7 +3479,7 @@ pub async fn send_prompt(
             {
                 recalled.extend(items);
             }
-        } else if !cached.context_sent {
+        } else if !cached.context_sent || cached.needs_context_reinjection {
             if let Ok(items) = provider.list(&mem_scope, None, 20).await {
                 for item in items {
                     if item.pinned {
@@ -3379,9 +3507,10 @@ pub async fn send_prompt(
                 format!("Recalled {} memory item(s)", recalled.len()),
             );
         }
+        }
     }
 
-    if !original_content.starts_with("[Helix Agent Teamwork") {
+    if !is_slash && !original_content.starts_with("[Helix Agent Teamwork") {
         let binding = acp_manager
             .teamwork_session_bindings
             .lock()
@@ -3411,7 +3540,9 @@ pub async fn send_prompt(
         }
     }
 
-    let full_content = if !cached.context_sent {
+    let full_content = if is_slash {
+        content.trim().to_string()
+    } else if !cached.context_sent || cached.needs_context_reinjection {
         let terminal_cfg = crate::terminal::load_terminal_config(db).await;
         let detected_shells = crate::terminal::detect_available_shells();
         let terminal_context =
@@ -3423,10 +3554,14 @@ pub async fn send_prompt(
         } else {
             String::new()
         };
-        let prior_msgs = list_messages_for_session(db, session_id.clone())
-            .await
-            .unwrap_or_default();
-        let history_context = build_history_context(&prior_msgs, &original_content);
+        let history_context = if !cached.context_sent {
+            let prior_msgs = list_messages_for_session(db, session_id.clone())
+                .await
+                .unwrap_or_default();
+            build_history_context(&prior_msgs, &original_content)
+        } else {
+            String::new()
+        };
         format!(
             "{}{}{}{}{}",
             terminal_context, proj_context, memory_prefix, history_context, content
@@ -3447,6 +3582,10 @@ pub async fn send_prompt(
     let turn_plan_cb = turn_plan.clone();
     let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
     let turn_subagents_cb = turn_subagents.clone();
+    let turn_compactions = Arc::new(StdMutex::new(Vec::<PersistedCompaction>::new()));
+    let turn_compactions_cb = turn_compactions.clone();
+    let turn_compacted = Arc::new(AtomicBool::new(false));
+    let turn_compacted_cb = turn_compacted.clone();
     let active_turn_entry = ActiveTurnEntry {
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: assistant_content.clone(),
@@ -3454,6 +3593,7 @@ pub async fn send_prompt(
         tool_calls: turn_tool_calls.clone(),
         plan: turn_plan.clone(),
         subagents: turn_subagents.clone(),
+        compactions: turn_compactions.clone(),
     };
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         active.insert(session_id.clone(), active_turn_entry);
@@ -4105,6 +4245,83 @@ pub async fn send_prompt(
                         },
                     );
                 }
+                SessionUpdate::CompactionUpdate {
+                    compaction_id,
+                    status,
+                    summary,
+                    error,
+                    before_tokens,
+                    after_tokens,
+                } => {
+                    if status.eq_ignore_ascii_case("completed") {
+                        turn_compacted_cb.store(true, Ordering::SeqCst);
+                    }
+                    let compaction = if let Ok(mut list) = turn_compactions_cb.lock() {
+                        Some(apply_compaction_update(
+                            &mut list,
+                            compaction_id,
+                            status,
+                            summary,
+                            error,
+                            before_tokens,
+                            after_tokens,
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(compaction) = compaction {
+                        let log_msg = match (compaction.before_tokens, compaction.after_tokens) {
+                            (Some(b), Some(a)) => format!(
+                                "Context compaction {} ({} -> {} tokens)",
+                                compaction.status, b, a
+                            ),
+                            _ => format!("Context compaction {}", compaction.status),
+                        };
+                        emit_console(
+                            sink_cb.as_ref(),
+                            &session_id_cb,
+                            if compaction.status.eq_ignore_ascii_case("failed") {
+                                "stderr"
+                            } else {
+                                "info"
+                            },
+                            Some("compaction".to_string()),
+                            log_msg,
+                        );
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::CompactionUpdate { compaction },
+                            },
+                        );
+                    }
+                }
+                SessionUpdate::CompactionSummaryChunk {
+                    compaction_id,
+                    delta,
+                } => {
+                    let compaction = if let Ok(mut list) = turn_compactions_cb.lock() {
+                        Some(append_compaction_summary_chunk(
+                            &mut list,
+                            compaction_id,
+                            &delta,
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(compaction) = compaction {
+                        emit_event(
+                            sink_cb.as_ref(),
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id_cb.clone(),
+                                update: PromptUpdate::CompactionUpdate { compaction },
+                            },
+                        );
+                    }
+                }
                 SessionUpdate::Plan { entries } => {
                     if let Ok(mut guard) = turn_plan_cb.lock() {
                         *guard = entries.clone();
@@ -4231,6 +4448,11 @@ pub async fn send_prompt(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             persist_turn_subagents(db, &session_id, &recorded_subagents).await;
+            let recorded_compactions = turn_compactions
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            persist_turn_compactions(db, &session_id, &recorded_compactions).await;
             let _ = create_message_internal(db, &session_id, "error", &err_msg).await;
             if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
                 let _ = stale.client.close().await;
@@ -4254,9 +4476,55 @@ pub async fn send_prompt(
         }
     };
 
+    let manual_compact = is_compact_command(&original_content);
+    let agent_advertises_compact = cached
+        .client
+        .available_commands()
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case("compact"));
+    let compacted_this_turn =
+        turn_compacted.load(Ordering::SeqCst) || (manual_compact && agent_advertises_compact);
+    if manual_compact && agent_advertises_compact {
+        let synthetic = if let Ok(mut list) = turn_compactions.lock() {
+            if list.is_empty() {
+                let item = PersistedCompaction {
+                    compaction_id: format!("compact-{}", Uuid::new_v4()),
+                    status: "completed".to_string(),
+                    summary: None,
+                    error: None,
+                    before_tokens: None,
+                    after_tokens: None,
+                };
+                list.push(item.clone());
+                Some(item)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(compaction) = synthetic {
+            emit_event(
+                sink.as_ref(),
+                "prompt-update",
+                PromptUpdateEvent {
+                    session_id: session_id.clone(),
+                    update: PromptUpdate::CompactionUpdate { compaction },
+                },
+            );
+        }
+    }
+
     if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
-        entry.context_sent = true;
-        entry.last_seen_memory_version = crate::memory::current_memory_version();
+        if !is_slash {
+            entry.context_sent = true;
+            entry.last_seen_memory_version = crate::memory::current_memory_version();
+        }
+        if compacted_this_turn {
+            entry.needs_context_reinjection = true;
+        } else if !is_slash {
+            entry.needs_context_reinjection = false;
+        }
     }
 
     let mut final_content = assistant_content
@@ -4290,7 +4558,7 @@ pub async fn send_prompt(
         format!("Turn finished (stopReason: {})", stop_reason),
     );
 
-    if final_content.is_empty() {
+    if final_content.is_empty() && !compacted_this_turn {
         emit_event(
             sink.as_ref(),
             "prompt-update",
@@ -4471,6 +4739,11 @@ pub async fn send_prompt(
         .map(|g| g.clone())
         .unwrap_or_default();
     persist_turn_subagents(db, &session_id, &recorded_subagents).await;
+    let recorded_compactions = turn_compactions
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    persist_turn_compactions(db, &session_id, &recorded_compactions).await;
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;

@@ -62,6 +62,7 @@ import type {
   AgentConnection,
   AvailableCommand,
   BrowserState,
+  CompactionItem,
   ConfigOptionChoice,
   FileChangeEntry,
   McpServer,
@@ -112,6 +113,9 @@ import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
 import { OverlayScrollArea } from "./OverlayScrollArea";
 import PlanChecklistCard from "./PlanChecklistCard";
+import CompactionDivider, {
+  parsePersistedCompaction,
+} from "./CompactionDivider";
 import WorkspaceFilesView, {
   type ModifiedFileBadge,
 } from "./WorkspaceFilesView";
@@ -134,6 +138,7 @@ import {
 } from "../lib/duration";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import {
+  applyCompactionToStats,
   applyUsagePayload,
   computeDerivedStats,
   createEmptySessionStats,
@@ -297,6 +302,7 @@ interface PromptUpdatePayload {
     | "subagentUpdate"
     | "plan"
     | "usage"
+    | "compactionUpdate"
     | "stop"
     | "error";
   delta?: string;
@@ -304,6 +310,7 @@ interface PromptUpdatePayload {
   configOptions?: SessionConfigOption[];
   entries?: PlanEntry[];
   subagent?: AcpSubagentState;
+  compaction?: CompactionItem;
   usage?: Record<string, unknown>;
   steps?: number;
   llmMs?: number;
@@ -543,6 +550,7 @@ export default function SessionView({
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
   const [liveSubagents, setLiveSubagents] = useState<AcpSubagentState[]>([]);
+  const [liveCompactions, setLiveCompactions] = useState<CompactionItem[]>([]);
   const [swarmMembers, setSwarmMembers] = useState<SwarmMemberSnapshot[]>([]);
   const [planEntries, setPlanEntries] = useState<PlanEntry[]>([]);
   const [expandedToolCalls, setExpandedToolCalls] = useState<
@@ -945,6 +953,7 @@ export default function SessionView({
     setResponseDurations({});
     setPlanEntries([]);
     setLiveSubagents([]);
+    setLiveCompactions([]);
     setSwarmMembers([]);
     const savedScroll = getSessionScrollState(session.id);
     isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
@@ -970,6 +979,7 @@ export default function SessionView({
         setToolCalls(liveState.toolCalls ?? []);
         setPlanEntries(liveState.plan ?? []);
         setLiveSubagents(liveState.subagents ?? []);
+        setLiveCompactions(liveState.compactions ?? []);
         setPendingPermissions(liveState.pendingPermissions ?? []);
         if (liveState.streamingText) {
           setMessages((prev) => {
@@ -1010,6 +1020,7 @@ export default function SessionView({
           setStreamingThought("");
           setToolCalls([]);
           setLiveSubagents([]);
+          setLiveCompactions([]);
           setPlanEntries([]);
         }
       }
@@ -1246,6 +1257,29 @@ export default function SessionView({
         const usagePayload = event.payload.usage;
         liveStatsUpdated = true;
         setSessionStats((prev) => applyUsagePayload(prev, usagePayload));
+      } else if (
+        event.payload.type === "compactionUpdate" &&
+        event.payload.compaction
+      ) {
+        const incoming = event.payload.compaction;
+        setLiveCompactions((prev) => {
+          const idx = prev.findIndex(
+            (c) => c.compactionId === incoming.compactionId,
+          );
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = incoming;
+            return copy;
+          }
+          return [...prev, incoming];
+        });
+        if (
+          incoming.status.toLowerCase() === "completed" &&
+          typeof incoming.afterTokens === "number"
+        ) {
+          liveStatsUpdated = true;
+          setSessionStats((prev) => applyCompactionToStats(prev, incoming));
+        }
       } else if (event.payload.type === "error") {
         setError(event.payload.message ?? "Agent error");
         isLoadingRef.current = false;
@@ -1254,6 +1288,7 @@ export default function SessionView({
           void loadMessages();
           setToolCalls([]);
           setLiveSubagents([]);
+          setLiveCompactions([]);
           setPlanEntries([]);
           setStreamingThought("");
           const q = getPendingQueueState(session.id);
@@ -1331,6 +1366,7 @@ export default function SessionView({
         if (!isLocalSendInFlightRef.current) {
           setToolCalls([]);
           setLiveSubagents([]);
+          setLiveCompactions([]);
           setPlanEntries([]);
           setStreamingThought("");
           void loadMessages().finally(() => {
@@ -2376,6 +2412,7 @@ export default function SessionView({
       setIsLoading(true);
       setToolCalls([]);
       setLiveSubagents([]);
+      setLiveCompactions([]);
       setPlanEntries([]);
       setExpandedToolCalls({});
       turnTimingRef.current = {
@@ -2409,6 +2446,7 @@ export default function SessionView({
         }
         setToolCalls([]);
         setLiveSubagents([]);
+        setLiveCompactions([]);
         setPlanEntries([]);
       } catch (e) {
         try {
@@ -2421,6 +2459,7 @@ export default function SessionView({
             setToolCalls(live.toolCalls ?? []);
             setPlanEntries(live.plan ?? []);
             setLiveSubagents(live.subagents ?? []);
+            setLiveCompactions(live.compactions ?? []);
             setPendingPermissions(live.pendingPermissions ?? []);
             if (live.streamingText) {
               setMessages((prev) => {
@@ -4107,6 +4146,13 @@ export default function SessionView({
           if (msg.role === "subagent") {
             return null;
           }
+          if (msg.role === "compaction") {
+            const parsedCompaction = parsePersistedCompaction(msg.content);
+            if (!parsedCompaction) return null;
+            return (
+              <CompactionDivider key={msg.id} item={parsedCompaction} />
+            );
+          }
           if (msg.role === "tool") {
             if (!activeSettings.showToolCalls) return null;
             const parsedTc = parsePersistedToolCall(msg.content);
@@ -4542,6 +4588,9 @@ export default function SessionView({
                 }
                 return renderedMsg;
               })}
+              {liveCompactions.map((c) => (
+                <CompactionDivider key={`live-compact-${c.compactionId}`} item={c} />
+              ))}
               {planEntries.length > 0 && (
                 <PlanChecklistCard entries={planEntries} isLive={isLoading} />
               )}

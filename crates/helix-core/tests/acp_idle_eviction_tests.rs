@@ -122,6 +122,7 @@ fn make_cached_session(
         acp_session_id: "acp-1".to_string(),
         config_options: Vec::new(),
         context_sent: true,
+        needs_context_reinjection: false,
         supports_images: true,
         supports_audio: false,
         supports_embedded_context: false,
@@ -394,6 +395,7 @@ async fn evict_idle_sessions_defers_active_turns_permissions_locks_and_teamwork(
             tool_calls: Arc::new(StdMutex::new(Vec::new())),
             plan: Arc::new(StdMutex::new(Vec::new())),
             subagents: Arc::new(StdMutex::new(Vec::new())),
+            compactions: Arc::new(StdMutex::new(Vec::new())),
         },
     );
 

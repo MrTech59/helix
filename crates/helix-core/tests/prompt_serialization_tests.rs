@@ -187,6 +187,7 @@ async fn setup_session_with_transport(
             acp_session_id: "acp-mock-session".to_string(),
             config_options: Vec::new(),
             context_sent: true,
+            needs_context_reinjection: false,
             supports_images: false,
             supports_audio: false,
             supports_embedded_context: false,

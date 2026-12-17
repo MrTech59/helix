@@ -88,6 +88,27 @@ export function applyUsagePayload(
   };
 }
 
+export function applyCompactionToStats(
+  stats: SessionStats,
+  compaction: {
+    status: string;
+    afterTokens?: number | null;
+  },
+): SessionStats {
+  if (
+    compaction.status.toLowerCase() === "completed" &&
+    typeof compaction.afterTokens === "number" &&
+    Number.isFinite(compaction.afterTokens) &&
+    compaction.afterTokens >= 0
+  ) {
+    return {
+      ...stats,
+      contextUsed: compaction.afterTokens,
+    };
+  }
+  return stats;
+}
+
 export function computeDerivedStats(stats: SessionStats): DerivedSessionStats {
   const avgTtftMs =
     stats.ttftCount > 0 ? stats.ttftSumMs / stats.ttftCount : null;

@@ -21,6 +21,7 @@ impl InitializeParams {
             },
             client_capabilities: ClientCapabilities {
                 terminal: Some(true),
+                session: Some(serde_json::json!({ "compaction": {} })),
                 ..Default::default()
             },
         }
@@ -45,6 +46,8 @@ pub struct ClientCapabilities {
     pub elicitation: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub experimental: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_capabilities: Option<Value>,
 }
@@ -675,6 +678,24 @@ pub enum SessionUpdate {
     Usage {
         usage: Value,
     },
+    #[serde(rename_all = "camelCase")]
+    CompactionUpdate {
+        compaction_id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_tokens: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CompactionSummaryChunk {
+        compaction_id: String,
+        delta: String,
+    },
     Stop {
         stop_reason: String,
     },
@@ -685,6 +706,48 @@ pub enum SessionUpdate {
         kind: String,
         raw: Value,
     },
+}
+
+fn extract_compaction_summary(raw: Option<&Value>) -> Option<String> {
+    let val = raw?;
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(arr) = val.as_array() {
+        let parts: Vec<&str> = arr
+            .iter()
+            .filter_map(|item| {
+                item.get("text")
+                    .and_then(|t| t.as_str())
+                    .or_else(|| item.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !parts.is_empty() {
+            return Some(parts.join("\n\n"));
+        }
+    }
+    None
+}
+
+fn extract_compaction_token_count(update: &Value, keys: &[&str]) -> Option<u64> {
+    for container in [Some(update), update.get("_meta"), update.get("meta")] {
+        let Some(obj) = container else {
+            continue;
+        };
+        for key in keys {
+            if let Some(n) = obj.get(*key).and_then(|v| v.as_u64()) {
+                return Some(n);
+            }
+        }
+    }
+    None
 }
 
 fn extract_tool_command(update: &Value) -> Option<String> {
@@ -924,7 +987,12 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                 let commands = arr
                     .iter()
                     .filter_map(|item| {
-                        let name = item.get("name")?.as_str()?.trim().to_string();
+                        let name = item
+                            .get("name")?
+                            .as_str()?
+                            .trim()
+                            .trim_start_matches('/')
+                            .to_string();
                         if name.is_empty() {
                             return None;
                         }
@@ -963,6 +1031,82 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
             "usage_update" => Some(SessionUpdate::Usage {
                 usage: update.clone(),
             }),
+            "compaction_update" => {
+                let compaction_id = update
+                    .get("compactionId")
+                    .or_else(|| update.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("compaction")
+                    .to_string();
+                let status = update
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("in_progress")
+                    .to_string();
+                let summary = extract_compaction_summary(update.get("summary"));
+                let error = update
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let before_tokens = extract_compaction_token_count(
+                    update,
+                    &[
+                        "beforeTokenCount",
+                        "before_token_count",
+                        "beforeTokens",
+                        "before_tokens",
+                        "preTokens",
+                        "pre_tokens",
+                    ],
+                );
+                let after_tokens = extract_compaction_token_count(
+                    update,
+                    &[
+                        "afterTokenCount",
+                        "after_token_count",
+                        "afterTokens",
+                        "after_tokens",
+                        "postTokens",
+                        "post_tokens",
+                    ],
+                );
+                Some(SessionUpdate::CompactionUpdate {
+                    compaction_id,
+                    status,
+                    summary,
+                    error,
+                    before_tokens,
+                    after_tokens,
+                })
+            }
+            "compaction_summary_chunk" => {
+                let compaction_id = update
+                    .get("compactionId")
+                    .or_else(|| update.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("compaction")
+                    .to_string();
+                let delta = update
+                    .get("content")
+                    .and_then(|c| c.get("text"))
+                    .and_then(|t| t.as_str())
+                    .or_else(|| update.get("text").and_then(|t| t.as_str()))?;
+                if delta.is_empty() {
+                    return None;
+                }
+                Some(SessionUpdate::CompactionSummaryChunk {
+                    compaction_id,
+                    delta: delta.to_string(),
+                })
+            }
             "plan" => {
                 let raw_entries = update.get("entries")?.as_array()?;
                 let entries: Vec<PlanEntry> = raw_entries

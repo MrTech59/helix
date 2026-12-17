@@ -436,6 +436,7 @@ async fn live_state_and_active_sessions_rpcs_report_running_turns_and_teamwork()
             tool_calls,
             plan: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             subagents: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            compactions: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         };
         state
             .acp_manager

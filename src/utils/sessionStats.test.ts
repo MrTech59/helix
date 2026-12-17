@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyCompactionToStats,
   applyUsagePayload,
   computeDerivedStats,
   createEmptySessionStats,
@@ -46,5 +47,26 @@ describe("sessionStats", () => {
     expect(formatStatDuration(300)).toBe("0.3s");
     expect(formatStatDuration(21400)).toBe("21.4s");
     expect(formatStatDuration(72000)).toBe("1m 12s");
+  });
+
+  it("updates contextUsed immediately on completed compaction with afterTokens", () => {
+    const before = {
+      ...createEmptySessionStats(),
+      contextUsed: 140000,
+      contextSize: 200000,
+    };
+
+    const inProgress = applyCompactionToStats(before, {
+      status: "in_progress",
+      afterTokens: 20000,
+    });
+    expect(inProgress.contextUsed).toBe(140000);
+
+    const completed = applyCompactionToStats(before, {
+      status: "completed",
+      afterTokens: 20000,
+    });
+    expect(completed.contextUsed).toBe(20000);
+    expect(computeDerivedStats(completed).contextPercent).toBe(10);
   });
 });

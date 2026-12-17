@@ -4776,4 +4776,73 @@ describe("SessionView", () => {
       expect(viewportA2.scrollTop).toBe(240);
     });
   });
+
+  describe("conversation compaction timeline and context meter", () => {
+    it("renders persisted compaction messages and updates context percentage on live compactionUpdate", async () => {
+      let promptUpdateHandler: ((event: { payload: unknown }) => void) | null =
+        null;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+        }
+        return () => {};
+      });
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-compact-1",
+          session_id: "s1",
+          role: "compaction",
+          content: JSON.stringify({
+            compactionId: "persisted-1",
+            status: "completed",
+            beforeTokens: 90000,
+            afterTokens: 12000,
+            summary: "Earlier summary",
+          }),
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} />);
+
+      expect(
+        await screen.findByRole("separator", {
+          name: /Context compacted 90K to 12K tokens/i,
+        }),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: "s1",
+            type: "usage",
+            usage: { used: 160000, size: 200000 },
+          },
+        });
+      });
+      expect(screen.getByText("80%")).toBeInTheDocument();
+
+      await act(async () => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: "s1",
+            type: "compactionUpdate",
+            compaction: {
+              compactionId: "live-1",
+              status: "completed",
+              beforeTokens: 160000,
+              afterTokens: 20000,
+            },
+          },
+        });
+      });
+
+      expect(
+        screen.getByRole("separator", {
+          name: /Context compacted 160K to 20K tokens/i,
+        }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("10%")).toBeInTheDocument();
+    });
+  });
 });
