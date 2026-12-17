@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   downloadSessionWorkspaceFile,
   openFileLink,
+  readSessionWorkspaceFile,
   revealSessionWorkspaceFile,
 } from "../api";
 import MarkdownMessage, { fileUrlToPath } from "./MarkdownMessage";
@@ -15,6 +16,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 
 vi.mock("../api", () => ({
   openFileLink: vi.fn(),
+  readSessionWorkspaceFile: vi.fn(),
   revealSessionWorkspaceFile: vi.fn(),
   downloadSessionWorkspaceFile: vi.fn(),
   readSessionWorkspaceFileForDownload: vi.fn(),
@@ -232,5 +234,38 @@ describe("MarkdownMessage", () => {
     fireEvent.contextMenu(codeBtn, { clientX: 90, clientY: 90 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
     expect(writeText).toHaveBeenCalledWith("src/App.tsx");
+  });
+
+  it("loads local file:// markdown images inline via readSessionWorkspaceFile and opens them on click", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    vi.mocked(readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "C:/Users/justi/cursor.jpg",
+      relativePath: "cursor.jpg",
+      content: "",
+      sizeBytes: 1234,
+      truncated: false,
+      isBinary: true,
+      language: "image",
+      imageDataUrl: "data:image/jpeg;base64,ZmFrZQ==",
+    });
+
+    render(
+      <MarkdownMessage
+        sessionId="sess-img"
+        onOpenFile={onOpenFile}
+        content="![Helix Cursor Styles](file:///C:/Users/justi/cursor.jpg)"
+      />,
+    );
+
+    const img = await screen.findByRole("img", { name: "Helix Cursor Styles" });
+    expect(img).toHaveAttribute("src", "data:image/jpeg;base64,ZmFrZQ==");
+    expect(readSessionWorkspaceFile).toHaveBeenCalledWith(
+      "sess-img",
+      "C:/Users/justi/cursor.jpg",
+    );
+
+    await user.click(img);
+    expect(onOpenFile).toHaveBeenCalledWith("C:/Users/justi/cursor.jpg");
   });
 });

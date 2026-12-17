@@ -4,7 +4,11 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, Download, Eye, FileText, FolderOpen } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { openFileLink, revealSessionWorkspaceFile } from "../api";
+import {
+  openFileLink,
+  readSessionWorkspaceFile,
+  revealSessionWorkspaceFile,
+} from "../api";
 import { isLocalBackend } from "../backend";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 
@@ -249,11 +253,119 @@ function allowSafeAndFileUrls(url: string): string {
     trimmed.startsWith("https://") ||
     trimmed.startsWith("mailto:") ||
     trimmed.startsWith("file://") ||
-    trimmed.startsWith("helix-file://")
+    trimmed.startsWith("helix-file://") ||
+    trimmed.startsWith("data:image/")
   ) {
     return trimmed;
   }
   return "";
+}
+
+const inlineImageDataUrlCache = new Map<string, string>();
+
+function LocalMarkdownImage({
+  src,
+  alt,
+  sessionId,
+  onOpenFile,
+}: {
+  src?: string;
+  alt?: string;
+  sessionId?: string;
+  onOpenFile?: (path: string, range?: FileOpenRange) => void;
+}) {
+  const localPath = useMemo(() => {
+    if (!src) return null;
+    const parsed = parseFileUrlTarget(src);
+    if (parsed) return parsed.path;
+    return null;
+  }, [src]);
+
+  const cacheKey = localPath && sessionId ? `${sessionId}::${localPath}` : null;
+  const [dataUrl, setDataUrl] = useState<string | null>(() =>
+    cacheKey ? (inlineImageDataUrlCache.get(cacheKey) ?? null) : null,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!localPath || !sessionId) return;
+    const key = `${sessionId}::${localPath}`;
+    const cached = inlineImageDataUrlCache.get(key);
+    if (cached) {
+      setDataUrl(cached);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setFailed(false);
+    readSessionWorkspaceFile(sessionId, localPath)
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.imageDataUrl) {
+          inlineImageDataUrlCache.set(key, res.imageDataUrl);
+          setDataUrl(res.imageDataUrl);
+        } else {
+          setFailed(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localPath, sessionId]);
+
+  if (!src) return null;
+
+  if (!localPath) {
+    return (
+      <img
+        src={src}
+        alt={alt ?? ""}
+        className="my-2 max-w-full max-h-[460px] rounded-lg border border-border object-contain"
+      />
+    );
+  }
+
+  if (dataUrl) {
+    return (
+      <img
+        src={dataUrl}
+        alt={alt ?? localPath}
+        title={onOpenFile ? `Click to open ${localPath}` : alt ?? localPath}
+        onClick={onOpenFile ? () => onOpenFile(localPath) : undefined}
+        className={`my-2 max-w-full max-h-[460px] rounded-lg border border-border object-contain ${
+          onOpenFile ? "cursor-pointer hover:opacity-95 transition-opacity" : ""
+        }`}
+      />
+    );
+  }
+
+  if (failed || !sessionId) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (onOpenFile) {
+            onOpenFile(localPath);
+          } else {
+            void openFileLink(localPath).catch(() => {});
+          }
+        }}
+        className="my-1 inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-primary hover:bg-accent transition-colors"
+      >
+        <FileText className="h-3.5 w-3.5 shrink-0" />
+        <span>{alt || localPath}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span className="my-2 inline-flex items-center gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      Loading image…
+    </span>
+  );
 }
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -268,8 +380,17 @@ function createMarkdownComponents(
   onFileContextMenuRef: React.RefObject<
     ((e: React.MouseEvent, path: string, range?: FileOpenRange) => void) | undefined
   >,
+  sessionIdRef: React.RefObject<string | undefined>,
 ): Components {
   return {
+  img: ({ src, alt }) => (
+    <LocalMarkdownImage
+      src={src}
+      alt={alt}
+      sessionId={sessionIdRef.current}
+      onOpenFile={onOpenFileRef.current}
+    />
+  ),
   h1: ({ children }) => (
     <h1 className="text-lg font-bold mt-3 mb-1.5">{children}</h1>
   ),
@@ -479,12 +600,16 @@ const MarkdownMessage = memo(function MarkdownMessage({
     };
   }, [fileLinkMenu]);
 
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
   const components = useMemo(
     () =>
       createMarkdownComponents(
         onOpenFileRef,
         knownFilesRef,
         onFileContextMenuRef,
+        sessionIdRef,
       ),
     [],
   );

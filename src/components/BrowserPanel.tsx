@@ -80,6 +80,8 @@ export default function BrowserPanel({
   const [nativeOpenMap, setNativeOpenMap] = useState<Record<string, boolean>>(
     () => (sessionId && cachedSession?.open ? { [sessionId]: true } : {}),
   );
+  const [cursorMode, setCursorMode] = useState<"acting" | "thinking">("acting");
+  const [cursorBurstKey, setCursorBurstKey] = useState(0);
   const nativeContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollBusyRef = useRef(false);
   const keyQueueRef = useRef<Array<{ key: string; text?: string }>>([]);
@@ -116,6 +118,26 @@ export default function BrowserPanel({
       keyFlushingRef.current = false;
     }
   };
+
+  useEffect(() => {
+    if (!state.cursor) {
+      setCursorMode("thinking");
+      return;
+    }
+    setCursorMode("acting");
+    setCursorBurstKey((k) => k + 1);
+    const thinkingTimer = window.setTimeout(() => {
+      setCursorMode("thinking");
+    }, 1100);
+    return () => {
+      window.clearTimeout(thinkingTimer);
+    };
+  }, [
+    state.cursor?.x,
+    state.cursor?.y,
+    state.cursor?.label,
+    state.screenshotBase64,
+  ]);
 
   useEffect(() => {
     if (state.url && !showNativeViewport) {
@@ -701,12 +723,92 @@ export default function BrowserPanel({
                       left: `${(state.cursor.x / state.cursor.viewportWidth) * 100}%`,
                       top: `${(state.cursor.y / state.cursor.viewportHeight) * 100}%`,
                     }}
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1.5 transition-all duration-150"
+                    className="pointer-events-none absolute transition-[left,top] duration-200 ease-out"
                   >
-                    <span className="h-3.5 w-3.5 rounded-full bg-primary border-2 border-background shadow-[0_0_0_4px_hsl(var(--primary)/0.35)] animate-pulse" />
-                    <span className="px-1.5 py-0.5 rounded bg-popover text-foreground text-[10px] font-semibold border border-primary/70 whitespace-nowrap shadow">
-                      {state.cursor.label}
-                    </span>
+                    <div className="relative w-0 h-0">
+                      {cursorMode === "acting" ? (
+                        <>
+                          <span className="absolute -left-3 -top-3 h-7 w-7 rounded-full bg-gradient-to-br from-purple-500/45 via-indigo-500/30 to-sky-500/20 blur-[4px]" />
+                          <span
+                            key={`ripple-a-${cursorBurstKey}`}
+                            className="helix-cursor-ripple absolute left-0 top-0 h-6 w-6 rounded-full border-2 border-violet-600 shadow-[0_0_12px_rgba(56,189,248,0.65)]"
+                          />
+                          <span
+                            key={`ripple-b-${cursorBurstKey}`}
+                            className="helix-cursor-ripple-delayed absolute left-0 top-0 h-6 w-6 rounded-full border-2 border-sky-400 shadow-[0_0_12px_rgba(124,58,237,0.55)]"
+                          />
+                          <svg
+                            width="28"
+                            height="28"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                            className="absolute -left-[3px] -top-[3px] drop-shadow-[0_2px_5px_rgba(15,23,42,0.55)]"
+                          >
+                            <defs>
+                              <linearGradient
+                                id="helixPanelCursorGrad"
+                                x1="0"
+                                y1="0"
+                                x2="22"
+                                y2="22"
+                                gradientUnits="userSpaceOnUse"
+                              >
+                                <stop offset="0%" stopColor="#9333ea" />
+                                <stop offset="52%" stopColor="#4f46e5" />
+                                <stop offset="100%" stopColor="#0284c7" />
+                              </linearGradient>
+                            </defs>
+                            <path
+                              d="M4 3L19.5 11.2L12.6 13.1L10.2 20L4 3Z"
+                              fill="none"
+                              stroke="#0f172a"
+                              strokeWidth="3.4"
+                              strokeLinejoin="round"
+                            />
+                            <path
+                              d="M4 3L19.5 11.2L12.6 13.1L10.2 20L4 3Z"
+                              fill="url(#helixPanelCursorGrad)"
+                              stroke="#ffffff"
+                              strokeWidth="1.4"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </>
+                      ) : (
+                        <div
+                          data-testid="browser-agent-cursor-thinking"
+                          className="absolute -left-2 -top-2 grid grid-cols-2 gap-1 drop-shadow-[0_1px_4px_rgba(15,23,42,0.45)]"
+                          aria-hidden="true"
+                        >
+                          <span className="helix-cursor-diamond h-1.5 w-1.5 rounded-[1.5px] bg-purple-500 border border-white/85" />
+                          <span
+                            className="helix-cursor-diamond h-1.5 w-1.5 rounded-[1.5px] bg-sky-400 border border-white/85"
+                            style={{ animationDelay: "180ms" }}
+                          />
+                          <span
+                            className="helix-cursor-diamond h-1.5 w-1.5 rounded-[1.5px] bg-indigo-500 border border-white/85"
+                            style={{ animationDelay: "360ms" }}
+                          />
+                          <span
+                            className="helix-cursor-diamond h-1.5 w-1.5 rounded-[1.5px] bg-purple-400 border border-white/85"
+                            style={{ animationDelay: "540ms" }}
+                          />
+                        </div>
+                      )}
+                      <span
+                        data-testid="browser-agent-cursor-label"
+                        className={`absolute inline-flex items-center px-2.5 py-0.5 rounded-full bg-gradient-to-br from-slate-950/92 via-indigo-950/90 to-cyan-950/85 backdrop-blur-md text-slate-50 text-[10px] font-semibold border border-violet-400/75 whitespace-nowrap shadow-[0_4px_14px_rgba(15,23,42,0.4)] transition-all duration-200 ${
+                          cursorMode === "acting"
+                            ? "left-5 top-4"
+                            : "left-4 -top-2.5"
+                        }`}
+                      >
+                        {cursorMode === "acting"
+                          ? state.cursor.label
+                          : "Thinking…"}
+                      </span>
+                    </div>
                   </div>
                 )}
             </div>

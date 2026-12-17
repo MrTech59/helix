@@ -144,6 +144,8 @@ describe("App", () => {
     vi.clearAllMocks();
     localStorage.removeItem("helix_open_workspace_local");
     localStorage.removeItem("helix_settings");
+    localStorage.setItem("helix_sidebar_expanded_projects", JSON.stringify(["p1"]));
+    localStorage.setItem("helix_sidebar_quick_chats_expanded", "true");
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     vi.mocked(backend.getActiveBackendId).mockReturnValue("local");
     vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);

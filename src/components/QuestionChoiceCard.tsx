@@ -111,12 +111,74 @@ function hasRecordedQuestionAnswer(output: unknown): boolean {
   return false;
 }
 
+interface AskQuestionToolInfo {
+  toolCallId?: string;
+  status?: string;
+  output?: string;
+  questions: ParsedQuestion[];
+}
+
+function parseAskQuestionToolPayload(tc: {
+  toolCallId?: string;
+  name?: string;
+  title?: string;
+  status?: string;
+  command?: string;
+  output?: string;
+}): AskQuestionToolInfo | null {
+  const label = `${tc.name ?? ""} ${tc.title ?? ""}`;
+  if (!/ask.*question/i.test(label) && !tc.command?.includes('"questions"')) {
+    return null;
+  }
+  const questions =
+    typeof tc.command === "string"
+      ? parseQuestionsFromToolCommand(tc.command)
+      : [];
+  return {
+    toolCallId: typeof tc.toolCallId === "string" ? tc.toolCallId : undefined,
+    status: typeof tc.status === "string" ? tc.status : undefined,
+    output: typeof tc.output === "string" ? tc.output : undefined,
+    questions,
+  };
+}
+
+function parseAskQuestionToolMessage(content: string): AskQuestionToolInfo | null {
+  try {
+    const tc = JSON.parse(content) as {
+      toolCallId?: string;
+      name?: string;
+      title?: string;
+      status?: string;
+      command?: string;
+      output?: string;
+    };
+    return parseAskQuestionToolPayload(tc);
+  } catch {
+    return null;
+  }
+}
+
 export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === "user") {
       lastUserIdx = i;
       break;
+    }
+  }
+
+  // Collect toolCallIds from earlier turns so a completion update for an
+  // already-answered ask_question does not re-trigger the choice UI.
+  const priorToolCallIds = new Set<string>();
+  for (let i = 0; i <= lastUserIdx; i++) {
+    if (messages[i].role !== "tool") continue;
+    try {
+      const parsed = JSON.parse(messages[i].content) as { toolCallId?: unknown };
+      if (typeof parsed?.toolCallId === "string" && parsed.toolCallId) {
+        priorToolCallIds.add(parsed.toolCallId);
+      }
+    } catch {
+      // ignore invalid tool JSON
     }
   }
 
@@ -127,25 +189,34 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
     if (msg.role !== "tool") continue;
     // Only the latest tool call in the turn can still be awaiting a user answer;
     // if subsequent tool calls ran after ask_question, the question was already answered.
-    try {
-      const tc = JSON.parse(msg.content) as {
-        name?: string;
-        title?: string;
-        command?: string;
-        output?: string;
-      };
-      const label = `${tc.name ?? ""} ${tc.title ?? ""}`;
-      if (/ask.*question/i.test(label) || tc.command?.includes('"questions"')) {
-        if (hasRecordedQuestionAnswer(tc.output)) {
-          break;
-        }
-        if (typeof tc.command === "string") {
-          const parsed = parseQuestionsFromToolCommand(tc.command);
-          if (parsed.length > 0) return parsed;
-        }
+    const info = parseAskQuestionToolMessage(msg.content);
+    if (info) {
+      const statusLower = (info.status ?? "").toLowerCase();
+      const isCompletionOfPriorTurn = Boolean(
+        info.toolCallId && priorToolCallIds.has(info.toolCallId),
+      );
+      const hasCompletedOutput =
+        statusLower === "completed" && Boolean(info.output?.trim());
+      const hasFollowUpAssistantReply =
+        statusLower === "completed" &&
+        tail.slice(i + 1).some((later) => {
+          if (later.role !== "assistant" || !later.content.trim()) return false;
+          const stripped = stripRenderedQuestionsFromContent(
+            later.content,
+            info.questions,
+          );
+          return stripped.trim().length > 0;
+        });
+
+      if (
+        hasRecordedQuestionAnswer(info.output) ||
+        isCompletionOfPriorTurn ||
+        hasCompletedOutput ||
+        hasFollowUpAssistantReply
+      ) {
+        break;
       }
-    } catch {
-      // ignore invalid tool JSON
+      if (info.questions.length > 0) return info.questions;
     }
     break;
   }
@@ -160,6 +231,155 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
   }
 
   return [];
+}
+
+/**
+ * Extracts any `ask_question` tool questions belonging to the same turn as
+ * `assistantIndex` (including in-flight `liveToolCalls` for the latest turn)
+ * so duplicated fallback text stays stripped during streaming, while pending,
+ * and after the user has answered.
+ */
+export function extractQuestionsForAssistantMessage(
+  messages: Message[],
+  assistantIndex: number,
+  liveToolCalls?: Array<{
+    toolCallId?: string;
+    name?: string;
+    title?: string;
+    status?: string;
+    command?: string;
+    output?: string;
+  }>,
+): ParsedQuestion[] {
+  let turnStart = 0;
+  for (let i = assistantIndex - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      turnStart = i + 1;
+      break;
+    }
+  }
+  let turnEnd = messages.length;
+  for (let i = assistantIndex + 1; i < messages.length; i++) {
+    if (messages[i].role === "user") {
+      turnEnd = i;
+      break;
+    }
+  }
+
+  const collected: ParsedQuestion[] = [];
+  for (let i = turnStart; i < turnEnd; i++) {
+    if (messages[i].role !== "tool") continue;
+    const info = parseAskQuestionToolMessage(messages[i].content);
+    if (info && info.questions.length > 0) {
+      collected.push(...info.questions);
+    }
+  }
+
+  if (turnEnd === messages.length && liveToolCalls && liveToolCalls.length > 0) {
+    for (const tc of liveToolCalls) {
+      const info = parseAskQuestionToolPayload(tc);
+      if (info && info.questions.length > 0) {
+        collected.push(...info.questions);
+      }
+    }
+  }
+
+  return collected;
+}
+
+function normalizeText(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function normalizeHeadingLine(line: string): string {
+  return normalizeText(
+    line
+      .trim()
+      .replace(/^#+\s*/, "")
+      .replace(/^\d+\.\s+/, "")
+      .replace(/^\*\*(.+)\*\*$/, "$1")
+      .replace(/^__(.+)__$/, "$1"),
+  );
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Strips duplicated question prompts and `[1]` / `[2]` option lists from an
+ * assistant message when `QuestionChoiceCard` is already rendering those exact
+ * questions as interactive UI.
+ */
+export function stripRenderedQuestionsFromContent(
+  content: string,
+  questions: ParsedQuestion[],
+): string {
+  if (questions.length === 0 || !content.trim()) return content;
+
+  const questionNorms = new Set(questions.map((q) => normalizeText(q.question)));
+  const optionNorms = new Set<string>();
+  for (const q of questions) {
+    for (const opt of q.options) {
+      const norm = normalizeText(opt);
+      if (norm) optionNorms.add(norm);
+      const withoutRec = normalizeText(opt.replace("(Recommended)", ""));
+      if (withoutRec) optionNorms.add(withoutRec);
+    }
+  }
+
+  const lines = content.split(/\r?\n/);
+  const removed = new Array<boolean>(lines.length).fill(false);
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*(?:[-*]\s+)?\[\d+\]\s+(.+?)\s*$/);
+    if (!m) continue;
+    const optText = normalizeText(m[1]);
+    const optWithoutRec = normalizeText(m[1].replace("(Recommended)", ""));
+    if (optionNorms.has(optText) || optionNorms.has(optWithoutRec)) {
+      removed[i] = true;
+    }
+  }
+
+  const nextNonBlankIsRemoved = (startIdx: number): boolean => {
+    for (let j = startIdx + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) continue;
+      return removed[j];
+    }
+    return false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    if (removed[i] || !lines[i].trim()) continue;
+    if (!nextNonBlankIsRemoved(i)) continue;
+
+    if (questionNorms.has(normalizeHeadingLine(lines[i]))) {
+      removed[i] = true;
+      continue;
+    }
+
+    // Handle ACP streams where the question prompt is appended inline to the
+    // end of the preceding sentence without a newline.
+    for (const q of questions) {
+      const qTrimmed = q.question.trim();
+      if (!qTrimmed) continue;
+      const suffixRe = new RegExp(
+        `(?:^|\\s)(?:\\*\\*)?${escapeRegExp(qTrimmed)}(?:\\*\\*)?\\s*$`,
+        "i",
+      );
+      if (suffixRe.test(lines[i])) {
+        const trimmedLine = lines[i].replace(suffixRe, "").trimEnd();
+        lines[i] = trimmedLine;
+        if (!trimmedLine.trim()) {
+          removed[i] = true;
+        }
+        break;
+      }
+    }
+  }
+
+  const kept = lines.filter((_, idx) => !removed[idx]);
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 interface QuestionChoiceCardProps {

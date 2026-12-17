@@ -51,9 +51,11 @@ import {
   Quote,
   Search,
   Send,
+  Sparkles,
   Square,
   Terminal,
   Users,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";
@@ -148,7 +150,9 @@ import {
 } from "./teamwork/workerStreamStore";
 import {
   extractPendingQuestions,
+  extractQuestionsForAssistantMessage,
   QuestionChoiceCard,
+  stripRenderedQuestionsFromContent,
 } from "./QuestionChoiceCard";
 import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
 import { isTeamworkStatusWorking } from "./ProjectSidebar";
@@ -631,6 +635,9 @@ export default function SessionView({
   >({});
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
+  const [liveActivityPhase, setLiveActivityPhase] = useState<
+    "working" | "thinking" | "tool" | "responding"
+  >("working");
   const [teamworkEnabled, setTeamworkEnabled] = useState(false);
   const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
   const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
@@ -1080,7 +1087,20 @@ export default function SessionView({
       if (liveState?.isRunning) {
         setIsLoading(true);
         setStreamingThought(liveState.streamingThought ?? "");
-        setToolCalls(liveState.toolCalls ?? []);
+        const hydratedTools = liveState.toolCalls ?? [];
+        setToolCalls(hydratedTools);
+        const hydratedRunningTool = hydratedTools.some((tc) =>
+          ["pending", "in_progress", "running"].includes(tc.status.toLowerCase()),
+        );
+        setLiveActivityPhase(
+          hydratedRunningTool
+            ? "tool"
+            : liveState.streamingText
+              ? "responding"
+              : liveState.streamingThought && hydratedTools.length === 0
+                ? "thinking"
+                : "working",
+        );
         setPlanEntries(liveState.plan ?? []);
         setLiveSubagents(liveState.subagents ?? []);
         setLiveCompactions(liveState.compactions ?? []);
@@ -1122,6 +1142,7 @@ export default function SessionView({
         if (!isLocalSendInFlightRef.current) {
           setIsLoading(false);
           setStreamingThought("");
+          setLiveActivityPhase("working");
           setToolCalls([]);
           setLiveSubagents([]);
           setLiveCompactions([]);
@@ -1235,6 +1256,7 @@ export default function SessionView({
       if (event.payload.session_id !== session.id) return;
       if (event.payload.type === "delta" && event.payload.delta) {
         setIsLoading(true);
+        setLiveActivityPhase("responding");
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
           timing.firstTokenRecorded = true;
@@ -1252,6 +1274,7 @@ export default function SessionView({
         appendStreamingDelta(event.payload.delta);
       } else if (event.payload.type === "thoughtDelta" && event.payload.delta) {
         setIsLoading(true);
+        setLiveActivityPhase("thinking");
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null && !timing.firstTokenRecorded) {
           timing.firstTokenRecorded = true;
@@ -1296,6 +1319,7 @@ export default function SessionView({
           statusLower === "in_progress" ||
           statusLower === "running"
         ) {
+          setLiveActivityPhase("tool");
           if (!timing.activeToolStarts.has(callId)) {
             timing.activeToolStarts.set(callId, now);
           }
@@ -1305,6 +1329,7 @@ export default function SessionView({
           statusLower === "error" ||
           statusLower === "cancelled"
         ) {
+          setLiveActivityPhase("working");
           const started = timing.activeToolStarts.get(callId);
           if (started !== undefined) {
             timing.turnToolMs += Math.max(0, now - started);
@@ -1395,6 +1420,7 @@ export default function SessionView({
           setLiveCompactions([]);
           setPlanEntries([]);
           setStreamingThought("");
+          setLiveActivityPhase("working");
           const q = getPendingQueueState(session.id);
           if (q.priorityId) {
             queueMicrotask(() => {
@@ -1473,6 +1499,7 @@ export default function SessionView({
           setLiveCompactions([]);
           setPlanEntries([]);
           setStreamingThought("");
+          setLiveActivityPhase("working");
           void loadMessages().finally(() => {
             if (active && sessionIdRef.current === session.id) {
               drainPendingRef.current({ allowAutoDrain: true });
@@ -2488,6 +2515,7 @@ export default function SessionView({
     setError(null);
     setStreamingThought("");
     setShowThought(false);
+    setLiveActivityPhase("working");
 
     const launchTeamworkRun = async (goalPrompt: string) => {
       setShowTeamworkSetup(false);
@@ -3732,6 +3760,13 @@ export default function SessionView({
   }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasActiveSwarmMembers]);
 
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
+  let lastUserMessageIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      lastUserMessageIndex = i;
+      break;
+    }
+  }
   const subagentRuns = extractSubagentRuns(
     messages,
     toolCalls,
@@ -5051,6 +5086,29 @@ export default function SessionView({
                     return false;
                   })();
 
+                const turnQuestions = extractQuestionsForAssistantMessage(
+                  messages,
+                  idx,
+                  toolCalls,
+                );
+                const questionsToStrip =
+                  turnQuestions.length > 0
+                    ? turnQuestions
+                    : pendingQuestions.length > 0 && idx > lastUserMessageIndex
+                      ? pendingQuestions
+                      : [];
+                const displayContent =
+                  questionsToStrip.length > 0
+                    ? stripRenderedQuestionsFromContent(
+                        msg.content,
+                        questionsToStrip,
+                      )
+                    : msg.content;
+
+                if (!displayContent.trim() && !isLastAssistantMsg) {
+                  return null;
+                }
+
                 return (
                 <div className="w-full min-w-0 flex flex-col gap-2">
                 {isLastAssistantMsg && (
@@ -5077,6 +5135,7 @@ export default function SessionView({
                     )}
                   </div>
                 )}
+                {displayContent.trim() && (
                 <div
                   className={cn(
                     "group relative w-full min-w-0 text-foreground",
@@ -5115,7 +5174,7 @@ export default function SessionView({
                         </summary>
                         <div className="mt-2 pt-2 border-t border-border/50">
                           <MarkdownMessage
-                            content={msg.content}
+                            content={displayContent}
                             sessionId={session.id}
                             onOpenFile={openWorkspaceFile}
                             knownFiles={teamworkArtifacts}
@@ -5125,7 +5184,7 @@ export default function SessionView({
                     </div>
                   ) : (
                     <MarkdownMessage
-                      content={msg.content}
+                      content={displayContent}
                       sessionId={session.id}
                       onOpenFile={openWorkspaceFile}
                       knownFiles={teamworkArtifacts}
@@ -5149,6 +5208,7 @@ export default function SessionView({
                     </div>
                   </div>
                 </div>
+                )}
                 </div>
                 );
               })()}
@@ -5171,6 +5231,36 @@ export default function SessionView({
               {planEntries.length > 0 && (
                 <PlanChecklistCard entries={planEntries} isLive={isLoading} />
               )}
+              {activeSettings.showThinking &&
+                streamingThought &&
+                toolCalls.length > 0 &&
+                !(
+                  !isLoading &&
+                  messages.some((m) => m.role === "assistant")
+                ) && (
+                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+                    <button
+                      type="button"
+                      aria-expanded={showThought}
+                      aria-label="Thought process"
+                      onClick={() => setShowThought((v) => !v)}
+                      className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
+                    >
+                      <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                      <span>Thought process</span>
+                      {showThought ? (
+                        <ChevronDown className="h-3.5 w-3.5 ml-auto" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 ml-auto" />
+                      )}
+                    </button>
+                    {showThought && (
+                      <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                        {streamingThought}
+                      </pre>
+                    )}
+                  </div>
+                )}
               {activeSettings.showToolCalls && toolCalls.length > 0 && (
                 <ToolCallGroup
                   groupKey="live-tool-calls"
@@ -5208,49 +5298,51 @@ export default function SessionView({
             !isLoading &&
             Boolean(activeSettings.showThinking && streamingThought) &&
             messages.some((m) => m.role === "assistant");
-          if (
+          const thoughtRenderedAboveTools =
+            Boolean(activeSettings.showThinking && streamingThought) &&
+            toolCalls.length > 0 &&
+            !thoughtRenderedAboveLastAssistant;
+          const isInitialThinking =
+            isLoading &&
+            !hasRunningTool &&
+            toolCalls.length === 0 &&
+            liveActivityPhase === "thinking";
+          const showStandaloneThoughtCard =
             activeSettings.showThinking &&
-            streamingThought &&
-            !thoughtRenderedAboveLastAssistant
-          ) {
-            const label = isLoading
-              ? hasRunningTool
-                ? "Running tool…"
-                : "Thinking…"
-              : "Thought process";
+            Boolean(streamingThought) &&
+            !thoughtRenderedAboveLastAssistant &&
+            !thoughtRenderedAboveTools;
+
+          if (showStandaloneThoughtCard && isInitialThinking) {
             return (
               <div
-                role={isLoading ? "status" : undefined}
-                aria-label={isLoading ? "Agent is working" : undefined}
+                role="status"
+                aria-label="Agent is working"
                 className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs"
               >
                 <button
                   type="button"
                   aria-expanded={showThought}
-                  aria-label={label}
+                  aria-label="Thinking…"
                   onClick={() => setShowThought((v) => !v)}
                   className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
                 >
-                  {isLoading && (
-                    <span className="flex items-center gap-1">
-                      <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
-                      <span
-                        className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                        style={{ animationDelay: "150ms" }}
-                      />
-                      <span
-                        className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                        style={{ animationDelay: "300ms" }}
-                      />
-                    </span>
-                  )}
+                  <span className="flex items-center gap-1">
+                    <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                      style={{ animationDelay: "150ms" }}
+                    />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                      style={{ animationDelay: "300ms" }}
+                    />
+                  </span>
                   <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-                  <span>{label}</span>
-                  {isLoading && (
-                    <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
-                      {formatElapsedDuration(elapsedMs)}
-                    </span>
-                  )}
+                  <span>Thinking…</span>
+                  <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+                    {formatElapsedDuration(elapsedMs)}
+                  </span>
                   {showThought ? (
                     <ChevronDown className="h-3.5 w-3.5 ml-auto" />
                   ) : (
@@ -5265,34 +5357,69 @@ export default function SessionView({
               </div>
             );
           }
-          if (isLoading) {
-            return (
-              <div
-                role="status"
-                aria-label="Agent is working"
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
-              >
-                <span className="flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                    style={{ animationDelay: "150ms" }}
-                  />
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                    style={{ animationDelay: "300ms" }}
-                  />
-                </span>
-                <span>
-                  {hasRunningTool ? "Running tool…" : "Agent is working…"}
-                </span>
-                <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
-                  {formatElapsedDuration(elapsedMs)}
-                </span>
-              </div>
-            );
-          }
-          return null;
+
+          const statusLabel = hasRunningTool
+            ? "Running tool…"
+            : liveActivityPhase === "responding"
+              ? "Responding…"
+              : "Working…";
+
+          return (
+            <>
+              {showStandaloneThoughtCard && (
+                <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+                  <button
+                    type="button"
+                    aria-expanded={showThought}
+                    aria-label="Thought process"
+                    onClick={() => setShowThought((v) => !v)}
+                    className="flex items-center gap-2 font-medium text-muted-foreground hover:text-foreground w-full text-left"
+                  >
+                    <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                    <span>Thought process</span>
+                    {showThought ? (
+                      <ChevronDown className="h-3.5 w-3.5 ml-auto" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 ml-auto" />
+                    )}
+                  </button>
+                  {showThought && (
+                    <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                      {streamingThought}
+                    </pre>
+                  )}
+                </div>
+              )}
+              {isLoading && (
+                <div
+                  role="status"
+                  aria-label="Agent is working"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
+                >
+                  <span className="flex items-center gap-1">
+                    <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                      style={{ animationDelay: "150ms" }}
+                    />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+                      style={{ animationDelay: "300ms" }}
+                    />
+                  </span>
+                  {hasRunningTool ? (
+                    <Wrench className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                  )}
+                  <span>{statusLabel}</span>
+                  <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+                    {formatElapsedDuration(elapsedMs)}
+                  </span>
+                </div>
+              )}
+            </>
+          );
         })()}
         {pendingQuestions.length > 0 && (
           <QuestionChoiceCard

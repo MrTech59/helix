@@ -3,7 +3,9 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   extractPendingQuestions,
+  extractQuestionsForAssistantMessage,
   QuestionChoiceCard,
+  stripRenderedQuestionsFromContent,
 } from "./QuestionChoiceCard";
 import type { Message } from "../types";
 
@@ -217,5 +219,146 @@ describe("QuestionChoiceCard", () => {
 
     await user.click(screen.getByRole("button", { name: "Submit answer" }));
     expect(onSubmit).toHaveBeenCalledWith("Sound, High scores, Replay mode");
+  });
+});
+
+describe("stripRenderedQuestionsFromContent", () => {
+  it("strips inline-appended and standalone question prompts + bracket options while keeping intro prose", () => {
+    const content = [
+      "Other suggestions for quick project scanning:",
+      "1. Collapse / Expand All toggle",
+      "",
+      "Let me know which combination you want: What should the default expand/collapse state be?",
+      "",
+      "- [1] (Recommended) All collapsed by default",
+      "- [2] Only active project expanded",
+      "- [3] Keep current default",
+      "",
+      "Which extra improvements should we include?",
+      "",
+      "- [1] Activity dot + chat count",
+      "- [2] Accordion mode",
+    ].join("\n");
+
+    const questions = [
+      {
+        question: "What should the default expand/collapse state be?",
+        isMultiSelect: false,
+        options: [
+          "(Recommended) All collapsed by default",
+          "Only active project expanded",
+          "Keep current default",
+        ],
+      },
+      {
+        question: "Which extra improvements should we include?",
+        isMultiSelect: true,
+        options: ["Activity dot + chat count", "Accordion mode"],
+      },
+    ];
+
+    expect(stripRenderedQuestionsFromContent(content, questions)).toBe(
+      [
+        "Other suggestions for quick project scanning:",
+        "1. Collapse / Expand All toggle",
+        "",
+        "Let me know which combination you want:",
+      ].join("\n"),
+    );
+  });
+
+  it("returns an empty string when the message only contains the rendered question and options", () => {
+    const content =
+      "What direction do you want to take next?\n- [1] Gameplay\n- [2] Visuals";
+    const questions = [
+      {
+        question: "What direction do you want to take next?",
+        isMultiSelect: false,
+        options: ["Gameplay", "Visuals"],
+      },
+    ];
+
+    expect(stripRenderedQuestionsFromContent(content, questions)).toBe("");
+  });
+
+  it("preserves unrelated prose and non-matching numbered lists", () => {
+    const content = "Here are the steps:\n- [1] Unrelated item\n- [2] Another item";
+    const questions = [
+      {
+        question: "Pick a color?",
+        isMultiSelect: false,
+        options: ["Red", "Blue"],
+      },
+    ];
+
+    expect(stripRenderedQuestionsFromContent(content, questions)).toBe(content);
+  });
+
+  it("does not re-show QuestionChoiceCard after Turn 2 completes the same ask_question toolCallId and keeps Turn 1 fallback text stripped", () => {
+    const questionCmd = JSON.stringify({
+      questions: [
+        {
+          question: "What is your go-to morning drink?",
+          is_multi_select: false,
+          options: ["(Recommended) Coffee", "Tea"],
+        },
+      ],
+    });
+
+    const messages: Message[] = [
+      mkMsg("u1", "user", "ask me a random question"),
+      mkMsg(
+        "t1",
+        "tool",
+        JSON.stringify({
+          toolCallId: "tc-q1",
+          name: "ask_question",
+          title: "Run ask_question",
+          status: "pending",
+          command: questionCmd,
+        }),
+      ),
+      mkMsg(
+        "a1",
+        "assistant",
+        "What is your go-to morning drink?\n\n- [1] (Recommended) Coffee\n- [2] Tea",
+      ),
+      mkMsg("u2", "user", "(Recommended) Coffee"),
+      mkMsg(
+        "t2",
+        "tool",
+        JSON.stringify({
+          toolCallId: "tc-q1",
+          name: "ask_question",
+          title: "Run ask_question",
+          status: "completed",
+          command: questionCmd,
+        }),
+      ),
+      mkMsg(
+        "a2",
+        "assistant",
+        "Coffee is a classic choice! Let me know what you'd like to work on next.",
+      ),
+    ];
+
+    // Turn 2's completed update for tc-q1 must NOT re-trigger QuestionChoiceCard
+    expect(extractPendingQuestions(messages)).toEqual([]);
+
+    // Turn 1's assistant message (index 2) still resolves Turn 1's questions so
+    // its duplicated plain text remains stripped even after Turn 2
+    const turn1Questions = extractQuestionsForAssistantMessage(messages, 2);
+    expect(turn1Questions).toHaveLength(1);
+    expect(
+      stripRenderedQuestionsFromContent(messages[2].content, turn1Questions),
+    ).toBe("");
+
+    // Turn 2's assistant reply (index 5) is untouched
+    const turn2Questions = extractQuestionsForAssistantMessage(messages, 5);
+    expect(
+      stripRenderedQuestionsFromContent(messages[5].content, turn2Questions),
+    ).toBe(
+      "Coffee is a classic choice! Let me know what you'd like to work on next.",
+    );
   });
 });

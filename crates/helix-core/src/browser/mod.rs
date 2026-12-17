@@ -847,7 +847,7 @@ impl BrowserManager {
             guard.state.is_open = false;
             return Err(err);
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        cdp.wait_for_document_ready(url, Duration::from_secs(3)).await;
         {
             let mut guard = self.inner.lock().await;
             guard.state.cursor = None;
@@ -866,6 +866,11 @@ impl BrowserManager {
         let selector = self.resolve_selector(target).await;
         let res = cdp.click_selector(&selector).await?;
         self.store_cursor_from_value(&res).await;
+        if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            // Brief settle so SPA route/DOM transitions (e.g. Gmail opening a thread)
+            // are reflected in the post-click snapshot and URL.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         let snap = self
             .refresh_snapshot_and_screenshot(&cdp, "click", target)
             .await?;

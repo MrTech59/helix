@@ -47,6 +47,8 @@ describe("ProjectSidebar", () => {
   beforeEach(() => {
     localStorage.removeItem("helix_sidebar_view");
     localStorage.removeItem("helix_pinned_sessions");
+    localStorage.removeItem("helix_sidebar_expanded_projects");
+    localStorage.removeItem("helix_sidebar_quick_chats_expanded");
   });
 
   it("renders projects + nested sessions, creates a project, tiles a session, and opens modals", async () => {
@@ -86,6 +88,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     expect(screen.getByTitle("Agent running")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "New chat" }));
@@ -267,6 +270,8 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+
     // Rich card metadata: branch, agent name, and Working status (mode omitted)
     expect(screen.getByText("t3/site-favorites")).toBeInTheDocument();
     expect(screen.queryByText("plan")).not.toBeInTheDocument();
@@ -329,13 +334,13 @@ describe("ProjectSidebar", () => {
       />,
     );
 
-    expect(screen.getByText("Standalone check")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
     expect(screen.queryByText("Standalone check")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
     expect(screen.getByText("Standalone check")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    expect(screen.queryByText("Standalone check")).not.toBeInTheDocument();
   });
 
   it("explains Quick Chats and offers an inline start action when empty", async () => {
@@ -366,6 +371,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
     expect(
       screen.getByText("One-off chats not tied to a project."),
     ).toBeInTheDocument();
@@ -439,6 +445,7 @@ describe("ProjectSidebar", () => {
       screen.queryByRole("button", { name: "Toggle Pinned" }),
     ).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     await user.click(
       screen.getByRole("button", { name: "Pin Project Old Chat" }),
     );
@@ -514,6 +521,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     expect(screen.getByText("Session 5")).toBeInTheDocument();
     expect(screen.queryByText("Session 6")).not.toBeInTheDocument();
 
@@ -584,6 +592,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     expect(screen.getByText("Markdown Note Taking CLI")).toBeInTheDocument();
     expect(screen.queryByText("[T1] Scaffold")).not.toBeInTheDocument();
 
@@ -597,7 +606,8 @@ describe("ProjectSidebar", () => {
     expect(screen.getByText("[T2] Parser")).toBeInTheDocument();
   });
 
-  it("marks the agent runs disclosure when a nested worker session is focused", () => {
+  it("marks the agent runs disclosure when a nested worker session is focused", async () => {
+    const user = userEvent.setup();
     const parentSession: Session = {
       id: "parent-2",
       project_id: "p1",
@@ -642,6 +652,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     const disclosure = screen.getByRole("button", { name: /1 agent run/i });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(disclosure.className).toContain("text-violet-300");
@@ -686,6 +697,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     // Click the worktree branch metadata label in row 2 (outside the title button)
     await user.click(screen.getByText("feat/clickable-card"));
     expect(onOpenSession).toHaveBeenCalledTimes(1);
@@ -741,7 +753,8 @@ describe("ProjectSidebar", () => {
     expect(onOpenCreateProject).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps live running worker child sessions nested under agent runs instead of top-level Working strip", () => {
+  it("keeps live running worker child sessions nested under agent runs instead of top-level Working strip", async () => {
+    const user = userEvent.setup();
     const parentSession: Session = {
       id: "parent-1",
       project_id: "p1",
@@ -788,6 +801,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     expect(screen.getByText("1 agent run")).toBeInTheDocument();
     expect(screen.queryByText("[T1] Scaffold Vite")).not.toBeInTheDocument();
     expect(screen.queryByText("Working")).not.toBeInTheDocument();
@@ -920,6 +934,7 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
     expect(screen.getByText("Neon Pomodoro App Planning")).toBeInTheDocument();
     expect(screen.getByText("1 agent run")).toBeInTheDocument();
     expect(screen.queryByText("[T1] Scaffold Vite")).not.toBeInTheDocument();
@@ -930,5 +945,200 @@ describe("ProjectSidebar", () => {
 
     await user.type(screen.getByLabelText("Search chats"), "Orphaned");
     expect(screen.getByText("[T2] Orphaned Run")).toBeInTheDocument();
+  });
+
+  it("defaults Quick Chats and all projects to collapsed and persists expanded state", async () => {
+    const user = userEvent.setup();
+    const projects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "p2",
+        name: "Beta",
+        description: "Second project",
+        instructions: "",
+        working_dir: "C:\\beta",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const sessionsByProject: Record<string, Session[]> = {
+      ...sampleSessions,
+      p2: [
+        {
+          id: "s2",
+          project_id: "p2",
+          title: "Chat Beta",
+          agent_connection_id: null,
+          acp_session_id: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    };
+    const standalone: Session[] = [
+      {
+        id: "sq1",
+        project_id: null,
+        title: "Quick One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const props = {
+      projects,
+      sessionsByProject,
+      standaloneSessions: standalone,
+      selectedProjectId: "p1",
+      openSessionIds: [],
+      focusedSessionId: null,
+      sessionActivity: {},
+      onSelectProject: vi.fn(),
+      onCreateProject: vi.fn(),
+      onCreateSession: vi.fn(),
+      onCreateStandaloneSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onOpenSession: vi.fn(),
+      onRenameSession: vi.fn(),
+      onOpenBackends: vi.fn(),
+      activeBackendLabel: "Local",
+      darkMode: true,
+      onToggleDarkMode: vi.fn(),
+    };
+
+    const { unmount } = render(<ProjectSidebar {...props} />);
+
+    // Everything starts collapsed by default even when a project is selected
+    expect(screen.queryByText("Quick One")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat Alpha")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat Beta")).not.toBeInTheDocument();
+
+    // Expand Quick Chats and Alpha
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+    expect(screen.getByText("Quick One")).toBeInTheDocument();
+    expect(screen.getByText("Chat Alpha")).toBeInTheDocument();
+    expect(screen.queryByText("Chat Beta")).not.toBeInTheDocument();
+
+    expect(
+      localStorage.getItem("helix_sidebar_quick_chats_expanded"),
+    ).toBe("true");
+    expect(
+      JSON.parse(localStorage.getItem("helix_sidebar_expanded_projects")!),
+    ).toEqual(["p1"]);
+
+    // Remounting restores persisted expanded state
+    unmount();
+    render(<ProjectSidebar {...props} />);
+    expect(screen.getByText("Quick One")).toBeInTheDocument();
+    expect(screen.getByText("Chat Alpha")).toBeInTheDocument();
+    expect(screen.queryByText("Chat Beta")).not.toBeInTheDocument();
+  });
+
+  it("supports accordion mode for projects and a Collapse/Expand all toggle", async () => {
+    const user = userEvent.setup();
+    const projects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "p2",
+        name: "Beta",
+        description: "Second project",
+        instructions: "",
+        working_dir: "C:\\beta",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const sessionsByProject: Record<string, Session[]> = {
+      ...sampleSessions,
+      p2: [
+        {
+          id: "s2",
+          project_id: "p2",
+          title: "Chat Beta",
+          agent_connection_id: null,
+          acp_session_id: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    };
+    const standalone: Session[] = [
+      {
+        id: "sq1",
+        project_id: null,
+        title: "Quick One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    render(
+      <ProjectSidebar
+        projects={projects}
+        sessionsByProject={sessionsByProject}
+        standaloneSessions={standalone}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Starts with Expand all button when everything is collapsed
+    const expandAllBtn = screen.getByRole("button", { name: "Expand all" });
+    await user.click(expandAllBtn);
+    expect(screen.getByText("Quick One")).toBeInTheDocument();
+    expect(screen.getByText("Chat Alpha")).toBeInTheDocument();
+    expect(screen.getByText("Chat Beta")).toBeInTheDocument();
+
+    // Now button switches to Collapse all and collapses everything
+    await user.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(screen.queryByText("Quick One")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat Alpha")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat Beta")).not.toBeInTheDocument();
+
+    // Accordion mode: expanding Alpha, then expanding Beta collapses Alpha
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+    expect(screen.getByText("Chat Alpha")).toBeInTheDocument();
+    expect(screen.queryByText("Chat Beta")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Toggle Beta" }));
+    expect(screen.queryByText("Chat Alpha")).not.toBeInTheDocument();
+    expect(screen.getByText("Chat Beta")).toBeInTheDocument();
+
+    // Filtering disables Collapse/Expand all
+    await user.type(screen.getByLabelText("Search chats"), "Chat");
+    expect(
+      screen.getByRole("button", { name: "Collapse all" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+
+    // Switching to Recent hides the Collapse/Expand all toggle
+    await user.click(screen.getByRole("button", { name: "Recent" }));
+    expect(
+      screen.queryByRole("button", { name: /Collapse all|Expand all/i }),
+    ).not.toBeInTheDocument();
   });
 });

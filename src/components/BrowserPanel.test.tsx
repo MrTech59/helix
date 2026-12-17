@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BrowserPanel, {
   clearNativeBrowserCacheForTest,
@@ -335,5 +335,51 @@ describe("BrowserPanel", () => {
     const backBtn = screen.getByRole("button", { name: "Browser back" });
     expect(backBtn.className).toContain("h-9");
     expect(backBtn.className).toContain("w-9");
+  });
+
+  it("shows the browser cursor action label briefly then morphs into the Prism Aurora Thinking state", () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+      render(
+        <BrowserPanel
+          sessionId="chat-cursor"
+          state={{
+            ...initialState,
+            isOpen: true,
+            url: "https://example.com",
+            screenshotBase64: "abc",
+            cursor: {
+              x: 200,
+              y: 120,
+              viewportWidth: 800,
+              viewportHeight: 600,
+              label: "Clicking Add Element",
+            },
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByTestId("browser-agent-cursor")).toBeInTheDocument();
+      expect(screen.getByTestId("browser-agent-cursor-label")).toHaveTextContent(
+        "Clicking Add Element",
+      );
+      expect(
+        screen.queryByTestId("browser-agent-cursor-thinking"),
+      ).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(1150);
+      });
+      expect(
+        screen.getByTestId("browser-agent-cursor-thinking"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("browser-agent-cursor-label")).toHaveTextContent(
+        "Thinking…",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

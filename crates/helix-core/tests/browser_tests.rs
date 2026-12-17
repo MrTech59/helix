@@ -107,6 +107,9 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     let ws_port = ws_listener.local_addr().unwrap().port();
     let ws_url = format!("ws://127.0.0.1:{}", ws_port);
 
+    let ready_probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ready_probes_server = ready_probes.clone();
+
     tokio::spawn(async move {
         let (tcp, _) = ws_listener.accept().await.unwrap();
         let mut ws = accept_async(tcp).await.unwrap();
@@ -142,7 +145,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
                         .pointer("/params/expression")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    if expr.contains("selectorFor") {
+                    if expr.contains("data-helix-ref") || expr.contains("selectorFor") {
                         json!({
                             "result": {
                                 "value": {
@@ -164,6 +167,10 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
                     } else if expr.contains("scrollBy") {
                         json!({ "result": { "value": { "x": 0, "y": 400 } } })
                     } else if expr.contains("helix-agent-cursor") {
+                        assert!(
+                            !expr.contains("innerHTML"),
+                            "cursor highlight script must not use innerHTML (breaks Trusted Types CSP)"
+                        );
                         json!({
                             "result": {
                                 "value": {
@@ -175,6 +182,18 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
                                         "viewportHeight": 720,
                                         "label": "Click"
                                     }
+                                }
+                            }
+                        })
+                    } else if expr.contains("document.readyState") {
+                        let attempt = ready_probes_server
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let state = if attempt == 0 { "loading" } else { "complete" };
+                        json!({
+                            "result": {
+                                "value": {
+                                    "readyState": state,
+                                    "href": "https://example.com"
                                 }
                             }
                         })

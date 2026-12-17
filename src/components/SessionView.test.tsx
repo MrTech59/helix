@@ -686,6 +686,99 @@ describe("SessionView", () => {
     });
   });
 
+  it("transitions Thinking indicator cleanly to Thought process + Running tool, Working, and Responding without reverting to Thinking", async () => {
+    const user = userEvent.setup();
+    let resolvePrompt!: () => void;
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((res) => {
+          resolvePrompt = res;
+        }),
+    );
+    vi.mocked(api.createMessage).mockResolvedValue({
+      id: "m-phase-1",
+      session_id: "s1",
+      role: "user",
+      content: "Run checks",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Run checks");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    // Initial thinking phase
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "thoughtDelta",
+          delta: "Planning tool calls...",
+        },
+      });
+    });
+    expect(screen.getByRole("button", { name: "Thinking…" })).toBeInTheDocument();
+
+    // Tool call starts -> Thought card settles into static "Thought process" and live pill shows "Running tool…"
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc-phase-1",
+          name: "run_command",
+          title: "Run tests",
+          status: "in_progress",
+        },
+      });
+    });
+    expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Thought process" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Running tool…")).toBeInTheDocument();
+
+    // Tool completes -> status moves to "Working…" and does NOT revert to "Thinking…"
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "tc-phase-1",
+          name: "run_command",
+          title: "Run tests",
+          status: "completed",
+        },
+      });
+    });
+    expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
+    expect(screen.getByText("Working…")).toBeInTheDocument();
+
+    // Assistant text streams -> status shows "Responding…"
+    act(() => {
+      listeners["prompt-update"]({
+        payload: {
+          session_id: "s1",
+          type: "delta",
+          delta: "All tests passed!",
+        },
+      });
+    });
+    expect(screen.getByText("Responding…")).toBeInTheDocument();
+
+    await act(async () => {
+      resolvePrompt();
+    });
+  });
+
   it("updates config options live on configOptions event and triggers /login when auth is required", async () => {
     vi.mocked(api.checkSessionAgentAuth).mockResolvedValue(true);
     vi.mocked(api.createMessage).mockResolvedValue({

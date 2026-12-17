@@ -150,6 +150,42 @@ impl CdpClient {
         }
     }
 
+    /// Waits briefly after `navigate` until `document.readyState === "complete"`
+    /// (and `location.href` has left `about:blank` for HTTP(S) targets), capped
+    /// at `timeout` so slow/hanging subresources never stall `browser_open`.
+    pub async fn wait_for_document_ready(&self, target_url: &str, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let expects_http =
+            target_url.starts_with("http://") || target_url.starts_with("https://");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        loop {
+            let probe = self
+                .evaluate(
+                    "({ readyState: document.readyState || '', href: location.href || '' })",
+                )
+                .await;
+            match probe {
+                Ok(val) => {
+                    let ready = val
+                        .get("readyState")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let href = val.get("href").and_then(|v| v.as_str()).unwrap_or("");
+                    let left_blank =
+                        !expects_http || (!href.is_empty() && href != "about:blank");
+                    if ready.is_empty() || (ready == "complete" && left_blank) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
     pub async fn evaluate(&self, expression: &str) -> Result<Value, String> {
         let res = self
             .send(
@@ -243,24 +279,7 @@ impl CdpClient {
 
     pub async fn snapshot_dom(&self) -> Result<Value, String> {
         let script = r#"(() => {
-  const esc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/([^\w-])/g, '\\$1');
-  const selectorFor = (el) => {
-    if (el.id) return '#' + esc(el.id);
-    const parts = [];
-    let cur = el;
-    while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
-      let part = cur.tagName.toLowerCase();
-      if (cur.parentElement) {
-        const siblings = Array.from(cur.parentElement.children).filter(c => c.tagName === cur.tagName);
-        if (siblings.length > 1) {
-          part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
-        }
-      }
-      parts.unshift(part);
-      cur = cur.parentElement;
-    }
-    return parts.join(' > ');
-  };
+  document.querySelectorAll('[data-helix-ref]').forEach((n) => n.removeAttribute('data-helix-ref'));
   const nodes = Array.from(document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"]'));
   const elements = [];
   let idx = 1;
@@ -269,13 +288,15 @@ impl CdpClient {
     const isFile = el.tagName.toLowerCase() === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'file';
     const rect = el.getBoundingClientRect();
     if (!isFile && (rect.width <= 0 || rect.height <= 0)) continue;
+    const refId = '@e' + idx++;
+    el.setAttribute('data-helix-ref', refId);
     const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').trim().slice(0, 80);
     elements.push({
-      refId: '@e' + idx++,
+      refId,
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || el.getAttribute('type') || '',
       text,
-      selector: selectorFor(el)
+      selector: '[data-helix-ref="' + refId + '"]'
     });
   }
   const textExcerpt = (document.body && document.body.innerText ? document.body.innerText : '').trim().slice(0, 1500);
@@ -292,7 +313,7 @@ impl CdpClient {
         let sel_json = serde_json::to_string(selector).map_err(|e| e.to_string())?;
         let label_json = serde_json::to_string(label).map_err(|e| e.to_string())?;
         let script = format!(
-            r#"(() => {{
+            r##"(() => {{
   const el = document.querySelector({sel});
   if (!el) return {{ ok: false, error: 'Element not found' }};
   el.scrollIntoView({{ block: 'center', inline: 'center' }});
@@ -301,20 +322,195 @@ impl CdpClient {
   const y = Math.max(0, Math.round(r.top + r.height / 2));
   const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement.clientHeight || 720;
-  let cur = document.getElementById('helix-agent-cursor');
-  if (!cur) {{
-    cur = document.createElement('div');
-    cur.id = 'helix-agent-cursor';
-    cur.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;transform:translate(-50%,-50%);display:flex;align-items:center;gap:6px;transition:left 120ms ease,top 120ms ease;';
-    cur.innerHTML = '<span style="width:14px;height:14px;border-radius:9999px;background:#3b82f6;border:2px solid #fff;box-shadow:0 0 0 4px rgba(59,130,246,0.35);"></span><span id="helix-agent-cursor-label" style="background:#111827;color:#fff;font:600 11px/1.2 system-ui,sans-serif;padding:2px 6px;border-radius:4px;border:1px solid #3b82f6;"></span>';
-    (document.body || document.documentElement).appendChild(cur);
-  }}
-  cur.style.left = x + 'px';
-  cur.style.top = y + 'px';
-  const lbl = document.getElementById('helix-agent-cursor-label');
-  if (lbl) lbl.textContent = {lbl};
-  return {{ ok: true, cursor: {{ x, y, viewportWidth: vw, viewportHeight: vh, label: {lbl} }} }};
-}})()"#,
+  const btnVal = (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes((el.type || '').toLowerCase())) ? (el.value || '') : '';
+  const rawTargetText = (
+    el.innerText ||
+    btnVal ||
+    el.getAttribute('aria-label') ||
+    el.getAttribute('placeholder') ||
+    el.getAttribute('title') ||
+    el.getAttribute('name') ||
+    ''
+  ).replace(/\s+/g, ' ').trim();
+  const shortTarget = rawTargetText.length > 26
+    ? rawTargetText.slice(0, 25) + '…'
+    : rawTargetText;
+  const baseLabel = {lbl};
+  const actionLabel = shortTarget
+    ? (baseLabel === 'Click'
+        ? 'Clicking ' + shortTarget
+        : baseLabel === 'Type'
+          ? 'Typing ' + shortTarget
+          : baseLabel + ' ' + shortTarget)
+    : (baseLabel === 'Click'
+        ? 'Clicking'
+        : baseLabel === 'Type'
+          ? 'Typing…'
+          : baseLabel);
+  try {{
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svgEl = (tag, attrs) => {{
+      const node = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attrs || {{}})) node.setAttribute(k, v);
+      return node;
+    }};
+    const host = document.documentElement || document.body;
+    if (!document.getElementById('helix-agent-cursor-style')) {{
+      const st = document.createElement('style');
+      st.id = 'helix-agent-cursor-style';
+      st.textContent = `
+        @keyframes helix-cursor-ripple {{
+          0% {{ transform: translate(-50%,-50%) scale(0.25); opacity: 0.92; }}
+          100% {{ transform: translate(-50%,-50%) scale(2.8); opacity: 0; }}
+        }}
+        @keyframes helix-cursor-diamond {{
+          0%, 100% {{ transform: rotate(45deg) scale(0.75); opacity: 0.45; }}
+          50% {{ transform: rotate(45deg) scale(1.15); opacity: 1; }}
+        }}
+        @keyframes helix-cursor-aura {{
+          0%, 100% {{ filter: drop-shadow(0 2px 5px rgba(15,23,42,0.5)) drop-shadow(0 0 9px rgba(147,51,234,0.85)) drop-shadow(0 0 16px rgba(14,165,233,0.55)); }}
+          50% {{ filter: drop-shadow(0 2px 6px rgba(15,23,42,0.55)) drop-shadow(0 0 13px rgba(168,85,247,0.95)) drop-shadow(0 0 22px rgba(14,165,233,0.75)); }}
+        }}
+        #helix-agent-cursor-label::after {{
+          content: attr(data-label);
+        }}
+      `;
+      (document.head || host).appendChild(st);
+    }}
+    let cur = document.getElementById('helix-agent-cursor');
+    if (!cur) {{
+      cur = document.createElement('div');
+      cur.id = 'helix-agent-cursor';
+      cur.setAttribute('aria-hidden', 'true');
+      cur.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;transition:left 260ms cubic-bezier(0.22,1,0.36,1),top 260ms cubic-bezier(0.22,1,0.36,1),opacity 300ms ease;';
+
+      const anchor = document.createElement('div');
+      anchor.style.cssText = 'position:relative;width:0;height:0;';
+
+      // State A: Prism Aurora Pointer
+      const ptrWrap = document.createElement('div');
+      ptrWrap.id = 'helix-agent-cursor-pointer';
+      ptrWrap.style.cssText = 'position:absolute;left:0;top:0;transition:opacity 220ms ease,transform 220ms ease;';
+
+      const halo = document.createElement('span');
+      halo.style.cssText = 'position:absolute;left:-12px;top:-12px;width:28px;height:28px;border-radius:9999px;background:radial-gradient(circle,rgba(147,51,234,0.45) 0%,rgba(14,165,233,0.22) 55%,transparent 75%);';
+      ptrWrap.appendChild(halo);
+
+      const ptrSvg = svgEl('svg', {{ width: '28', height: '28', viewBox: '0 0 24 24', fill: 'none' }});
+      ptrSvg.style.cssText = 'position:absolute;left:-3px;top:-3px;animation:helix-cursor-aura 2.2s ease-in-out infinite;';
+      const defs = svgEl('defs');
+      const grad = svgEl('linearGradient', {{ id: 'helixCurGrad', x1: '0', y1: '0', x2: '22', y2: '22', gradientUnits: 'userSpaceOnUse' }});
+      grad.appendChild(svgEl('stop', {{ offset: '0%', 'stop-color': '#9333ea' }}));
+      grad.appendChild(svgEl('stop', {{ offset: '52%', 'stop-color': '#4f46e5' }}));
+      grad.appendChild(svgEl('stop', {{ offset: '100%', 'stop-color': '#0284c7' }}));
+      defs.appendChild(grad);
+      ptrSvg.appendChild(defs);
+      ptrSvg.appendChild(svgEl('path', {{
+        d: 'M4 3L19.5 11.2L12.6 13.1L10.2 20L4 3Z',
+        fill: 'none',
+        stroke: '#0f172a',
+        'stroke-width': '3.4',
+        'stroke-linejoin': 'round'
+      }}));
+      ptrSvg.appendChild(svgEl('path', {{
+        d: 'M4 3L19.5 11.2L12.6 13.1L10.2 20L4 3Z',
+        fill: 'url(#helixCurGrad)',
+        stroke: '#ffffff',
+        'stroke-width': '1.4',
+        'stroke-linejoin': 'round'
+      }}));
+      ptrWrap.appendChild(ptrSvg);
+      anchor.appendChild(ptrWrap);
+
+      // State B: Idle / Thinking 2x2 Prism Aurora Diamonds
+      const thinkWrap = document.createElement('div');
+      thinkWrap.id = 'helix-agent-cursor-thinking';
+      thinkWrap.style.cssText = 'position:absolute;left:-8px;top:-8px;width:16px;height:16px;display:grid;grid-template-columns:repeat(2,6px);grid-template-rows:repeat(2,6px);gap:4px;opacity:0;transform:scale(0.75);transition:opacity 240ms ease,transform 240ms ease;filter:drop-shadow(0 1px 4px rgba(15,23,42,0.45)) drop-shadow(0 0 8px rgba(124,58,237,0.7));';
+      const diamondSpecs = [
+        {{ bg: '#a855f7', delay: '0ms' }},
+        {{ bg: '#38bdf8', delay: '180ms' }},
+        {{ bg: '#6366f1', delay: '360ms' }},
+        {{ bg: '#c084fc', delay: '540ms' }}
+      ];
+      for (const spec of diamondSpecs) {{
+        const d = document.createElement('span');
+        d.style.cssText = 'width:6px;height:6px;border-radius:1.5px;background:' + spec.bg + ';border:0.8px solid rgba(255,255,255,0.85);animation:helix-cursor-diamond 1.1s ease-in-out ' + spec.delay + ' infinite;';
+        thinkWrap.appendChild(d);
+      }}
+      anchor.appendChild(thinkWrap);
+
+      // Frosted Prism Pill (shows contextual action during click/type, morphs to "Thinking…" when idle)
+      const lblEl = document.createElement('span');
+      lblEl.id = 'helix-agent-cursor-label';
+      lblEl.setAttribute('data-label', '');
+      lblEl.style.cssText = 'position:absolute;left:22px;top:16px;display:inline-flex;align-items:center;background:linear-gradient(135deg,rgba(15,23,42,0.92),rgba(30,27,75,0.90),rgba(14,116,144,0.86));backdrop-filter:blur(10px);color:#f8fafc;font:600 11px/1.25 system-ui,sans-serif;padding:4px 10px;border-radius:9999px;border:1px solid rgba(167,139,250,0.75);box-shadow:0 4px 16px rgba(15,23,42,0.4),0 0 14px rgba(99,102,241,0.45);white-space:nowrap;opacity:0;transform:translateY(-2px) scale(0.95);transition:left 220ms ease,top 220ms ease,opacity 240ms ease,transform 240ms ease;';
+      anchor.appendChild(lblEl);
+
+      cur.appendChild(anchor);
+      host.appendChild(cur);
+    }}
+
+    cur.style.left = x + 'px';
+    cur.style.top = y + 'px';
+    cur.style.opacity = '1';
+
+    // Show pointer, hide thinking diamonds while acting
+    const ptr = document.getElementById('helix-agent-cursor-pointer');
+    const think = document.getElementById('helix-agent-cursor-thinking');
+    if (ptr) {{
+      ptr.style.opacity = '1';
+      ptr.style.transform = 'scale(1)';
+    }}
+    if (think) {{
+      think.style.opacity = '0';
+      think.style.transform = 'scale(0.75)';
+    }}
+
+    // Dual concentric Prism Aurora click ripples
+    const makeRipple = (borderColor, delayMs) => {{
+      const rp = document.createElement('div');
+      rp.setAttribute('aria-hidden', 'true');
+      rp.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;left:' + x + 'px;top:' + y + 'px;width:24px;height:24px;border-radius:9999px;border:2.5px solid ' + borderColor + ';box-shadow:0 0 12px rgba(56,189,248,0.65);animation:helix-cursor-ripple 680ms cubic-bezier(0.16,1,0.3,1) ' + delayMs + 'ms forwards;opacity:0;';
+      host.appendChild(rp);
+      setTimeout(() => rp.remove(), 750 + delayMs);
+    }};
+    makeRipple('#7c3aed', 0);
+    makeRipple('#38bdf8', 110);
+
+    const lbl = document.getElementById('helix-agent-cursor-label');
+    if (lbl) {{
+      lbl.setAttribute('data-label', actionLabel);
+      lbl.style.left = '22px';
+      lbl.style.top = '16px';
+      lbl.style.opacity = '1';
+      lbl.style.transform = 'translateY(0) scale(1)';
+    }}
+
+    window.__helixCursorTimers = window.__helixCursorTimers || {{}};
+    if (window.__helixCursorTimers.thinking) clearTimeout(window.__helixCursorTimers.thinking);
+    window.__helixCursorTimers.thinking = setTimeout(() => {{
+      const p = document.getElementById('helix-agent-cursor-pointer');
+      const t = document.getElementById('helix-agent-cursor-thinking');
+      const l = document.getElementById('helix-agent-cursor-label');
+      if (p) {{
+        p.style.opacity = '0';
+        p.style.transform = 'scale(0.75)';
+      }}
+      if (t) {{
+        t.style.opacity = '1';
+        t.style.transform = 'scale(1)';
+      }}
+      if (l) {{
+        l.setAttribute('data-label', 'Thinking…');
+        l.style.left = '16px';
+        l.style.top = '-10px';
+        l.style.opacity = '1';
+        l.style.transform = 'translateY(0) scale(1)';
+      }}
+    }}, 1100);
+  }} catch (_) {{}}
+  return {{ ok: true, cursor: {{ x, y, viewportWidth: vw, viewportHeight: vh, label: actionLabel }} }};
+}})()"##,
             sel = sel_json,
             lbl = label_json
         );
@@ -335,10 +531,20 @@ impl CdpClient {
             sel = sel_json
         );
         let click_res = self.evaluate(&script).await?;
-        Ok(json!({
-            "ok": click_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
+        let ok = click_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+        let mut out = json!({
+            "ok": ok,
             "cursor": cursor_res.get("cursor").cloned().unwrap_or(Value::Null),
-        }))
+        });
+        if !ok {
+            let reason = click_res
+                .get("error")
+                .or_else(|| cursor_res.get("error"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Element not found (DOM may have re-rendered; run browser_snapshot to refresh refs)");
+            out["error"] = json!(reason);
+        }
+        Ok(out)
     }
 
     pub async fn type_selector(
@@ -373,10 +579,20 @@ impl CdpClient {
             sub = if submit { "true" } else { "false" }
         );
         let type_res = self.evaluate(&script).await?;
-        Ok(json!({
-            "ok": type_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
+        let ok = type_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+        let mut out = json!({
+            "ok": ok,
             "cursor": cursor_res.get("cursor").cloned().unwrap_or(Value::Null),
-        }))
+        });
+        if !ok {
+            let reason = type_res
+                .get("error")
+                .or_else(|| cursor_res.get("error"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Element not found (DOM may have re-rendered; run browser_snapshot to refresh refs)");
+            out["error"] = json!(reason);
+        }
+        Ok(out)
     }
 
     pub async fn set_file_input_files(

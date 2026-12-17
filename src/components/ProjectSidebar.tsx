@@ -4,6 +4,8 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Columns2,
   FolderOpen,
@@ -51,6 +53,8 @@ export function isTeamworkStatusWorking(status?: string | null): boolean {
 type StatusFilter = "all" | "working" | "approval";
 type SidebarViewMode = "grouped" | "recent";
 const DEFAULT_SECTION_CAP = 5;
+const EXPANDED_PROJECTS_STORAGE_KEY = "helix_sidebar_expanded_projects";
+const QUICK_CHATS_EXPANDED_STORAGE_KEY = "helix_sidebar_quick_chats_expanded";
 
 const MONOGRAM_PALETTE = [
   "bg-rose-500/20 text-rose-400 border-rose-500/30",
@@ -161,11 +165,30 @@ export default function ProjectSidebar({
   const [workingDir, setWorkingDir] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<
     Record<string, boolean>
-  >({});
+  >(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = localStorage.getItem(EXPANDED_PROJECTS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        return Object.fromEntries(
+          parsed
+            .filter((id): id is string => typeof id === "string")
+            .map((id) => [id, true]),
+        );
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  });
   const [expandedChildGroups, setExpandedChildGroups] = useState<
     Record<string, boolean>
   >({});
-  const [quickChatsExpanded, setQuickChatsExpanded] = useState(true);
+  const [quickChatsExpanded, setQuickChatsExpanded] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem(QUICK_CHATS_EXPANDED_STORAGE_KEY) === "true";
+  });
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(
     null,
   );
@@ -204,6 +227,23 @@ export default function ProjectSidebar({
     localStorage.setItem("helix_pinned_sessions", JSON.stringify(pinnedIds));
   }, [pinnedIds]);
 
+  useEffect(() => {
+    const expandedIds = Object.entries(expandedProjects)
+      .filter(([, expanded]) => expanded)
+      .map(([id]) => id);
+    localStorage.setItem(
+      EXPANDED_PROJECTS_STORAGE_KEY,
+      JSON.stringify(expandedIds),
+    );
+  }, [expandedProjects]);
+
+  useEffect(() => {
+    localStorage.setItem(
+      QUICK_CHATS_EXPANDED_STORAGE_KEY,
+      String(quickChatsExpanded),
+    );
+  }, [quickChatsExpanded]);
+
   const togglePin = (sessionId: string) => {
     setPinnedIds((prev) =>
       prev.includes(sessionId)
@@ -241,21 +281,14 @@ export default function ProjectSidebar({
     }
   };
 
-  useEffect(() => {
-    if (selectedProjectId) {
-      setExpandedProjects((prev) =>
-        prev[selectedProjectId] === undefined
-          ? { ...prev, [selectedProjectId]: true }
-          : prev,
-      );
-    }
-  }, [selectedProjectId]);
-
   const toggleProject = (id: string) => {
-    setExpandedProjects((prev) => ({
-      ...prev,
-      [id]: !(prev[id] ?? true),
-    }));
+    setExpandedProjects((prev) => {
+      if (prev[id]) {
+        return { ...prev, [id]: false };
+      }
+      // Accordion mode: expanding one project collapses the others
+      return { [id]: true };
+    });
   };
 
   const submit = () => {
@@ -439,6 +472,23 @@ export default function ProjectSidebar({
     () => allFilteredEntries.filter((e) => !pinnedSet.has(e.session.id)),
     [allFilteredEntries, pinnedSet],
   );
+
+  const hasAnyExpanded =
+    quickChatsExpanded ||
+    filteredProjects.some(({ project }) => Boolean(expandedProjects[project.id]));
+
+  const handleToggleCollapseAll = () => {
+    if (hasAnyExpanded) {
+      setQuickChatsExpanded(false);
+      setExpandedProjects({});
+      setExpandedChildGroups({});
+    } else {
+      setQuickChatsExpanded(true);
+      setExpandedProjects(
+        Object.fromEntries(projects.map((p) => [p.id, true])),
+      );
+    }
+  };
 
   const renderSessionRow = (
     session: Session,
@@ -844,36 +894,54 @@ export default function ProjectSidebar({
           </div>
         )}
 
-        {/* Row 3: Grouped | Recent Segmented Switch */}
-        <div className="flex items-center gap-1 rounded-md bg-muted/40 p-0.5">
-          <button
-            type="button"
-            aria-pressed={viewMode === "grouped"}
-            onClick={() => setViewMode("grouped")}
-            className={cn(
-              "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
-              viewMode === "grouped"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Layers className="h-3 w-3" />
-            Grouped
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === "recent"}
-            onClick={() => setViewMode("recent")}
-            className={cn(
-              "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
-              viewMode === "recent"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Clock className="h-3 w-3" />
-            Recent
-          </button>
+        {/* Row 3: Grouped | Recent Segmented Switch + Collapse/Expand All */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 flex items-center gap-1 rounded-md bg-muted/40 p-0.5">
+            <button
+              type="button"
+              aria-pressed={viewMode === "grouped"}
+              onClick={() => setViewMode("grouped")}
+              className={cn(
+                "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
+                viewMode === "grouped"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Layers className="h-3 w-3" />
+              Grouped
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "recent"}
+              onClick={() => setViewMode("recent")}
+              className={cn(
+                "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
+                viewMode === "recent"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Clock className="h-3 w-3" />
+              Recent
+            </button>
+          </div>
+          {viewMode === "grouped" && (
+            <button
+              type="button"
+              aria-label={hasAnyExpanded ? "Collapse all" : "Expand all"}
+              title={hasAnyExpanded ? "Collapse all" : "Expand all"}
+              disabled={isFiltering}
+              onClick={handleToggleCollapseAll}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border/60 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0 cursor-pointer"
+            >
+              {hasAnyExpanded ? (
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1096,7 +1164,7 @@ export default function ProjectSidebar({
               {filteredProjects.map(({ project, sessions }) => {
                 const isExpanded = isFiltering
                   ? true
-                  : (expandedProjects[project.id] ?? true);
+                  : Boolean(expandedProjects[project.id]);
                 const isSelectedProject =
                   selectedProjectId === project.id && focusedSessionId === null;
                 const badge = projectMonogram(project.name);
