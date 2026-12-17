@@ -154,6 +154,10 @@ import {
 import { appendConsoleEntry } from "../utils/consoleEntries";
 import { getSessionDraft, setSessionDraft } from "../utils/sessionDrafts";
 import {
+  getSessionScrollState,
+  setSessionScrollState,
+} from "../utils/sessionScrollState";
+import {
   buildSlashCommands,
   filterResumeTargets,
   matchConfigChoice,
@@ -836,14 +840,25 @@ export default function SessionView({
   >({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const consoleBottomRef = useRef<HTMLDivElement>(null);
-  const isNearBottomRef = useRef(true);
+  const INITIAL_VISIBLE_MESSAGES = 80;
+  const savedScrollOnInit = getSessionScrollState(session.id);
+  const isNearBottomRef = useRef(savedScrollOnInit?.isNearBottom ?? true);
   const hasInitialScrolledRef = useRef(false);
+  const pendingScrollRestoreRef = useRef<number | null>(
+    savedScrollOnInit && !savedScrollOnInit.isNearBottom
+      ? savedScrollOnInit.scrollTop
+      : null,
+  );
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
-  const INITIAL_VISIBLE_MESSAGES = 80;
   const [visibleMessageCount, setVisibleMessageCount] = useState(
-    INITIAL_VISIBLE_MESSAGES,
+    Math.max(
+      INITIAL_VISIBLE_MESSAGES,
+      savedScrollOnInit?.visibleMessageCount ?? 0,
+    ),
   );
+  const visibleMessageCountRef = useRef(visibleMessageCount);
+  visibleMessageCountRef.current = visibleMessageCount;
 
   const scrollToBottomInstant = useCallback(() => {
     const el = messagesContainerRef.current;
@@ -855,10 +870,16 @@ export default function SessionView({
   }, []);
 
   const handleJumpToLatest = useCallback(() => {
+    pendingScrollRestoreRef.current = null;
     isNearBottomRef.current = true;
     setShowJumpToLatest(false);
     setHasUnreadBelow(false);
     const el = messagesContainerRef.current;
+    setSessionScrollState(sessionIdRef.current, {
+      scrollTop: el?.scrollHeight ?? 0,
+      isNearBottom: true,
+      visibleMessageCount: visibleMessageCountRef.current,
+    });
     if (el && typeof el.scrollTo === "function" && el.scrollHeight > el.clientHeight) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else if (el && el.scrollHeight > el.clientHeight) {
@@ -872,6 +893,7 @@ export default function SessionView({
     setSelectionAction(null);
     const el = messagesContainerRef.current;
     if (!el) return;
+    pendingScrollRestoreRef.current = null;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distanceFromBottom <= 96;
     isNearBottomRef.current = nearBottom;
@@ -880,6 +902,11 @@ export default function SessionView({
     if (nearBottom) {
       setHasUnreadBelow(false);
     }
+    setSessionScrollState(sessionIdRef.current, {
+      scrollTop: el.scrollTop,
+      isNearBottom: nearBottom,
+      visibleMessageCount: visibleMessageCountRef.current,
+    });
   }, []);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const [selectionAction, setSelectionAction] = useState<{
@@ -913,11 +940,19 @@ export default function SessionView({
     setPlanEntries([]);
     setLiveSubagents([]);
     setSwarmMembers([]);
-    isNearBottomRef.current = true;
+    const savedScroll = getSessionScrollState(session.id);
+    isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
     hasInitialScrolledRef.current = false;
+    pendingScrollRestoreRef.current =
+      savedScroll && !savedScroll.isNearBottom ? savedScroll.scrollTop : null;
     setShowJumpToLatest(false);
     setHasUnreadBelow(false);
-    setVisibleMessageCount(INITIAL_VISIBLE_MESSAGES);
+    setVisibleMessageCount(
+      Math.max(
+        INITIAL_VISIBLE_MESSAGES,
+        savedScroll?.visibleMessageCount ?? 0,
+      ),
+    );
 
     const applyHydratedLiveState = (
       liveState: Awaited<ReturnType<typeof getSessionLiveState>> | undefined,
@@ -1517,6 +1552,16 @@ export default function SessionView({
 
     return () => {
       active = false;
+      if (hasInitialScrolledRef.current) {
+        const el = messagesContainerRef.current;
+        if (el) {
+          setSessionScrollState(session.id, {
+            scrollTop: el.scrollTop,
+            isNearBottom: isNearBottomRef.current,
+            visibleMessageCount: visibleMessageCountRef.current,
+          });
+        }
+      }
       if (unlistenPrompt) unlistenPrompt();
       if (unlistenPerm) unlistenPerm();
       if (unlistenLog) unlistenLog();
@@ -1586,6 +1631,28 @@ export default function SessionView({
 
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
+      const restoreTop = pendingScrollRestoreRef.current;
+      if (restoreTop !== null) {
+        const applyRestore = () => {
+          const el = messagesContainerRef.current;
+          if (!el) return;
+          el.scrollTop = restoreTop;
+          const distanceFromBottom =
+            el.scrollHeight - el.scrollTop - el.clientHeight;
+          const nearBottom = distanceFromBottom <= 96;
+          isNearBottomRef.current = nearBottom;
+          const hasOverflow = el.scrollHeight - el.clientHeight > 120;
+          setShowJumpToLatest(!nearBottom && hasOverflow);
+        };
+        applyRestore();
+        window.requestAnimationFrame(() => {
+          if (pendingScrollRestoreRef.current === restoreTop) {
+            applyRestore();
+            pendingScrollRestoreRef.current = null;
+          }
+        });
+        return;
+      }
       if (activeSettings.autoScrollChat) {
         scrollToBottomInstant();
         window.requestAnimationFrame(() => {
@@ -1851,9 +1918,15 @@ export default function SessionView({
     if (!usingOverride && isConnectingAgent) return;
     if (!fromQueue) {
       onDraftActivity?.();
+      pendingScrollRestoreRef.current = null;
       isNearBottomRef.current = true;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
+      setSessionScrollState(sessionIdRef.current, {
+        scrollTop: messagesContainerRef.current?.scrollHeight ?? 0,
+        isNearBottom: true,
+        visibleMessageCount: visibleMessageCountRef.current,
+      });
     }
     const text =
       stringOverride !== null
@@ -3990,13 +4063,19 @@ export default function SessionView({
             const el = messagesContainerRef.current;
             const prevScrollHeight = el?.scrollHeight ?? 0;
             const prevScrollTop = el?.scrollTop ?? 0;
-            setVisibleMessageCount((prev) => prev + INITIAL_VISIBLE_MESSAGES);
+            const nextCount = visibleMessageCount + INITIAL_VISIBLE_MESSAGES;
+            setVisibleMessageCount(nextCount);
             if (el) {
               window.requestAnimationFrame(() => {
                 const delta = el.scrollHeight - prevScrollHeight;
                 if (delta > 0) {
                   el.scrollTop = prevScrollTop + delta;
                 }
+                setSessionScrollState(sessionIdRef.current, {
+                  scrollTop: el.scrollTop,
+                  isNearBottom: isNearBottomRef.current,
+                  visibleMessageCount: nextCount,
+                });
               });
             }
           };

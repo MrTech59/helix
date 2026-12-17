@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import { clearAllSessionDrafts } from "../utils/sessionDrafts";
+import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import {
@@ -143,6 +144,7 @@ describe("SessionView", () => {
     });
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     clearAllSessionDrafts();
+    clearAllSessionScrollStates();
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     vi.mocked(api.browserGetState).mockResolvedValue({
       url: "",
@@ -1922,6 +1924,7 @@ describe("SessionView", () => {
     ]);
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     clearAllSessionDrafts();
+    clearAllSessionScrollStates();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-side",
       session_id: "s1",
@@ -4683,6 +4686,90 @@ describe("SessionView", () => {
       await waitFor(() => {
         expect(restoredComposerA).toHaveValue("");
       });
+    });
+
+    it("remembers scroll position when switching to another chat and back", async () => {
+      const sessionA: Session = {
+        ...baseSession,
+        id: "scroll-s1",
+        title: "Scroll Chat A",
+      };
+      const sessionB: Session = {
+        ...baseSession,
+        id: "scroll-s2",
+        title: "Scroll Chat B",
+      };
+      const messagesA = Array.from({ length: 12 }, (_, i) => ({
+        id: `sm-a-${i}`,
+        session_id: sessionA.id,
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `Chat A message ${i}`,
+        attachments: "[]",
+        created_at: `2026-01-01T00:00:${String(i).padStart(2, "0")}Z`,
+      }));
+      const messagesB = [
+        {
+          id: "sm-b-0",
+          session_id: sessionB.id,
+          role: "assistant",
+          content: "Chat B greeting",
+          attachments: "[]",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ];
+      vi.mocked(api.listMessagesForSession).mockImplementation(async (sid) =>
+        sid === sessionA.id ? messagesA : messagesB,
+      );
+
+      const configureViewportMetrics = (viewport: HTMLDivElement) => {
+        Object.defineProperty(viewport, "scrollHeight", {
+          value: 2000,
+          configurable: true,
+        });
+        Object.defineProperty(viewport, "clientHeight", {
+          value: 500,
+          configurable: true,
+        });
+        let top = 1500;
+        Object.defineProperty(viewport, "scrollTop", {
+          get: () => top,
+          set: (v: number) => {
+            top = v;
+          },
+          configurable: true,
+        });
+        viewport.scrollTo = vi.fn((opts?: ScrollToOptions | number) => {
+          if (typeof opts === "number") top = opts;
+          else if (opts && typeof opts.top === "number") top = opts.top;
+        }) as typeof viewport.scrollTo;
+      };
+
+      const viewA1 = render(<SessionView session={sessionA} />);
+      expect(await screen.findByText("Chat A message 11")).toBeInTheDocument();
+
+      const viewportA1 = screen.getByTestId("reading-column").parentElement
+        ?.parentElement as HTMLDivElement;
+      configureViewportMetrics(viewportA1);
+      viewportA1.scrollTop = 240;
+      fireEvent.scroll(viewportA1);
+
+      expect(
+        await screen.findByRole("button", { name: "Jump to latest messages" }),
+      ).toBeInTheDocument();
+
+      // Switch to Chat B (unmounting Chat A)
+      viewA1.unmount();
+      const viewB = render(<SessionView session={sessionB} />);
+      expect(await screen.findByText("Chat B greeting")).toBeInTheDocument();
+
+      // Switch back to Chat A — scrollTop should be restored to 240
+      viewB.unmount();
+      render(<SessionView session={sessionA} />);
+      expect(await screen.findByText("Chat A message 11")).toBeInTheDocument();
+
+      const viewportA2 = screen.getByTestId("reading-column").parentElement
+        ?.parentElement as HTMLDivElement;
+      expect(viewportA2.scrollTop).toBe(240);
     });
   });
 });

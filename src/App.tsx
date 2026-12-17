@@ -82,6 +82,7 @@ import ProjectSidebar, {
 import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
 import { clearSessionDraft } from "./utils/sessionDrafts";
+import { clearSessionScrollState } from "./utils/sessionScrollState";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
@@ -1205,6 +1206,7 @@ function App() {
   const handleDeleteSession = async (session: Session) => {
     await deleteSession(session.id);
     clearSessionDraft(session.id);
+    clearSessionScrollState(session.id);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== session.id);
       if (focusedSessionId === session.id) {
@@ -1689,6 +1691,7 @@ function App() {
               onSessionTiled={(session) => openSession(session, "tile")}
               onSessionDeleted={(id) => {
                 clearSessionDraft(id);
+                clearSessionScrollState(id);
                 setOpenSessions((prev) => prev.filter((s) => s.id !== id));
                 if (focusedSessionId === id) {
                   setFocusedSessionId(null);
