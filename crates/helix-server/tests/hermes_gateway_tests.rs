@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+﻿use std::sync::{Arc, Mutex};
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
@@ -926,6 +926,201 @@ async fn hermes_gateway_answers_pings_and_auto_reconnects_after_drop() {
     assert!(updates.lock().unwrap().iter().any(|u| matches!(
         u,
         SessionUpdate::TextDelta { delta } if delta == "Recovered!"
+    )));
+
+    let _ = client.close().await;
+}
+
+#[tokio::test]
+async fn hermes_gateway_uploads_images_and_audio_before_prompt_submit() {
+    let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_ws = calls.clone();
+
+    let router = Router::new().route(
+        "/api/ws",
+        get(move |ws: WebSocketUpgrade| {
+            let calls_ws = calls_ws.clone();
+            async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (mut sender, mut receiver) = socket.split();
+                    while let Some(Ok(WsMessage::Text(text))) = receiver.next().await {
+                        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        let params = req.get("params").cloned().unwrap_or(Value::Null);
+                        calls_ws
+                            .lock()
+                            .unwrap()
+                            .push((method.to_string(), params.clone()));
+
+                        match method {
+                            "profiles.list" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "profiles": [] } })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                            }
+                            "session.create" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "session_id": "sess-media-1" }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "model.options" | "config.get" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                            }
+                            "image.attach_bytes" | "media.attach_bytes" => {
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "attached": true,
+                                                "path": "cache/images/upload-1.png",
+                                                "mime": "image/png"
+                                            }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "prompt.submit" => {
+                                let sid = params
+                                    .get("session_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("sess-media-1");
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                                let _ = sender
+                                    .send(WsMessage::Text(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "method": "event",
+                                            "params": {
+                                                "type": "message.complete",
+                                                "session_id": sid,
+                                                "payload": { "text": "I can see the screenshot!" }
+                                            }
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let client = AcpClient::hermes_gateway(HermesGatewayConfig {
+        url: format!("http://{}", addr),
+        username: None,
+        password: None,
+        token: Some("tok".to_string()),
+        profile: None,
+        resume_bot_chat: false,
+    })
+    .await
+    .expect("connect");
+
+    let init = client.initialize().await.expect("init");
+    assert!(
+        init.supports_image_prompts(),
+        "Hermes Gateway should advertise image prompt support"
+    );
+    assert!(
+        init.supports_audio_prompts(),
+        "Hermes Gateway should advertise audio prompt support"
+    );
+
+    let sess = client
+        .session_new("/workspace".to_string())
+        .await
+        .expect("session_new");
+
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = updates.clone();
+    let blocks = vec![
+        helix_core::acp::protocol::PromptContentBlock::text("Check this UI screenshot"),
+        helix_core::acp::protocol::PromptContentBlock::image("iVBORw0KGgo=", "image/png"),
+        helix_core::acp::protocol::PromptContentBlock::audio("UklGRg==", "audio/wav"),
+    ];
+    let res = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            sess.session_id.clone(),
+            blocks,
+            move |env| updates_cb.lock().unwrap().push(env.update),
+            None,
+            None,
+        )
+        .await
+        .expect("prompt with image and audio");
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    let recorded = calls.lock().unwrap().clone();
+    let img_idx = recorded
+        .iter()
+        .position(|(m, _)| m == "image.attach_bytes")
+        .expect("expected image.attach_bytes call");
+    let media_idx = recorded
+        .iter()
+        .position(|(m, _)| m == "media.attach_bytes")
+        .expect("expected media.attach_bytes call");
+    let submit_idx = recorded
+        .iter()
+        .position(|(m, _)| m == "prompt.submit")
+        .expect("expected prompt.submit call");
+
+    assert!(img_idx < submit_idx, "image.attach_bytes must run before prompt.submit");
+    assert!(media_idx < submit_idx, "media.attach_bytes must run before prompt.submit");
+
+    let img_params = &recorded[img_idx].1;
+    assert_eq!(img_params["session_id"], "sess-media-1");
+    assert_eq!(img_params["content_base64"], "iVBORw0KGgo=");
+    assert_eq!(img_params["ext"], "png");
+
+    let media_params = &recorded[media_idx].1;
+    assert_eq!(media_params["session_id"], "sess-media-1");
+    assert_eq!(media_params["content_base64"], "UklGRg==");
+    assert_eq!(media_params["ext"], "wav");
+
+    assert!(updates.lock().unwrap().iter().any(|u| matches!(
+        u,
+        SessionUpdate::TextDelta { delta } if delta == "I can see the screenshot!"
     )));
 
     let _ = client.close().await;

@@ -917,6 +917,12 @@ fn acp_session_update(session_id: &str, update: Value) -> String {
     .to_string()
 }
 
+struct PromptMediaBlock {
+    kind: String,
+    data_base64: String,
+    mime_type: String,
+}
+
 fn extract_prompt_text(params: &Value) -> String {
     let Some(blocks) = params.get("prompt").and_then(|v| v.as_array()) else {
         return String::new();
@@ -930,6 +936,80 @@ fn extract_prompt_text(params: &Value) -> String {
         }
     }
     parts.join("\n")
+}
+
+fn extract_prompt_media_blocks(params: &Value) -> Vec<PromptMediaBlock> {
+    let Some(blocks) = params.get("prompt").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for block in blocks {
+        let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind != "image" && kind != "audio" {
+            continue;
+        }
+        let data = block
+            .get("data")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if data.is_empty() {
+            continue;
+        }
+        let mime_type = block
+            .get("mimeType")
+            .or_else(|| block.get("mime_type"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if kind == "image" {
+                "image/png"
+            } else {
+                "audio/mpeg"
+            })
+            .to_string();
+        out.push(PromptMediaBlock {
+            kind: kind.to_string(),
+            data_base64: data.to_string(),
+            mime_type,
+        });
+    }
+    out
+}
+
+fn mime_to_extension(mime_type: &str, default_ext: &str) -> String {
+    let normalized = mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "image/png" => "png".to_string(),
+        "image/jpeg" | "image/jpg" => "jpg".to_string(),
+        "image/gif" => "gif".to_string(),
+        "image/webp" => "webp".to_string(),
+        "image/bmp" => "bmp".to_string(),
+        "image/svg+xml" => "svg".to_string(),
+        "audio/mpeg" | "audio/mp3" => "mp3".to_string(),
+        "audio/wav" | "audio/x-wav" => "wav".to_string(),
+        "audio/ogg" => "ogg".to_string(),
+        "audio/webm" => "webm".to_string(),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a".to_string(),
+        "audio/flac" => "flac".to_string(),
+        other => {
+            if let Some((_, sub)) = other.split_once('/') {
+                let cleaned: String = sub
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                if !cleaned.is_empty() {
+                    return cleaned;
+                }
+            }
+            default_ext.to_string()
+        }
+    }
 }
 
 fn extract_hermes_tool_id(payload: &Value) -> String {
@@ -1120,7 +1200,7 @@ impl Transport for HermesGatewayTransport {
                         "version": "1.0"
                     },
                     "agentCapabilities": {
-                        "promptCapabilities": { "image": false }
+                        "promptCapabilities": { "image": true, "audio": true }
                     }
                 }),
             )),
@@ -1288,6 +1368,57 @@ impl Transport for HermesGatewayTransport {
                 let hermes_sid = self.resolve_hermes_sid(&sid).await;
                 let active_prof = self.active_profile.lock().await.clone();
                 let text = extract_prompt_text(&params);
+                let media_blocks = extract_prompt_media_blocks(&params);
+
+                // Stage each image/audio block on the remote Hermes Gateway before submitting the prompt.
+                for (idx, media) in media_blocks.iter().enumerate() {
+                    let (attach_method, default_ext) = if media.kind == "image" {
+                        ("image.attach_bytes", "png")
+                    } else {
+                        ("media.attach_bytes", "mp3")
+                    };
+                    let ext = mime_to_extension(&media.mime_type, default_ext);
+                    let attach_id = self.next_id();
+                    let mut attach_params = json!({
+                        "session_id": hermes_sid,
+                        "content_base64": media.data_base64,
+                        "ext": ext,
+                        "filename": format!("upload-{}.{}", idx + 1, ext),
+                    });
+                    if let Some(ref prof) = active_prof {
+                        attach_params["profile"] = json!(prof);
+                    }
+                    let attach_req = json!({
+                        "jsonrpc": "2.0",
+                        "id": attach_id,
+                        "method": attach_method,
+                        "params": attach_params,
+                    });
+                    self.send_on_sink(&sink, &attach_req, on_traffic.as_ref())
+                        .await?;
+
+                    let mut attach_ok = false;
+                    while let Some(frame) = recv_frame(&mut rx).await {
+                        if frame.get("id").and_then(|v| v.as_str()) == Some(attach_id.as_str()) {
+                            if let Some(logger) = on_traffic.as_ref() {
+                                logger("incoming", &frame.to_string());
+                            }
+                            if let Some(err) = frame.get("error") {
+                                let msg = err
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Failed to attach media on Hermes Gateway");
+                                return Ok(acp_error(&acp_id, -32000, msg));
+                            }
+                            attach_ok = true;
+                            break;
+                        }
+                    }
+                    if !attach_ok {
+                        return Err(TransportError::NoResponse);
+                    }
+                }
+
                 let gw_id = self.next_id();
                 let mut submit_params = json!({
                     "session_id": hermes_sid,

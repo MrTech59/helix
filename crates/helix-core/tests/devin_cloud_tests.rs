@@ -72,6 +72,13 @@ async fn spawn_mock_devin_http_server(
                         })
                         .to_string(),
                     ),
+                    ("POST", p) if p.ends_with("/attachments") => (
+                        "200 OK",
+                        json!({
+                            "url": "https://attachments.devin.ai/uploaded/test-1.png"
+                        })
+                        .to_string(),
+                    ),
                     ("POST", p) if p.ends_with("/sessions") => (
                         "201 Created",
                         json!({
@@ -780,6 +787,156 @@ async fn devin_cloud_background_frames_receive_unsolicited_updates() {
         }
     }
     assert!(saw_external, "expected unsolicited background frame from Devin WS");
+}
+
+#[tokio::test]
+async fn devin_cloud_rest_first_prompt_uploads_images_as_attachment_urls() {
+    let captured_auth = Arc::new(Mutex::new(None));
+    let captured_rpc = Arc::new(Mutex::new(Vec::new()));
+    let captured_http = Arc::new(Mutex::new(Vec::new()));
+
+    let ws_url = spawn_mock_devin_ws_server(captured_auth.clone(), captured_rpc.clone()).await;
+    let api_base = spawn_mock_devin_http_server(captured_http.clone()).await;
+
+    let cfg = DevinCloudConfig {
+        token: "cog_rest_img".to_string(),
+        org_id: Some("org-work".to_string()),
+        ws_url: Some(ws_url),
+        api_base_url: Some(api_base),
+        default_repos: vec!["acme/desktop-app".to_string()],
+    };
+    let proj_cfg = ProjectDevinConfig {
+        project_id: "proj-img".to_string(),
+        org_id: "org-work".to_string(),
+        repos: vec!["acme/desktop-app".to_string()],
+        playbook_id: "pb-desktop-tests".to_string(),
+        playbook_title: "Run Mac & Windows Tests".to_string(),
+        snapshot_id: String::new(),
+        snapshot_name: String::new(),
+        max_acu_limit: None,
+        tags: vec![],
+        updated_at: String::new(),
+    };
+
+    let client = AcpClient::devin_cloud(cfg, Some(proj_cfg)).await.unwrap();
+    let init = client.initialize().await.unwrap();
+    assert!(init.supports_image_prompts());
+
+    let new_res = client.session_new("".to_string()).await.unwrap();
+    let blocks = vec![
+        helix_core::acp::protocol::PromptContentBlock::text("Please fix the button layout"),
+        // "hello" in base64
+        helix_core::acp::protocol::PromptContentBlock::image("aGVsbG8=", "image/png"),
+    ];
+    let res = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            new_res.session_id.clone(),
+            blocks,
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    let http_calls = captured_http.lock().unwrap().clone();
+    let upload_idx = http_calls
+        .iter()
+        .position(|(req, _)| req == "POST /v3/organizations/org-work/attachments")
+        .expect("expected POST /v3/organizations/org-work/attachments");
+    let create_idx = http_calls
+        .iter()
+        .position(|(req, _)| req == "POST /v3/organizations/org-work/sessions")
+        .expect("expected POST /v3/organizations/org-work/sessions");
+    assert!(
+        upload_idx < create_idx,
+        "attachment must be uploaded before creating the Devin session"
+    );
+
+    let create_body: Value = serde_json::from_str(&http_calls[create_idx].1).unwrap();
+    assert_eq!(create_body["prompt"], "Please fix the button layout");
+    assert_eq!(
+        create_body["attachment_urls"],
+        json!(["https://attachments.devin.ai/uploaded/test-1.png"])
+    );
+}
+
+#[tokio::test]
+async fn devin_cloud_ws_prompt_uploads_embedded_blob_resources_and_strips_local_path_note() {
+    let captured_auth = Arc::new(Mutex::new(None));
+    let captured_rpc = Arc::new(Mutex::new(Vec::new()));
+    let captured_http = Arc::new(Mutex::new(Vec::new()));
+
+    let ws_url = spawn_mock_devin_ws_server(captured_auth.clone(), captured_rpc.clone()).await;
+    let api_base = spawn_mock_devin_http_server(captured_http.clone()).await;
+
+    let cfg = DevinCloudConfig {
+        token: "cog_ws_blob".to_string(),
+        org_id: Some("org-work".to_string()),
+        ws_url: Some(ws_url),
+        api_base_url: Some(api_base),
+        default_repos: vec![],
+    };
+
+    let client = AcpClient::devin_cloud(cfg, None).await.unwrap();
+    client.initialize().await.unwrap();
+    let new_res = client.session_new("".to_string()).await.unwrap();
+
+    let blocks = vec![
+        helix_core::acp::protocol::PromptContentBlock::text("Review this PDF spec"),
+        helix_core::acp::protocol::PromptContentBlock::embedded_blob_resource(
+            "file:///C:/Users/test/AppData/Local/Temp/helix-uploads/s1/spec.pdf",
+            Some("application/pdf".to_string()),
+            "JVBERi0xLjQ=",
+        ),
+        helix_core::acp::protocol::PromptContentBlock::text(
+            "[Attached file: spec.pdf (application/pdf, 8 bytes) saved at: C:\\Users\\test\\AppData\\Local\\Temp\\helix-uploads\\s1\\spec.pdf. You can inspect or read this file from that path.]",
+        ),
+    ];
+
+    let res = client
+        .prompt_blocks_streaming_with_envelope_handlers(
+            new_res.session_id.clone(),
+            blocks,
+            |_| {},
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.stop_reason.as_deref(), Some("end_turn"));
+
+    let http_calls = captured_http.lock().unwrap().clone();
+    assert!(
+        http_calls
+            .iter()
+            .any(|(req, _)| req == "POST /v3/organizations/org-work/attachments"),
+        "expected embedded blob resource to be uploaded via Devin attachments API"
+    );
+
+    let rpc_calls = captured_rpc.lock().unwrap().clone();
+    let prompt_rpc = rpc_calls
+        .iter()
+        .find(|v| v.get("method").and_then(|m| m.as_str()) == Some("session/prompt"))
+        .expect("expected WS session/prompt");
+    let prompt_arr = prompt_rpc["params"]["prompt"].as_array().unwrap();
+    let texts: Vec<&str> = prompt_arr
+        .iter()
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("ATTACHMENT:\"https://attachments.devin.ai/uploaded/test-1.png\"")),
+        "expected uploaded attachment URL reference in WS prompt, got: {:?}",
+        texts
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("saved at: C:\\Users\\")),
+        "local Windows temp path note should be stripped after upload, got: {:?}",
+        texts
+    );
 }
 
 #[tokio::test]

@@ -202,6 +202,10 @@ struct SessionState {
     org_resources: Option<DevinOrgResources>,
     /// Organization ID auto-discovered from Devin's `session/new` `org_id` configOption.
     discovered_org_id: Option<String>,
+    /// Whether Devin's ACP v2 `initialize` natively advertised `capabilities.session.prompt.image`.
+    native_supports_image: bool,
+    /// Whether Devin's ACP v2 `initialize` natively advertised `capabilities.session.prompt.audio`.
+    native_supports_audio: bool,
 }
 
 pub struct DevinCloudTransport {
@@ -243,6 +247,8 @@ impl DevinCloudTransport {
                 native_config_options: Vec::new(),
                 org_resources: None,
                 discovered_org_id: None,
+                native_supports_image: false,
+                native_supports_audio: false,
             }),
             resolved_session: StdMutex::new(None),
             resolved_org: StdMutex::new(org_id_initial),
@@ -902,7 +908,7 @@ impl Transport for DevinCloudTransport {
             .get("id")
             .cloned()
             .ok_or(TransportError::IdMismatch)?;
-        let (rewritten, method) = self.rewrite_outgoing_request(parsed).await;
+        let (mut rewritten, method) = self.rewrite_outgoing_request(parsed).await;
 
         // Intercept REST-backed cloud launch configOptions (`playbook_id`, `snapshot_id`, `max_acu_limit`).
         if method == "session/set_config_option" {
@@ -951,18 +957,22 @@ impl Transport for DevinCloudTransport {
 
         // Hybrid REST v3 session launch on the first prompt when playbook/snapshot/ACU limit/tags are configured.
         if method == "session/prompt" {
-            let (should_use_rest, effective_org_id) = {
+            let (should_use_rest, effective_org_id, native_supports_image, native_supports_audio) = {
                 let st = self.state.lock().await;
                 let org = self.org_id.clone().or_else(|| st.discovered_org_id.clone());
                 let use_rest = !st.prompt_sent
                     && st.launch_options.needs_rest_create()
                     && org.is_some()
                     && self.api_client.is_some();
-                (use_rest, org)
+                (
+                    use_rest,
+                    org,
+                    st.native_supports_image,
+                    st.native_supports_audio,
+                )
             };
 
             if should_use_rest {
-                let prompt_text = extract_prompt_text(&rewritten);
                 let old_sid = rewritten
                     .get("params")
                     .and_then(|p| p.get("sessionId"))
@@ -976,6 +986,31 @@ impl Transport for DevinCloudTransport {
                         self.api_client.clone().unwrap(),
                     )
                 };
+
+                // Upload any inline image/audio/resource-blob blocks to Devin's attachments API
+                // so the remote Devin Cloud VM receives them via `attachment_urls`.
+                let attachments = extract_devin_binary_attachments(&rewritten);
+                let mut uploaded_urls = Vec::new();
+                for att in attachments {
+                    let bytes = crate::service::decode_base64(&att.data_base64).map_err(|e| {
+                        TransportError::Agent(format!(
+                            "Failed to decode attachment {} for Devin Cloud: {}",
+                            att.filename, e
+                        ))
+                    })?;
+                    let url = client
+                        .upload_attachment(
+                            &org_id,
+                            att.filename,
+                            bytes,
+                            att.mime_type.as_deref(),
+                        )
+                        .await
+                        .map_err(TransportError::Agent)?;
+                    uploaded_urls.push(url);
+                }
+
+                let prompt_text = extract_prompt_text(&rewritten, !uploaded_urls.is_empty());
 
                 let create_req = DevinCreateSessionRequest {
                     prompt: prompt_text,
@@ -992,7 +1027,11 @@ impl Transport for DevinCloudTransport {
                     } else {
                         Some(launch_opts.tags.clone())
                     },
-                    attachment_urls: None,
+                    attachment_urls: if uploaded_urls.is_empty() {
+                        None
+                    } else {
+                        Some(uploaded_urls)
+                    },
                     title: None,
                 };
 
@@ -1065,6 +1104,47 @@ impl Transport for DevinCloudTransport {
                 })
                 .to_string());
             } else {
+                // For WebSocket ACP v2 prompts, upload any binary attachments that Devin does not
+                // accept natively over WS (e.g. non-image `resource` blobs, or `image`/`audio` when
+                // Devin did not advertise native WS support) via `POST /organizations/{org_id}/attachments`
+                // and replace them with Devin's `ATTACHMENT:"<url>"` reference.
+                if let (Some(org_id), Some(client)) =
+                    (effective_org_id.as_deref(), self.api_client.as_ref())
+                {
+                    let to_upload: Vec<DevinBinaryAttachment> =
+                        extract_devin_binary_attachments(&rewritten)
+                            .into_iter()
+                            .filter(|att| match att.kind.as_str() {
+                                "image" => !native_supports_image,
+                                "audio" => !native_supports_audio,
+                                "resource" => true,
+                                _ => false,
+                            })
+                            .collect();
+                    if !to_upload.is_empty() {
+                        let mut replacements: HashMap<usize, String> = HashMap::new();
+                        for att in to_upload {
+                            let bytes =
+                                crate::service::decode_base64(&att.data_base64).map_err(|e| {
+                                    TransportError::Agent(format!(
+                                        "Failed to decode attachment {} for Devin Cloud: {}",
+                                        att.filename, e
+                                    ))
+                                })?;
+                            let url = client
+                                .upload_attachment(
+                                    org_id,
+                                    att.filename,
+                                    bytes,
+                                    att.mime_type.as_deref(),
+                                )
+                                .await
+                                .map_err(TransportError::Agent)?;
+                            replacements.insert(att.block_index, url);
+                        }
+                        rewrite_prompt_blocks_with_uploaded_urls(&mut rewritten, &replacements);
+                    }
+                }
                 let mut st = self.state.lock().await;
                 st.prompt_sent = true;
             }
@@ -1142,10 +1222,24 @@ impl Transport for DevinCloudTransport {
                             .get("capabilities")
                             .and_then(|c| c.get("session"))
                             .and_then(|s| s.get("prompt"));
-                        let has_image = prompt_caps.and_then(|p| p.get("image")).is_some();
-                        let has_audio = prompt_caps.and_then(|p| p.get("audio")).is_some();
-                        let has_embedded =
-                            prompt_caps.and_then(|p| p.get("embeddedContext")).is_some();
+                        let native_image = prompt_caps
+                            .and_then(|p| p.get("image"))
+                            .map(cap_is_enabled)
+                            .unwrap_or(false);
+                        let native_audio = prompt_caps
+                            .and_then(|p| p.get("audio"))
+                            .map(cap_is_enabled)
+                            .unwrap_or(false);
+                        let native_embedded = prompt_caps
+                            .and_then(|p| p.get("embeddedContext"))
+                            .map(cap_is_enabled)
+                            .unwrap_or(false);
+                        {
+                            let mut st = self.state.lock().await;
+                            st.native_supports_image = native_image;
+                            st.native_supports_audio = native_audio;
+                        }
+                        let can_upload = self.api_client.is_some();
                         result.insert(
                             "agentCapabilities".to_string(),
                             json!({
@@ -1154,9 +1248,9 @@ impl Transport for DevinCloudTransport {
                                     "list": {}
                                 },
                                 "promptCapabilities": {
-                                    "image": has_image,
-                                    "audio": has_audio,
-                                    "embeddedContext": has_embedded
+                                    "image": native_image || can_upload,
+                                    "audio": native_audio || can_upload,
+                                    "embeddedContext": native_embedded || can_upload
                                 }
                             }),
                         );
@@ -1344,7 +1438,188 @@ fn extract_server_request(message: &str) -> Option<(String, Value, Value)> {
     Some((method, id, params))
 }
 
-fn extract_prompt_text(req: &Value) -> String {
+fn cap_is_enabled(val: &Value) -> bool {
+    match val {
+        Value::Bool(b) => *b,
+        Value::Object(_) => true,
+        _ => false,
+    }
+}
+
+struct DevinBinaryAttachment {
+    block_index: usize,
+    kind: String,
+    filename: String,
+    mime_type: Option<String>,
+    data_base64: String,
+}
+
+fn mime_to_ext(mime_type: Option<&str>, fallback: &str) -> String {
+    let Some(mime) = mime_type else {
+        return fallback.to_string();
+    };
+    let normalized = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "image/png" => "png".to_string(),
+        "image/jpeg" | "image/jpg" => "jpg".to_string(),
+        "image/gif" => "gif".to_string(),
+        "image/webp" => "webp".to_string(),
+        "image/bmp" => "bmp".to_string(),
+        "image/svg+xml" => "svg".to_string(),
+        "audio/mpeg" | "audio/mp3" => "mp3".to_string(),
+        "audio/wav" | "audio/x-wav" => "wav".to_string(),
+        "audio/ogg" => "ogg".to_string(),
+        "audio/webm" => "webm".to_string(),
+        "audio/mp4" | "audio/m4a" => "m4a".to_string(),
+        "application/pdf" => "pdf".to_string(),
+        other => {
+            if let Some((_, sub)) = other.split_once('/') {
+                let cleaned: String = sub
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                if !cleaned.is_empty() {
+                    return cleaned;
+                }
+            }
+            fallback.to_string()
+        }
+    }
+}
+
+fn filename_from_uri(uri: &str) -> Option<String> {
+    let stripped = uri.trim().trim_end_matches('/');
+    let seg = stripped.rsplit(['/', '\\']).next()?;
+    if seg.is_empty() {
+        None
+    } else {
+        Some(seg.to_string())
+    }
+}
+
+fn extract_devin_binary_attachments(req: &Value) -> Vec<DevinBinaryAttachment> {
+    let mut out = Vec::new();
+    let Some(arr) = req
+        .get("params")
+        .and_then(|p| p.get("prompt"))
+        .and_then(|v| v.as_array())
+    else {
+        return out;
+    };
+    for (idx, block) in arr.iter().enumerate() {
+        let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "image" | "audio" => {
+                let data = block
+                    .get("data")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if data.is_empty() {
+                    continue;
+                }
+                let mime_type = block
+                    .get("mimeType")
+                    .or_else(|| block.get("mime_type"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let ext = mime_to_ext(
+                    mime_type.as_deref(),
+                    if kind == "image" { "png" } else { "mp3" },
+                );
+                out.push(DevinBinaryAttachment {
+                    block_index: idx,
+                    kind: kind.to_string(),
+                    filename: format!("{}-{}.{}", kind, idx + 1, ext),
+                    mime_type,
+                    data_base64: data.to_string(),
+                });
+            }
+            "resource" => {
+                let Some(res) = block.get("resource") else {
+                    continue;
+                };
+                let blob = res
+                    .get("blob")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if blob.is_empty() {
+                    continue;
+                }
+                let mime_type = res
+                    .get("mimeType")
+                    .or_else(|| res.get("mime_type"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let filename = res
+                    .get("uri")
+                    .and_then(|v| v.as_str())
+                    .and_then(filename_from_uri)
+                    .unwrap_or_else(|| {
+                        format!("attachment-{}.{}", idx + 1, mime_to_ext(mime_type.as_deref(), "bin"))
+                    });
+                out.push(DevinBinaryAttachment {
+                    block_index: idx,
+                    kind: "resource".to_string(),
+                    filename,
+                    mime_type,
+                    data_base64: blob.to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_local_staged_attachment_note(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("[Attached file:")
+        && trimmed.contains("saved at:")
+        && trimmed.contains("You can inspect or read this file from that path.]")
+}
+
+fn rewrite_prompt_blocks_with_uploaded_urls(req: &mut Value, replacements: &HashMap<usize, String>) {
+    let Some(arr) = req
+        .get_mut("params")
+        .and_then(|p| p.get_mut("prompt"))
+        .and_then(|v| v.as_array_mut())
+    else {
+        return;
+    };
+    let mut new_blocks = Vec::with_capacity(arr.len());
+    for (idx, block) in arr.drain(..).enumerate() {
+        if let Some(url) = replacements.get(&idx) {
+            new_blocks.push(json!({
+                "type": "text",
+                "text": format!("ATTACHMENT:\"{}\"", url),
+            }));
+        } else if block.get("type").and_then(|v| v.as_str()) == Some("text")
+            && block
+                .get("text")
+                .and_then(|v| v.as_str())
+                .is_some_and(is_local_staged_attachment_note)
+        {
+            // Drop local host temp-path fallback notes once the attachment was uploaded remotely.
+            continue;
+        } else {
+            new_blocks.push(block);
+        }
+    }
+    *arr = new_blocks;
+}
+
+fn extract_prompt_text(req: &Value, strip_local_staged_notes: bool) -> String {
     let mut parts = Vec::new();
     if let Some(arr) = req
         .get("params")
@@ -1353,6 +1628,9 @@ fn extract_prompt_text(req: &Value) -> String {
     {
         for block in arr {
             if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                if strip_local_staged_notes && is_local_staged_attachment_note(text) {
+                    continue;
+                }
                 if !text.trim().is_empty() {
                     parts.push(text.to_string());
                 }
