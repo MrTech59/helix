@@ -18,6 +18,11 @@ import {
 } from "lucide-react";
 import { isLocalBackend, isTauriEnv } from "../backend";
 import { getAutostartLabel } from "../utils/platform";
+import {
+  clearPerfEvents,
+  formatPerfLog,
+  getPerfEvents,
+} from "../utils/perfMonitor";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
@@ -181,6 +186,8 @@ export default function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [perfLogVersion, setPerfLogVersion] = useState(0);
+  const [perfCopied, setPerfCopied] = useState(false);
   const [showRemoteBrowserExePicker, setShowRemoteBrowserExePicker] =
     useState(false);
   useEffect(() => {
@@ -1246,6 +1253,65 @@ export default function SettingsModal({
                       {effectiveUpdateError}
                     </p>
                   )}
+                </div>
+
+                <div className="border-t border-border/60 pt-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">
+                        Performance &amp; Freeze Log
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Captures UI main-thread stalls (&gt;120ms) and slow IPC calls (&gt;150ms) with active in-flight commands ({(() => {
+                          void perfLogVersion;
+                          return getPerfEvents().length;
+                        })()} recorded).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setPerfLogVersion((v) => v + 1)}
+                      >
+                        Refresh
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const text = formatPerfLog();
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(text).then(() => {
+                              setPerfCopied(true);
+                              setTimeout(() => setPerfCopied(false), 1500);
+                            });
+                          }
+                        }}
+                      >
+                        {perfCopied ? "Copied" : "Copy log"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          clearPerfEvents();
+                          setPerfLogVersion((v) => v + 1);
+                        }}
+                      >
+                        Clear
+                      </Button>
+                    </div>
+                  </div>
+                  <pre className="rounded-md border border-border/60 bg-muted/30 p-2.5 text-[11px] font-mono text-muted-foreground whitespace-pre-wrap max-h-40 overflow-auto select-text">
+                    {(() => {
+                      void perfLogVersion;
+                      return formatPerfLog();
+                    })()}
+                  </pre>
                 </div>
               </div>
             )}

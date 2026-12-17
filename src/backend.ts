@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
+import { beginIpcTrace } from "./utils/perfMonitor";
 
 export interface RemoteBackend {
   id: string;
@@ -200,36 +201,53 @@ export async function backendInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
 ): Promise<T> {
-  const remote = getActiveRemoteBackend();
-  if (!remote) {
-    return args !== undefined
-      ? tauriInvoke<T>(command, args)
-      : tauriInvoke<T>(command);
-  }
+  const trace = beginIpcTrace(command, args);
+  try {
+    const remote = getActiveRemoteBackend();
+    if (!remote) {
+      const result =
+        args !== undefined
+          ? await tauriInvoke<T>(command, args)
+          : await tauriInvoke<T>(command);
+      trace.finish();
+      return result;
+    }
 
-  const resp = await fetch(`${remote.url}/api/rpc/${encodeURIComponent(command)}`, {
-    method: "POST",
-    headers: authHeaders(remote),
-    body: JSON.stringify(args ?? {}),
-  });
+    const resp = await fetch(
+      `${remote.url}/api/rpc/${encodeURIComponent(command)}`,
+      {
+        method: "POST",
+        headers: authHeaders(remote),
+        body: JSON.stringify(args ?? {}),
+      },
+    );
 
-  if (resp.status === 401) {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("helix-remote-auth-expired", {
-          detail: { backendId: remote.id, url: remote.url },
-        }),
+    if (resp.status === 401) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("helix-remote-auth-expired", {
+            detail: { backendId: remote.id, url: remote.url },
+          }),
+        );
+      }
+      throw new Error(
+        "Remote authentication failed (401). Re-pair this device.",
       );
     }
-    throw new Error("Remote authentication failed (401). Re-pair this device.");
-  }
 
-  const text = await resp.text();
-  const parsed = text ? JSON.parse(text) : null;
-  if (!resp.ok) {
-    throw new Error(parsed?.error || `RPC ${command} failed (${resp.status})`);
+    const text = await resp.text();
+    const parsed = text ? JSON.parse(text) : null;
+    if (!resp.ok) {
+      throw new Error(
+        parsed?.error || `RPC ${command} failed (${resp.status})`,
+      );
+    }
+    trace.finish();
+    return parsed as T;
+  } catch (err) {
+    trace.finish(err);
+    throw err;
   }
-  return parsed as T;
 }
 
 type EventHandler = (event: { payload: unknown }) => void;

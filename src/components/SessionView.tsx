@@ -168,6 +168,7 @@ import {
   getSessionScrollState,
   setSessionScrollState,
 } from "../utils/sessionScrollState";
+import { setPerfContext } from "../utils/perfMonitor";
 import {
   buildSlashCommands,
   filterResumeTargets,
@@ -947,6 +948,7 @@ export default function SessionView({
   } | null>(null);
 
   useEffect(() => {
+    setPerfContext(`chat:${session.id} (${session.title})`);
     let active = true;
     let liveStatsUpdated = false;
     setInputState(getSessionDraft(session.id));
