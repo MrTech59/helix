@@ -25,6 +25,140 @@ pub fn resolve_tray_menu_action(menu_id: &str) -> Option<TrayAction> {
     }
 }
 
+/// Returns true if a WebView2 native context menu item (by its `ICoreWebView2ContextMenuItem::Name`)
+/// should be stripped from the main Helix window context menu.
+///
+/// Uses a blocklist of browser-chrome items so OS/Chromium spellcheck suggestions,
+/// "Add to dictionary", Emoji, Undo/Redo, and Cut/Copy/Paste/Select All are always preserved.
+pub fn should_remove_webview2_context_menu_item(name: &str) -> bool {
+    matches!(
+        name,
+        "inspectElement"
+            | "moreTools"
+            | "other"
+            | "viewSource"
+            | "print"
+            | "saveAs"
+            | "saveImageAs"
+            | "reload"
+            | "back"
+            | "forward"
+            | "share"
+            | "webCapture"
+            | "webSelect"
+            | "readAloud"
+            | "smartSelect"
+            | "createQrCode"
+            | "writingDirection"
+    )
+}
+
+/// Given a boolean slice marking which menu entries are separators, returns the ascending
+/// indices of separators that should be removed (leading, trailing, or consecutive).
+pub fn separator_indices_to_prune(is_separator: &[bool]) -> Vec<usize> {
+    let mut to_remove = Vec::new();
+    let mut seen_non_separator = false;
+    let mut prev_kept_was_separator = false;
+
+    for (idx, &is_sep) in is_separator.iter().enumerate() {
+        if is_sep {
+            if !seen_non_separator || prev_kept_was_separator {
+                to_remove.push(idx);
+            } else {
+                prev_kept_was_separator = true;
+            }
+        } else {
+            seen_non_separator = true;
+            prev_kept_was_separator = false;
+        }
+    }
+
+    // Trim any trailing kept separator(s)
+    if prev_kept_was_separator {
+        for idx in (0..is_separator.len()).rev() {
+            if !is_separator[idx] {
+                break;
+            }
+            if !to_remove.contains(&idx) {
+                to_remove.push(idx);
+            }
+        }
+        to_remove.sort_unstable();
+    }
+
+    to_remove
+}
+
+#[cfg(target_os = "windows")]
+fn install_main_webview_context_menu_filter(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.with_webview(|platform_webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+        };
+        use webview2_com::{take_pwstr, ContextMenuRequestedEventHandler};
+        use windows_core::{Interface, PWSTR};
+
+        unsafe {
+            let Ok(webview) = platform_webview.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(webview11) = webview.cast::<ICoreWebView2_11>() else {
+                return;
+            };
+            let handler = ContextMenuRequestedEventHandler::create(Box::new(
+                move |_sender, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let Ok(items) = args.MenuItems() else {
+                        return Ok(());
+                    };
+                    let mut count: u32 = 0;
+                    if items.Count(&mut count).is_err() || count == 0 {
+                        return Ok(());
+                    }
+
+                    for i in (0..count).rev() {
+                        let Ok(item) = items.GetValueAtIndex(i) else {
+                            continue;
+                        };
+                        let mut raw_name = PWSTR::null();
+                        if item.Name(&mut raw_name).is_ok() {
+                            let name = take_pwstr(raw_name);
+                            if should_remove_webview2_context_menu_item(&name) {
+                                let _ = items.RemoveValueAtIndex(i);
+                            }
+                        }
+                    }
+
+                    let mut remaining: u32 = 0;
+                    if items.Count(&mut remaining).is_ok() && remaining > 0 {
+                        let mut kinds = Vec::with_capacity(remaining as usize);
+                        for i in 0..remaining {
+                            let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+                            if let Ok(item) = items.GetValueAtIndex(i) {
+                                let _ = item.Kind(&mut kind);
+                            }
+                            kinds.push(kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR);
+                        }
+                        for idx in separator_indices_to_prune(&kinds).into_iter().rev() {
+                            let _ = items.RemoveValueAtIndex(idx as u32);
+                        }
+                    }
+
+                    Ok(())
+                },
+            ));
+            let mut token: i64 = 0;
+            let _ = webview11.add_ContextMenuRequested(&handler, &mut token);
+        }
+    });
+}
+
 fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -184,6 +318,9 @@ pub fn run() {
             }
             #[cfg(not(desktop))]
             let _ = pool;
+
+            #[cfg(target_os = "windows")]
+            install_main_webview_context_menu_filter(app.handle());
 
             show_main_window(app.handle());
             Ok(())

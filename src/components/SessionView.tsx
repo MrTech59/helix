@@ -6778,6 +6778,8 @@ export default function SessionView({
             <textarea
               ref={composerInputRef}
               rows={1}
+              spellCheck={true}
+              data-allow-native-context-menu="true"
               className={cn(
                 "flex-1 min-w-0 bg-transparent placeholder:text-muted-foreground focus:outline-none disabled:opacity-50 resize-none overflow-y-auto leading-relaxed whitespace-pre-wrap break-words",
                 isInactiveTile

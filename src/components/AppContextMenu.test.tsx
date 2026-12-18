@@ -83,4 +83,43 @@ describe("AppContextMenu", () => {
 
     getSelectionSpy.mockRestore();
   });
+
+  it("allows the native context menu on elements with data-allow-native-context-menu and dismisses any open custom menu", () => {
+    render(
+      <div>
+        <input aria-label="Plain input" defaultValue="abc" />
+        <textarea
+          aria-label="Spellcheck chat box"
+          spellCheck={true}
+          data-allow-native-context-menu="true"
+          defaultValue="teh"
+        />
+        <AppContextMenu />
+      </div>,
+    );
+
+    // Open custom menu on a plain input first
+    fireEvent.contextMenu(screen.getByLabelText("Plain input"), {
+      clientX: 20,
+      clientY: 20,
+    });
+    expect(
+      screen.getByRole("menu", { name: "Edit actions" }),
+    ).toBeInTheDocument();
+
+    // Right-clicking the spellcheck chat box leaves defaultPrevented=false and closes the custom menu
+    const chatBox = screen.getByLabelText("Spellcheck chat box");
+    const nativeEvt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 60,
+      clientY: 60,
+    });
+    fireEvent(chatBox, nativeEvt);
+
+    expect(nativeEvt.defaultPrevented).toBe(false);
+    expect(
+      screen.queryByRole("menu", { name: "Edit actions" }),
+    ).not.toBeInTheDocument();
+  });
 });

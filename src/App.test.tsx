@@ -1475,6 +1475,45 @@ describe("App", () => {
     input.remove();
   });
 
+  it("allows native context menu with spellcheck enabled on the chat composer", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      id: "qs-spell",
+      project_id: null,
+      title: "Quick chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.createSession).mockResolvedValue(standalone);
+    vi.mocked(api.listStandaloneSessions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([standalone]);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    const composer = await screen.findByPlaceholderText("Type a message...");
+    expect(composer).toHaveAttribute("spellcheck", "true");
+    expect(composer).toHaveAttribute("data-allow-native-context-menu", "true");
+
+    const evt = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 80,
+      clientY: 80,
+    });
+    composer.dispatchEvent(evt);
+    expect(evt.defaultPrevented).toBe(false);
+    expect(
+      screen.queryByRole("menu", { name: "Edit actions" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("dispatches app-control-request events for theme, side panel, file viewer, settings, and invalid params", async () => {
     const user = userEvent.setup();
     const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();

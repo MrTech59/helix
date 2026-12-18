@@ -51,6 +51,7 @@ export default function AppContextMenu() {
       if (e.defaultPrevented) return;
       const target = e.target as Element | null;
       if (target?.closest?.('[data-allow-native-context-menu="true"]')) {
+        setMenu(null);
         return;
       }
 
