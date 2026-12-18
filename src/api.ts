@@ -1465,6 +1465,42 @@ export const resetMicrophonePermission = async (
   await tauriInvoke("voice_reset_microphone_permission", { origin, allow });
 };
 
+export const openSessionWindow = async (
+  sessionId: string,
+  title?: string,
+): Promise<void> => {
+  if (isTauriEnv()) {
+    await tauriInvoke("open_session_window", {
+      sessionId,
+      title: title ?? null,
+    });
+    return;
+  }
+  if (typeof window !== "undefined") {
+    const url = new URL(window.location.href);
+    url.searchParams.set("detachedSession", sessionId);
+    window.open(url.toString(), `helix-session-${sessionId}`);
+  }
+};
+
+export const focusSessionWindow = async (
+  sessionId: string,
+): Promise<boolean> => {
+  if (!isTauriEnv()) return false;
+  try {
+    return await tauriInvoke<boolean>("focus_session_window", { sessionId });
+  } catch {
+    return false;
+  }
+};
+
+export const reattachSessionWindow = async (
+  sessionId: string,
+): Promise<void> => {
+  if (!isTauriEnv()) return;
+  await tauriInvoke("reattach_session_window", { sessionId });
+};
+
 // Devin Cloud
 export const getProjectDevinConfig = (
   projectId: string,

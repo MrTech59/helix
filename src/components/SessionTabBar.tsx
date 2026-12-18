@@ -28,6 +28,7 @@ interface SessionTabBarProps {
   onCloseSession: (sessionId: string) => void;
   onCloseManySessions?: (sessionIds: string[]) => void;
   onReorderSessions?: (fromIndex: number, toIndex: number) => void;
+  onDetachSession?: (session: Session) => void;
   onNewTab?: () => void;
   isCreatingSession?: boolean;
 }
@@ -68,6 +69,7 @@ export default function SessionTabBar({
   onCloseSession,
   onCloseManySessions,
   onReorderSessions,
+  onDetachSession,
   onNewTab,
   isCreatingSession = false,
 }: SessionTabBarProps) {
@@ -917,6 +919,7 @@ export default function SessionTabBar({
           const rightIds = openSessions.slice(targetIdx + 1).map((s) => s.id);
           const allIds = openSessions.map((s) => s.id);
 
+          const targetSession = openSessions[targetIdx];
           return (
             <div
               ref={contextMenuRef}
@@ -925,6 +928,22 @@ export default function SessionTabBar({
               style={{ left: contextMenu.x, top: contextMenu.y }}
               className="fixed z-50 min-w-[180px] rounded-lg border border-border bg-card text-card-foreground shadow-xl py-1 text-xs"
             >
+              {onDetachSession && targetSession && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onDetachSession(targetSession);
+                    }}
+                    className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
+                  >
+                    Pop out to window
+                  </button>
+                  <div className="my-1 border-t border-border/70" />
+                </>
+              )}
               <button
                 type="button"
                 role="menuitem"

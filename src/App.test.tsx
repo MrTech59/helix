@@ -49,6 +49,9 @@ vi.mock("./api", () => ({
   createProject: vi.fn(),
   createSession: vi.fn(),
   disconnectSessionAcp: vi.fn().mockResolvedValue(undefined),
+  openSessionWindow: vi.fn().mockResolvedValue(undefined),
+  focusSessionWindow: vi.fn().mockResolvedValue(false),
+  reattachSessionWindow: vi.fn().mockResolvedValue(undefined),
   deleteSession: vi.fn(),
   getSession: vi.fn(),
   listProjects: vi.fn(),
@@ -2001,5 +2004,65 @@ describe("App", () => {
     window.dispatchEvent(new Event("focus"));
     await new Promise((r) => setTimeout(r, 30));
     expect(activeComposer).not.toHaveFocus();
+  });
+
+  it("detaches a session to a new window without disconnecting ACP, focuses it on sidebar click, and reattaches on event", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const s1 = {
+      id: "s-detach-1",
+      project_id: null,
+      title: "Detachable Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1]);
+    vi.mocked(api.openSessionWindow).mockResolvedValue(undefined);
+    vi.mocked(api.focusSessionWindow).mockResolvedValue(true);
+
+    render(<App />);
+
+    // Open session in main window
+    await user.click(await screen.findByText("Detachable Chat"));
+    expect(
+      await screen.findByPlaceholderText("Type a message..."),
+    ).toBeInTheDocument();
+
+    // Detach via header button -> opens native window, removes tab, does NOT disconnect ACP
+    await user.click(
+      screen.getByRole("button", { name: "Pop out to window" }),
+    );
+    expect(api.openSessionWindow).toHaveBeenCalledWith(
+      "s-detach-1",
+      "Detachable Chat",
+    );
+    expect(api.disconnectSessionAcp).not.toHaveBeenCalledWith("s-detach-1");
+    expect(
+      screen.queryByPlaceholderText("Type a message..."),
+    ).not.toBeInTheDocument();
+
+    // Clicking the session in sidebar while detached focuses the detached window instead of re-opening
+    await user.click(screen.getByText("Detachable Chat"));
+    expect(api.focusSessionWindow).toHaveBeenCalledWith("s-detach-1");
+    expect(
+      screen.queryByPlaceholderText("Type a message..."),
+    ).not.toBeInTheDocument();
+
+    // Emitting session-reattach brings it back into the main window
+    for (const cb of handlers.get("session-reattach") ?? []) {
+      cb({ payload: { sessionId: "s-detach-1" } });
+    }
+    expect(
+      await screen.findByPlaceholderText("Type a message..."),
+    ).toBeInTheDocument();
   });
 });

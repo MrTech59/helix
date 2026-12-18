@@ -2526,3 +2526,93 @@ pub async fn sync_devin_session_messages(
     service::sync_devin_session_messages(&db, &acp_manager, session_id, remote_updated_at, force)
         .await
 }
+
+pub fn session_window_label(session_id: &str) -> String {
+    let sanitized: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("session-{}", sanitized)
+}
+
+#[tauri::command]
+pub async fn open_session_window(
+    app: AppHandle,
+    session_id: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    let label = session_window_label(&session_id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let window_title = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => format!("{} — Helix", t),
+        None => "Helix Chat".to_string(),
+    };
+    let url = tauri::WebviewUrl::App(
+        format!("index.html?detachedSession={}", session_id).into(),
+    );
+    let win = tauri::WebviewWindowBuilder::new(&app, &label, url)
+        .title(&window_title)
+        .inner_size(1000.0, 760.0)
+        .min_inner_size(480.0, 420.0)
+        .decorations(false)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Failed to open session window: {}", e))?;
+
+    #[cfg(target_os = "windows")]
+    crate::install_webview_context_menu_filter(&win);
+
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn focus_session_window(
+    app: AppHandle,
+    session_id: String,
+) -> Result<bool, String> {
+    let label = session_window_label(&session_id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn reattach_session_window(
+    app: AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let label = session_window_label(&session_id);
+    if let Some(detached) = app.get_webview_window(&label) {
+        let _ = detached.close();
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    let _ = app.emit_to(
+        "main",
+        "session-reattach",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    Ok(())
+}

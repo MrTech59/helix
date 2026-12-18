@@ -11,6 +11,7 @@ import { AppControlActionError, type SessionControlHandle } from "../appControl"
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowDownLeft,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -26,6 +27,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   FileCode2,
   FileDiff,
   FileText,
@@ -330,6 +332,8 @@ interface SessionViewProps {
   isFocused?: boolean;
   focusRequestToken?: number;
   onExpandTile?: () => void;
+  onDetachWindow?: () => void;
+  onDockToMainWindow?: () => void;
   onTileHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   settings?: AppSettings;
   onDelegateToAgent?: (opts: {
@@ -591,6 +595,8 @@ export default function SessionView({
   isFocused = true,
   focusRequestToken = 0,
   onExpandTile,
+  onDetachWindow,
+  onDockToMainWindow,
   onTileHeaderPointerDown,
   settings,
   onDelegateToAgent,
@@ -4596,6 +4602,41 @@ export default function SessionView({
               className="h-4 w-px bg-border/70 mx-0.5 shrink-0"
               aria-hidden="true"
             />
+          )}
+          {onDetachWindow && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Pop out to window"
+              title="Pop out to new window"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDetachWindow();
+              }}
+              className={cn(
+                compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7",
+                "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </Button>
+          )}
+          {onDockToMainWindow && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Dock to main window"
+              title="Dock back into main window"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDockToMainWindow();
+              }}
+              className="h-9 w-9 md:h-7 md:w-7 text-muted-foreground hover:text-foreground"
+            >
+              <ArrowDownLeft className="h-3.5 w-3.5" />
+            </Button>
           )}
           {onExpandTile && (
             <Button

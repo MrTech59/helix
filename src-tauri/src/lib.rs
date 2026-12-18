@@ -90,10 +90,7 @@ pub fn separator_indices_to_prune(is_separator: &[bool]) -> Vec<usize> {
 }
 
 #[cfg(target_os = "windows")]
-fn install_main_webview_context_menu_filter(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
+pub(crate) fn install_webview_context_menu_filter(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|platform_webview| {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
@@ -320,7 +317,9 @@ pub fn run() {
             let _ = pool;
 
             #[cfg(target_os = "windows")]
-            install_main_webview_context_menu_filter(app.handle());
+            if let Some(main_win) = app.get_webview_window("main") {
+                install_webview_context_menu_filter(&main_win);
+            }
 
             show_main_window(app.handle());
             Ok(())
@@ -535,6 +534,9 @@ pub fn run() {
             commands::terminate_devin_session,
             commands::disconnect_session_acp,
             commands::sync_devin_session_messages,
+            commands::open_session_window,
+            commands::focus_session_window,
+            commands::reattach_session_window,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

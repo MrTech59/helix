@@ -1,4 +1,5 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
   Bot,
   Download,
@@ -18,11 +19,14 @@ import {
   createSessionWorktree,
   deleteSession,
   disconnectSessionAcp,
+  focusSessionWindow,
+  getSession,
   listActiveSessions,
   listAgentConnections,
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
+  openSessionWindow,
   respondAppControl,
   sendPrompt,
   updateProject,
@@ -133,6 +137,7 @@ function App() {
     null,
   );
   const [openSessions, setOpenSessions] = useState<Session[]>([]);
+  const detachedSessionIdsRef = useRef<Set<string>>(new Set());
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(
     null,
   );
@@ -1224,7 +1229,7 @@ function App() {
     };
   }, [draggedTileId]);
 
-  const openSession = (session: Session, mode: "focus" | "tile") => {
+  const openSessionInMainWindow = (session: Session, mode: "focus" | "tile") => {
     startTransition(() => {
       setSelectedProjectId(session.project_id);
       setOpenSessions((prev) => {
@@ -1248,6 +1253,92 @@ function App() {
       setSidebarOpen(false);
     }
   };
+
+  const openSession = (session: Session, mode: "focus" | "tile") => {
+    if (detachedSessionIdsRef.current.has(session.id)) {
+      void focusSessionWindow(session.id).then((focused) => {
+        if (!focused) {
+          detachedSessionIdsRef.current.delete(session.id);
+          openSessionInMainWindow(session, mode);
+        }
+      });
+      if (isMobile) {
+        setSidebarOpen(false);
+      }
+      return;
+    }
+    openSessionInMainWindow(session, mode);
+  };
+
+  const detachSessionToWindow = (session: Session) => {
+    markQuickChatActive(session.id);
+    detachedSessionIdsRef.current.add(session.id);
+    void openSessionWindow(session.id, session.title).catch((err) => {
+      detachedSessionIdsRef.current.delete(session.id);
+      console.error("Failed to open detached session window:", err);
+    });
+    setOpenSessions((prev) => {
+      const next = prev.filter((s) => s.id !== session.id);
+      if (focusedSessionId === session.id) {
+        setFocusedSessionId(next[next.length - 1]?.id ?? null);
+      }
+      if (next.length <= 1 && layoutMode !== "single") {
+        setLayoutMode("single");
+      }
+      return next;
+    });
+  };
+
+  const reattachHandlerRef = useRef<(sessionId: string) => void>(() => {});
+  reattachHandlerRef.current = (sessionId: string) => {
+    detachedSessionIdsRef.current.delete(sessionId);
+    const selectReattached = (target: Session) => {
+      setSelectedProjectId(target.project_id);
+      setOpenSessions((prev) => {
+        const exists = prev.some((s) => s.id === target.id);
+        return exists ? prev : [...prev, target];
+      });
+      setFocusedSessionId(target.id);
+      requestComposerFocus(target.id);
+      if (isMobile) {
+        setSidebarOpen(false);
+      }
+    };
+    const localMatch =
+      Object.values(sessionsByProject)
+        .flat()
+        .find((s) => s.id === sessionId) ??
+      standaloneSessions.find((s) => s.id === sessionId);
+    if (localMatch) {
+      selectReattached(localMatch);
+      return;
+    }
+    void getSession(sessionId)
+      .then((fetched) => {
+        selectReattached(fetched);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void tauriListen<{ sessionId?: string }>(
+      "session-reattach",
+      ({ payload }) => {
+        if (!active || !payload?.sessionId) return;
+        reattachHandlerRef.current(payload.sessionId);
+      },
+    ).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   const handleQuickCreateSession = async (projectId: string) => {
     await runGuardedSessionCreate(async () => {
@@ -1876,6 +1967,7 @@ function App() {
             onCloseSession={closeSession}
             onCloseManySessions={closeManySessions}
             onReorderSessions={reorderSessions}
+            onDetachSession={detachSessionToWindow}
             onNewTab={handleCreateStandaloneSession}
             isCreatingSession={isCreatingSession}
           />
@@ -1991,6 +2083,7 @@ function App() {
                           }
                         : undefined
                     }
+                    onDetachWindow={() => detachSessionToWindow(sess)}
                     settings={settings}
                     onDelegateToAgent={(opts) =>
                       handleDelegateToAgent(sess, opts)

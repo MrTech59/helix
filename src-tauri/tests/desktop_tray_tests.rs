@@ -78,3 +78,17 @@ fn extracts_origin_from_webview_urls() {
     );
     assert_eq!(extract_origin_from_url("not-a-url"), None);
 }
+
+#[test]
+fn builds_safe_session_window_labels_and_closes_them_without_hiding_to_tray() {
+    use helix_acp_harness_lib::commands::session_window_label;
+
+    let label = session_window_label("abc-123_def");
+    assert_eq!(label, "session-abc-123_def");
+    assert!(!should_hide_to_tray_on_close(&label));
+
+    assert_eq!(
+        session_window_label("weird/id:with spaces"),
+        "session-weird_id_with_spaces"
+    );
+}

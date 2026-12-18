@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import DetachedSessionWindow from "./components/DetachedSessionWindow";
 import "./index.css";
 import { applyThemeToDocument, loadAppearance } from "./themes";
 import { registerPwaServiceWorker } from "./pwa";
@@ -12,8 +13,17 @@ applyThemeToDocument(loadAppearance());
 startPerfMonitor();
 registerPwaServiceWorker();
 
+const detachedSessionId =
+  typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("detachedSession")?.trim()
+    : null;
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    {detachedSessionId ? (
+      <DetachedSessionWindow sessionId={detachedSessionId} />
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 );

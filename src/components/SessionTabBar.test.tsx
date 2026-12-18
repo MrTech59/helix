@@ -715,4 +715,35 @@ describe("SessionTabBar", () => {
     expect(backgroundTab).not.toHaveAttribute("data-pane-visible");
     expect(screen.queryByTestId("tab-visible-dot-s3")).not.toBeInTheDocument();
   });
+
+  it("exposes Move to new window in the tab right-click menu", async () => {
+    const user = userEvent.setup();
+    const onDetachSession = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onDetachSession={onDetachSession}
+      />,
+    );
+
+    const tabButton = screen.getByRole("button", {
+      name: quickChatSession.title,
+    });
+    fireEvent.contextMenu(tabButton.parentElement!, {
+      clientX: 120,
+      clientY: 20,
+    });
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Pop out to window" }),
+    );
+    expect(onDetachSession).toHaveBeenCalledWith(quickChatSession);
+  });
 });
