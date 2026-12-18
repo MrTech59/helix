@@ -1,5 +1,132 @@
 export const VOICE_TARGET_SAMPLE_RATE = 16_000;
 export const VOICE_MAX_DURATION_MS = 5 * 60 * 1000;
+export const PREFERRED_MICROPHONE_STORAGE_KEY = "helix_voice_mic_device_id";
+export const VOICE_MICROPHONE_CHANGED_EVENT = "helix:voice-microphone-changed";
+
+export type MicrophonePermissionState =
+  | "granted"
+  | "denied"
+  | "prompt"
+  | "unknown";
+
+export interface MicrophoneDevice {
+  deviceId: string;
+  label: string;
+  isDefault: boolean;
+}
+
+export function getPreferredMicrophoneId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return localStorage.getItem(PREFERRED_MICROPHONE_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setPreferredMicrophoneId(deviceId: string): void {
+  if (typeof window === "undefined") return;
+  const normalized = deviceId.trim();
+  try {
+    if (!normalized || normalized === "default") {
+      localStorage.removeItem(PREFERRED_MICROPHONE_STORAGE_KEY);
+    } else {
+      localStorage.setItem(PREFERRED_MICROPHONE_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(
+    new CustomEvent(VOICE_MICROPHONE_CHANGED_EVENT, {
+      detail: { deviceId: normalized === "default" ? "" : normalized },
+    }),
+  );
+}
+
+export async function getMicrophonePermissionState(): Promise<MicrophonePermissionState> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.permissions ||
+    typeof navigator.permissions.query !== "function"
+  ) {
+    return "unknown";
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: "microphone" as PermissionName,
+    });
+    if (
+      status.state === "granted" ||
+      status.state === "denied" ||
+      status.state === "prompt"
+    ) {
+      return status.state;
+    }
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+export async function listMicrophoneDevices(): Promise<MicrophoneDevice[]> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.enumerateDevices !== "function"
+  ) {
+    return [];
+  }
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    const audioInputs = all.filter((d) => d.kind === "audioinput");
+    const seen = new Set<string>();
+    const result: MicrophoneDevice[] = [];
+    let unnamedCounter = 0;
+
+    for (const dev of audioInputs) {
+      const id = dev.deviceId || "";
+      if (!id || id === "default" || id === "communications" || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const rawLabel = (dev.label || "").trim();
+      const label = rawLabel || `Microphone ${++unnamedCounter}`;
+      result.push({
+        deviceId: id,
+        label,
+        isDefault: false,
+      });
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export async function requestMicrophoneAccess(
+  deviceId?: string,
+): Promise<void> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== "function"
+  ) {
+    throw new Error(
+      "Microphone access requires HTTPS or localhost (or the desktop app).",
+    );
+  }
+  const trimmedId = (deviceId ?? "").trim();
+  const audioConstraint: MediaTrackConstraints | boolean =
+    trimmedId && trimmedId !== "default"
+      ? { deviceId: { ideal: trimmedId } }
+      : true;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: audioConstraint,
+  });
+  for (const track of stream.getTracks()) {
+    track.stop();
+  }
+}
 
 export interface VoiceRecorderCallbacks {
   onLevel?: (level: number) => void;
@@ -119,7 +246,10 @@ export class VoiceRecorder {
   private callbacks: VoiceRecorderCallbacks = {};
   private stopped = false;
 
-  async start(callbacks: VoiceRecorderCallbacks = {}): Promise<void> {
+  async start(
+    callbacks: VoiceRecorderCallbacks = {},
+    options: { deviceId?: string } = {},
+  ): Promise<void> {
     this.callbacks = callbacks;
     this.chunks = [];
     this.stopped = false;
@@ -134,20 +264,51 @@ export class VoiceRecorder {
       );
     }
 
+    const baseAudioConstraints: MediaTrackConstraints = {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    const requestedDeviceId = (
+      options.deviceId ?? getPreferredMicrophoneId()
+    ).trim();
+
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      if (requestedDeviceId && requestedDeviceId !== "default") {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              ...baseAudioConstraints,
+              deviceId: { exact: requestedDeviceId },
+            },
+          });
+        } catch (exactErr) {
+          const exactName =
+            exactErr instanceof Error ? exactErr.name : String(exactErr);
+          const exactMsg =
+            exactErr instanceof Error ? exactErr.message : String(exactErr);
+          if (/overconstrained|notfound/i.test(`${exactName} ${exactMsg}`)) {
+            // Selected mic was unplugged/unavailable — fall back to system default
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: baseAudioConstraints,
+            });
+          } else {
+            throw exactErr;
+          }
+        }
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: baseAudioConstraints,
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/denied|notallowed|permission/i.test(msg)) {
-        throw new Error("Microphone permission was denied.");
+        throw new Error(
+          "Microphone permission was denied. Open Settings → Voice to allow or reset microphone access.",
+        );
       }
       if (/notfound|no audio|device/i.test(msg)) {
         throw new Error("No microphone was found on this device.");

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Loader2,
   Mic,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -13,9 +15,20 @@ import {
   deleteVoiceModel,
   downloadVoiceModel,
   getVoiceStatus,
+  resetMicrophonePermission,
 } from "../api";
-import { backendListen } from "../backend";
+import { backendListen, isTauriEnv } from "../backend";
 import type { VoiceDownloadProgressEvent, VoiceModelStatus } from "../types";
+import {
+  getMicrophonePermissionState,
+  getPreferredMicrophoneId,
+  listMicrophoneDevices,
+  requestMicrophoneAccess,
+  setPreferredMicrophoneId,
+  VOICE_MICROPHONE_CHANGED_EVENT,
+  type MicrophoneDevice,
+  type MicrophonePermissionState,
+} from "../utils/voiceRecorder";
 import { Button } from "./ui/button";
 
 function formatBytes(bytes: number): string {
@@ -41,6 +54,74 @@ export default function VoiceSettingsPanel() {
   );
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const [micPermission, setMicPermission] =
+    useState<MicrophonePermissionState>("unknown");
+  const [micDevices, setMicDevices] = useState<MicrophoneDevice[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>(() =>
+    getPreferredMicrophoneId(),
+  );
+  const [micBusy, setMicBusy] = useState(false);
+  const [micMessage, setMicMessage] = useState<{
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
+
+  const refreshMicrophoneInfo = useCallback(async () => {
+    const [perm, devices] = await Promise.all([
+      getMicrophonePermissionState(),
+      listMicrophoneDevices(),
+    ]);
+    setMicPermission(perm);
+    setMicDevices(devices);
+    setSelectedMicId(getPreferredMicrophoneId());
+  }, []);
+
+  useEffect(() => {
+    void refreshMicrophoneInfo();
+    const onMicChanged = () => {
+      setSelectedMicId(getPreferredMicrophoneId());
+    };
+    window.addEventListener(VOICE_MICROPHONE_CHANGED_EVENT, onMicChanged);
+    const mediaDevices =
+      typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    const onDeviceChange = () => {
+      void refreshMicrophoneInfo();
+    };
+    mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
+    return () => {
+      window.removeEventListener(VOICE_MICROPHONE_CHANGED_EVENT, onMicChanged);
+      mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
+    };
+  }, [refreshMicrophoneInfo]);
+
+  const handleAllowOrResetMicrophone = async () => {
+    setMicBusy(true);
+    setMicMessage(null);
+    try {
+      if (isTauriEnv()) {
+        await resetMicrophonePermission(true);
+      }
+      await requestMicrophoneAccess(selectedMicId);
+      await refreshMicrophoneInfo();
+      setMicPermission("granted");
+      setMicMessage({
+        kind: "info",
+        text: "Microphone access is enabled and ready.",
+      });
+    } catch (err) {
+      await refreshMicrophoneInfo();
+      const raw = err instanceof Error ? err.message : String(err);
+      setMicMessage({
+        kind: "error",
+        text: /denied|notallowed|permission/i.test(raw)
+          ? "Microphone access is still blocked. Check your OS or browser privacy settings."
+          : `Could not access microphone: ${raw}`,
+      });
+    } finally {
+      setMicBusy(false);
+    }
+  };
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -184,6 +265,128 @@ export default function VoiceSettingsPanel() {
           model downloads automatically the first time you click the microphone
           button, or you can manage it here.
         </p>
+      </div>
+
+      <div className="rounded-lg border bg-card/50 p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="h-8 w-8 rounded-md bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-medium">
+                  Microphone &amp; Permissions
+                </span>
+                {micPermission === "granted" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-medium">
+                    <CheckCircle2 className="h-3 w-3" />
+                    Allowed
+                  </span>
+                ) : micPermission === "denied" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 text-destructive px-2 py-0.5 text-[11px] font-medium">
+                    <AlertTriangle className="h-3 w-3" />
+                    Blocked
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                    Not granted yet
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                Choose which microphone Helix listens to, or re-enable access if
+                you previously dismissed or denied the prompt. You can also
+                right-click the chat microphone button to switch devices
+                quickly.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="helix-voice-mic-select"
+            className="text-xs font-medium text-foreground block"
+          >
+            Input Device
+          </label>
+          <div className="flex items-center gap-2">
+            <select
+              id="helix-voice-mic-select"
+              aria-label="Microphone device"
+              value={selectedMicId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedMicId(next);
+                setPreferredMicrophoneId(next);
+              }}
+              className="flex-1 min-w-0 h-8 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <option value="">System Default</option>
+              {micDevices.map((dev) => (
+                <option key={dev.deviceId} value={dev.deviceId}>
+                  {dev.label}
+                </option>
+              ))}
+              {selectedMicId &&
+                !micDevices.some((d) => d.deviceId === selectedMicId) && (
+                  <option value={selectedMicId}>
+                    Saved microphone (disconnected)
+                  </option>
+                )}
+            </select>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label="Refresh microphones"
+              title="Refresh microphone list"
+              onClick={() => void refreshMicrophoneInfo()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+          {micDevices.length === 0 && micPermission !== "granted" && (
+            <p className="text-[11px] text-muted-foreground">
+              Allow microphone access below to reveal device names.
+            </p>
+          )}
+        </div>
+
+        {micMessage && (
+          <div
+            role={micMessage.kind === "error" ? "alert" : "status"}
+            className={
+              micMessage.kind === "error"
+                ? "rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                : "rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400"
+            }
+          >
+            {micMessage.text}
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            type="button"
+            size="sm"
+            variant={micPermission === "denied" ? "default" : "outline"}
+            disabled={micBusy}
+            onClick={() => void handleAllowOrResetMicrophone()}
+          >
+            {micBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Mic className="h-3.5 w-3.5" />
+            )}
+            {micPermission === "denied"
+              ? "Reset & Allow Microphone"
+              : micPermission === "granted"
+                ? "Re-check Microphone"
+                : "Allow Microphone"}
+          </Button>
+        </div>
       </div>
 
       <div className="rounded-lg border bg-card/50 p-4 space-y-3">

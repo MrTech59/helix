@@ -6,17 +6,26 @@ import {
   useRef,
   useState,
 } from "react";
-import { Loader2, Mic, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Check, Loader2, Mic, ShieldCheck, X } from "lucide-react";
 import {
   cancelVoiceDownload,
   downloadVoiceModel,
   getVoiceStatus,
+  resetMicrophonePermission,
   transcribeVoiceAudio,
 } from "../api";
-import { backendListen } from "../backend";
+import { backendListen, isTauriEnv } from "../backend";
 import { cn } from "../lib/utils";
 import type { VoiceDownloadProgressEvent } from "../types";
-import { VoiceRecorder } from "../utils/voiceRecorder";
+import {
+  getPreferredMicrophoneId,
+  listMicrophoneDevices,
+  requestMicrophoneAccess,
+  setPreferredMicrophoneId,
+  VoiceRecorder,
+  type MicrophoneDevice,
+} from "../utils/voiceRecorder";
 
 export type VoiceInputPhase =
   | "idle"
@@ -56,6 +65,13 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
     const [downloadPercent, setDownloadPercent] = useState(0);
     const [levels, setLevels] = useState<number[]>([]);
     const [durationMs, setDurationMs] = useState(0);
+    const [micMenu, setMicMenu] = useState<{
+      x: number;
+      y: number;
+      devices: MicrophoneDevice[];
+      selectedId: string;
+    } | null>(null);
+    const micMenuRef = useRef<HTMLDivElement | null>(null);
 
     const recorderRef = useRef<VoiceRecorder | null>(null);
     const phaseRef = useRef<VoiceInputPhase>("idle");
@@ -110,6 +126,46 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
         recorderRef.current = null;
       };
     }, []);
+
+    useEffect(() => {
+      if (!micMenu) return;
+      const onMouseDown = (e: MouseEvent) => {
+        if (
+          micMenuRef.current &&
+          !micMenuRef.current.contains(e.target as Node)
+        ) {
+          setMicMenu(null);
+        }
+      };
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") setMicMenu(null);
+      };
+      const onDismiss = () => setMicMenu(null);
+      window.addEventListener("mousedown", onMouseDown);
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("blur", onDismiss);
+      return () => {
+        window.removeEventListener("mousedown", onMouseDown);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("blur", onDismiss);
+      };
+    }, [micMenu]);
+
+    const openMicMenu = async (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const devices = await listMicrophoneDevices();
+      const vw = typeof window !== "undefined" ? window.innerWidth : 800;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 600;
+      const menuW = 240;
+      const menuH = Math.min(280, 96 + devices.length * 32);
+      setMicMenu({
+        x: Math.max(8, Math.min(e.clientX, vw - menuW - 8)),
+        y: Math.max(8, Math.min(e.clientY - menuH, vh - menuH - 8)),
+        devices,
+        selectedId: getPreferredMicrophoneId(),
+      });
+    };
 
     const stopAndTranscribe = useCallback(async (): Promise<string | null> => {
       const recorder = recorderRef.current;
@@ -331,22 +387,117 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
     }
 
     return (
-      <button
-        type="button"
-        disabled={disabled}
-        aria-label="Voice input"
-        title="Dictate (Ctrl+Shift+D)"
-        onClick={(e) => {
-          e.stopPropagation();
-          void startDictation();
-        }}
-        className={cn(
-          "h-8 w-8 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0",
-          className,
-        )}
-      >
-        <Mic className="h-4 w-4" />
-      </button>
+      <>
+        <button
+          type="button"
+          disabled={disabled}
+          aria-label="Voice input"
+          title="Dictate (Ctrl+Shift+D) — right-click to switch microphone"
+          onClick={(e) => {
+            e.stopPropagation();
+            setMicMenu(null);
+            void startDictation();
+          }}
+          onContextMenu={(e) => {
+            void openMicMenu(e);
+          }}
+          className={cn(
+            "h-8 w-8 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0",
+            className,
+          )}
+        >
+          <Mic className="h-4 w-4" />
+        </button>
+        {micMenu &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              ref={micMenuRef}
+              role="menu"
+              aria-label="Select microphone"
+              style={{ left: micMenu.x, top: micMenu.y }}
+              className="fixed z-[110] w-60 max-h-72 overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
+            >
+              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Microphone
+              </div>
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={micMenu.selectedId === ""}
+                onClick={() => {
+                  setPreferredMicrophoneId("");
+                  setMicMenu(null);
+                  onNotice?.({
+                    kind: "info",
+                    text: "Microphone set to System Default.",
+                  });
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground text-left cursor-pointer"
+              >
+                <span className="truncate">System Default</span>
+                {micMenu.selectedId === "" && (
+                  <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                )}
+              </button>
+              {micMenu.devices.map((dev) => (
+                <button
+                  key={dev.deviceId}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={micMenu.selectedId === dev.deviceId}
+                  onClick={() => {
+                    setPreferredMicrophoneId(dev.deviceId);
+                    setMicMenu(null);
+                    onNotice?.({
+                      kind: "info",
+                      text: `Microphone set to ${dev.label}.`,
+                    });
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground text-left cursor-pointer"
+                >
+                  <span className="truncate">{dev.label}</span>
+                  {micMenu.selectedId === dev.deviceId && (
+                    <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                  )}
+                </button>
+              ))}
+              <div className="my-1 border-t border-border/70" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMicMenu(null);
+                  void (async () => {
+                    try {
+                      if (isTauriEnv()) {
+                        await resetMicrophonePermission(true);
+                      }
+                      await requestMicrophoneAccess(getPreferredMicrophoneId());
+                      onNotice?.({
+                        kind: "info",
+                        text: "Microphone permission enabled.",
+                      });
+                    } catch (err) {
+                      onNotice?.({
+                        kind: "error",
+                        text:
+                          err instanceof Error
+                            ? err.message
+                            : "Could not enable microphone permission.",
+                      });
+                    }
+                  })();
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground text-left cursor-pointer"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <span>Reset &amp; Allow Microphone</span>
+              </button>
+            </div>,
+            document.body,
+          )}
+      </>
     );
   },
 );

@@ -72,4 +72,60 @@ describe("VoiceSettingsPanel", () => {
       expect(screen.getByText("Not downloaded")).toBeInTheDocument();
     });
   });
+
+  it("lists microphones, saves selected device, and resets/allows blocked microphone permission", async () => {
+    localStorage.clear();
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installed);
+    vi.spyOn(backend, "isTauriEnv").mockReturnValue(true);
+    const resetSpy = vi
+      .spyOn(api, "resetMicrophonePermission")
+      .mockResolvedValue(undefined);
+    const stopTrack = vi.fn();
+
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true,
+      value: {
+        query: vi.fn().mockResolvedValue({ state: "denied" }),
+      },
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn().mockResolvedValue([
+          { kind: "audioinput", deviceId: "mic-a", label: "USB Headset" },
+          { kind: "audioinput", deviceId: "mic-b", label: "Studio Mic" },
+        ]),
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrack }],
+        }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+
+    render(<VoiceSettingsPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Blocked")).toBeInTheDocument();
+      expect(
+        screen.getByRole("option", { name: "Studio Mic" }),
+      ).toBeInTheDocument();
+    });
+
+    // Switch microphone device
+    const select = screen.getByLabelText("Microphone device");
+    fireEvent.change(select, { target: { value: "mic-b" } });
+    expect(localStorage.getItem("helix_voice_mic_device_id")).toBe("mic-b");
+
+    // Click Reset & Allow Microphone
+    fireEvent.click(
+      screen.getByRole("button", { name: /Reset & Allow Microphone/i }),
+    );
+
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledWith(true);
+      expect(stopTrack).toHaveBeenCalled();
+      expect(screen.getByText("Allowed")).toBeInTheDocument();
+    });
+  });
 });

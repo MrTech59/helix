@@ -2306,6 +2306,137 @@ pub async fn voice_transcribe(
     service::voice_transcribe(&acp_manager, audio_base64, sample_rate).await
 }
 
+pub fn extract_origin_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let scheme_end = trimmed.find("://")?;
+    let after_scheme = &trimmed[scheme_end + 3..];
+    let authority_end = after_scheme
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{}://{}", &trimmed[..scheme_end], authority))
+}
+
+#[tauri::command]
+pub async fn voice_reset_microphone_permission(
+    app: AppHandle,
+    origin: Option<String>,
+    allow: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not found".to_string())?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        let tx_cell = Arc::new(std::sync::Mutex::new(Some(tx)));
+        let tx_err = tx_cell.clone();
+        let requested_origin = origin;
+        let allow_flag = allow.unwrap_or(true);
+
+        window
+            .with_webview(move |platform_webview| {
+                use webview2_com::Microsoft::Web::WebView2::Win32::{
+                    ICoreWebView2Profile4, ICoreWebView2_13,
+                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                    COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                };
+                use webview2_com::{take_pwstr, SetPermissionStateCompletedHandler};
+                use windows_core::{Interface, HSTRING, PWSTR};
+
+                let finish = |res: Result<(), String>| {
+                    if let Ok(mut guard) = tx_cell.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(res);
+                        }
+                    }
+                };
+
+                unsafe {
+                    let Ok(webview) = platform_webview.controller().CoreWebView2() else {
+                        finish(Err("Failed to access CoreWebView2".to_string()));
+                        return;
+                    };
+                    let resolved_origin = requested_origin
+                        .as_deref()
+                        .and_then(extract_origin_from_url)
+                        .or_else(|| {
+                            let mut raw_src = PWSTR::null();
+                            if webview.Source(&mut raw_src).is_ok() {
+                                let src = take_pwstr(raw_src);
+                                extract_origin_from_url(&src)
+                            } else {
+                                None
+                            }
+                        });
+                    let Some(target_origin) = resolved_origin else {
+                        finish(Err("Could not determine webview origin".to_string()));
+                        return;
+                    };
+                    let Ok(webview13) = webview.cast::<ICoreWebView2_13>() else {
+                        finish(Err("WebView2 runtime does not support ICoreWebView2_13".to_string()));
+                        return;
+                    };
+                    let Ok(profile) = webview13.Profile() else {
+                        finish(Err("Failed to access WebView2 profile".to_string()));
+                        return;
+                    };
+                    let Ok(profile4) = profile.cast::<ICoreWebView2Profile4>() else {
+                        finish(Err("WebView2 runtime does not support ICoreWebView2Profile4".to_string()));
+                        return;
+                    };
+
+                    let state = if allow_flag {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DEFAULT
+                    };
+                    let tx_cb = tx_cell.clone();
+                    let handler = SetPermissionStateCompletedHandler::create(Box::new(move |hr| {
+                        let res = hr.map_err(|e| format!("SetPermissionState failed: {}", e));
+                        if let Ok(mut guard) = tx_cb.lock() {
+                            if let Some(sender) = guard.take() {
+                                let _ = sender.send(res);
+                            }
+                        }
+                        Ok(())
+                    }));
+                    let origin_h = HSTRING::from(target_origin);
+                    if let Err(err) = profile4.SetPermissionState(
+                        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                        &origin_h,
+                        state,
+                        &handler,
+                    ) {
+                        finish(Err(format!("SetPermissionState call failed: {}", err)));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Permission update channel closed".to_string()),
+            Err(_) => {
+                if let Ok(mut g) = tx_err.lock() {
+                    let _ = g.take();
+                }
+                Err("Timed out updating microphone permission".to_string())
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, origin, allow);
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn get_project_devin_config(
     db: State<'_, Db>,

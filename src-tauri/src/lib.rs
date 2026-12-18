@@ -524,6 +524,7 @@ pub fn run() {
             commands::voice_cancel_download,
             commands::voice_delete_model,
             commands::voice_transcribe,
+            commands::voice_reset_microphone_permission,
             commands::get_project_devin_config,
             commands::update_project_devin_config,
             commands::delete_project_devin_config,

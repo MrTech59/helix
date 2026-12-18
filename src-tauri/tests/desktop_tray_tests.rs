@@ -59,3 +59,22 @@ fn prunes_leading_trailing_and_consecutive_separators() {
         Vec::<usize>::new()
     );
 }
+
+#[test]
+fn extracts_origin_from_webview_urls() {
+    use helix_acp_harness_lib::commands::extract_origin_from_url;
+
+    assert_eq!(
+        extract_origin_from_url("http://tauri.localhost/index.html?foo=1"),
+        Some("http://tauri.localhost".to_string())
+    );
+    assert_eq!(
+        extract_origin_from_url("http://localhost:1420/sessions/123"),
+        Some("http://localhost:1420".to_string())
+    );
+    assert_eq!(
+        extract_origin_from_url("https://helix.example.com"),
+        Some("https://helix.example.com".to_string())
+    );
+    assert_eq!(extract_origin_from_url("not-a-url"), None);
+}

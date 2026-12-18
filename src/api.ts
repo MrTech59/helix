@@ -1454,6 +1454,17 @@ export const transcribeVoiceAudio = (
 ): Promise<VoiceTranscriptionResult> =>
   invoke("voice_transcribe", { audioBase64, sampleRate });
 
+export const resetMicrophonePermission = async (
+  allow = true,
+): Promise<void> => {
+  if (!isTauriEnv()) return;
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : undefined;
+  await tauriInvoke("voice_reset_microphone_permission", { origin, allow });
+};
+
 // Devin Cloud
 export const getProjectDevinConfig = (
   projectId: string,
