@@ -6850,19 +6850,43 @@ export default function SessionView({
                     className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
                   >
                     {isImg ? (
-                      <AttachmentThumbnail
-                        att={att}
-                        alt={label}
-                        className="h-5 w-5 rounded object-cover"
-                      />
+                      <button
+                        type="button"
+                        aria-label={`Preview ${label}`}
+                        title={`Preview ${label}`}
+                        onClick={() => {
+                          void resolveAttachmentSrc(att, "full").then(
+                            (fullSrc) => {
+                              if (fullSrc) {
+                                setPreviewImage({ src: fullSrc, alt: label });
+                              }
+                            },
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 min-w-0 hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        <AttachmentThumbnail
+                          att={att}
+                          alt={label}
+                          className="h-5 w-5 rounded object-cover shrink-0"
+                        />
+                        <span className="max-w-[140px] truncate">{label}</span>
+                        {sizeText && (
+                          <span className="text-[10px] text-muted-foreground shrink-0">
+                            {sizeText}
+                          </span>
+                        )}
+                      </button>
                     ) : (
-                      <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="max-w-[140px] truncate">{label}</span>
-                    {sizeText && (
-                      <span className="text-[10px] text-muted-foreground shrink-0">
-                        {sizeText}
-                      </span>
+                      <>
+                        <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        <span className="max-w-[140px] truncate">{label}</span>
+                        {sizeText && (
+                          <span className="text-[10px] text-muted-foreground shrink-0">
+                            {sizeText}
+                          </span>
+                        )}
+                      </>
                     )}
                     <button
                       type="button"

@@ -5483,5 +5483,44 @@ describe("SessionView", () => {
       expect(await screen.findByText("/swarm")).toBeInTheDocument();
       expect(screen.getByText("Audit this repository")).toBeInTheDocument();
     });
+
+    it("opens the image preview lightbox when clicking a pasted image attachment in the composer before sending", async () => {
+      const user = userEvent.setup();
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "pasted.png", {
+        type: "image/png",
+      });
+
+      fireEvent.paste(composer, {
+        clipboardData: {
+          items: [
+            {
+              kind: "file",
+              type: "image/png",
+              getAsFile: () => file,
+            },
+          ],
+        },
+      });
+
+      const previewBtn = await screen.findByRole("button", {
+        name: "Preview pasted.png",
+      });
+      await user.click(previewBtn);
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "pasted.png",
+      });
+      expect(dialog).toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: "Close image preview" }),
+      );
+      expect(
+        screen.queryByRole("dialog", { name: "pasted.png" }),
+      ).not.toBeInTheDocument();
+    });
   });
 });
