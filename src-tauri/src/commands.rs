@@ -149,6 +149,65 @@ pub async fn delete_skill(db: State<'_, Db>, id: String) -> Result<(), String> {
     service::delete_skill(&db, id).await
 }
 
+// Agent Skills (agentskills.io)
+#[tauri::command]
+pub async fn list_agent_skills(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::skills::AgentSkill>, String> {
+    service::list_agent_skills(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn get_agent_skill(
+    db: State<'_, Db>,
+    skill_key: String,
+    project_id: Option<String>,
+) -> Result<helix_core::skills::AgentSkill, String> {
+    service::get_agent_skill(&db, skill_key, project_id).await
+}
+
+#[tauri::command]
+pub async fn save_agent_skill(
+    db: State<'_, Db>,
+    input: helix_core::skills::SaveAgentSkillInput,
+) -> Result<helix_core::skills::AgentSkill, String> {
+    service::save_agent_skill(&db, input).await
+}
+
+#[tauri::command]
+pub async fn delete_agent_skill(
+    db: State<'_, Db>,
+    scope: helix_core::skills::SkillScope,
+    name: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    service::delete_agent_skill(&db, scope, name, project_id).await
+}
+
+#[tauri::command]
+pub async fn set_agent_skill_enabled(
+    db: State<'_, Db>,
+    skill_key: String,
+    enabled: bool,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    service::set_agent_skill_enabled(&db, skill_key, enabled, project_id).await
+}
+
+#[tauri::command]
+pub async fn get_agent_skills_catalog_injection_enabled(db: State<'_, Db>) -> Result<bool, String> {
+    Ok(service::get_agent_skills_catalog_injection_enabled(&db).await)
+}
+
+#[tauri::command]
+pub async fn set_agent_skills_catalog_injection_enabled(
+    db: State<'_, Db>,
+    enabled: bool,
+) -> Result<(), String> {
+    service::set_agent_skills_catalog_injection_enabled(&db, enabled).await
+}
+
 // Sessions
 #[tauri::command]
 pub async fn create_session(

@@ -70,6 +70,13 @@ vi.mock("../api", () => ({
   getAutostartEnabled: vi.fn().mockResolvedValue(true),
   setAutostartEnabled: vi.fn().mockImplementation(async (enabled: boolean) => enabled),
   listAgentConnections: vi.fn().mockResolvedValue([]),
+  listAgentSkills: vi.fn().mockResolvedValue([]),
+  getAgentSkill: vi.fn(),
+  saveAgentSkill: vi.fn(),
+  deleteAgentSkill: vi.fn(),
+  setAgentSkillEnabled: vi.fn(),
+  getAgentSkillsCatalogInjectionEnabled: vi.fn().mockResolvedValue(false),
+  setAgentSkillsCatalogInjectionEnabled: vi.fn().mockResolvedValue(undefined),
   listSecrets: vi.fn().mockResolvedValue([]),
   getSecretStoreInfo: vi.fn().mockResolvedValue({ backend: "os_keychain" }),
   createSecret: vi.fn(),
@@ -693,5 +700,28 @@ describe("SettingsModal", () => {
         "",
       );
     });
+  });
+
+  it("renders AgentSkillsPanel when the Skills tab is selected", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="chat"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    expect(
+      await screen.findByText("Global Agent Skills"),
+    ).toBeInTheDocument();
+    expect(api.listAgentSkills).toHaveBeenCalledWith(null);
   });
 });

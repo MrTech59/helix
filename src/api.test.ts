@@ -72,6 +72,66 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("delete_skill", { id: "sk1" });
   });
 
+  it("uses camelCase keys for agent skills commands", async () => {
+    await api.listAgentSkills();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_agent_skills", {
+      projectId: null,
+    });
+
+    await api.listAgentSkills("p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_agent_skills", {
+      projectId: "p1",
+    });
+
+    await api.getAgentSkill("project:agents:code-review", "p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_agent_skill", {
+      skillKey: "project:agents:code-review",
+      projectId: "p1",
+    });
+
+    const input = {
+      scope: "project" as const,
+      projectId: "p1",
+      name: "code-review",
+      description: "Review diffs carefully",
+      body: "# Steps\n1. Read diff",
+      license: "MIT",
+      compatibility: "Requires git",
+      allowedTools: "Bash(git:*)",
+      paths: ["*.rs"],
+      metadata: { author: "helix" },
+      disableModelInvocation: false,
+      originalName: null,
+    };
+    await api.saveAgentSkill(input);
+    expect(mockedInvoke).toHaveBeenCalledWith("save_agent_skill", { input });
+
+    await api.deleteAgentSkill("project", "code-review", "p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_agent_skill", {
+      scope: "project",
+      name: "code-review",
+      projectId: "p1",
+    });
+
+    await api.setAgentSkillEnabled("global:claude:refactor", false, "p1");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_agent_skill_enabled", {
+      skillKey: "global:claude:refactor",
+      enabled: false,
+      projectId: "p1",
+    });
+
+    await api.getAgentSkillsCatalogInjectionEnabled();
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "get_agent_skills_catalog_injection_enabled",
+    );
+
+    await api.setAgentSkillsCatalogInjectionEnabled(true);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "set_agent_skills_catalog_injection_enabled",
+      { enabled: true },
+    );
+  });
+
   it("uses camelCase keys for session, message, and ACP commands", async () => {
     await api.createSession("p1", "New chat", "a1");
     expect(mockedInvoke).toHaveBeenCalledWith("create_session", {

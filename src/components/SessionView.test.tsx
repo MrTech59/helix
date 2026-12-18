@@ -83,6 +83,7 @@ vi.mock("../api", () => ({
   linkSessionSourceControlItem: vi.fn(),
   listAgentAcpSessions: vi.fn(),
   listAgentConnections: vi.fn(),
+  listAgentSkills: vi.fn().mockResolvedValue([]),
   listChatMacros: vi.fn().mockResolvedValue([]),
   listIssues: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
   listMcpServers: vi.fn(),
@@ -275,7 +276,7 @@ describe("SessionView", () => {
       screen.getByRole("button", { name: /Coordinate a multi-agent team/i }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Type \/ for commands/),
+      screen.getByText(/Type \/ for commands · @ to mention files · ! for macros · \$ for skills/),
     ).toBeInTheDocument();
 
     // Starter chips populate the composer and enable Send.
@@ -5192,9 +5193,16 @@ describe("SessionView", () => {
         expect(api.createMessage).toHaveBeenCalledWith(
           "s1",
           "user",
-          "commit merge and tag for release\n\nfor v0.1.46",
+          expect.stringContaining("<!--HELIX_CHAT_BADGES:"),
         );
       });
+      const calls = vi.mocked(api.createMessage).mock.calls;
+      const persistedArg = calls[calls.length - 1]?.[2];
+      expect(persistedArg).toContain('"trigger":"mergerelease"');
+      expect(persistedArg).toContain(
+        '"expandedText":"commit merge and tag for release\\n\\nfor v0.1.46"',
+      );
+      expect(persistedArg?.endsWith("\nfor v0.1.46")).toBe(true);
     });
 
     it("groups consecutive persisted tool calls into a single expandable line", async () => {
@@ -5283,6 +5291,115 @@ describe("SessionView", () => {
       // Expanding an individual tool call shows its command & output
       await user.click(firstToolBtn);
       expect(screen.getByText("clean")).toBeInTheDocument();
+    });
+  });
+
+  describe("Agent Skills $ picker and sent chat chips", () => {
+    it("opens dedicated $ picker, attaches a skill chip, sends /skill args, and renders compact chips in feed", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listAgentSkills).mockResolvedValue([
+        {
+          skillKey: "project:agents:code-review",
+          name: "code-review",
+          description: "Review pull request diffs carefully",
+          scope: "project",
+          source: "agents",
+          isWritable: true,
+          enabled: true,
+          shadowedBy: null,
+          filePath: "/repo/.agents/skills/code-review/SKILL.md",
+          baseDir: "/repo/.agents/skills/code-review",
+          paths: [],
+          metadata: {},
+          disableModelInvocation: false,
+          resources: { scripts: [], references: [], assets: [] },
+          warnings: [],
+        },
+        {
+          skillKey: "global:agents:disabled-one",
+          name: "disabled-one",
+          description: "Should not appear",
+          scope: "global",
+          source: "agents",
+          isWritable: true,
+          enabled: false,
+          shadowedBy: null,
+          filePath: "/home/.agents/skills/disabled-one/SKILL.md",
+          baseDir: "/home/.agents/skills/disabled-one",
+          paths: [],
+          metadata: {},
+          disableModelInvocation: false,
+          resources: { scripts: [], references: [], assets: [] },
+          warnings: [],
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = await screen.findByPlaceholderText(
+        "Type a message...",
+      );
+      await user.type(textarea, "$code");
+
+      const skillOption = await screen.findByRole("option", {
+        name: /\$code-review/i,
+      });
+      expect(within(skillOption).getByText("Project")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("option", { name: /\$disabled-one/i }),
+      ).not.toBeInTheDocument();
+
+      await user.click(skillOption);
+      expect(
+        screen.getByRole("button", { name: /Remove skill \$code-review/i }),
+      ).toBeInTheDocument();
+      expect(textarea).toHaveValue("");
+
+      await user.type(textarea, "check auth.rs{Enter}");
+
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalledWith(
+          "s1",
+          "user",
+          expect.stringContaining('"name":"code-review"'),
+        );
+      });
+      const calls = vi.mocked(api.createMessage).mock.calls;
+      const persisted = calls[calls.length - 1]?.[2];
+      expect(persisted?.endsWith("\ncheck auth.rs")).toBe(true);
+    });
+
+    it("renders sent macro and skill chips cleanly and expands macro text on click", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-badges-1",
+          session_id: "s1",
+          role: "user",
+          content:
+            '<!--HELIX_CHAT_BADGES:{"skill":{"name":"code-review","description":"Review diffs"},"macros":[{"trigger":"tellmeajoke","description":"Tell a funny joke","expandedText":"Tell me a very long funny joke about south africa"}]}-->\nsouth africa',
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      expect(await screen.findByText("$code-review")).toBeInTheDocument();
+      const macroBtn = screen.getByRole("button", { name: /!tellmeajoke/i });
+      expect(macroBtn).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByText("south africa")).toBeInTheDocument();
+      // Full expanded macro template is hidden until clicked
+      expect(
+        screen.queryByText(
+          "Tell me a very long funny joke about south africa",
+        ),
+      ).not.toBeInTheDocument();
+
+      await user.click(macroBtn);
+      expect(macroBtn).toHaveAttribute("aria-expanded", "true");
+      expect(
+        screen.getByText("Tell me a very long funny joke about south africa"),
+      ).toBeInTheDocument();
     });
   });
 });

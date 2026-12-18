@@ -742,6 +742,140 @@ pub async fn delete_skill(db: &Db, id: String) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Agent Skills (agentskills.io SKILL.md discovery, CRUD & preferences)
+// ---------------------------------------------------------------------------
+
+async fn resolve_project_working_dir(
+    db: &Db,
+    project_id: Option<&str>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let project = fetch_project(db, pid).await?;
+    let wd = project.working_dir.trim();
+    if wd.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(std::path::PathBuf::from(wd)))
+    }
+}
+
+pub async fn list_agent_skills(
+    db: &Db,
+    project_id: Option<String>,
+) -> Result<Vec<crate::skills::AgentSkill>, String> {
+    let pid = project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let working_dir = resolve_project_working_dir(db, pid).await?;
+    crate::skills::list_agent_skills_for_dir(db, pid, working_dir.as_deref(), None).await
+}
+
+pub async fn get_agent_skill(
+    db: &Db,
+    skill_key: String,
+    project_id: Option<String>,
+) -> Result<crate::skills::AgentSkill, String> {
+    let pid = project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let working_dir = resolve_project_working_dir(db, pid).await?;
+    crate::skills::get_agent_skill_for_dir(db, &skill_key, pid, working_dir.as_deref(), None).await
+}
+
+pub async fn save_agent_skill(
+    db: &Db,
+    input: crate::skills::SaveAgentSkillInput,
+) -> Result<crate::skills::AgentSkill, String> {
+    let pid = input
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let working_dir = match input.scope {
+        crate::skills::SkillScope::Project => {
+            if pid.is_none() {
+                return Err("projectId is required when saving a project-scoped skill".to_string());
+            }
+            resolve_project_working_dir(db, pid).await?
+        }
+        crate::skills::SkillScope::Global => None,
+    };
+    let mut saved =
+        crate::skills::save_agent_skill_to_disk(&input, working_dir.as_deref(), None)?;
+    // Apply any existing preference for this skill key
+    let prefs = crate::skills::load_skill_preferences(db, pid).await?;
+    let mut slice = [saved.clone()];
+    crate::skills::apply_skill_preferences(&mut slice, pid, &prefs);
+    saved.enabled = slice[0].enabled;
+    Ok(saved)
+}
+
+pub async fn delete_agent_skill(
+    db: &Db,
+    scope: crate::skills::SkillScope,
+    name: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    let pid = project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let working_dir = match scope {
+        crate::skills::SkillScope::Project => {
+            if pid.is_none() {
+                return Err(
+                    "projectId is required when deleting a project-scoped skill".to_string()
+                );
+            }
+            resolve_project_working_dir(db, pid).await?
+        }
+        crate::skills::SkillScope::Global => None,
+    };
+    crate::skills::delete_agent_skill_from_disk(scope, &name, working_dir.as_deref(), None)?;
+    let skill_key = crate::skills::make_skill_key(scope, crate::skills::SkillSource::Agents, &name);
+    let pref_scope = match scope {
+        crate::skills::SkillScope::Project => pid,
+        crate::skills::SkillScope::Global => None,
+    };
+    crate::skills::delete_skill_preferences(db, &skill_key, pref_scope).await?;
+    Ok(())
+}
+
+pub const AGENT_SKILLS_CATALOG_INJECTION_KEY: &str = "agent_skills_catalog_injection_enabled";
+
+pub async fn get_agent_skills_catalog_injection_enabled(db: &Db) -> bool {
+    get_app_setting(db, AGENT_SKILLS_CATALOG_INJECTION_KEY)
+        .await
+        .map(|v| v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+pub async fn set_agent_skills_catalog_injection_enabled(
+    db: &Db,
+    enabled: bool,
+) -> Result<(), String> {
+    let val = if enabled { "true" } else { "false" };
+    set_app_setting(db, AGENT_SKILLS_CATALOG_INJECTION_KEY, val).await
+}
+
+pub async fn set_agent_skill_enabled(
+    db: &Db,
+    skill_key: String,
+    enabled: bool,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    let pid = project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    crate::skills::set_agent_skill_enabled_pref(db, &skill_key, enabled, pid).await
+}
+
+// ---------------------------------------------------------------------------
 // Sessions
 // ---------------------------------------------------------------------------
 
@@ -3888,9 +4022,125 @@ pub async fn send_prompt(
         .map(|a| is_remote_or_cloud_agent(&a))
         .unwrap_or(false);
 
+    let effective_working_dir = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            project_opt
+                .as_ref()
+                .map(|p| p.working_dir.trim())
+                .filter(|s| !s.is_empty())
+        });
+
+    let mut native_cmds = cached.client.available_commands();
+    if native_cmds.is_empty() {
+        if let Some(probed) = acp_manager
+            .probed_available_commands
+            .lock()
+            .await
+            .get(&cached.agent_id)
+            .cloned()
+        {
+            native_cmds = probed;
+        }
+    }
+    let native_cmd_names: std::collections::HashSet<String> = native_cmds
+        .iter()
+        .map(|c| c.name.to_lowercase())
+        .collect();
+
+    let agent_skills = crate::skills::list_agent_skills_for_dir(
+        db,
+        session.project_id.as_deref(),
+        effective_working_dir.map(std::path::Path::new),
+        None,
+    )
+    .await
+    .unwrap_or_default();
+
+    let needs_initial_context = !cached.context_sent || cached.needs_context_reinjection;
+    let catalog_injection_enabled = if !is_remote_agent && needs_initial_context {
+        get_agent_skills_catalog_injection_enabled(db).await
+    } else {
+        false
+    };
+    let skills_catalog_context = if catalog_injection_enabled {
+        crate::skills::build_skills_catalog_context(&agent_skills, &native_cmd_names)
+    } else {
+        String::new()
+    };
+
+    let mut skill_activated = false;
     let full_content = if is_slash {
-        content.trim().to_string()
-    } else if !cached.context_sent || cached.needs_context_reinjection {
+        let mut activated_body: Option<String> = None;
+        if let Some((cmd_name, args)) = crate::skills::parse_slash_invocation(&content) {
+            if !native_cmd_names.contains(&cmd_name.to_lowercase()) {
+                if let Some(skill) = agent_skills.iter().find(|s| {
+                    s.shadowed_by.is_none()
+                        && s.enabled
+                        && s.name.eq_ignore_ascii_case(cmd_name)
+                }) {
+                    if let Ok(body) = crate::skills::load_skill_body(&skill.file_path) {
+                        emit_console(
+                            sink.as_ref(),
+                            &session_id,
+                            "info",
+                            None,
+                            format!("Activated skill /{}", skill.name),
+                        );
+                        activated_body = Some(crate::skills::format_activated_skill_prompt(
+                            skill, &body, args,
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Some(activated) = activated_body {
+            skill_activated = true;
+            if needs_initial_context {
+                let terminal_context = if is_remote_agent {
+                    String::new()
+                } else {
+                    let terminal_cfg = crate::terminal::load_terminal_config(db).await;
+                    let detected_shells = crate::terminal::detect_available_shells();
+                    crate::terminal::build_terminal_context(&terminal_cfg, &detected_shells)
+                };
+                let proj_context = if let Some(ref pid) = session.project_id {
+                    let project = fetch_project(db, pid).await?;
+                    let skills = fetch_skills(db, pid).await?;
+                    build_context(&project, &skills)
+                } else {
+                    String::new()
+                };
+                let history_context = if !cached.context_sent {
+                    let prior_msgs = list_messages_for_session(db, session_id.clone())
+                        .await
+                        .unwrap_or_default();
+                    build_history_context(&prior_msgs, &original_content)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}{}{}{}{}{}",
+                    terminal_context,
+                    proj_context,
+                    skills_catalog_context,
+                    memory_prefix,
+                    history_context,
+                    activated
+                )
+            } else if !memory_prefix.is_empty() {
+                format!("{}{}", memory_prefix, activated)
+            } else {
+                activated
+            }
+        } else {
+            content.trim().to_string()
+        }
+    } else if needs_initial_context {
         let terminal_context = if is_remote_agent {
             String::new()
         } else {
@@ -3914,8 +4164,13 @@ pub async fn send_prompt(
             String::new()
         };
         format!(
-            "{}{}{}{}{}",
-            terminal_context, proj_context, memory_prefix, history_context, content
+            "{}{}{}{}{}{}",
+            terminal_context,
+            proj_context,
+            skills_catalog_context,
+            memory_prefix,
+            history_context,
+            content
         )
     } else if !memory_prefix.is_empty() {
         format!("{}{}", memory_prefix, content)
@@ -4884,13 +5139,13 @@ pub async fn send_prompt(
     }
 
     if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
-        if !is_slash {
+        if !is_slash || skill_activated {
             entry.context_sent = true;
             entry.last_seen_memory_version = crate::memory::current_memory_version();
         }
         if compacted_this_turn {
             entry.needs_context_reinjection = true;
-        } else if !is_slash {
+        } else if !is_slash || skill_activated {
             entry.needs_context_reinjection = false;
         }
     }

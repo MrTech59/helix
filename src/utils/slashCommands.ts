@@ -1,5 +1,6 @@
 import type {
   AcpListedSession,
+  AgentSkill,
   AvailableCommand,
   ConfigOptionChoice,
   IssueSummary,
@@ -8,7 +9,7 @@ import type {
   SessionConfigOption,
 } from "../types";
 
-export type SlashCommandSource = "config" | "helix" | "agent";
+export type SlashCommandSource = "config" | "helix" | "agent" | "skill";
 
 export interface SlashCommandItem extends AvailableCommand {
   source: SlashCommandSource;
@@ -124,6 +125,7 @@ export function buildSlashCommands(params: {
   hasNewSession: boolean;
   hasResume?: boolean;
   hasSourceControl?: boolean;
+  agentSkills?: AgentSkill[];
 }): SlashCommandItem[] {
   const {
     availableCommands,
@@ -132,6 +134,7 @@ export function buildSlashCommands(params: {
     hasNewSession,
     hasResume = false,
     hasSourceControl = false,
+    agentSkills = [],
   } = params;
   const agentNames = new Set(
     availableCommands.map((cmd) => cmd.name.toLowerCase()),
@@ -273,10 +276,16 @@ export function buildSlashCommands(params: {
     });
   }
 
+  const knownSkillNames = new Set(
+    agentSkills.map((skill) => skill.name.toLowerCase()),
+  );
+
   const agentItems: SlashCommandItem[] = [];
   for (const cmd of availableCommands) {
     const lower = cmd.name.toLowerCase();
     if (claimed.has(lower)) continue;
+    // Filter out agent-advertised skills from `/` since skills have their own `$` picker
+    if (knownSkillNames.has(lower)) continue;
     if (resolveConfigOptionForCommand(cmd.name, configOptions) !== null) {
       continue;
     }

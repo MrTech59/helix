@@ -56,6 +56,7 @@ import RemotePathPickerModal from "./RemotePathPickerModal";
 import PullRequestsPanel from "./sourceControl/PullRequestsPanel";
 import IssuesPanel from "./sourceControl/IssuesPanel";
 import DevinProjectConfigCard from "./DevinProjectConfigCard";
+import AgentSkillsPanel from "./AgentSkillsPanel";
 
 function parseMcpServerIds(raw?: string | null): string[] {
   if (!raw) return [];
@@ -945,6 +946,14 @@ export default function ProjectDetail({
                   setInstructionsSaveState("saved");
                 }}
                 className="w-full px-3 py-2 rounded-lg border border-border bg-card/40 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+            </section>
+
+            <section>
+              <AgentSkillsPanel
+                mode="project"
+                projectId={project.id}
+                workingDir={workingDir}
               />
             </section>
 
