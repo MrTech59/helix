@@ -674,4 +674,45 @@ describe("SessionTabBar", () => {
     expect(onCloseSession).toHaveBeenCalledWith("s2");
     expect(onSelectSession).toHaveBeenCalledTimes(3);
   });
+
+  it("marks secondary tabs mounted in a split/grid layout with a visible-pane indicator", () => {
+    const thirdSession: Session = {
+      id: "s3",
+      project_id: null,
+      title: "Background Chat",
+      agent_connection_id: "a1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession]}
+        focusedSessionId="s1"
+        visibleSessionIds={["s1", "s2"]}
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const focusedTab = document.querySelector('[data-session-id="s1"]')!;
+    const visiblePaneTab = document.querySelector('[data-session-id="s2"]')!;
+    const backgroundTab = document.querySelector('[data-session-id="s3"]')!;
+
+    // Focused tab gets primary focus styling, not secondary pane indicator
+    expect(focusedTab).not.toHaveAttribute("data-pane-visible");
+    expect(screen.queryByTestId("tab-visible-dot-s1")).not.toBeInTheDocument();
+
+    // Secondary visible pane gets dimmed indicator & dot
+    expect(visiblePaneTab).toHaveAttribute("data-pane-visible", "true");
+    expect(screen.getByTestId("tab-visible-dot-s2")).toBeInTheDocument();
+
+    // Unmounted background tab has neither
+    expect(backgroundTab).not.toHaveAttribute("data-pane-visible");
+    expect(screen.queryByTestId("tab-visible-dot-s3")).not.toBeInTheDocument();
+  });
 });

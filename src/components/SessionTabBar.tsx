@@ -20,6 +20,7 @@ import { cn } from "../lib/utils";
 interface SessionTabBarProps {
   openSessions: Session[];
   focusedSessionId: string | null;
+  visibleSessionIds?: string[];
   projects: Project[];
   agentConnections: AgentConnection[];
   sessionActivity: Record<string, SessionActivity>;
@@ -59,6 +60,7 @@ function parseDefaultModel(raw?: string | null): string | null {
 export default function SessionTabBar({
   openSessions,
   focusedSessionId,
+  visibleSessionIds = [],
   projects,
   agentConnections,
   sessionActivity,
@@ -534,6 +536,10 @@ export default function SessionTabBar({
         >
           {openSessions.map((s, idx) => {
             const isFocused = focusedSessionId === s.id;
+            const isVisibleInPane =
+              visibleSessionIds.length > 1 &&
+              !isFocused &&
+              visibleSessionIds.includes(s.id);
             const act = sessionActivity[s.id];
             const isHovered = hoveredTab?.sessionId === s.id;
             const isDraggingThis = draggedIdx === idx;
@@ -547,6 +553,7 @@ export default function SessionTabBar({
                 key={s.id}
                 data-tab-index={idx}
                 data-session-id={s.id}
+                data-pane-visible={isVisibleInPane ? "true" : undefined}
                 onPointerEnter={(e) => {
                   lastPointerTypeRef.current = e.pointerType || "mouse";
                 }}
@@ -653,7 +660,9 @@ export default function SessionTabBar({
                     : "gap-2 pl-3 pr-2",
                   isFocused
                     ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
-                    : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+                    : isVisibleInPane
+                      ? "bg-background/55 text-foreground/90 hover:text-foreground hover:bg-background/75 border-t-primary/45 border-b-border"
+                      : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
                   isDraggingThis && "opacity-40",
                 )}
               >
@@ -669,7 +678,7 @@ export default function SessionTabBar({
                     className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-primary z-20"
                   />
                 )}
-                {(act?.hasPendingPermission || act?.isLoading) && (
+                {(act?.hasPendingPermission || act?.isLoading) ? (
                   <span
                     data-testid={`tab-status-dot-${s.id}`}
                     className={cn(
@@ -679,7 +688,14 @@ export default function SessionTabBar({
                         : "bg-primary",
                     )}
                   />
-                )}
+                ) : isVisibleInPane ? (
+                  <span
+                    aria-hidden="true"
+                    data-testid={`tab-visible-dot-${s.id}`}
+                    title="Visible in split/grid pane"
+                    className="h-1.5 w-1.5 rounded-full shrink-0 bg-primary/50"
+                  />
+                ) : null}
                 <button
                   type="button"
                   aria-describedby={

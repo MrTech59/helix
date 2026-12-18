@@ -673,34 +673,28 @@ export default function ProjectSidebar({
               </div>
             </div>
 
-            {/* Row 2: Scope / Branch + Agent */}
-            {(options?.showScopeBadge ||
+            {/* Row 2: Project Scope / Branch + Agent */}
+            {(Boolean(options?.showScopeBadge && project && scopeBadge) ||
               session.worktree_branch ||
               agentName) && (
               <div className="mt-1 pl-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
-                  {options?.showScopeBadge &&
-                    (project && scopeBadge ? (
+                  {options?.showScopeBadge && project && scopeBadge && (
+                    <span
+                      className="inline-flex items-center gap-1 min-w-0 truncate text-[10px] text-muted-foreground"
+                      title={`Project: ${project.name}`}
+                    >
                       <span
-                        className="inline-flex items-center gap-1 min-w-0 truncate text-[10px] text-muted-foreground"
-                        title={`Project: ${project.name}`}
+                        className={cn(
+                          "h-3.5 w-3.5 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                          scopeBadge.colorClass,
+                        )}
                       >
-                        <span
-                          className={cn(
-                            "h-3.5 w-3.5 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
-                            scopeBadge.colorClass,
-                          )}
-                        >
-                          {scopeBadge.initials}
-                        </span>
-                        <span className="truncate">{project.name}</span>
+                        {scopeBadge.initials}
                       </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 shrink-0 text-[10px] text-muted-foreground">
-                        <Sparkles className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                        <span>Quick chat</span>
-                      </span>
-                    ))}
+                      <span className="truncate">{project.name}</span>
+                    </span>
+                  )}
                   {session.worktree_branch && (
                     <span
                       className="inline-flex items-center gap-1 truncate font-mono text-[10px]"

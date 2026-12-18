@@ -22,6 +22,7 @@ interface DevinSessionControlsProps {
   acpSessionId?: string | null;
   isLoading?: boolean;
   refreshTrigger?: number;
+  compact?: boolean;
   onInfoChange?: (info: DevinSessionInfo | null) => void;
   onMessagesSynced?: () => void;
 }
@@ -58,6 +59,7 @@ export default function DevinSessionControls({
   acpSessionId,
   isLoading = false,
   refreshTrigger = 0,
+  compact = false,
   onInfoChange,
   onMessagesSynced,
 }: DevinSessionControlsProps) {
@@ -213,18 +215,29 @@ export default function DevinSessionControls({
   };
 
   return (
-    <div className="inline-flex items-center gap-1.5 flex-wrap">
+    <div
+      data-compact={compact ? "true" : "false"}
+      className={
+        compact
+          ? "inline-flex items-center gap-1 flex-nowrap shrink-0"
+          : "inline-flex items-center gap-1.5 flex-wrap"
+      }
+    >
       {info?.status && (
         <span
-          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${statusBadgeTone(info.status)}`}
-          title={info.statusDetail || `Devin status: ${info.status}`}
+          className={`inline-flex items-center gap-1 ${compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"} rounded-md border font-medium ${statusBadgeTone(info.status)}`}
+          title={
+            typeof info?.acusConsumed === "number"
+              ? `${info.statusDetail || `Devin status: ${info.status}`} · ${info.acusConsumed.toFixed(2)} ACU`
+              : info.statusDetail || `Devin status: ${info.status}`
+          }
         >
           <Cloud className="h-3 w-3 shrink-0" />
           <span>{info.status}</span>
         </span>
       )}
 
-      {typeof info?.acusConsumed === "number" && (
+      {!compact && typeof info?.acusConsumed === "number" && (
         <span
           className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-border bg-muted/40 text-[11px] font-mono text-muted-foreground"
           title="Autonomous Compute Units consumed"
@@ -233,7 +246,7 @@ export default function DevinSessionControls({
         </span>
       )}
 
-      {info?.pullRequests?.slice(0, 2).map((pr) => (
+      {info?.pullRequests?.slice(0, compact ? 1 : 2).map((pr) => (
         <a
           key={pr.prUrl}
           href={pr.prUrl}
@@ -251,10 +264,15 @@ export default function DevinSessionControls({
         href={webUrl}
         target="_blank"
         rel="noreferrer"
+        aria-label="Open in Devin"
         title="Open live Devin Cloud session & VM in browser"
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-background hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+        className={
+          compact
+            ? "inline-flex items-center justify-center h-6 w-6 rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            : "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-background hover:bg-accent text-foreground text-[11px] font-medium transition-colors"
+        }
       >
-        <span>Open in Devin</span>
+        {!compact && <span>Open in Devin</span>}
         <ExternalLink className="h-3 w-3 shrink-0" />
       </a>
 
@@ -264,12 +282,16 @@ export default function DevinSessionControls({
         disabled={loading || busyAction !== null}
         title="Sync latest Devin Cloud messages & status"
         aria-label="Refresh Devin Cloud session"
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium disabled:opacity-50 transition-colors"
+        className={
+          compact
+            ? "inline-flex items-center justify-center h-6 w-6 rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 transition-colors"
+            : "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium disabled:opacity-50 transition-colors"
+        }
       >
         <RefreshCw
           className={`h-3 w-3 shrink-0 ${loading || busyAction === "sync" ? "animate-spin" : ""}`}
         />
-        <span>Sync</span>
+        {!compact && <span>Sync</span>}
       </button>
 
       {!isTerminated && (

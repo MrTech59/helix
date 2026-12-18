@@ -4205,10 +4205,19 @@ export default function SessionView({
       className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
     >
       <div
+        data-pane-header="true"
+        data-pane-focused={compact ? (isFocused ? "true" : "false") : undefined}
         onPointerDown={onTileHeaderPointerDown}
         className={cn(
-          "shrink-0 flex items-center justify-between border-b border-border bg-background gap-2",
-          compact ? "h-8 px-2.5 py-0" : "px-2.5 py-1.5 sm:px-3 sm:py-2",
+          "shrink-0 flex items-center justify-between border-b gap-2 transition-colors",
+          compact
+            ? cn(
+                "h-8 px-2.5 py-0 border-t-2",
+                isFocused
+                  ? "border-t-primary bg-primary/[0.06] border-b-primary/25"
+                  : "border-t-transparent bg-background border-b-border",
+              )
+            : "px-2.5 py-1.5 sm:px-3 sm:py-2 bg-background border-b-border",
           onTileHeaderPointerDown && "cursor-grab active:cursor-grabbing select-none",
         )}
       >
@@ -4309,6 +4318,7 @@ export default function SessionView({
               acpSessionId={session.acp_session_id}
               isLoading={isLoading}
               refreshTrigger={devinRefreshTrigger}
+              compact={compact || isNarrowPane}
               onInfoChange={setDevinSessionInfo}
               onMessagesSynced={() => {
                 void loadMessages();

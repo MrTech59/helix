@@ -338,4 +338,40 @@ describe("Devin Cloud UI", () => {
     expect(screen.getByText("Sync")).toBeInTheDocument();
     expect(api.syncDevinSessionMessages).not.toHaveBeenCalled();
   });
+
+  it("collapses Open in Devin and Sync into icon buttons and omits ACU chip in compact tiled mode", async () => {
+    vi.mocked(api.getDevinSessionStatus).mockResolvedValue({
+      sessionId: "devin-abc123",
+      orgId: "org-work",
+      status: "suspended",
+      url: "https://app.devin.ai/sessions/abc123",
+      acusConsumed: 2.0,
+      pullRequests: [],
+      tags: [],
+    });
+
+    render(
+      <DevinSessionControls
+        sessionId="sess-1"
+        acpSessionId="devin-abc123"
+        compact={true}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("suspended")).toBeInTheDocument();
+    });
+
+    // ACU chip is omitted from compact header (still in tooltip & footer)
+    expect(screen.queryByText("2.00 ACU")).not.toBeInTheDocument();
+    // Open in Devin and Sync collapse to icon-only controls with accessible labels/tooltips
+    expect(screen.queryByText("Open in Devin")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sync")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Open in Devin" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Refresh Devin Cloud session" }),
+    ).toBeInTheDocument();
+  });
 });

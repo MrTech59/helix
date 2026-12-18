@@ -116,7 +116,16 @@ function App() {
   const creatingSessionRef = useRef(false);
   const lastSessionCreatedAtRef = useRef(0);
   const [isCreatingSession, setIsCreatingSession] = useState(false);
-  const [focusRequestToken, setFocusRequestToken] = useState(0);
+  const [focusRequest, setFocusRequest] = useState<{
+    sessionId: string;
+    token: number;
+  } | null>(null);
+  const requestComposerFocus = (sessionId: string) => {
+    setFocusRequest((prev) => ({
+      sessionId,
+      token: (prev?.token ?? 0) + 1,
+    }));
+  };
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
@@ -984,7 +993,6 @@ function App() {
         }));
         await refreshProjectSessions(projectId);
         openSession(created, "focus");
-        setFocusRequestToken((n) => n + 1);
       } catch (err) {
         console.error("Failed to create project team session:", err);
       }
@@ -1232,10 +1240,10 @@ function App() {
         return next;
       });
       setFocusedSessionId(session.id);
+      if (mode === "focus") {
+        requestComposerFocus(session.id);
+      }
     });
-    if (mode === "focus") {
-      setFocusRequestToken((n) => n + 1);
-    }
     if (isMobile) {
       setSidebarOpen(false);
     }
@@ -1252,7 +1260,6 @@ function App() {
         );
         await refreshProjectSessions(projectId);
         openSession(created, "focus");
-        setFocusRequestToken((n) => n + 1);
       } catch (err) {
         console.error("Failed to create project chat:", err);
       }
@@ -1268,7 +1275,6 @@ function App() {
     );
     if (existingEmptyQuickChat) {
       openSession(existingEmptyQuickChat, "focus");
-      setFocusRequestToken((n) => n + 1);
       return;
     }
     await runGuardedSessionCreate(async () => {
@@ -1284,7 +1290,6 @@ function App() {
           setStandaloneSessions((prev) => [created, ...prev]);
         }
         openSession(created, "focus");
-        setFocusRequestToken((n) => n + 1);
       } catch (err) {
         console.error("Failed to create quick chat:", err);
       }
@@ -1300,7 +1305,6 @@ function App() {
     );
     if (existingEmptyTeamSession) {
       openSession(existingEmptyTeamSession, "focus");
-      setFocusRequestToken((n) => n + 1);
       return;
     }
     await runGuardedSessionCreate(async () => {
@@ -1320,7 +1324,6 @@ function App() {
           setStandaloneSessions((prev) => [created, ...prev]);
         }
         openSession(created, "focus");
-        setFocusRequestToken((n) => n + 1);
       } catch (err) {
         console.error("Failed to create team session:", err);
       }
@@ -1859,6 +1862,7 @@ function App() {
           <SessionTabBar
             openSessions={openSessions}
             focusedSessionId={focusedSessionId}
+            visibleSessionIds={visibleSessions.map((s) => s.id)}
             projects={projects}
             agentConnections={agentConnections}
             sessionActivity={sessionActivity}
@@ -1866,8 +1870,8 @@ function App() {
               startTransition(() => {
                 setSelectedProjectId(s.project_id);
                 setFocusedSessionId(s.id);
+                requestComposerFocus(s.id);
               });
-              setFocusRequestToken((n) => n + 1);
             }}
             onCloseSession={closeSession}
             onCloseManySessions={closeManySessions}
@@ -1969,7 +1973,11 @@ function App() {
                     }}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
-                    focusRequestToken={isFocused ? focusRequestToken : 0}
+                    focusRequestToken={
+                      isFocused && focusRequest?.sessionId === sess.id
+                        ? focusRequest.token
+                        : 0
+                    }
                     onTileHeaderPointerDown={
                       visibleSessions.length > 1
                         ? (e) => handleTileHeaderPointerDown(sess, e)

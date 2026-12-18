@@ -472,7 +472,9 @@ describe("ProjectSidebar", () => {
     expect(
       screen.getAllByRole("button", { name: "Project Old Chat" }),
     ).toHaveLength(1);
-    expect(screen.getByText("Quick chat")).toBeInTheDocument();
+    // Unscoped chats omit the redundant "Quick chat" badge so project badges pop
+    expect(screen.queryByText("Quick chat")).not.toBeInTheDocument();
+    expect(screen.getAllByTitle("Project: Alpha").length).toBeGreaterThan(0);
 
     await user.click(
       screen.getByRole("button", { name: "Unpin Project Old Chat" }),
