@@ -106,6 +106,7 @@ interface ProjectDetailProps {
   onSessionDeleted?: (id: string) => void;
   onOpenMemory?: (projectId: string) => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
+  isCreatingSession?: boolean;
 }
 
 type ProjectTab = "sessions" | "pull_requests" | "issues" | "instructions" | "config";
@@ -154,7 +155,11 @@ export default function ProjectDetail({
   onSessionDeleted,
   onOpenMemory,
   onStartTeamwork,
+  isCreatingSession: externalIsCreatingSession = false,
 }: ProjectDetailProps) {
+  const creatingLocalSessionRef = useRef(false);
+  const [isCreatingLocalSession, setIsCreatingLocalSession] = useState(false);
+  const isCreatingAnySession = externalIsCreatingSession || isCreatingLocalSession;
   const [activeTab, setActiveTab] = useState<ProjectTab>("sessions");
   const [sourceControl, setSourceControl] = useState<ProjectSourceControl | null>(null);
   const [scProvider, setScProvider] = useState("github");
@@ -474,6 +479,9 @@ export default function ProjectDetail({
   };
 
   const startNewSession = async (title = "New chat") => {
+    if (creatingLocalSessionRef.current || externalIsCreatingSession) return;
+    creatingLocalSessionRef.current = true;
+    setIsCreatingLocalSession(true);
     try {
       const session = await createSession(
         project.id,
@@ -485,6 +493,9 @@ export default function ProjectDetail({
     } catch (err) {
       console.error("Failed to create session:", err);
       alert("Failed to create session: " + String(err));
+    } finally {
+      creatingLocalSessionRef.current = false;
+      setIsCreatingLocalSession(false);
     }
   };
 
@@ -579,7 +590,11 @@ export default function ProjectDetail({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button size="sm" onClick={() => void startNewSession()}>
+              <Button
+                size="sm"
+                disabled={isCreatingAnySession}
+                onClick={() => void startNewSession()}
+              >
                 <MessageSquarePlus className="h-3.5 w-3.5" />
                 New chat
               </Button>
@@ -587,6 +602,7 @@ export default function ProjectDetail({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={isCreatingAnySession}
                   onClick={() => onStartTeamwork(project.id)}
                   className="hover:border-violet-500/40 hover:bg-violet-500/5"
                 >

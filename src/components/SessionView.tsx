@@ -324,6 +324,7 @@ interface SessionViewProps {
   }) => void;
   compact?: boolean;
   isFocused?: boolean;
+  focusRequestToken?: number;
   onExpandTile?: () => void;
   onTileHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   settings?: AppSettings;
@@ -584,6 +585,7 @@ export default function SessionView({
   onActivityChange,
   compact = false,
   isFocused = true,
+  focusRequestToken = 0,
   onExpandTile,
   onTileHeaderPointerDown,
   settings,
@@ -3963,6 +3965,67 @@ export default function SessionView({
     }
     onConsumeInitialDraft?.();
   }, [session.id, initialQuote, initialParentContext, initialTeamwork]);
+
+  const focusComposerIfSafe = useCallback(() => {
+    if (!isFocused || isMobileViewport || isEditingTitle) return;
+    if (document.querySelector('[role="dialog"]')) return;
+    const el = composerInputRef.current;
+    if (!el || el.disabled) return;
+    const active = document.activeElement;
+    if (active === el) return;
+    const activeTile = active?.closest?.("[data-tile-session-id]") ?? null;
+    const ownTile = el.closest?.("[data-tile-session-id]") ?? null;
+    const isOtherTileEditable = Boolean(activeTile && ownTile && activeTile !== ownTile);
+    if (
+      !isOtherTileEditable &&
+      active instanceof HTMLElement &&
+      (active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" ||
+        active.tagName === "SELECT" ||
+        active.isContentEditable)
+    ) {
+      return;
+    }
+    const selection = window.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      selection.toString().trim().length > 0
+    ) {
+      return;
+    }
+    el.focus({ preventScroll: true });
+    const len = el.value.length;
+    try {
+      el.setSelectionRange(len, len);
+    } catch {
+      // ignore if environment rejects selection range
+    }
+  }, [isFocused, isMobileViewport, isEditingTitle]);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    const rafId = window.requestAnimationFrame(() => {
+      focusComposerIfSafe();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [session.id, isFocused, focusRequestToken, focusComposerIfSafe]);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    const handleWindowFocus = () => {
+      if (document.visibilityState === "hidden") return;
+      window.requestAnimationFrame(() => {
+        focusComposerIfSafe();
+      });
+    };
+    window.addEventListener("focus", handleWindowFocus);
+    document.addEventListener("visibilitychange", handleWindowFocus);
+    return () => {
+      window.removeEventListener("focus", handleWindowFocus);
+      document.removeEventListener("visibilitychange", handleWindowFocus);
+    };
+  }, [isFocused, focusComposerIfSafe]);
 
   useEffect(() => {
     const onSelectionChange = () => {

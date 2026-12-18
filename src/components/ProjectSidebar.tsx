@@ -117,6 +117,7 @@ interface ProjectSidebarProps {
   onOpenCreateProject?: () => void;
   onCreateSession: (projectId: string) => void;
   onCreateStandaloneSession: () => void;
+  isCreatingSession?: boolean;
   onDeleteSession: (session: Session) => void;
   onOpenSession: (session: Session, mode: "focus" | "tile") => void;
   onRenameSession: (session: Session, newTitle: string) => void;
@@ -146,6 +147,7 @@ export default function ProjectSidebar({
   onOpenCreateProject,
   onCreateSession,
   onCreateStandaloneSession,
+  isCreatingSession = false,
   onDeleteSession,
   onOpenSession,
   onRenameSession,
@@ -795,8 +797,9 @@ export default function ProjectSidebar({
             type="button"
             aria-label="New chat"
             title="New chat (Ctrl+N)"
+            disabled={isCreatingSession}
             onClick={onCreateStandaloneSession}
-            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer"
+            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               <Plus className="h-4 w-4 text-primary shrink-0" />
@@ -1079,8 +1082,9 @@ export default function ProjectSidebar({
                       </p>
                       <button
                         type="button"
+                        disabled={isCreatingSession}
                         onClick={onCreateStandaloneSession}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
                       >
                         <Plus className="h-3 w-3" />
                         Start a quick chat
@@ -1217,8 +1221,9 @@ export default function ProjectSidebar({
                         type="button"
                         aria-label={`New chat in ${project.name}`}
                         title={`New chat in ${project.name}`}
+                        disabled={isCreatingSession}
                         onClick={() => onCreateSession(project.id)}
-                        className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0"
+                        className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>

@@ -28,6 +28,7 @@ interface SessionTabBarProps {
   onCloseManySessions?: (sessionIds: string[]) => void;
   onReorderSessions?: (fromIndex: number, toIndex: number) => void;
   onNewTab?: () => void;
+  isCreatingSession?: boolean;
 }
 
 interface HoveredTabState {
@@ -66,6 +67,7 @@ export default function SessionTabBar({
   onCloseManySessions,
   onReorderSessions,
   onNewTab,
+  isCreatingSession = false,
 }: SessionTabBarProps) {
   const [hoveredTab, setHoveredTab] = useState<HoveredTabState | null>(null);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(
@@ -744,8 +746,9 @@ export default function SessionTabBar({
             type="button"
             aria-label="New chat tab"
             title="New chat"
+            disabled={isCreatingSession}
             onClick={onNewTab}
-            className="h-full px-3 md:px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0"
+            className="h-full px-3 md:px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0 disabled:opacity-50 disabled:pointer-events-none"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>

@@ -112,6 +112,10 @@ function App() {
   const [ephemeralQuickChatIds, setEphemeralQuickChatIds] = useState<string[]>(
     [],
   );
+  const creatingSessionRef = useRef(false);
+  const lastSessionCreatedAtRef = useRef(0);
+  const [isCreatingSession, setIsCreatingSession] = useState(false);
+  const [focusRequestToken, setFocusRequestToken] = useState(0);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
@@ -472,6 +476,7 @@ function App() {
         setShowSettings((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
+        if (e.repeat) return;
         if (e.shiftKey) {
           teamworkShortcutRef.current();
         } else {
@@ -520,7 +525,11 @@ function App() {
     setOpenSessions((prev) =>
       prev.map((item) => (item.id === updated.id ? updated : item)),
     );
-    if (!updated.project_id && updated.title.trim().toLowerCase() !== "quick chat") {
+    if (
+      !updated.project_id &&
+      updated.title.trim().toLowerCase() !== "quick chat" &&
+      updated.title.trim().toLowerCase() !== "team session"
+    ) {
       markQuickChatActive(updated.id);
     }
     if (updated.project_id) {
@@ -914,22 +923,52 @@ function App() {
     setShowCreateProject(false);
   };
 
+  const SESSION_CREATE_COOLDOWN_MS = 400;
+
+  const runGuardedSessionCreate = async (
+    action: () => Promise<void>,
+  ): Promise<void> => {
+    const now = Date.now();
+    if (
+      creatingSessionRef.current ||
+      now - lastSessionCreatedAtRef.current < SESSION_CREATE_COOLDOWN_MS
+    ) {
+      return;
+    }
+    creatingSessionRef.current = true;
+    setIsCreatingSession(true);
+    try {
+      await action();
+      lastSessionCreatedAtRef.current = Date.now();
+    } finally {
+      creatingSessionRef.current = false;
+      setIsCreatingSession(false);
+    }
+  };
+
   const handleStartProjectTeamwork = async (
     projectId: string,
     initialPrompt?: string,
   ) => {
-    const project = projects.find((p) => p.id === projectId);
-    const created = await createSession(
-      projectId,
-      initialPrompt ? initialPrompt : "Team session",
-      project?.default_agent_connection_id ?? undefined,
-    );
-    setBtwDrafts((prev) => ({
-      ...prev,
-      [created.id]: { initialTeamwork: true },
-    }));
-    await refreshProjectSessions(projectId);
-    openSession(created, "focus");
+    await runGuardedSessionCreate(async () => {
+      try {
+        const project = projects.find((p) => p.id === projectId);
+        const created = await createSession(
+          projectId,
+          initialPrompt ? initialPrompt : "Team session",
+          project?.default_agent_connection_id ?? undefined,
+        );
+        setBtwDrafts((prev) => ({
+          ...prev,
+          [created.id]: { initialTeamwork: true },
+        }));
+        await refreshProjectSessions(projectId);
+        openSession(created, "focus");
+        setFocusRequestToken((n) => n + 1);
+      } catch (err) {
+        console.error("Failed to create project team session:", err);
+      }
+    });
   };
 
   const handleProjectUpdated = (updated: Project) => {
@@ -1174,57 +1213,98 @@ function App() {
       });
       setFocusedSessionId(session.id);
     });
+    if (mode === "focus") {
+      setFocusRequestToken((n) => n + 1);
+    }
     if (isMobile) {
       setSidebarOpen(false);
     }
   };
 
   const handleQuickCreateSession = async (projectId: string) => {
-    try {
-      const proj = projects.find((p) => p.id === projectId);
-      const created = await createSession(
-        projectId,
-        "New chat",
-        proj?.default_agent_connection_id ?? undefined,
-      );
-      await refreshProjectSessions(projectId);
-      openSession(created, "focus");
-    } catch (err) {
-      console.error("Failed to create project chat:", err);
-    }
+    await runGuardedSessionCreate(async () => {
+      try {
+        const proj = projects.find((p) => p.id === projectId);
+        const created = await createSession(
+          projectId,
+          "New chat",
+          proj?.default_agent_connection_id ?? undefined,
+        );
+        await refreshProjectSessions(projectId);
+        openSession(created, "focus");
+        setFocusRequestToken((n) => n + 1);
+      } catch (err) {
+        console.error("Failed to create project chat:", err);
+      }
+    });
   };
 
   const handleCreateStandaloneSession = async () => {
-    try {
-      const created = await createSession(null, "Quick chat");
-      setEphemeralQuickChatIds((prev) =>
-        prev.includes(created.id) ? prev : [...prev, created.id],
-      );
-      try {
-        const standalone = await listStandaloneSessions();
-        setStandaloneSessions(standalone);
-      } catch {
-        setStandaloneSessions((prev) => [created, ...prev]);
-      }
-      openSession(created, "focus");
-    } catch (err) {
-      console.error("Failed to create quick chat:", err);
+    const existingEmptyQuickChat = openSessions.find(
+      (s) =>
+        s.project_id === null &&
+        ephemeralQuickChatIds.includes(s.id) &&
+        s.title.trim().toLowerCase() === "quick chat",
+    );
+    if (existingEmptyQuickChat) {
+      openSession(existingEmptyQuickChat, "focus");
+      setFocusRequestToken((n) => n + 1);
+      return;
     }
+    await runGuardedSessionCreate(async () => {
+      try {
+        const created = await createSession(null, "Quick chat");
+        setEphemeralQuickChatIds((prev) =>
+          prev.includes(created.id) ? prev : [...prev, created.id],
+        );
+        try {
+          const standalone = await listStandaloneSessions();
+          setStandaloneSessions(standalone);
+        } catch {
+          setStandaloneSessions((prev) => [created, ...prev]);
+        }
+        openSession(created, "focus");
+        setFocusRequestToken((n) => n + 1);
+      } catch (err) {
+        console.error("Failed to create quick chat:", err);
+      }
+    });
   };
 
   const handleStartTeamworkSession = async () => {
-    const created = await createSession(null, "Team session");
-    setBtwDrafts((prev) => ({
-      ...prev,
-      [created.id]: { initialTeamwork: true },
-    }));
-    try {
-      const standalone = await listStandaloneSessions();
-      setStandaloneSessions(standalone);
-    } catch {
-      setStandaloneSessions((prev) => [created, ...prev]);
+    const existingEmptyTeamSession = openSessions.find(
+      (s) =>
+        s.project_id === null &&
+        ephemeralQuickChatIds.includes(s.id) &&
+        s.title.trim().toLowerCase() === "team session",
+    );
+    if (existingEmptyTeamSession) {
+      openSession(existingEmptyTeamSession, "focus");
+      setFocusRequestToken((n) => n + 1);
+      return;
     }
-    openSession(created, "focus");
+    await runGuardedSessionCreate(async () => {
+      try {
+        const created = await createSession(null, "Team session");
+        setEphemeralQuickChatIds((prev) =>
+          prev.includes(created.id) ? prev : [...prev, created.id],
+        );
+        setBtwDrafts((prev) => ({
+          ...prev,
+          [created.id]: { initialTeamwork: true },
+        }));
+        try {
+          const standalone = await listStandaloneSessions();
+          setStandaloneSessions(standalone);
+        } catch {
+          setStandaloneSessions((prev) => [created, ...prev]);
+        }
+        openSession(created, "focus");
+        setFocusRequestToken((n) => n + 1);
+      } catch (err) {
+        console.error("Failed to create team session:", err);
+      }
+    });
   };
 
   quickChatShortcutRef.current = () => {
@@ -1572,6 +1652,7 @@ function App() {
       }}
       onCreateSession={handleQuickCreateSession}
       onCreateStandaloneSession={handleCreateStandaloneSession}
+      isCreatingSession={isCreatingSession}
       onDeleteSession={handleDeleteSession}
       onOpenSession={openSession}
       onRenameSession={async (sess, newTitle) => {
@@ -1707,11 +1788,13 @@ function App() {
                 setSelectedProjectId(s.project_id);
                 setFocusedSessionId(s.id);
               });
+              setFocusRequestToken((n) => n + 1);
             }}
             onCloseSession={closeSession}
             onCloseManySessions={closeManySessions}
             onReorderSessions={reorderSessions}
             onNewTab={handleCreateStandaloneSession}
+            isCreatingSession={isCreatingSession}
           />
         )}
 
@@ -1744,6 +1827,7 @@ function App() {
               onStartTeamwork={(pid, initialPrompt) =>
                 void handleStartProjectTeamwork(pid, initialPrompt)
               }
+              isCreatingSession={isCreatingSession}
             />
           ) : visibleSessions.length > 0 ? (() => {
             const renderSessionPane = (
@@ -1800,9 +1884,13 @@ function App() {
                         : undefined
                     }
                     onSessionUpdated={handleSessionUpdated}
-                    onTeamworkStarted={() => setSidebarOpen(false)}
+                    onTeamworkStarted={() => {
+                      markQuickChatActive(sess.id);
+                      setSidebarOpen(false);
+                    }}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
+                    focusRequestToken={isFocused ? focusRequestToken : 0}
                     onTileHeaderPointerDown={
                       visibleSessions.length > 1
                         ? (e) => handleTileHeaderPointerDown(sess, e)
@@ -2120,8 +2208,9 @@ function App() {
                   <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 text-left mb-6">
                     <button
                       type="button"
+                      disabled={isCreatingSession}
                       onClick={handleCreateStandaloneSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-primary/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-primary/40 p-4 transition-all flex flex-col gap-3 cursor-pointer disabled:opacity-60 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <div className="w-full flex items-center justify-between gap-2">
                         <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
@@ -2143,8 +2232,9 @@ function App() {
 
                     <button
                       type="button"
+                      disabled={isCreatingSession}
                       onClick={handleStartTeamworkSession}
-                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-violet-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+                      className="group text-left items-stretch rounded-xl border border-border/80 bg-card/40 hover:bg-card/80 hover:border-violet-500/40 p-4 transition-all flex flex-col gap-3 cursor-pointer disabled:opacity-60 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
                     >
                       <div className="w-full flex items-center justify-between gap-2">
                         <div className="h-8 w-8 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">

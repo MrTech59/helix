@@ -1766,4 +1766,201 @@ describe("App", () => {
     });
     expect(screen.queryByText("15m")).toBeNull();
   });
+
+  it("prevents duplicate Quick Chats on rapid clicks and reuses an untouched empty Quick Chat", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      id: "qs-single",
+      project_id: null,
+      title: "Quick chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    let resolveCreate!: (value: typeof standalone) => void;
+    vi.mocked(api.createSession).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    vi.mocked(api.listStandaloneSessions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([standalone]);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    const newChatBtn = screen.getByRole("button", { name: "New chat" });
+    // Trigger two rapid clicks while the first createSession is still in flight
+    fireEvent.click(newChatBtn);
+    fireEvent.click(newChatBtn);
+
+    expect(api.createSession).toHaveBeenCalledTimes(1);
+    expect(newChatBtn).toBeDisabled();
+
+    resolveCreate(standalone);
+
+    const composer = await screen.findByPlaceholderText("Type a message...");
+    await waitFor(() => {
+      expect(composer).toHaveFocus();
+    });
+
+    // Clicking "New chat" again while the untouched empty Quick Chat is open reuses it
+    await user.click(newChatBtn);
+    expect(api.createSession).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(composer).toHaveFocus();
+    });
+  });
+
+  it("prevents duplicate Team sessions on rapid clicks and ignores repeated Ctrl+Shift+N", async () => {
+    const teamSession = {
+      id: "team-single",
+      project_id: null,
+      title: "Team session",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "agent-1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: JSON.stringify({ command: "agy", args: ["acp"] }),
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    let resolveCreate!: (value: typeof teamSession) => void;
+    vi.mocked(api.createSession).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    vi.mocked(api.listStandaloneSessions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([teamSession]);
+
+    render(<App />);
+    const teamBtn = await screen.findByRole("button", {
+      name: /Orchestrate a Team/i,
+    });
+
+    // Double-click and key-repeat should not create multiple team sessions
+    fireEvent.click(teamBtn);
+    fireEvent.click(teamBtn);
+    fireEvent.keyDown(window, {
+      key: "N",
+      ctrlKey: true,
+      shiftKey: true,
+      repeat: true,
+    });
+
+    expect(api.createSession).toHaveBeenCalledTimes(1);
+    expect(api.createSession).toHaveBeenCalledWith(null, "Team session");
+
+    resolveCreate(teamSession);
+
+    const composer = await screen.findByPlaceholderText(
+      /Describe a complex task for the team/i,
+    );
+    await waitFor(() => {
+      expect(composer).toHaveFocus();
+    });
+
+    // Closing an untouched Team session cleans it up
+    fireEvent.click(screen.getByRole("button", { name: "Close tab Team session" }));
+    await waitFor(() => {
+      expect(api.deleteSession).toHaveBeenCalledWith("team-single");
+    });
+  });
+
+  it("focuses the chat composer when switching tabs and when the window regains focus, without stealing focus from modals or search", async () => {
+    const user = userEvent.setup();
+    const s1 = {
+      id: "s-focus-1",
+      project_id: null,
+      title: "First Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "s-focus-2",
+      project_id: null,
+      title: "Second Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1, s2]);
+
+    render(<App />);
+
+    // Open First Chat from sidebar
+    const firstSidebarItem = await screen.findByText("First Chat");
+    await user.click(firstSidebarItem);
+    const composer1 = await screen.findByPlaceholderText("Type a message...");
+    await waitFor(() => {
+      expect(composer1).toHaveFocus();
+    });
+
+    // Open Second Chat from sidebar -> switches active chat and focuses composer
+    await user.click(screen.getByText("Second Chat"));
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Type a message...")).toHaveFocus();
+    });
+
+    // Switch back to First Chat via tab bar -> focuses composer
+    const closeFirstTabBtn = screen.getByRole("button", {
+      name: "Close tab First Chat",
+    });
+    const firstTab = within(closeFirstTabBtn.parentElement!).getByRole(
+      "button",
+      { name: "First Chat" },
+    );
+    await user.click(firstTab);
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Type a message...")).toHaveFocus();
+    });
+
+    // Blur composer and simulate returning to the OS/browser window -> refocuses composer
+    const activeComposer = screen.getByPlaceholderText("Type a message...");
+    activeComposer.blur();
+    expect(activeComposer).not.toHaveFocus();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(activeComposer).toHaveFocus();
+    });
+
+    // Focusing the sidebar search input should NOT be stolen on window focus
+    const searchInput = screen.getByLabelText("Search chats");
+    searchInput.focus();
+    expect(searchInput).toHaveFocus();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(searchInput).toHaveFocus();
+
+    // Opening Command Palette (role="dialog") should NOT have focus stolen on window focus
+    await user.keyboard("{Control>}k{/Control}");
+    const dialog = screen.getByRole("dialog", { name: "Command palette" });
+    expect(dialog).toBeInTheDocument();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(activeComposer).not.toHaveFocus();
+  });
 });
