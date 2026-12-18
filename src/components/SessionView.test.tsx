@@ -643,7 +643,10 @@ describe("SessionView", () => {
     await user.type(input, "/com");
     expect(screen.getByText("/compact")).toBeInTheDocument();
     await user.click(screen.getByText("/compact"));
-    expect(input).toHaveValue("/compact ");
+    expect(
+      screen.getByRole("button", { name: "Remove command /compact" }),
+    ).toBeInTheDocument();
+    expect(input).toHaveValue("");
 
     // @file workspace picker
     await user.clear(input);
@@ -1209,7 +1212,10 @@ describe("SessionView", () => {
     );
 
     await user.keyboard("{ArrowDown}{Enter}");
-    expect(input).toHaveValue("/review ");
+    expect(
+      screen.getByRole("button", { name: "Remove command /review" }),
+    ).toBeInTheDocument();
+    expect(input).toHaveValue("");
     expect(api.sendPrompt).not.toHaveBeenCalled();
   });
 
@@ -5402,6 +5408,80 @@ describe("SessionView", () => {
       expect(
         screen.getByText("Tell me a very long funny joke about south africa"),
       ).toBeInTheDocument();
+    });
+
+    it("opens / slash autocomplete when prepending to existing text, attaches a command pill, and renders it as a pill when sent", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listSessionAvailableCommands).mockResolvedValue([
+        { name: "swarm", description: "Launch parallel workers" },
+        { name: "plan", description: "Create a plan first" },
+      ]);
+      const storedMessages: Array<{
+        id: string;
+        session_id: string;
+        role: "user" | "assistant";
+        content: string;
+        created_at: string;
+      }> = [];
+      vi.mocked(api.listMessagesForSession).mockImplementation(
+        async () => [...storedMessages],
+      );
+      vi.mocked(api.createMessage).mockImplementation(
+        async (_sid, role, content) => {
+          const msg = {
+            id: `msg-${storedMessages.length + 1}`,
+            session_id: "s1",
+            role: role as "user" | "assistant",
+            content,
+            created_at: "2026-01-01T00:00:00Z",
+          };
+          storedMessages.push(msg);
+          return msg;
+        },
+      );
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const composer = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      // Wait for availableCommands to load
+      await waitFor(() => {
+        expect(api.listSessionAvailableCommands).toHaveBeenCalled();
+      });
+
+      // User already typed a prompt, then moves cursor to the beginning and types "/sw "
+      await user.type(composer, "Audit this repository");
+      composer.setSelectionRange(0, 0);
+      fireEvent.click(composer);
+      await user.type(composer, "/sw", { initialSelectionStart: 0, initialSelectionEnd: 0 });
+
+      const swarmOption = await screen.findByRole("option", {
+        name: /\/swarm/i,
+      });
+      await user.click(swarmOption);
+
+      // /swarm is attached as a removable pill and the existing prompt text is preserved
+      expect(
+        screen.getByRole("button", { name: "Remove command /swarm" }),
+      ).toBeInTheDocument();
+      expect(composer.value).toBe("Audit this repository");
+
+      // Send the message -> ACP receives "/swarm Audit this repository" and bubble renders /swarm pill
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s1",
+          "/swarm Audit this repository",
+          undefined,
+        );
+      });
+
+      // Persisted user message renders the /swarm pill and clean prompt text
+      expect(await screen.findByText("/swarm")).toBeInTheDocument();
+      expect(screen.getByText("Audit this repository")).toBeInTheDocument();
     });
   });
 });

@@ -4547,8 +4547,100 @@ pub async fn send_prompt(
 
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
     let root_acp_session_id = cached.acp_session_id.clone();
+    let had_default_title = is_default_session_title(&session.title);
+    let provisional_title: Option<String> = if had_default_title {
+        let prov = shorten_session_title(&original_content);
+        if !prov.is_empty() && !is_default_session_title(&prov) {
+            if let Ok(updated) = update_session_title(db, session_id.clone(), prov.clone()).await {
+                emit_event(sink.as_ref(), "session-updated", updated);
+            }
+            Some(prov)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let acp_title = Arc::new(StdMutex::new(None::<String>));
     let acp_title_cb = acp_title.clone();
+    let db_title_cb = db.clone();
+    let provisional_title_cb = provisional_title.clone();
+    let turn_done_title_tx = if had_default_title {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        let db_bg = db.clone();
+        let sink_bg = sink.clone();
+        let secret_store_bg = acp_manager.secret_store.clone();
+        let session_id_bg = session_id.clone();
+        let agent_id_bg = session.agent_connection_id.clone();
+        let working_dir_bg = if cached.working_dir.trim().is_empty() {
+            None
+        } else {
+            Some(cached.working_dir.clone())
+        };
+        let prompt_bg = original_content.clone();
+        let acp_title_bg = acp_title.clone();
+        let provisional_bg = provisional_title.clone();
+        tokio::spawn(async move {
+            let reply_snippet = tokio::select! {
+                res = rx => res.ok().flatten(),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(8)) => None,
+            };
+            if acp_title_bg
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .is_some()
+            {
+                return;
+            }
+            let current_title = match get_session(&db_bg, session_id_bg.clone()).await {
+                Ok(s) => s.title,
+                Err(_) => return,
+            };
+            if !can_auto_update_session_title(&current_title, provisional_bg.as_deref()) {
+                return;
+            }
+            let title_prompt = build_title_generation_prompt(
+                &prompt_bg,
+                reply_snippet.as_deref().unwrap_or(""),
+            );
+            if let Ok((generated_raw, _)) = run_ephemeral_acp_prompt(
+                &db_bg,
+                secret_store_bg.as_ref(),
+                agent_id_bg,
+                working_dir_bg,
+                title_prompt,
+                std::time::Duration::from_secs(20),
+            )
+            .await
+            {
+                let generated = sanitize_generated_title(&generated_raw);
+                if generated.is_empty() || is_default_session_title(&generated) {
+                    return;
+                }
+                if acp_title_bg
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .is_some()
+                {
+                    return;
+                }
+                if let Ok(latest) = get_session(&db_bg, session_id_bg.clone()).await {
+                    if can_auto_update_session_title(&latest.title, provisional_bg.as_deref()) {
+                        if let Ok(updated) =
+                            update_session_title(&db_bg, session_id_bg.clone(), generated).await
+                        {
+                            emit_event(sink_bg.as_ref(), "session-updated", updated);
+                        }
+                    }
+                }
+            }
+        });
+        Some(tx)
+    } else {
+        None
+    };
     let latest_config_options = Arc::new(StdMutex::new(None::<Vec<SessionConfigOption>>));
     let latest_config_options_cb = latest_config_options.clone();
     let turn_started = std::time::Instant::now();
@@ -4731,8 +4823,35 @@ pub async fn send_prompt(
                     );
                 }
                 SessionUpdate::SessionInfo { title: Some(t) } => {
-                    if let Ok(mut slot) = acp_title_cb.lock() {
-                        *slot = Some(t);
+                    let clean = sanitize_generated_title(&t);
+                    if !clean.is_empty() && !is_default_session_title(&clean) {
+                        if let Ok(mut slot) = acp_title_cb.lock() {
+                            *slot = Some(clean.clone());
+                        }
+                        if had_default_title {
+                            let db_mid = db_title_cb.clone();
+                            let sink_mid = sink_cb.clone();
+                            let sid_mid = session_id_cb.clone();
+                            let prov_mid = provisional_title_cb.clone();
+                            tokio::spawn(async move {
+                                if let Ok(current) = get_session(&db_mid, sid_mid.clone()).await {
+                                    if can_auto_update_session_title(
+                                        &current.title,
+                                        prov_mid.as_deref(),
+                                    ) {
+                                        if let Ok(updated) =
+                                            update_session_title(&db_mid, sid_mid, clean).await
+                                        {
+                                            emit_event(
+                                                sink_mid.as_ref(),
+                                                "session-updated",
+                                                updated,
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
                 }
                 SessionUpdate::ToolCall {
@@ -5398,17 +5517,28 @@ pub async fn send_prompt(
         }
     }
 
-    if is_default_session_title(&session.title) {
-        let candidate = acp_title
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .unwrap_or(original_content);
-        let short = shorten_session_title(&candidate);
-        if !short.is_empty() && !is_default_session_title(&short) {
-            if let Ok(updated) = update_session_title(db, session_id.clone(), short).await {
-                emit_event(sink.as_ref(), "session-updated", updated);
+    if had_default_title {
+        if let Some(acp_t) = acp_title.lock().ok().and_then(|g| g.clone()) {
+            let clean = sanitize_generated_title(&acp_t);
+            if !clean.is_empty() && !is_default_session_title(&clean) {
+                if let Ok(current) = get_session(db, session_id.clone()).await {
+                    if can_auto_update_session_title(&current.title, provisional_title.as_deref()) {
+                        if let Ok(updated) =
+                            update_session_title(db, session_id.clone(), clean).await
+                        {
+                            emit_event(sink.as_ref(), "session-updated", updated);
+                        }
+                    }
+                }
             }
+        }
+        if let Some(tx) = turn_done_title_tx {
+            let reply_preview: String = final_content.chars().take(400).collect();
+            let _ = tx.send(if reply_preview.trim().is_empty() {
+                None
+            } else {
+                Some(reply_preview)
+            });
         }
     }
 
@@ -5433,11 +5563,97 @@ pub async fn send_prompt(
 }
 
 pub fn is_default_session_title(title: &str) -> bool {
-    matches!(title, "New chat" | "Quick chat")
+    matches!(title, "New chat" | "Quick chat" | "Team session")
+}
+
+pub fn can_auto_update_session_title(current: &str, provisional: Option<&str>) -> bool {
+    if is_default_session_title(current) {
+        return true;
+    }
+    provisional.is_some_and(|p| p == current)
+}
+
+pub fn strip_prompt_metadata_for_title(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        if let Some(rest) = s
+            .strip_prefix("<!--HELIX_BROWSER_COMMENTS:")
+            .or_else(|| s.strip_prefix("<!--HELIX_CHAT_BADGES:"))
+        {
+            if let Some(end_idx) = rest.find("-->") {
+                s = rest[end_idx + 3..].trim_start();
+                continue;
+            }
+        }
+        break;
+    }
+    if let Some(after_slash) = s.strip_prefix('/') {
+        let mut parts = after_slash.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        let rest = parts.next().map(str::trim).unwrap_or("");
+        if !rest.is_empty()
+            && !cmd.is_empty()
+            && cmd
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-')
+        {
+            return rest.to_string();
+        }
+    }
+    s.to_string()
+}
+
+pub fn sanitize_generated_title(raw: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut cleaned = first_line
+        .trim_start_matches(|c: char| c == '#' || c == '-' || c == '*' || c.is_whitespace());
+    for prefix in ["Title:", "title:", "Chat title:", "Session title:"] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.trim();
+            break;
+        }
+    }
+    let cleaned = cleaned.trim_matches(|c: char| {
+        c == '"' || c == '\'' || c == '`' || c.is_whitespace()
+    });
+    let mut out = String::new();
+    for ch in cleaned.chars() {
+        if out.chars().count() >= 56 {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim_end_matches(|c: char| c == ',' || c == '.' || c == ':' || c == ';' || c == '"' || c == '\'')
+        .trim()
+        .to_string()
+}
+
+pub fn build_title_generation_prompt(user_prompt: &str, assistant_reply: &str) -> String {
+    let clean_prompt: String = strip_prompt_metadata_for_title(user_prompt)
+        .chars()
+        .take(600)
+        .collect();
+    let clean_reply: String = assistant_reply.trim().chars().take(400).collect();
+    if clean_reply.is_empty() {
+        format!(
+            "Generate a concise 3 to 5 word title for this chat. Reply with ONLY the plain title text (no quotes, no markdown, no prefix, no trailing punctuation).\n\nUser request:\n{}",
+            clean_prompt
+        )
+    } else {
+        format!(
+            "Generate a concise 3 to 5 word title for this chat. Reply with ONLY the plain title text (no quotes, no markdown, no prefix, no trailing punctuation).\n\nUser request:\n{}\n\nAssistant reply:\n{}",
+            clean_prompt, clean_reply
+        )
+    }
 }
 
 pub fn shorten_session_title(raw: &str) -> String {
-    let first_line = raw
+    let stripped = strip_prompt_metadata_for_title(raw);
+    let first_line = stripped
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
@@ -5445,11 +5661,11 @@ pub fn shorten_session_title(raw: &str) -> String {
     let cleaned = first_line.trim_matches(|c: char| {
         c == '"' || c == '\'' || c == '`' || c.is_whitespace()
     });
-    let words: Vec<&str> = cleaned.split_whitespace().take(4).collect();
+    let words: Vec<&str> = cleaned.split_whitespace().take(5).collect();
     let joined = words.join(" ");
     let mut out = String::new();
     for ch in joined.chars() {
-        if out.chars().count() >= 32 {
+        if out.chars().count() >= 42 {
             break;
         }
         out.push(ch);

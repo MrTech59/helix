@@ -12,12 +12,15 @@ import {
   filterConfigChoices,
   filterResumeSessions,
   filterResumeTargets,
+  findActiveSlashToken,
   formatExternalSessionTitle,
   matchConfigChoice,
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
+  resolveAgentSlashCommandInvocation,
   resolveConfigOptionForCommand,
+  stripActiveSlashToken,
 } from "./slashCommands";
 
 const sampleConfigOptions: SessionConfigOption[] = [
@@ -351,5 +354,64 @@ describe("slashCommands", () => {
     // Skills (including agent-advertised duplicates) are excluded from /
     expect(byName.has("code-review")).toBe(false);
     expect(byName.has("deploy")).toBe(false);
+  });
+
+  it("finds and strips active /slash tokens even when existing prompt text is present", () => {
+    // Empty input with just /
+    expect(findActiveSlashToken("/", 1)).toEqual({
+      start: 0,
+      end: 1,
+      query: "",
+    });
+
+    // Prepending /sw before an already-typed prompt
+    const prepended = "/sw Audit this repository";
+    const tok = findActiveSlashToken(prepended, 3);
+    expect(tok).toEqual({ start: 0, end: 3, query: "sw" });
+    expect(stripActiveSlashToken(prepended, tok!)).toEqual({
+      nextInput: "Audit this repository",
+      nextCursor: 0,
+    });
+
+    // Inserting /pl after whitespace mid-prompt
+    const mid = "Please check /pl this carefully";
+    const midTok = findActiveSlashToken(mid, 16);
+    expect(midTok).toEqual({ start: 13, end: 16, query: "pl" });
+    expect(stripActiveSlashToken(mid, midTok!)).toEqual({
+      nextInput: "Please check this carefully",
+      nextCursor: 13,
+    });
+
+    // Does NOT trigger inside URLs or file paths
+    expect(findActiveSlashToken("https://example.com/foo", 23)).toBeNull();
+    expect(findActiveSlashToken("src/components/App.tsx", 15)).toBeNull();
+  });
+
+  it("resolves agent slash command from attached chip or inline leading /command", () => {
+    const agentCmds = buildSlashCommands({
+      availableCommands: [
+        { name: "swarm", description: "Run parallel workers" },
+        { name: "plan", description: "Plan before coding" },
+      ],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+    });
+
+    const swarmCmd = agentCmds.find((c) => c.name === "swarm")!;
+    expect(
+      resolveAgentSlashCommandInvocation(swarmCmd, "Audit this repo", agentCmds),
+    ).toEqual({ command: swarmCmd, remainingText: "Audit this repo" });
+
+    expect(
+      resolveAgentSlashCommandInvocation(null, "/plan Refactor auth", agentCmds),
+    ).toEqual({
+      command: agentCmds.find((c) => c.name === "plan"),
+      remainingText: "Refactor auth",
+    });
+
+    expect(
+      resolveAgentSlashCommandInvocation(null, "/unknown test", agentCmds),
+    ).toEqual({ command: null, remainingText: "/unknown test" });
   });
 });

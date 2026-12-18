@@ -133,4 +133,28 @@ describe("chatMessageBadges utilities", () => {
       displayText: "south africa",
     });
   });
+
+  it("round-trips slash command badges alone and combined with skill/macro badges", () => {
+    const encoded = encodeChatBadgesForMessage(
+      {
+        command: { name: "swarm", description: "Run parallel workers" },
+      },
+      "Audit this repo",
+    );
+    expect(parseChatBadgesFromMessage(encoded)).toEqual({
+      badges: {
+        command: { name: "swarm", description: "Run parallel workers" },
+      },
+      cleanContent: "Audit this repo",
+    });
+
+    const commandOnly = encodeChatBadgesForMessage(
+      { command: { name: "compact" } },
+      "",
+    );
+    expect(parseChatBadgesFromMessage(commandOnly)).toEqual({
+      badges: { command: { name: "compact" } },
+      cleanContent: "",
+    });
+  });
 });

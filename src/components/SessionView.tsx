@@ -215,11 +215,14 @@ import {
   buildLinkableSourceControlItems,
   buildSlashCommands,
   filterResumeTargets,
+  findActiveSlashToken,
   matchConfigChoice,
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
+  resolveAgentSlashCommandInvocation,
   resolveConfigOptionForCommand,
+  stripActiveSlashToken,
   type LinkableSourceControlItem,
   type ResumeTarget,
   type SlashCommandItem,
@@ -864,6 +867,8 @@ export default function SessionView({
   const [agentSkills, setAgentSkills] = useState<AgentSkill[]>([]);
   const [attachedMacros, setAttachedMacros] = useState<ChatMacro[]>([]);
   const [attachedSkill, setAttachedSkill] = useState<AgentSkill | null>(null);
+  const [attachedSlashCommand, setAttachedSlashCommand] =
+    useState<SlashCommandItem | null>(null);
   const [selectedMacroIndex, setSelectedMacroIndex] = useState(0);
   const [macroDismissed, setMacroDismissed] = useState(false);
   const [selectedSkillIndex, setSelectedSkillIndex] = useState(0);
@@ -1211,6 +1216,7 @@ export default function SessionView({
       quotedSnippets.length > 0 ||
       attachedMacros.length > 0 ||
       attachedSkill !== null ||
+      attachedSlashCommand !== null ||
       browserComments.length > 0,
   );
   const isMobileCompactComposer =
@@ -2275,10 +2281,16 @@ export default function SessionView({
         : payloadOverride !== null
           ? payloadOverride.text.trim()
           : input.trim();
+    const { command: resolvedCommand, remainingText: rawTextAfterCommand } =
+      resolveAgentSlashCommandInvocation(
+        usingOverride ? null : attachedSlashCommand,
+        rawText,
+        allSlashCommands,
+      );
     const { skill: resolvedSkill, remainingText: rawTextAfterSkill } =
       resolveSkillInvocation(
         usingOverride ? null : attachedSkill,
-        rawText,
+        rawTextAfterCommand,
         agentSkills,
       );
     const currentAttachedMacros = usingOverride ? [] : attachedMacros;
@@ -2294,12 +2306,23 @@ export default function SessionView({
         chatMacros,
         expandedMacroText,
       );
-    const text = resolvedSkill
+    const textWithSkill = resolvedSkill
       ? expandedMacroText
         ? `/${resolvedSkill.name} ${expandedMacroText}`
         : `/${resolvedSkill.name}`
       : expandedMacroText;
+    const text = resolvedCommand
+      ? textWithSkill
+        ? `/${resolvedCommand.name} ${textWithSkill}`
+        : `/${resolvedCommand.name}`
+      : textWithSkill;
     const sentChatBadges: ChatMessageBadges = {};
+    if (resolvedCommand) {
+      sentChatBadges.command = {
+        name: resolvedCommand.name,
+        description: resolvedCommand.description || undefined,
+      };
+    }
     if (resolvedSkill) {
       sentChatBadges.skill = {
         name: resolvedSkill.name,
@@ -2635,6 +2658,8 @@ export default function SessionView({
           setAttachments([]);
           setQuotedSnippets([]);
           setAttachedMacros([]);
+          setAttachedSkill(null);
+          setAttachedSlashCommand(null);
           setBrowserComments([]);
           setFileResults([]);
         }
@@ -2684,6 +2709,7 @@ export default function SessionView({
         setQuotedSnippets([]);
         setAttachedMacros([]);
         setAttachedSkill(null);
+        setAttachedSlashCommand(null);
         setBrowserComments([]);
         setFileResults([]);
         setSlashDismissed(false);
@@ -2703,6 +2729,7 @@ export default function SessionView({
       setQuotedSnippets([]);
       setAttachedMacros([]);
       setAttachedSkill(null);
+      setAttachedSlashCommand(null);
       setBrowserComments([]);
       setFileResults([]);
       if (isMobileViewport) {
@@ -3121,7 +3148,7 @@ export default function SessionView({
     onDraftActivity?.();
   };
 
-  const slashMatch = input.match(/^\/([^\s]*)$/);
+  const activeSlashToken = findActiveSlashToken(input, composerCursor);
   const allSlashCommands = buildSlashCommands({
     availableCommands,
     configOptions,
@@ -3131,9 +3158,9 @@ export default function SessionView({
     hasSourceControl: Boolean(session.project_id),
     agentSkills,
   });
-  const matchingSlashCommands = slashMatch
+  const matchingSlashCommands = activeSlashToken
     ? allSlashCommands.filter((cmd) =>
-        cmd.name.toLowerCase().includes(slashMatch[1].toLowerCase()),
+        cmd.name.toLowerCase().includes(activeSlashToken.query.toLowerCase()),
       )
     : [];
   const slashArgMatch = parseSlashArgAutocomplete(input, configOptions);
@@ -3161,7 +3188,7 @@ export default function SessionView({
     !slashDismissed &&
     (linkableLoading || slashLinkMatch.items.length > 0);
   const isSlashCommandOpen =
-    slashMatch !== null &&
+    activeSlashToken !== null &&
     !slashDismissed &&
     matchingSlashCommands.length > 0;
   const isSlashOpen =
@@ -3181,7 +3208,7 @@ export default function SessionView({
     setSelectedSlashIndex(0);
   }, [
     matchingSlashCommands.length,
-    slashMatch?.[1],
+    activeSlashToken?.query,
     slashArgMatch?.commandName,
     slashArgMatch?.query,
     slashArgMatch?.choices.length,
@@ -3400,13 +3427,53 @@ export default function SessionView({
     if (cmd.localAction === "team") {
       setTeamworkEnabled(true);
       setShowTeamworkSetup(true);
-      setInput("");
+      if (activeSlashToken) {
+        const { nextInput, nextCursor } = stripActiveSlashToken(
+          input,
+          activeSlashToken,
+        );
+        setInput(nextInput);
+        setComposerCursor(nextCursor);
+      } else {
+        setInput("");
+        setComposerCursor(0);
+      }
       setSelectedSlashIndex(0);
       setSlashDismissed(true);
       composerInputRef.current?.focus();
       return;
     }
-    setInput(`/${cmd.name} `);
+    if (cmd.source === "agent") {
+      const stripped = activeSlashToken
+        ? stripActiveSlashToken(input, activeSlashToken)
+        : { nextInput: input, nextCursor: composerCursor };
+      setInput(stripped.nextInput);
+      setComposerCursor(stripped.nextCursor);
+      setAttachedSlashCommand(cmd);
+      setSelectedSlashIndex(0);
+      setSlashDismissed(true);
+      composerInputRef.current?.focus();
+      requestAnimationFrame(() => {
+        const el = composerInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(stripped.nextCursor, stripped.nextCursor);
+        }
+      });
+      return;
+    }
+    if (activeSlashToken) {
+      const before = input.slice(0, activeSlashToken.start);
+      const after = input.slice(activeSlashToken.end);
+      const replacement = `/${cmd.name} `;
+      const nextInput = `${before}${replacement}${after.replace(/^ /, "")}`;
+      const nextCursor = before.length + replacement.length;
+      setInput(nextInput);
+      setComposerCursor(nextCursor);
+    } else {
+      setInput(`/${cmd.name} `);
+      setComposerCursor(cmd.name.length + 2);
+    }
     setSelectedSlashIndex(0);
     setSlashDismissed(
       cmd.source !== "config" &&
@@ -3914,6 +3981,8 @@ export default function SessionView({
   useEffect(() => {
     setQuotedSnippets([]);
     setAttachedMacros([]);
+    setAttachedSkill(null);
+    setAttachedSlashCommand(null);
     setPendingParentContext(null);
     setOpenSidePanelTabs([]);
     setSidePanelTab("launcher");
@@ -5297,7 +5366,9 @@ export default function SessionView({
                     ? parsedBadges.cleanContent
                     : legacySkill.cleanContent;
                   const hasBadges = Boolean(
-                    msgBadges?.skill || (msgBadges?.macros?.length ?? 0) > 0,
+                    msgBadges?.command ||
+                      msgBadges?.skill ||
+                      (msgBadges?.macros?.length ?? 0) > 0,
                   );
                   const isCommentOnly =
                     msgComments.length > 0 &&
@@ -5396,6 +5467,20 @@ export default function SessionView({
                       {hasBadges && (
                         <div className="space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {msgBadges?.command && (
+                              <span
+                                title={
+                                  msgBadges.command.description ||
+                                  `Command: /${msgBadges.command.name}`
+                                }
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-mono font-medium max-w-full"
+                              >
+                                <Terminal className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  /{msgBadges.command.name}
+                                </span>
+                              </span>
+                            )}
                             {msgBadges?.skill && (
                               <span
                                 title={
@@ -6654,8 +6739,33 @@ export default function SessionView({
               </button>
             </div>
           )}
-          {(attachedSkill !== null || attachedMacros.length > 0) && (
+          {(attachedSlashCommand !== null ||
+            attachedSkill !== null ||
+            attachedMacros.length > 0) && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+              {attachedSlashCommand && (
+                <div
+                  key={`cmd-${attachedSlashCommand.name}`}
+                  title={
+                    attachedSlashCommand.description ||
+                    `/${attachedSlashCommand.name}`
+                  }
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-xs max-w-[260px]"
+                >
+                  <Terminal className="h-3 w-3 shrink-0 opacity-85" />
+                  <span className="font-mono font-medium truncate">
+                    /{attachedSlashCommand.name}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove command /${attachedSlashCommand.name}`}
+                    onClick={() => setAttachedSlashCommand(null)}
+                    className="hover:text-foreground shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
               {attachedSkill && (
                 <div
                   key={attachedSkill.skillKey}
@@ -6927,6 +7037,7 @@ export default function SessionView({
                   quotedSnippets.length > 0 ||
                   attachedMacros.length > 0 ||
                   attachedSkill !== null ||
+                  attachedSlashCommand !== null ||
                   browserComments.length > 0,
               ) && (
                 <Button
@@ -7222,6 +7333,7 @@ export default function SessionView({
                       quotedSnippets.length > 0 ||
                       attachedMacros.length > 0 ||
                       attachedSkill !== null ||
+                      attachedSlashCommand !== null ||
                       browserComments.length > 0,
                   ) && (
                     <Button
@@ -7280,6 +7392,9 @@ export default function SessionView({
                       (!input.trim() &&
                         attachments.length === 0 &&
                         quotedSnippets.length === 0 &&
+                        attachedMacros.length === 0 &&
+                        attachedSkill === null &&
+                        attachedSlashCommand === null &&
                         browserComments.length === 0)
                     }
                   >

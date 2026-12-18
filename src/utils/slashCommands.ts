@@ -587,3 +587,84 @@ export function parseSlashLinkAutocomplete(
     items: filterLinkableSourceControlItems(items, match[2]),
   };
 }
+
+export interface ActiveSlashToken {
+  start: number;
+  end: number;
+  query: string;
+}
+
+/**
+ * Detect an active `/command` token at the cursor position.
+ * Works both on an empty input and when prepending/inserting `/` into existing text
+ * (only triggers at start-of-input or immediately after whitespace so URLs/paths don't trigger it).
+ */
+export function findActiveSlashToken(
+  input: string,
+  cursorPos: number,
+): ActiveSlashToken | null {
+  if (cursorPos <= 0 || cursorPos > input.length) return null;
+  const beforeCursor = input.slice(0, cursorPos);
+  const match = beforeCursor.match(/(?:^|\s)\/([a-zA-Z0-9:_-]*)$/);
+  if (!match) return null;
+  const query = match[1];
+  const slashIndex = cursorPos - query.length - 1;
+  if (slashIndex < 0 || input[slashIndex] !== "/") return null;
+  return {
+    start: slashIndex,
+    end: cursorPos,
+    query,
+  };
+}
+
+export function stripActiveSlashToken(
+  input: string,
+  token: ActiveSlashToken,
+): { nextInput: string; nextCursor: number } {
+  const before = input.slice(0, token.start);
+  const after = input.slice(token.end);
+  if (before.endsWith(" ") && after.startsWith(" ")) {
+    return {
+      nextInput: `${before}${after.slice(1)}`,
+      nextCursor: before.length,
+    };
+  }
+  if (!before && after.startsWith(" ")) {
+    return {
+      nextInput: after.slice(1),
+      nextCursor: 0,
+    };
+  }
+  return {
+    nextInput: `${before}${after}`,
+    nextCursor: before.length,
+  };
+}
+
+/**
+ * Resolve an agent slash command invocation from either an attached composer chip
+ * or an inline leading `/command [args]` typed directly into the composer.
+ */
+export function resolveAgentSlashCommandInvocation(
+  attachedCommand: SlashCommandItem | null,
+  rawText: string,
+  agentCommands: SlashCommandItem[],
+): { command: SlashCommandItem | null; remainingText: string } {
+  const trimmed = rawText.trim();
+  if (attachedCommand) {
+    return { command: attachedCommand, remainingText: trimmed };
+  }
+
+  const leading = trimmed.match(/^\/([a-zA-Z0-9:_-]+)(?:\s+([\s\S]*))?$/);
+  if (leading) {
+    const [, rawName, rest = ""] = leading;
+    const matched = agentCommands.find(
+      (c) => c.source === "agent" && c.name.toLowerCase() === rawName.toLowerCase(),
+    );
+    if (matched) {
+      return { command: matched, remainingText: rest.trim() };
+    }
+  }
+
+  return { command: null, remainingText: trimmed };
+}

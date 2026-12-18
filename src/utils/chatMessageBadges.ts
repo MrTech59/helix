@@ -11,9 +11,15 @@ export interface SentSkillBadge {
   description?: string;
 }
 
+export interface SentCommandBadge {
+  name: string;
+  description?: string;
+}
+
 export interface ChatMessageBadges {
   macros?: SentMacroBadge[];
   skill?: SentSkillBadge;
+  command?: SentCommandBadge;
 }
 
 const BADGES_PREFIX = "<!--HELIX_CHAT_BADGES:";
@@ -25,11 +31,13 @@ export function encodeChatBadgesForMessage(
 ): string {
   const hasMacros = Boolean(badges.macros && badges.macros.length > 0);
   const hasSkill = Boolean(badges.skill);
-  if (!hasMacros && !hasSkill) return userText;
+  const hasCommand = Boolean(badges.command);
+  if (!hasMacros && !hasSkill && !hasCommand) return userText;
 
   const normalized: ChatMessageBadges = {};
   if (hasMacros) normalized.macros = badges.macros;
   if (hasSkill) normalized.skill = badges.skill;
+  if (hasCommand) normalized.command = badges.command;
 
   // Escape `-->` inside JSON string values so it can never terminate the HTML comment early.
   const payload = JSON.stringify(normalized).replace(/-->/g, "--\\u003e");
@@ -87,7 +95,15 @@ export function parseChatBadgesFromMessage(content: string): {
     badges.skill = obj.skill as SentSkillBadge;
   }
 
-  if (!badges.macros && !badges.skill) {
+  if (
+    obj.command &&
+    typeof obj.command === "object" &&
+    typeof (obj.command as SentCommandBadge).name === "string"
+  ) {
+    badges.command = obj.command as SentCommandBadge;
+  }
+
+  if (!badges.macros && !badges.skill && !badges.command) {
     return { badges: null, cleanContent: content };
   }
 
