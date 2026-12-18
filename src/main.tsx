@@ -3,12 +3,15 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import DetachedSessionWindow from "./components/DetachedSessionWindow";
 import "./index.css";
-import { applyThemeToDocument, loadAppearance } from "./themes";
+import { applyThemeToDocument, loadAppearance, loadCustomThemes } from "./themes";
 import { registerPwaServiceWorker } from "./pwa";
 import { startPerfMonitor } from "./utils/perfMonitor";
 
-// Apply the persisted theme synchronously before first paint (FOUC prevention).
-applyThemeToDocument(loadAppearance());
+// Apply the persisted theme (including custom themes) synchronously before first paint (FOUC prevention).
+const initialCustomThemes = loadCustomThemes();
+applyThemeToDocument(loadAppearance(initialCustomThemes), {
+  customThemes: initialCustomThemes,
+});
 
 startPerfMonitor();
 registerPwaServiceWorker();

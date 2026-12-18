@@ -1,10 +1,22 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { FolderKanban, Loader2, Minus, Square, X } from "lucide-react";
-import { getProject, getSession, reattachSessionWindow } from "../api";
+import {
+  getCustomThemes,
+  getProject,
+  getSession,
+  reattachSessionWindow,
+} from "../api";
 import { backendListen, isTauriEnv } from "../backend";
 import { loadSettings, type AppSettings } from "../settings";
-import { applyThemeToDocument, loadAppearance } from "../themes";
+import {
+  applyThemeToDocument,
+  loadAppearance,
+  loadCustomThemes,
+  sanitizeCustomThemes,
+  saveCustomThemesToStorage,
+  subscribeToSystemTheme,
+} from "../themes";
 import type { Session } from "../types";
 import AppContextMenu from "./AppContextMenu";
 import AppTooltipLayer from "./AppTooltipLayer";
@@ -75,11 +87,46 @@ export default function DetachedSessionWindow({
   }, [sessionId]);
 
   useEffect(() => {
+    let active = true;
+
+    const applyFromStorage = (prefersDark?: boolean) => {
+      const customThemes = loadCustomThemes();
+      const appearance = loadAppearance(customThemes);
+      applyThemeToDocument(appearance, {
+        ...(prefersDark !== undefined ? { prefersDark } : {}),
+        customThemes,
+      });
+    };
+
+    applyFromStorage();
+
+    // Also hydrate custom themes from backend in case localStorage was stale or empty
+    Promise.resolve()
+      .then(() => getCustomThemes())
+      .then((remote) => {
+        if (!active || !Array.isArray(remote) || remote.length === 0) return;
+        const sanitized = sanitizeCustomThemes(remote);
+        saveCustomThemesToStorage(sanitized);
+        applyThemeToDocument(loadAppearance(sanitized), {
+          customThemes: sanitized,
+        });
+      })
+      .catch(() => {
+        // localStorage fallback already applied above
+      });
+
     const onStorage = () => {
-      applyThemeToDocument(loadAppearance());
+      applyFromStorage();
     };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    const unsubSystem = subscribeToSystemTheme((prefersDark) => {
+      applyFromStorage(prefersDark);
+    });
+    return () => {
+      active = false;
+      window.removeEventListener("storage", onStorage);
+      unsubSystem();
+    };
   }, []);
 
   const runWindowAction = (action: "minimize" | "maximize" | "close") => {
@@ -106,7 +153,7 @@ export default function DetachedSessionWindow({
   };
 
   return (
-    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground">
+    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background helix-glass-canvas text-foreground">
       <AppTooltipLayer />
       <div
         data-tauri-drag-region="deep"
