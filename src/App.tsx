@@ -455,6 +455,21 @@ function App() {
     };
   }, []);
 
+  const handleCheckForUpdates = async () => {
+    const info = await checkForAppUpdate();
+    if (info) {
+      setAvailableUpdate(info);
+      setUpdateBannerDismissed(false);
+    }
+    return info;
+  };
+
+  const handleQuitApp = () => {
+    void import("@tauri-apps/plugin-process")
+      .then(({ exit }) => exit(0))
+      .catch(() => {});
+  };
+
   const handleInstallUpdate = () => {
     if (!availableUpdate || isInstallingUpdate) return;
     setIsInstallingUpdate(true);
@@ -1703,10 +1718,19 @@ function App() {
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenCommandPalette={() => setShowPalette(true)}
+        onNewQuickChat={() => void handleCreateStandaloneSession()}
+        onNewProject={() => setShowCreateProject(true)}
+        onOpenSettings={() => openSettings("chat")}
+        onOpenBackends={() => setShowBackends(true)}
+        activeBackendLabel={activeBackendLabel}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode(!darkMode)}
         availableUpdate={availableUpdate}
         isInstallingUpdate={isInstallingUpdate}
         updateProgress={updateProgress}
         onInstallUpdate={handleInstallUpdate}
+        onCheckForUpdates={handleCheckForUpdates}
+        onQuitApp={handleQuitApp}
         canInstallPwa={canInstallPwa}
         onInstallPwa={() => {
           void promptPwaInstall();

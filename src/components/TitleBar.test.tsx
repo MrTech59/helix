@@ -243,4 +243,76 @@ describe("TitleBar", () => {
       btn.querySelector('[data-sidebar-icon-state="open"]'),
     ).toBeInTheDocument();
   });
+
+  it("places the Helix logo menu before the sidebar toggle and triggers menu actions + update check", async () => {
+    const user = userEvent.setup();
+    const onNewQuickChat = vi.fn();
+    const onNewProject = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onOpenBackends = vi.fn();
+    const onToggleDarkMode = vi.fn();
+    const onCheckForUpdates = vi.fn().mockResolvedValue(null);
+    const onQuitApp = vi.fn();
+
+    render(
+      <TitleBar
+        sidebarOpen={true}
+        onToggleSidebar={vi.fn()}
+        onNewQuickChat={onNewQuickChat}
+        onNewProject={onNewProject}
+        onOpenSettings={onOpenSettings}
+        onOpenBackends={onOpenBackends}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={onToggleDarkMode}
+        onCheckForUpdates={onCheckForUpdates}
+        onQuitApp={onQuitApp}
+      />,
+    );
+
+    const logoMenuBtn = screen.getByRole("button", { name: "Helix menu" });
+    const sidebarToggleBtn = screen.getByRole("button", {
+      name: "Toggle sidebar",
+    });
+    // Logo menu appears before the sidebar toggle button in DOM order
+    expect(
+      Boolean(
+        logoMenuBtn.compareDocumentPosition(sidebarToggleBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    await user.click(logoMenuBtn);
+    const menu = screen.getByRole("menu", { name: "Helix menu" });
+    expect(menu).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: /Orchestrate a Team/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Version /i)).toBeInTheDocument();
+
+    // Check for Updates transitions to "Up to date" when no update is available
+    await user.click(
+      screen.getByRole("menuitem", { name: /Check for Updates/i }),
+    );
+    await waitFor(() => {
+      expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole("menuitem", { name: /Up to date/i }),
+      ).toBeInTheDocument();
+    });
+
+    // Clicking New Quick Chat triggers callback and closes menu
+    await user.click(
+      screen.getByRole("menuitem", { name: /New Quick Chat/i }),
+    );
+    expect(onNewQuickChat).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("menu", { name: "Helix menu" }),
+    ).not.toBeInTheDocument();
+
+    // Reopen and trigger Quit Helix
+    await user.click(logoMenuBtn);
+    await user.click(screen.getByRole("menuitem", { name: /Quit Helix/i }));
+    expect(onQuitApp).toHaveBeenCalledTimes(1);
+  });
 });
