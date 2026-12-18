@@ -1150,3 +1150,57 @@ export interface DevinOrgResources {
   playbooks: DevinPlaybook[];
   blueprints: DevinBlueprint[];
 }
+
+export type SkillScope = "project" | "global";
+
+export type SkillSource =
+  | "agents"
+  | "agents_config"
+  | "claude"
+  | "codex"
+  | "gemini"
+  | "opencode"
+  | "goose";
+
+export interface SkillResources {
+  scripts: string[];
+  references: string[];
+  assets: string[];
+}
+
+export interface AgentSkill {
+  skillKey: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  source: SkillSource;
+  isWritable: boolean;
+  enabled: boolean;
+  shadowedBy?: string | null;
+  filePath: string;
+  baseDir: string;
+  license?: string | null;
+  compatibility?: string | null;
+  allowedTools?: string | null;
+  paths: string[];
+  metadata: Record<string, string>;
+  disableModelInvocation: boolean;
+  resources: SkillResources;
+  warnings: string[];
+  body?: string | null;
+}
+
+export interface SaveAgentSkillInput {
+  scope: SkillScope;
+  projectId?: string | null;
+  name: string;
+  description: string;
+  body: string;
+  license?: string | null;
+  compatibility?: string | null;
+  allowedTools?: string | null;
+  paths?: string[];
+  metadata?: Record<string, string>;
+  disableModelInvocation?: boolean;
+  originalName?: string | null;
+}

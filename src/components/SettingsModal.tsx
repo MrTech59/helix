@@ -15,6 +15,7 @@ import {
   Palette,
   RotateCcw,
   Settings,
+  Sparkles,
   X,
   Zap,
 } from "lucide-react";
@@ -68,6 +69,7 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import AgentConnectionPanel from "./AgentConnectionPanel";
+import AgentSkillsPanel from "./AgentSkillsPanel";
 import SecretsPanel from "./SecretsPanel";
 import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
@@ -77,6 +79,7 @@ import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPan
 export type SettingsTab =
   | "chat"
   | "macros"
+  | "skills"
   | "voice"
   | "agents"
   | "secrets"
@@ -251,11 +254,13 @@ export default function SettingsModal({
   const scopedFooterNote =
     activeTab === "agents"
       ? "Agent connections are saved automatically"
-      : activeTab === "secrets"
-        ? "Vault secrets are managed independently"
-        : activeTab === "memory" || activeTab === "browser"
-          ? "Changes apply immediately"
-          : null;
+      : activeTab === "skills"
+        ? "Skills are stored as SKILL.md files on disk"
+        : activeTab === "secrets"
+          ? "Vault secrets are managed independently"
+          : activeTab === "memory" || activeTab === "browser"
+            ? "Changes apply immediately"
+            : null;
 
   // Scoped reset: each preference tab renders its own reset section with
   // inline confirmation, and disables the button once that tab equals defaults.
@@ -430,6 +435,7 @@ export default function SettingsModal({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "macros", label: "Macros", icon: Zap },
+    { id: "skills", label: "Skills", icon: Sparkles },
     { id: "voice", label: "Voice", icon: Mic },
     { id: "agents", label: "ACP Agents", icon: Bot },
     { id: "secrets", label: "Secrets", icon: KeyRound },
@@ -506,6 +512,7 @@ export default function SettingsModal({
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
+            {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
             {activeTab === "voice" && <VoiceSettingsPanel />}
             {activeTab === "chat" && (
               <div className="space-y-2.5">

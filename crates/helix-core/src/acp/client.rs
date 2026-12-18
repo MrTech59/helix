@@ -210,7 +210,14 @@ impl AcpClient {
             .await?;
         let resp: JsonRpcResponse<SessionNewResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
-            (Some(r), _) => Ok(r),
+            (Some(r), _) => {
+                if !r.available_commands.is_empty() {
+                    if let Ok(mut guard) = self.available_commands.lock() {
+                        *guard = r.available_commands.clone();
+                    }
+                }
+                Ok(r)
+            }
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
             _ => Err(TransportError::NoResponse),
         }
@@ -264,6 +271,11 @@ impl AcpClient {
                     }
                 }
                 let parsed: SessionNewResult = serde_json::from_value(val)?;
+                if !parsed.available_commands.is_empty() {
+                    if let Ok(mut guard) = self.available_commands.lock() {
+                        *guard = parsed.available_commands.clone();
+                    }
+                }
                 Ok(parsed)
             }
             (_, Some(e)) => Err(TransportError::Agent(e.message)),

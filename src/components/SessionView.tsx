@@ -119,6 +119,7 @@ import SessionSourceControlChips, {
   notifySessionSourceControlLinksChanged,
 } from "./sourceControl/SessionSourceControlChips";
 import DevinSessionControls from "./DevinSessionControls";
+import { AGENT_SKILLS_CHANGED_EVENT } from "./AgentSkillsPanel";
 import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   createPullRequest,
@@ -129,6 +130,7 @@ import {
   getProjectSourceControl,
   getPullRequest,
   linkSessionSourceControlItem,
+  listAgentSkills,
   listChatMacros,
   listIssues,
   listPullRequests,
@@ -136,7 +138,7 @@ import {
   pushSessionGitBranch,
   uploadAttachmentFile,
 } from "../api";
-import type { ProjectSourceControl } from "../types";
+import type { AgentSkill, ProjectSourceControl } from "../types";
 import PermissionRequestCard from "./PermissionRequestCard";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -227,6 +229,19 @@ import {
   findActiveMacroToken,
   stripActiveMacroToken,
 } from "../utils/chatMacros";
+import {
+  filterAgentSkills,
+  findActiveSkillToken,
+  resolveSkillInvocation,
+  stripActiveSkillToken,
+} from "../utils/chatSkills";
+import {
+  encodeChatBadgesForMessage,
+  parseChatBadgesFromMessage,
+  parseLegacySkillSlashMessage,
+  resolveMacroBadgesForDisplay,
+  type ChatMessageBadges,
+} from "../utils/chatMessageBadges";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -843,11 +858,19 @@ export default function SessionView({
   const [linkableLoading, setLinkableLoading] = useState(false);
   const linkableLoadedProjectRef = useRef<string | null>(null);
   const [chatMacros, setChatMacros] = useState<ChatMacro[]>([]);
+  const [agentSkills, setAgentSkills] = useState<AgentSkill[]>([]);
   const [attachedMacros, setAttachedMacros] = useState<ChatMacro[]>([]);
+  const [attachedSkill, setAttachedSkill] = useState<AgentSkill | null>(null);
   const [selectedMacroIndex, setSelectedMacroIndex] = useState(0);
   const [macroDismissed, setMacroDismissed] = useState(false);
+  const [selectedSkillIndex, setSelectedSkillIndex] = useState(0);
+  const [skillDismissed, setSkillDismissed] = useState(false);
   const [composerCursor, setComposerCursor] = useState(0);
   const macroItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const skillItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [expandedSentMacros, setExpandedSentMacros] = useState<
+    Record<string, boolean>
+  >({});
   const [composerNotice, setComposerNotice] = useState<{
     message: string;
     url?: string;
@@ -1178,6 +1201,7 @@ export default function SessionView({
       attachments.length > 0 ||
       quotedSnippets.length > 0 ||
       attachedMacros.length > 0 ||
+      attachedSkill !== null ||
       browserComments.length > 0,
   );
   const isMobileCompactComposer =
@@ -2242,11 +2266,40 @@ export default function SessionView({
         : payloadOverride !== null
           ? payloadOverride.text.trim()
           : input.trim();
-    const text = composeMessageWithMacros(
-      usingOverride ? [] : attachedMacros,
-      rawText,
+    const { skill: resolvedSkill, remainingText: rawTextAfterSkill } =
+      resolveSkillInvocation(
+        usingOverride ? null : attachedSkill,
+        rawText,
+        agentSkills,
+      );
+    const currentAttachedMacros = usingOverride ? [] : attachedMacros;
+    const expandedMacroText = composeMessageWithMacros(
+      currentAttachedMacros,
+      rawTextAfterSkill,
       chatMacros,
     );
+    const { macros: sentMacroBadges, displayText: displayTextAfterMacros } =
+      resolveMacroBadgesForDisplay(
+        currentAttachedMacros,
+        rawTextAfterSkill,
+        chatMacros,
+        expandedMacroText,
+      );
+    const text = resolvedSkill
+      ? expandedMacroText
+        ? `/${resolvedSkill.name} ${expandedMacroText}`
+        : `/${resolvedSkill.name}`
+      : expandedMacroText;
+    const sentChatBadges: ChatMessageBadges = {};
+    if (resolvedSkill) {
+      sentChatBadges.skill = {
+        name: resolvedSkill.name,
+        description: resolvedSkill.description || undefined,
+      };
+    }
+    if (sentMacroBadges.length > 0) {
+      sentChatBadges.macros = sentMacroBadges;
+    }
     const pendingAttachments =
       stringOverride !== null
         ? []
@@ -2621,6 +2674,7 @@ export default function SessionView({
         setAttachments([]);
         setQuotedSnippets([]);
         setAttachedMacros([]);
+        setAttachedSkill(null);
         setBrowserComments([]);
         setFileResults([]);
         setSlashDismissed(false);
@@ -2639,6 +2693,7 @@ export default function SessionView({
       setAttachments([]);
       setQuotedSnippets([]);
       setAttachedMacros([]);
+      setAttachedSkill(null);
       setBrowserComments([]);
       setFileResults([]);
       if (isMobileViewport) {
@@ -2744,8 +2799,14 @@ export default function SessionView({
       setPendingParentContext(null);
     }
 
+    const displayCombinedText = quoteBlock
+      ? displayTextAfterMacros
+        ? `${quoteBlock}\n\n${displayTextAfterMacros}`
+        : quoteBlock
+      : displayTextAfterMacros;
+
     const displayText =
-      combinedText ||
+      displayCombinedText ||
       pendingAttachments
         .map((a) =>
           isImageAttachment(a)
@@ -2794,7 +2855,7 @@ export default function SessionView({
 
     const persistedUserContent = encodeBrowserCommentsForMessage(
       pendingBrowserComments,
-      displayText,
+      encodeChatBadgesForMessage(sentChatBadges, displayText),
     );
 
     const turnSessionId = session.id;
@@ -3059,6 +3120,7 @@ export default function SessionView({
     hasNewSession: Boolean(onNewSession),
     hasResume: Boolean(onResumeSession),
     hasSourceControl: Boolean(session.project_id),
+    agentSkills,
   });
   const matchingSlashCommands = slashMatch
     ? allSlashCommands.filter((cmd) =>
@@ -3138,6 +3200,27 @@ export default function SessionView({
       window.removeEventListener(CHAT_MACROS_CHANGED_EVENT, loadMacros);
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadAgentSkills = () => {
+      const req = listAgentSkills?.(session.project_id ?? null);
+      if (!req) return;
+      req
+        .then((rows) => {
+          if (!cancelled) setAgentSkills(Array.isArray(rows) ? rows : []);
+        })
+        .catch(() => {
+          if (!cancelled) setAgentSkills([]);
+        });
+    };
+    loadAgentSkills();
+    window.addEventListener(AGENT_SKILLS_CHANGED_EVENT, loadAgentSkills);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(AGENT_SKILLS_CHANGED_EVENT, loadAgentSkills);
+    };
+  }, [session.project_id]);
 
   useEffect(() => {
     if (!composerNotice) return;
@@ -3420,6 +3503,50 @@ export default function SessionView({
     });
   };
 
+  const activeSkillToken =
+    !isSlashOpen && !isMentionOpen && !isMacroOpen
+      ? findActiveSkillToken(input, composerCursor)
+      : null;
+  const matchingSkills = activeSkillToken
+    ? filterAgentSkills(agentSkills, activeSkillToken.query)
+    : [];
+  const isSkillOpen =
+    activeSkillToken !== null &&
+    !skillDismissed &&
+    matchingSkills.length > 0;
+
+  useEffect(() => {
+    setSelectedSkillIndex(0);
+  }, [activeSkillToken?.query, matchingSkills.length]);
+
+  useEffect(() => {
+    if (!isSkillOpen) return;
+    skillItemRefs.current[selectedSkillIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isSkillOpen, selectedSkillIndex]);
+
+  const selectSkillItem = (skill: AgentSkill) => {
+    if (!activeSkillToken) return;
+    const { nextInput, nextCursor } = stripActiveSkillToken(
+      input,
+      activeSkillToken,
+    );
+    setInput(nextInput);
+    setComposerCursor(nextCursor);
+    setAttachedSkill(skill);
+    setSelectedSkillIndex(0);
+    setSkillDismissed(true);
+    composerInputRef.current?.focus();
+    requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
   useEffect(() => {
     if (mentionQuery === null) {
       setFileResults([]);
@@ -3570,6 +3697,35 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setMacroDismissed(true);
+        composerInputRef.current?.focus();
+        return;
+      }
+    }
+    if (isSkillOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedSkillIndex((prev) => (prev + 1) % matchingSkills.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedSkillIndex(
+          (prev) => (prev - 1 + matchingSkills.length) % matchingSkills.length,
+        );
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        const target =
+          matchingSkills[selectedSkillIndex] ?? matchingSkills[0];
+        if (!target) return;
+        e.preventDefault();
+        e.stopPropagation();
+        selectSkillItem(target);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSkillDismissed(true);
         composerInputRef.current?.focus();
         return;
       }
@@ -4669,7 +4825,7 @@ export default function SessionView({
               )}
               {!compact && (
                 <p className="text-[11px] text-muted-foreground/70">
-                  Type / for commands · @ to mention files · ! for macros
+                  Type / for commands · @ to mention files · ! for macros · $ for skills
                 </p>
               )}
             </div>
@@ -5040,11 +5196,25 @@ export default function SessionView({
               {msg.role === "user" ? (
                 (() => {
                   const msgAttachments = parseMessageAttachments(msg.attachments);
-                  const { comments: msgComments, cleanContent } =
+                  const { comments: msgComments, cleanContent: afterComments } =
                     parseBrowserCommentsFromMessage(msg.content);
+                  const parsedBadges = parseChatBadgesFromMessage(afterComments);
+                  const legacySkill = parsedBadges.badges
+                    ? { skill: null, cleanContent: parsedBadges.cleanContent }
+                    : parseLegacySkillSlashMessage(afterComments, agentSkills);
+                  const msgBadges: ChatMessageBadges | null =
+                    parsedBadges.badges ??
+                    (legacySkill.skill ? { skill: legacySkill.skill } : null);
+                  const cleanContent = parsedBadges.badges
+                    ? parsedBadges.cleanContent
+                    : legacySkill.cleanContent;
+                  const hasBadges = Boolean(
+                    msgBadges?.skill || (msgBadges?.macros?.length ?? 0) > 0,
+                  );
                   const isCommentOnly =
                     msgComments.length > 0 &&
                     !cleanContent &&
+                    !hasBadges &&
                     msgAttachments.length === 0;
                   return (
                     <div
@@ -5131,6 +5301,86 @@ export default function SessionView({
                                 )}
                                 <Download className="h-3 w-3 shrink-0 opacity-80" />
                               </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {hasBadges && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {msgBadges?.skill && (
+                              <span
+                                title={
+                                  msgBadges.skill.description ||
+                                  `Skill: ${msgBadges.skill.name}`
+                                }
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-violet-500/35 bg-violet-500/15 text-violet-600 dark:text-violet-300 text-xs font-mono font-medium max-w-full"
+                              >
+                                <Sparkles className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  ${msgBadges.skill.name}
+                                </span>
+                              </span>
+                            )}
+                            {msgBadges?.macros?.map((macro, macroIdx) => {
+                              const expandKey = `${msg.id}:${macroIdx}`;
+                              const isExpanded = Boolean(
+                                expandedSentMacros[expandKey],
+                              );
+                              return (
+                                <button
+                                  key={`${macro.trigger}-${macroIdx}`}
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  title={
+                                    macro.description
+                                      ? `${macro.description} — Click to view sent text`
+                                      : "Click to view sent macro text"
+                                  }
+                                  onClick={() =>
+                                    setExpandedSentMacros((prev) => ({
+                                      ...prev,
+                                      [expandKey]: !prev[expandKey],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-primary/30 bg-primary/15 hover:bg-primary/20 text-primary text-xs font-mono font-medium transition-colors max-w-full cursor-pointer"
+                                >
+                                  <Zap className="h-3 w-3 shrink-0 opacity-85" />
+                                  <span className="truncate">
+                                    !{macro.trigger}
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+                                  ) : (
+                                    <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {msgBadges?.macros?.map((macro, macroIdx) => {
+                            const expandKey = `${msg.id}:${macroIdx}`;
+                            if (!expandedSentMacros[expandKey]) return null;
+                            return (
+                              <div
+                                key={`expanded-${macro.trigger}-${macroIdx}`}
+                                className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-2 text-xs space-y-1 text-left"
+                              >
+                                <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                                  <Zap className="h-3 w-3 text-primary shrink-0" />
+                                  <span className="font-mono text-foreground">
+                                    !{macro.trigger}
+                                  </span>
+                                  {macro.description && (
+                                    <span className="truncate">
+                                      — {macro.description}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-foreground/90 whitespace-pre-wrap break-words">
+                                  {macro.expandedText}
+                                </div>
+                              </div>
                             );
                           })}
                         </div>
@@ -6022,7 +6272,7 @@ export default function SessionView({
                             : "hover:bg-accent/60",
                         )}
                       >
-                        <span className="font-mono font-medium flex items-center gap-1.5">
+                        <span className="font-mono font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0">
                           /{cmd.name}
                           {cmd.source === "config" && (
                             <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-sans font-semibold">
@@ -6037,6 +6287,11 @@ export default function SessionView({
                           {cmd.source === "agent" && (
                             <span className="px-1 py-0.5 rounded bg-muted text-muted-foreground text-[9px] font-sans font-semibold">
                               Agent
+                            </span>
+                          )}
+                          {cmd.source === "skill" && (
+                            <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[9px] font-sans font-semibold">
+                              Skill
                             </span>
                           )}
                         </span>
@@ -6104,6 +6359,63 @@ export default function SessionView({
                     <span className="text-[11px] text-muted-foreground truncate max-w-[45%]">
                       {macro.template}
                     </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {isSkillOpen && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
+            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                <Sparkles className="h-3 w-3 text-violet-500" />
+                Agent Skills
+              </span>
+              <span className="text-[10px] font-mono text-muted-foreground">
+                ({matchingSkills.length})
+              </span>
+            </div>
+            <div
+              role="listbox"
+              aria-label="Agent skills"
+              className="max-h-56 overflow-y-auto p-1"
+            >
+              {matchingSkills.map((skill, idx) => {
+                const isSelected = idx === selectedSkillIndex;
+                return (
+                  <button
+                    key={skill.skillKey}
+                    ref={(el) => {
+                      skillItemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setSelectedSkillIndex(idx)}
+                    onClick={() => selectSkillItem(skill)}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                      isSelected
+                        ? "bg-accent text-accent-foreground"
+                        : "hover:bg-accent/60",
+                    )}
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono font-semibold text-violet-600 dark:text-violet-400 whitespace-nowrap">
+                        ${skill.name}
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[9px] font-sans font-semibold shrink-0">
+                        {skill.scope === "project" ? "Project" : "Global"}
+                      </span>
+                    </div>
+                    {skill.description && (
+                      <span className="text-[11px] text-muted-foreground truncate">
+                        {skill.description}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -6254,12 +6566,32 @@ export default function SessionView({
               </button>
             </div>
           )}
-          {attachedMacros.length > 0 && (
+          {(attachedSkill !== null || attachedMacros.length > 0) && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+              {attachedSkill && (
+                <div
+                  key={attachedSkill.skillKey}
+                  title={attachedSkill.description || attachedSkill.name}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-400 text-xs max-w-[260px]"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0 opacity-85" />
+                  <span className="font-mono font-medium truncate">
+                    ${attachedSkill.name}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove skill $${attachedSkill.name}`}
+                    onClick={() => setAttachedSkill(null)}
+                    className="hover:text-foreground shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
               {attachedMacros.map((macro) => (
                 <div
                   key={macro.id}
-                  title={macro.template}
+                  title={macro.description || macro.template}
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[240px]"
                 >
                   <Zap className="h-3 w-3 shrink-0 opacity-80" />
@@ -6435,6 +6767,7 @@ export default function SessionView({
                 setMentionDismissed(false);
                 setSlashDismissed(false);
                 setMacroDismissed(false);
+                setSkillDismissed(false);
               }}
               onClick={(e) => {
                 setComposerCursor(
@@ -6503,6 +6836,7 @@ export default function SessionView({
                   attachments.length > 0 ||
                   quotedSnippets.length > 0 ||
                   attachedMacros.length > 0 ||
+                  attachedSkill !== null ||
                   browserComments.length > 0,
               ) && (
                 <Button
@@ -6797,6 +7131,7 @@ export default function SessionView({
                       attachments.length > 0 ||
                       quotedSnippets.length > 0 ||
                       attachedMacros.length > 0 ||
+                      attachedSkill !== null ||
                       browserComments.length > 0,
                   ) && (
                     <Button

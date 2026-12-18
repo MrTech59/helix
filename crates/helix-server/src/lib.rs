@@ -751,6 +751,64 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::delete_skill(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        "list_agent_skills" => {
+            let res = service::list_agent_skills(db, opt_str_arg(args, "projectId")).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_agent_skill" => {
+            let res = service::get_agent_skill(
+                db,
+                str_arg(args, "skillKey")?,
+                opt_str_arg(args, "projectId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_agent_skill" => {
+            let input: helix_core::skills::SaveAgentSkillInput = serde_json::from_value(
+                args.get("input")
+                    .cloned()
+                    .ok_or_else(|| "missing required key input".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::save_agent_skill(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_agent_skill" => {
+            let scope: helix_core::skills::SkillScope = serde_json::from_value(
+                args.get("scope")
+                    .cloned()
+                    .ok_or_else(|| "missing required key scope".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            service::delete_agent_skill(
+                db,
+                scope,
+                str_arg(args, "name")?,
+                opt_str_arg(args, "projectId"),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "set_agent_skill_enabled" => {
+            service::set_agent_skill_enabled(
+                db,
+                str_arg(args, "skillKey")?,
+                bool_arg(args, "enabled")?,
+                opt_str_arg(args, "projectId"),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "get_agent_skills_catalog_injection_enabled" => {
+            let res = service::get_agent_skills_catalog_injection_enabled(db).await;
+            Ok(json!(res))
+        }
+        "set_agent_skills_catalog_injection_enabled" => {
+            service::set_agent_skills_catalog_injection_enabled(db, bool_arg(args, "enabled")?)
+                .await?;
+            Ok(Value::Null)
+        }
         "create_session" => {
             let res = service::create_session(
                 db,

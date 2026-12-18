@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   AcpListedSession,
+  AgentSkill,
   AvailableCommand,
   Session,
   SessionConfigOption,
@@ -295,5 +296,60 @@ describe("slashCommands", () => {
       ),
     ).toEqual(["PR #2"]);
     expect(parseSlashLinkAutocomplete("/other 1", items)).toBeNull();
+  });
+
+  it("filters agent-advertised skills out of slash commands so skills stay in the $ picker", () => {
+    const makeSkill = (overrides: Partial<AgentSkill>): AgentSkill => ({
+      skillKey: "global:agents:default",
+      name: "default",
+      description: "Default skill",
+      scope: "global",
+      source: "agents",
+      isWritable: true,
+      enabled: true,
+      shadowedBy: null,
+      filePath: "/home/.agents/skills/default/SKILL.md",
+      baseDir: "/home/.agents/skills/default",
+      paths: [],
+      metadata: {},
+      disableModelInvocation: false,
+      resources: { scripts: [], references: [], assets: [] },
+      warnings: [],
+      ...overrides,
+    });
+
+    const availableCommands: AvailableCommand[] = [
+      { name: "deploy", description: "Native agent deploy command" },
+      { name: "compact", description: "Compact conversation" },
+    ];
+
+    const agentSkills: AgentSkill[] = [
+      makeSkill({
+        skillKey: "project:agents:code-review",
+        name: "code-review",
+        description: "Review pull requests",
+        scope: "project",
+      }),
+      makeSkill({
+        skillKey: "global:agents:deploy",
+        name: "deploy",
+        description: "Skill version of deploy",
+      }),
+    ];
+
+    const items = buildSlashCommands({
+      availableCommands,
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      agentSkills,
+    });
+
+    const byName = new Map(items.map((item) => [item.name, item]));
+    // Non-skill native agent command stays in /
+    expect(byName.get("compact")?.source).toBe("agent");
+    // Skills (including agent-advertised duplicates) are excluded from /
+    expect(byName.has("code-review")).toBe(false);
+    expect(byName.has("deploy")).toBe(false);
   });
 });

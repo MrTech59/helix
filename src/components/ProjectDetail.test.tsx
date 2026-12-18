@@ -18,6 +18,13 @@ vi.mock("../api", () => ({
   getProjectDevinConfig: vi.fn().mockResolvedValue(null),
   getProjectSourceControl: vi.fn().mockResolvedValue(null),
   listAgentConnections: vi.fn(),
+  listAgentSkills: vi.fn().mockResolvedValue([]),
+  getAgentSkill: vi.fn(),
+  saveAgentSkill: vi.fn(),
+  deleteAgentSkill: vi.fn(),
+  setAgentSkillEnabled: vi.fn(),
+  getAgentSkillsCatalogInjectionEnabled: vi.fn().mockResolvedValue(false),
+  setAgentSkillsCatalogInjectionEnabled: vi.fn().mockResolvedValue(undefined),
   listDevinOrgResources: vi.fn().mockResolvedValue({
     repositories: [],
     playbooks: [],
@@ -59,6 +66,7 @@ describe("ProjectDetail", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.listSkillsForProject).mockResolvedValue([]);
+    vi.mocked(api.listAgentSkills).mockResolvedValue([]);
     vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
     vi.mocked(api.listPermissionRules).mockResolvedValue([]);
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
@@ -393,5 +401,47 @@ describe("ProjectDetail", () => {
 
     const actionsGroup = screen.getByRole("button", { name: "New chat" }).parentElement!;
     expect(actionsGroup.className).toContain("flex-wrap");
+  });
+
+  it("renders Agent Skills panel alongside Reusable Skills on the Instructions & Skills tab", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAgentSkills).mockResolvedValue([
+      {
+        skillKey: "project:agents:code-review",
+        name: "code-review",
+        description: "Review diffs",
+        scope: "project",
+        source: "agents",
+        isWritable: true,
+        enabled: true,
+        shadowedBy: null,
+        filePath: "C:\\temp\\.agents\\skills\\code-review\\SKILL.md",
+        baseDir: "C:\\temp\\.agents\\skills\\code-review",
+        paths: [],
+        metadata: {},
+        disableModelInvocation: false,
+        resources: { scripts: [], references: [], assets: [] },
+        warnings: [],
+      },
+    ]);
+
+    render(
+      <ProjectDetail
+        project={project}
+        onProjectUpdated={vi.fn()}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("tab", { name: /Instructions & Skills/i }),
+    );
+
+    expect(
+      await screen.findByText("Agent Skills (SKILL.md)"),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("/code-review")).toBeInTheDocument();
+    expect(screen.getByText("Reusable Skills")).toBeInTheDocument();
   });
 });

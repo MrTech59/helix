@@ -298,6 +298,8 @@ pub struct SessionNewResult {
     pub models: Option<Value>,
     #[serde(default)]
     pub modes: Option<Value>,
+    #[serde(default)]
+    pub available_commands: Vec<AvailableCommand>,
 }
 
 impl SessionNewResult {

@@ -13,6 +13,7 @@ import type {
   AgentAuthMethodInfo,
   AgentAuthStateEvent,
   AgentConnection,
+  AgentSkill,
   AgentTestResult,
   AppControlConfig,
   AuthProbeResult,
@@ -64,6 +65,7 @@ import type {
   PullRequestListFilter,
   PullRequestPage,
   PullRequestSummary,
+  SaveAgentSkillInput,
   SecretMetadata,
   SecretStoreInfo,
   SecretSummary,
@@ -72,6 +74,7 @@ import type {
   SessionLiveState,
   SessionSourceControlLink,
   Skill,
+  SkillScope,
   SourceControlConfig,
   StartTeamworkRunInput,
   SubagentActivitySnapshot,
@@ -162,6 +165,52 @@ export const updateSkill = (
 
 export const deleteSkill = (id: string): Promise<void> =>
   invoke("delete_skill", { id });
+
+// Agent Skills (agentskills.io SKILL.md)
+export const listAgentSkills = (
+  projectId?: string | null,
+): Promise<AgentSkill[]> =>
+  invoke("list_agent_skills", { projectId: projectId ?? null });
+
+export const getAgentSkill = (
+  skillKey: string,
+  projectId?: string | null,
+): Promise<AgentSkill> =>
+  invoke("get_agent_skill", { skillKey, projectId: projectId ?? null });
+
+export const saveAgentSkill = (
+  input: SaveAgentSkillInput,
+): Promise<AgentSkill> => invoke("save_agent_skill", { input });
+
+export const deleteAgentSkill = (
+  scope: SkillScope,
+  name: string,
+  projectId?: string | null,
+): Promise<void> =>
+  invoke("delete_agent_skill", {
+    scope,
+    name,
+    projectId: projectId ?? null,
+  });
+
+export const setAgentSkillEnabled = (
+  skillKey: string,
+  enabled: boolean,
+  projectId?: string | null,
+): Promise<void> =>
+  invoke("set_agent_skill_enabled", {
+    skillKey,
+    enabled,
+    projectId: projectId ?? null,
+  });
+
+export const getAgentSkillsCatalogInjectionEnabled = (): Promise<boolean> =>
+  invoke("get_agent_skills_catalog_injection_enabled");
+
+export const setAgentSkillsCatalogInjectionEnabled = (
+  enabled: boolean,
+): Promise<void> =>
+  invoke("set_agent_skills_catalog_injection_enabled", { enabled });
 
 // Sessions
 export const createSession = (
