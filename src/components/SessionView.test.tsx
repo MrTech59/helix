@@ -5522,5 +5522,217 @@ describe("SessionView", () => {
         screen.queryByRole("dialog", { name: "pasted.png" }),
       ).not.toBeInTheDocument();
     });
+
+    it("clears running liveSubagents and stops loading activity when sendPrompt rejects with no persisted error message", async () => {
+      const user = userEvent.setup();
+      let promptUpdateHandler: ((event: { payload: Record<string, unknown> }) => void) | null =
+        null;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateHandler = cb as unknown as (event: {
+            payload: Record<string, unknown>;
+          }) => void;
+        }
+        return () => {};
+      });
+
+      let rejectPrompt!: (err: Error) => void;
+      vi.mocked(api.sendPrompt).mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            rejectPrompt = reject;
+          }),
+      );
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        isRunning: false,
+        startedAtMs: 0,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        subagents: [],
+        plan: [],
+        compactions: [],
+      });
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "u1",
+          session_id: "s1",
+          role: "user",
+          content: "Spawn helper",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      const onActivityChange = vi.fn();
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          onActivityChange={onActivityChange}
+        />,
+      );
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+      await user.type(composer, "Spawn helper");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalled();
+      });
+
+      // Emit a running subagent update during the turn
+      act(() => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: "s1",
+            type: "subagentUpdate",
+            subagent: {
+              sessionId: "child-err-1",
+              title: "Helper",
+              status: "running",
+            },
+          },
+        });
+      });
+
+      // Reject sendPrompt without an error/assistant message in DB
+      await act(async () => {
+        rejectPrompt(new Error("Transport closed"));
+      });
+
+      await waitFor(() => {
+        const lastCall =
+          onActivityChange.mock.calls[onActivityChange.mock.calls.length - 1]?.[0];
+        expect(lastCall).toMatchObject({
+          isLoading: false,
+          isPromptLoading: false,
+        });
+      });
+    });
+
+    it("preserves completed tool call status when a partial tool_call_update arrives without status", async () => {
+      let promptUpdateHandler: ((event: { payload: Record<string, unknown> }) => void) | null =
+        null;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateHandler = cb as unknown as (event: {
+            payload: Record<string, unknown>;
+          }) => void;
+        }
+        return () => {};
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await screen.findByPlaceholderText("Type a message...");
+
+      act(() => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: "s1",
+            type: "toolCall",
+            toolCallId: "tc-partial-1",
+            name: "invoke_subagent",
+            title: "Run invoke_subagent",
+            status: "completed",
+            command: JSON.stringify({
+              Role: "Audit Worker",
+              TypeName: "research",
+              Prompt: "Check files",
+            }),
+          },
+        });
+        // Out-of-order / partial update with empty status and pending status
+        promptUpdateHandler?.({
+          payload: {
+            session_id: "s1",
+            type: "toolCall",
+            toolCallId: "tc-partial-1",
+            name: "invoke_subagent",
+            title: "Run invoke_subagent",
+            status: "",
+          },
+        });
+        promptUpdateHandler?.({
+          payload: {
+            session_id: "s1",
+            type: "toolCall",
+            toolCallId: "tc-partial-1",
+            name: "invoke_subagent",
+            title: "Run invoke_subagent",
+            status: "pending",
+          },
+        });
+      });
+
+      // The subagent status indicator should NOT show any running count
+      await waitFor(() => {
+        expect(screen.queryByText(/1 running/i)).not.toBeInTheDocument();
+      });
+    });
+
+    it("stops polling readSwarmMembers when idle and all swarm members are waiting or completed", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(api.listMessagesForSession).mockResolvedValue([
+          {
+            id: "m-swarm",
+            session_id: "s1",
+            role: "tool",
+            content: JSON.stringify({
+              toolCallId: "tc-swarm-idle",
+              name: "swarm",
+              title: "swarm",
+              status: "completed",
+              command: JSON.stringify({
+                action: "add",
+                name: "backend",
+                brief: "Audit",
+              }),
+            }),
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ]);
+        vi.mocked(api.readSwarmMembers).mockResolvedValue([
+          {
+            name: "backend",
+            role: "worker",
+            conversationId: "conv-backend-1",
+            status: "waiting",
+          },
+        ]);
+
+        render(
+          <SessionView
+            session={{ ...baseSession, acp_session_id: "acp-root-idle" }}
+            onBack={vi.fn()}
+          />,
+        );
+
+        // Flush initial effects & microtasks
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+        });
+        const initialCalls = vi.mocked(api.readSwarmMembers).mock.calls.length;
+        expect(initialCalls).toBeGreaterThanOrEqual(1);
+
+        // Advance past the single 1500ms post-idle late-flush re-poll
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+        });
+        const afterLateFlushCalls =
+          vi.mocked(api.readSwarmMembers).mock.calls.length;
+
+        // Advancing another 15s should NOT trigger any further polling
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(vi.mocked(api.readSwarmMembers).mock.calls.length).toBe(
+          afterLateFlushCalls,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

@@ -846,4 +846,160 @@ describe("SubagentPanel", () => {
     expect(container.querySelector(".animate-spin")).toBeNull();
     expect(container.querySelector(".text-emerald-400")).not.toBeNull();
   });
+
+  it("marks targeted swarm workers as killed when swarm(action: 'kill') tool call is recorded", () => {
+    const messages: Message[] = [
+      {
+        id: "m-add-1",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-add-1",
+          name: "swarm",
+          title: "swarm",
+          status: "completed",
+          command: JSON.stringify({
+            action: "add",
+            name: "backend",
+            brief: "Audit backend",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-add-2",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-add-2",
+          name: "swarm",
+          title: "swarm",
+          status: "completed",
+          command: JSON.stringify({
+            action: "add",
+            name: "frontend",
+            brief: "Audit frontend",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m-kill-1",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-kill-1",
+          name: "swarm",
+          title: "swarm",
+          status: "completed",
+          command: JSON.stringify({
+            action: "kill",
+            name: "backend",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ];
+
+    const runs = extractSubagentRuns(messages, []);
+    expect(runs).toHaveLength(2);
+    expect(runs.find((r) => r.role === "@backend")?.status).toBe("killed");
+    expect(runs.find((r) => r.role === "@frontend")?.status).toBe("completed");
+  });
+
+  it("does not force synthetic swarmMembers with empty status to running when idle and allows transcript status updates", () => {
+    const idleRuns = extractSubagentRuns(
+      [],
+      [],
+      [],
+      [
+        {
+          name: "Backend Auditor",
+          role: "research",
+          conversationId: "conv-detached-1",
+          status: "",
+        },
+      ],
+      false,
+    );
+    expect(idleRuns).toHaveLength(1);
+    expect(idleRuns[0].status).toBe("completed");
+    expect(idleRuns[0].source).toBe("tool");
+
+    const activeRuns = extractSubagentRuns(
+      [],
+      [],
+      [],
+      [
+        {
+          name: "Backend Auditor",
+          role: "research",
+          conversationId: "conv-detached-1",
+          status: "",
+        },
+      ],
+      true,
+    );
+    expect(activeRuns[0].status).toBe("running");
+    expect(activeRuns[0].source).toBe("tool");
+  });
+
+  it("does not regress terminal subagent status on out-of-order non-terminal tool or stale swarmMembers updates", () => {
+    const messages: Message[] = [
+      {
+        id: "m-1",
+        session_id: "s1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-sub-1",
+          name: "invoke_subagent",
+          title: "Run invoke_subagent",
+          status: "completed",
+          command: JSON.stringify({
+            Role: "Code Reviewer",
+            TypeName: "research",
+            Prompt: "Review diff",
+          }),
+          output: JSON.stringify({
+            conversationId: "child-conv-1",
+          }),
+        }),
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    // Out-of-order live tool call with pending status must not downgrade completed
+    const runsAfterLive = extractSubagentRuns(messages, [
+      {
+        toolCallId: "tc-sub-1",
+        name: "invoke_subagent",
+        title: "Run invoke_subagent",
+        status: "pending",
+      },
+    ]);
+    expect(runsAfterLive[0].status).toBe("completed");
+
+    // Stale "running" in swarmMembers must not overwrite a terminal ACP subagent status
+    const runsAfterAcp = extractSubagentRuns(
+      [],
+      [],
+      [
+        {
+          sessionId: "child-conv-2",
+          title: "ACP Worker",
+          status: "completed",
+        },
+      ],
+      [
+        {
+          name: "ACP Worker",
+          role: "research",
+          conversationId: "child-conv-2",
+          status: "running",
+        },
+      ],
+      false,
+    );
+    expect(runsAfterAcp[0].status).toBe("completed");
+  });
 });

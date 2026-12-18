@@ -1175,9 +1175,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_swarm_members" => {
+            let root_id = str_arg(args, "rootSessionId")?;
             let res =
-                service::read_swarm_members_for_session(db, str_arg(args, "rootSessionId")?)
-                    .await?;
+                service::read_swarm_members_for_session_with_acp(db, acp, root_id).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "create_session_worktree" => {

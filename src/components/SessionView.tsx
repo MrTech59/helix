@@ -1524,11 +1524,30 @@ export default function SessionView({
             (incoming.title !== "Tool call" || !existing?.title)
               ? incoming.title
               : existing?.title ?? incoming.name ?? "Tool call";
+          const existingStatusLower = (existing?.status ?? "").toLowerCase();
+          const incomingStatusLower = (incoming.status ?? "").trim().toLowerCase();
+          const existingIsTerminal =
+            existingStatusLower === "completed" ||
+            existingStatusLower === "failed" ||
+            existingStatusLower === "error" ||
+            existingStatusLower === "cancelled" ||
+            existingStatusLower === "canceled" ||
+            existingStatusLower === "killed" ||
+            existingStatusLower === "stopped";
+          const incomingIsNonTerminal =
+            incomingStatusLower === "" ||
+            incomingStatusLower === "pending" ||
+            incomingStatusLower === "in_progress" ||
+            incomingStatusLower === "running";
+          const nextStatus =
+            existingIsTerminal && incomingIsNonTerminal
+              ? existing!.status
+              : incoming.status?.trim() || existing?.status || "pending";
           const merged: ToolCallState = {
             toolCallId: callId,
             title: nextTitle,
             name: incoming.name ?? existing?.name,
-            status: incoming.status ?? existing?.status ?? "pending",
+            status: nextStatus,
             kind: incoming.kind ?? existing?.kind,
             command:
               incoming.command && incoming.command.trim()
@@ -3007,6 +3026,9 @@ export default function SessionView({
             setError(null);
           } else {
             turnErrored = true;
+            setToolCalls([]);
+            setLiveSubagents([]);
+            setPlanEntries([]);
             const refreshed = await listMessagesForSession(turnSessionId);
             setMessages(refreshed);
             const last = refreshed[refreshed.length - 1];
@@ -3014,9 +3036,6 @@ export default function SessionView({
               (last && (last.role === "error" || last.role === "assistant")) ||
               Boolean(getPendingQueueState(turnSessionId).priorityId)
             ) {
-              setToolCalls([]);
-              setLiveSubagents([]);
-              setPlanEntries([]);
               setError(null);
             } else {
               setError(String(e));
@@ -3024,6 +3043,9 @@ export default function SessionView({
           }
         } catch {
           turnErrored = true;
+          setToolCalls([]);
+          setLiveSubagents([]);
+          setPlanEntries([]);
           if (getPendingQueueState(turnSessionId).priorityId) {
             setError(null);
           } else {
@@ -4151,26 +4173,33 @@ export default function SessionView({
   }, [selectionAction, agentHasBtw, onBtwQuestion]);
   const hasChildWorkHint =
     swarmMembers.length > 0 ||
+    liveSubagents.length > 0 ||
     toolCalls.some((tc) => {
       const n = (tc.name ?? "").toLowerCase();
+      const t = (tc.title ?? "").toLowerCase();
       return (
         n === "swarm" ||
         n === "task" ||
         n === "wait" ||
-        n.includes("invoke_subagent")
+        n.includes("invoke_subagent") ||
+        /\bswarm\b/.test(t) ||
+        t.includes("invoke_subagent") ||
+        t === "task" ||
+        t === "wait"
       );
     }) ||
     messages.some(
       (m) =>
-        m.role === "tool" &&
-        (m.content.includes('"swarm"') ||
-          m.content.includes('"name":"swarm"') ||
-          m.content.includes('"name":"task"') ||
-          m.content.includes('"name":"wait"') ||
-          m.content.includes("invoke_subagent")),
+        m.role === "subagent" ||
+        (m.role === "tool" &&
+          (m.content.includes('"swarm"') ||
+            m.content.includes('"name":"swarm"') ||
+            m.content.includes('"name":"task"') ||
+            m.content.includes('"name":"wait"') ||
+            m.content.includes("invoke_subagent"))),
     );
-  const hasActiveSwarmMembers = swarmMembers.some(
-    (m) => m.status === "running" || m.status === "waiting",
+  const hasRunningSwarmMembers = swarmMembers.some(
+    (m) => m.status === "running",
   );
 
   useEffect(() => {
@@ -4179,17 +4208,21 @@ export default function SessionView({
     if (!isLoading && !hasChildWorkHint) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let didPostIdlePoll = false;
 
     const poll = async () => {
       try {
         const next = await readSwarmMembers(rootAcpId);
         if (cancelled) return;
         setSwarmMembers(next);
-        const stillActive =
-          isLoading ||
-          next.some((m) => m.status === "running" || m.status === "waiting");
-        if (stillActive) {
-          timer = setTimeout(poll, isLoading ? 1500 : 3000);
+        const anyRunning = next.some((m) => m.status === "running");
+        if (isLoading) {
+          timer = setTimeout(poll, 1500);
+        } else if (anyRunning) {
+          timer = setTimeout(poll, 3000);
+        } else if (!didPostIdlePoll) {
+          didPostIdlePoll = true;
+          timer = setTimeout(poll, 1500);
         }
       } catch {
         // ignore if agent does not use swarm/subagent roster
@@ -4201,7 +4234,7 @@ export default function SessionView({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasActiveSwarmMembers]);
+  }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasRunningSwarmMembers]);
 
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
   let lastUserMessageIndex = -1;
@@ -4216,6 +4249,7 @@ export default function SessionView({
     toolCalls,
     liveSubagents,
     swarmMembers,
+    isLoading,
   );
   const runningSubagentCount = subagentRuns.filter((r) =>
     ["running", "pending", "in_progress"].includes(r.status.toLowerCase()),

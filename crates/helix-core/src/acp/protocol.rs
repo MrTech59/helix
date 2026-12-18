@@ -601,12 +601,27 @@ pub fn normalize_subagent_status(state: &SubagentStateSnapshot) -> (&'static str
         _ => None,
     };
 
-    let status = if state.state == "running" || state.state == "requires_action" {
+    let state_lower = state.state.trim().to_ascii_lowercase();
+    let status = if matches!(
+        state_lower.as_str(),
+        "running" | "requires_action" | "in_progress" | "pending" | "working"
+    ) {
         "running"
-    } else if state.stop_reason.as_deref() == Some("error") || unfinished_message.is_some() {
+    } else if state_lower == "waiting" {
+        "waiting"
+    } else if state.stop_reason.as_deref() == Some("error")
+        || unfinished_message.is_some()
+        || matches!(state_lower.as_str(), "failed" | "error")
+    {
         "failed"
-    } else if state.stop_reason.as_deref() == Some("cancelled") || state.state == "unknown" {
+    } else if state.stop_reason.as_deref() == Some("cancelled")
+        || matches!(state_lower.as_str(), "unknown" | "cancelled" | "canceled")
+    {
         "cancelled"
+    } else if state_lower == "killed" {
+        "killed"
+    } else if state_lower == "stopped" {
+        "stopped"
     } else {
         "completed"
     };
@@ -856,6 +871,18 @@ fn parse_subagent_state(obj: &Value) -> Option<Option<SubagentStateSnapshot>> {
     match obj.get("state") {
         None => None,
         Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(Some(SubagentStateSnapshot {
+                    state: trimmed.to_string(),
+                    stop_reason: None,
+                    error: None,
+                }))
+            }
+        }
         Some(Value::Object(map)) => {
             let state = map.get("state").and_then(|v| v.as_str())?.to_string();
             let stop_reason = map
@@ -1238,10 +1265,15 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                         title = inf_name.to_string();
                     }
                 }
+                let default_status = if kind == "tool_call_update" {
+                    ""
+                } else {
+                    "pending"
+                };
                 let status = update
                     .get("status")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("pending")
+                    .unwrap_or(default_status)
                     .to_string();
                 let kind = update
                     .get("kind")

@@ -5,8 +5,10 @@ use helix_core::acp::protocol::{
 use helix_core::db::init_db_at;
 use helix_core::service::{
     append_subagent_output, apply_subagent_prompt, apply_subagent_update,
-    parse_detached_subagent_json, parse_omp_subagent_transcript_jsonl, parse_swarm_members_json,
-    read_swarm_members_for_session, PersistedSubagent, SwarmMemberSnapshot,
+    finalize_turn_subagents, finalize_turn_tool_calls, parse_detached_subagent_json,
+    parse_omp_subagent_transcript_jsonl, parse_subagent_transcript_jsonl,
+    parse_swarm_members_json, read_swarm_members_for_session, reconcile_swarm_member_status,
+    PersistedSubagent, PersistedToolCall, SwarmMemberSnapshot,
 };
 use serde_json::json;
 
@@ -618,4 +620,326 @@ fn parses_devin_and_copilot_subagent_notifications() {
         }
         other => panic!("expected SubagentUpdate, got {:?}", other),
     }
+}
+
+#[test]
+fn parse_subagent_transcript_handles_swarm_waiting_message_sent_and_step_overwrites() {
+    // 1. Swarm worker ending with GENERIC "Waiting for a message..." -> "waiting"
+    let swarm_waiting_raw = [
+        json!({
+            "step_index": 69,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{"name": "post_message", "args": {"text": "audit done"}}]
+        })
+        .to_string(),
+        json!({
+            "step_index": 70,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "{\"status\":\"posted\",\"seq\":6}"
+        })
+        .to_string(),
+        json!({
+            "step_index": 71,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Waiting for a message that calls on you by name, or on @all posted after #4."
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    let snap = parse_subagent_transcript_jsonl("worker-1", &swarm_waiting_raw);
+    assert_eq!(snap.status, "waiting");
+
+    // 2. Subagent ending with GENERIC "Message sent to ..." -> "done"
+    let sent_raw = [
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "RUNNING",
+            "tool_calls": [{"name": "send_message", "args": {"to": "parent"}}]
+        })
+        .to_string(),
+        // Step 1 updated to DONE later in transcript -> clears active status
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{"name": "send_message", "args": {"to": "parent"}}]
+        })
+        .to_string(),
+        json!({
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Message sent to parent-session"
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    let snap_sent = parse_subagent_transcript_jsonl("sub-1", &sent_raw);
+    assert_eq!(snap_sent.status, "done");
+
+    // 3. Empty final PLANNER_RESPONSE with tool_calls: [] and status: DONE -> "done"
+    let empty_final_raw = [
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "thinking": "All set.",
+            "content": "",
+            "tool_calls": []
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    let snap_empty = parse_subagent_transcript_jsonl("sub-2", &empty_final_raw);
+    assert_eq!(snap_empty.status, "done");
+
+    // 4. Still running when last step is PLANNER_RESPONSE with pending tool_calls
+    let still_running_raw = [
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{"name": "read_file", "args": {"path": "a.rs"}}]
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    let snap_running = parse_subagent_transcript_jsonl("sub-3", &still_running_raw);
+    assert_eq!(snap_running.status, "running");
+}
+
+#[test]
+fn reconcile_swarm_member_status_reconciles_stale_running_and_empty_statuses() {
+    // Stale "running" from members.json when session is idle -> "completed" or "waiting"
+    assert_eq!(
+        reconcile_swarm_member_status("running", Some("running"), false),
+        "completed"
+    );
+    assert_eq!(
+        reconcile_swarm_member_status("running", Some("waiting"), false),
+        "waiting"
+    );
+    assert_eq!(
+        reconcile_swarm_member_status("running", None, false),
+        "completed"
+    );
+    // Active turn keeps "running"
+    assert_eq!(
+        reconcile_swarm_member_status("running", Some("waiting"), true),
+        "running"
+    );
+
+    // Detached SUBAGENT_STATE_ALIVE / OMP empty status uses transcript + session_is_active
+    assert_eq!(
+        reconcile_swarm_member_status("", Some("done"), true),
+        "completed"
+    );
+    assert_eq!(
+        reconcile_swarm_member_status("", Some("waiting"), true),
+        "waiting"
+    );
+    assert_eq!(
+        reconcile_swarm_member_status("", Some("running"), true),
+        "running"
+    );
+    assert_eq!(
+        reconcile_swarm_member_status("", Some("running"), false),
+        "completed"
+    );
+    assert_eq!(reconcile_swarm_member_status("", None, false), "completed");
+    assert_eq!(reconcile_swarm_member_status("", None, true), "running");
+
+    // Explicit terminal statuses are preserved
+    assert_eq!(
+        reconcile_swarm_member_status("killed", Some("running"), true),
+        "killed"
+    );
+    assert_eq!(
+        reconcile_swarm_member_status("stopped", Some("running"), true),
+        "stopped"
+    );
+}
+
+#[test]
+fn partial_tool_call_update_omitting_status_emits_empty_status() {
+    let partial = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "content": [{"type": "content", "content": {"type": "text", "text": "output"}}]
+            }
+        }
+    })
+    .to_string();
+
+    match parse_session_update_notification(&partial) {
+        Some(SessionUpdate::ToolCall {
+            tool_call_id,
+            status,
+            ..
+        }) => {
+            assert_eq!(tool_call_id, "tc-1");
+            assert_eq!(status, "");
+        }
+        other => panic!("expected ToolCall, got {:?}", other),
+    }
+
+    let initial = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-2",
+                "name": "invoke_subagent"
+            }
+        }
+    })
+    .to_string();
+
+    match parse_session_update_notification(&initial) {
+        Some(SessionUpdate::ToolCall { status, .. }) => {
+            assert_eq!(status, "pending");
+        }
+        other => panic!("expected ToolCall, got {:?}", other),
+    }
+}
+
+#[test]
+fn parses_string_subagent_state_and_null_state_transitions_running_to_completed() {
+    let str_state = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "parent-1",
+            "update": {
+                "sessionUpdate": "subagent_update",
+                "sessionId": "child-str",
+                "state": "failed"
+            }
+        }
+    })
+    .to_string();
+
+    match parse_session_update_notification(&str_state) {
+        Some(SessionUpdate::SubagentUpdate { state, .. }) => {
+            let snap = state.unwrap().unwrap();
+            assert_eq!(snap.state, "failed");
+            assert_eq!(normalize_subagent_status(&snap).0, "failed");
+        }
+        other => panic!("expected SubagentUpdate, got {:?}", other),
+    }
+
+    for (raw, expected) in [
+        ("working", "running"),
+        ("in_progress", "running"),
+        ("pending", "running"),
+        ("waiting", "waiting"),
+        ("error", "failed"),
+        ("cancelled", "cancelled"),
+        ("killed", "killed"),
+        ("stopped", "stopped"),
+        ("completed", "completed"),
+    ] {
+        let snap = SubagentStateSnapshot {
+            state: raw.to_string(),
+            stop_reason: None,
+            error: None,
+        };
+        assert_eq!(normalize_subagent_status(&snap).0, expected, "raw={raw}");
+    }
+
+    // Null state patch transitions a running subagent to completed
+    let mut list = vec![PersistedSubagent {
+        session_id: "child-null".to_string(),
+        parent_session_id: Some("parent-1".to_string()),
+        title: Some("Worker".to_string()),
+        description: None,
+        cwd: None,
+        status: "running".to_string(),
+        stop_reason: None,
+        error: None,
+        prompt: None,
+        output: None,
+    }];
+    let updated = apply_subagent_update(
+        &mut list,
+        "child-null",
+        None,
+        None,
+        None,
+        None,
+        Some(None),
+        None,
+    );
+    assert_eq!(updated.status, "completed");
+}
+
+#[test]
+fn finalize_turn_subagents_and_tool_calls_closes_non_terminal_entries_except_ask_question() {
+    let mut subagents = vec![
+        PersistedSubagent {
+            session_id: "sub-running".to_string(),
+            parent_session_id: Some("p1".to_string()),
+            title: Some("Runner".to_string()),
+            description: None,
+            cwd: None,
+            status: "running".to_string(),
+            stop_reason: None,
+            error: None,
+            prompt: None,
+            output: None,
+        },
+        PersistedSubagent {
+            session_id: "sub-already-done".to_string(),
+            parent_session_id: Some("p1".to_string()),
+            title: Some("Done".to_string()),
+            description: None,
+            cwd: None,
+            status: "completed".to_string(),
+            stop_reason: None,
+            error: None,
+            prompt: None,
+            output: None,
+        },
+    ];
+    let changed = finalize_turn_subagents(&mut subagents, "failed", Some("ACP disconnected"));
+    assert_eq!(changed.len(), 1);
+    assert_eq!(subagents[0].status, "failed");
+    assert_eq!(subagents[0].error.as_deref(), Some("ACP disconnected"));
+    assert_eq!(subagents[1].status, "completed");
+
+    let mut calls = vec![
+        PersistedToolCall {
+            tool_call_id: "tc-sub".to_string(),
+            title: "Run invoke_subagent".to_string(),
+            name: Some("invoke_subagent".to_string()),
+            status: "in_progress".to_string(),
+            kind: None,
+            command: None,
+            output: None,
+        },
+        PersistedToolCall {
+            tool_call_id: "tc-ask".to_string(),
+            title: "ask_question".to_string(),
+            name: Some("ask_question".to_string()),
+            status: "pending".to_string(),
+            kind: None,
+            command: None,
+            output: None,
+        },
+    ];
+    let finalized_calls = finalize_turn_tool_calls(&mut calls, "completed");
+    assert_eq!(finalized_calls.len(), 1);
+    assert_eq!(calls[0].status, "completed");
+    assert_eq!(calls[1].status, "pending");
 }

@@ -727,14 +727,24 @@ function App() {
         const payload = event.payload;
         if (!payload?.session_id) return;
         const sessionId = payload.session_id;
+        const subagentStatus = (payload.subagent?.status ?? "").toLowerCase();
+        const isTerminalSubagentUpdate =
+          payload.type === "subagentUpdate" &&
+          subagentStatus !== "" &&
+          subagentStatus !== "running" &&
+          subagentStatus !== "pending" &&
+          subagentStatus !== "in_progress";
         const startsOrStreams =
           payload.type === "delta" ||
           payload.type === "thoughtDelta" ||
           payload.type === "toolCall" ||
           payload.type === "plan" ||
           (payload.type === "subagentUpdate" &&
-            payload.subagent?.status === "running");
-        const ends = payload.type === "stop" || payload.type === "error";
+            subagentStatus === "running");
+        const ends =
+          payload.type === "stop" ||
+          payload.type === "error" ||
+          (isTerminalSubagentUpdate && !touchedInFlightTurns.has(sessionId));
         if (payload.type === "compactionUpdate") {
           touchSessionTimestamp(sessionId);
         }

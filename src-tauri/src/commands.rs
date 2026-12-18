@@ -553,9 +553,10 @@ pub async fn read_subagent_activity(
 #[tauri::command]
 pub async fn read_swarm_members(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     root_session_id: String,
 ) -> Result<Vec<service::SwarmMemberSnapshot>, String> {
-    service::read_swarm_members_for_session(&db, root_session_id).await
+    service::read_swarm_members_for_session_with_acp(&db, &acp_manager, root_session_id).await
 }
 
 #[tauri::command]

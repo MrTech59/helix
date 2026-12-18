@@ -3687,6 +3687,12 @@ pub fn apply_subagent_update(
     match state {
         None => {}
         Some(None) => {
+            if matches!(
+                entry.status.to_ascii_lowercase().as_str(),
+                "running" | "in_progress" | "pending"
+            ) {
+                entry.status = "completed".to_string();
+            }
             entry.stop_reason = None;
             entry.error = None;
         }
@@ -3698,6 +3704,66 @@ pub fn apply_subagent_update(
         }
     }
     entry.clone()
+}
+
+fn is_terminal_tool_or_subagent_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "failed" | "error" | "cancelled" | "canceled" | "killed" | "stopped"
+    )
+}
+
+fn is_non_terminal_tool_or_subagent_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "" | "pending" | "in_progress" | "running"
+    )
+}
+
+/// Finalizes any non-terminal subagents when a turn finishes or errors so stale
+/// `"running"` entries are never persisted to SQLite. Returns the modified snapshots
+/// so callers can emit final `PromptUpdate::SubagentUpdate` events.
+pub fn finalize_turn_subagents(
+    subagents: &mut [PersistedSubagent],
+    terminal_status: &str,
+    error_msg: Option<&str>,
+) -> Vec<PersistedSubagent> {
+    let mut updated = Vec::new();
+    for entry in subagents.iter_mut() {
+        if is_non_terminal_tool_or_subagent_status(&entry.status) {
+            entry.status = terminal_status.to_string();
+            if terminal_status == "failed" && entry.error.is_none() {
+                entry.error = error_msg.map(String::from);
+            }
+            updated.push(entry.clone());
+        }
+    }
+    updated
+}
+
+/// Finalizes any non-terminal tool calls (excluding `ask_question`, which intentionally
+/// remains pending awaiting user input) when a turn finishes or errors.
+pub fn finalize_turn_tool_calls(
+    calls: &mut [PersistedToolCall],
+    terminal_status: &str,
+) -> Vec<PersistedToolCall> {
+    let mut updated = Vec::new();
+    for call in calls.iter_mut() {
+        let is_ask_question = call
+            .name
+            .as_deref()
+            .map(|n| n.eq_ignore_ascii_case("ask_question"))
+            .unwrap_or(false)
+            || call.title.eq_ignore_ascii_case("ask_question");
+        if is_ask_question {
+            continue;
+        }
+        if is_non_terminal_tool_or_subagent_status(&call.status) {
+            call.status = terminal_status.to_string();
+            updated.push(call.clone());
+        }
+    }
+    updated
 }
 
 pub fn apply_subagent_prompt(
@@ -4863,6 +4929,11 @@ pub async fn send_prompt(
                     command,
                     output,
                 } => {
+                    let mut effective_status = if status.trim().is_empty() {
+                        "pending".to_string()
+                    } else {
+                        status.clone()
+                    };
                     if let Ok(mut calls) = turn_tool_calls_cb.lock() {
                         if let Some(existing) =
                             calls.iter_mut().find(|c| c.tool_call_id == tool_call_id)
@@ -4873,7 +4944,13 @@ pub async fn send_prompt(
                             if name.is_some() {
                                 existing.name = name.clone();
                             }
-                            existing.status = status.clone();
+                            if !status.trim().is_empty()
+                                && !(is_terminal_tool_or_subagent_status(&existing.status)
+                                    && is_non_terminal_tool_or_subagent_status(&status))
+                            {
+                                existing.status = status.clone();
+                            }
+                            effective_status = existing.status.clone();
                             if kind.is_some() {
                                 existing.kind = kind.clone();
                             }
@@ -4888,14 +4965,14 @@ pub async fn send_prompt(
                                 tool_call_id: tool_call_id.clone(),
                                 title: title.clone(),
                                 name: name.clone(),
-                                status: status.clone(),
+                                status: effective_status.clone(),
                                 kind: kind.clone(),
                                 command: command.clone(),
                                 output: output.clone(),
                             });
                         }
                     }
-                    let status_lower = status.to_lowercase();
+                    let status_lower = effective_status.to_lowercase();
                     if let Ok(mut tr) = metric_tracker_cb.lock() {
                         tr.record_tool_call(
                             &tool_call_id,
@@ -4933,13 +5010,13 @@ pub async fn send_prompt(
                                 out.clone(),
                             );
                         }
-                    } else if status == "completed" || status == "failed" {
+                    } else if effective_status == "completed" || effective_status == "failed" {
                         emit_console(
                             sink_cb.as_ref(),
                             &session_id_cb,
                             "info",
                             name.clone(),
-                            format!("{} ({})", title, status),
+                            format!("{} ({})", title, effective_status),
                         );
                     }
                     emit_event(
@@ -4951,7 +5028,7 @@ pub async fn send_prompt(
                                 tool_call_id,
                                 title,
                                 name,
-                                status,
+                                status: effective_status,
                                 kind,
                                 command,
                                 output,
@@ -5175,20 +5252,33 @@ pub async fn send_prompt(
                 None,
                 format!("Error: {}", err_msg),
             );
-            let recorded_calls = turn_tool_calls
+            let mut recorded_calls = turn_tool_calls
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            finalize_turn_tool_calls(&mut recorded_calls, "failed");
             persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
             let recorded_plan = turn_plan
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
             persist_turn_plan(db, &session_id, &recorded_plan).await;
-            let recorded_subagents = turn_subagents
+            let mut recorded_subagents = turn_subagents
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            let finalized_subagents =
+                finalize_turn_subagents(&mut recorded_subagents, "failed", Some(&err_msg));
+            for subagent in finalized_subagents {
+                emit_event(
+                    sink.as_ref(),
+                    "prompt-update",
+                    PromptUpdateEvent {
+                        session_id: session_id.clone(),
+                        update: PromptUpdate::SubagentUpdate { subagent },
+                    },
+                );
+            }
             persist_turn_subagents(db, &session_id, &recorded_subagents).await;
             let recorded_compactions = turn_compactions
                 .lock()
@@ -5466,20 +5556,38 @@ pub async fn send_prompt(
         }
     }
 
-    let recorded_calls = turn_tool_calls
+    let turn_terminal_status = if stop_reason.eq_ignore_ascii_case("cancelled") {
+        "cancelled"
+    } else {
+        "completed"
+    };
+    let mut recorded_calls = turn_tool_calls
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+    finalize_turn_tool_calls(&mut recorded_calls, turn_terminal_status);
     persist_turn_tool_calls(db, &session_id, &recorded_calls).await;
     let recorded_plan = turn_plan
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
     persist_turn_plan(db, &session_id, &recorded_plan).await;
-    let recorded_subagents = turn_subagents
+    let mut recorded_subagents = turn_subagents
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+    let finalized_subagents =
+        finalize_turn_subagents(&mut recorded_subagents, turn_terminal_status, None);
+    for subagent in finalized_subagents {
+        emit_event(
+            sink.as_ref(),
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id: session_id.clone(),
+                update: PromptUpdate::SubagentUpdate { subagent },
+            },
+        );
+    }
     persist_turn_subagents(db, &session_id, &recorded_subagents).await;
     let recorded_compactions = turn_compactions
         .lock()
@@ -7230,9 +7338,9 @@ pub fn parse_subagent_transcript_jsonl(
     raw: &str,
 ) -> SubagentActivitySnapshot {
     let mut entries = Vec::new();
-    let mut any_active = false;
+    let mut step_statuses: HashMap<usize, String> = HashMap::new();
     let mut last_planner_has_tools = false;
-    let mut last_step_is_final_response = false;
+    let mut last_step_status: Option<&'static str> = None;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -7255,12 +7363,7 @@ pub fn parse_subagent_transcript_jsonl(
             .unwrap_or("DONE")
             .to_string();
         let status_upper = status.to_ascii_uppercase();
-        if matches!(
-            status_upper.as_str(),
-            "RUNNING" | "IN_PROGRESS" | "PENDING"
-        ) {
-            any_active = true;
-        }
+        step_statuses.insert(step_index, status_upper.clone());
         let timestamp = v
             .get("created_at")
             .and_then(|s| s.as_str())
@@ -7269,7 +7372,7 @@ pub fn parse_subagent_transcript_jsonl(
 
         if step_type == "USER_INPUT" || step_type == "SYSTEM_MESSAGE" {
             last_planner_has_tools = false;
-            last_step_is_final_response = false;
+            last_step_status = None;
             continue;
         }
 
@@ -7331,8 +7434,11 @@ pub fn parse_subagent_transcript_jsonl(
             }
 
             last_planner_has_tools = !tool_calls.is_empty();
-            last_step_is_final_response =
-                !content.is_empty() && tool_calls.is_empty() && status_upper == "DONE";
+            last_step_status = if tool_calls.is_empty() && status_upper == "DONE" {
+                Some("done")
+            } else {
+                None
+            };
             continue;
         }
 
@@ -7356,13 +7462,31 @@ pub fn parse_subagent_transcript_jsonl(
             });
         }
         last_planner_has_tools = false;
-        last_step_is_final_response = false;
+        last_step_status = if status_upper == "DONE" {
+            let lower = content.to_ascii_lowercase();
+            if lower.contains("waiting for a message") {
+                Some("waiting")
+            } else if content.starts_with("Message sent to ")
+                || content.contains("\"status\":\"posted\"")
+                || content.contains("\"status\": \"posted\"")
+            {
+                Some("done")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
     }
+
+    let any_active = step_statuses
+        .values()
+        .any(|s| matches!(s.as_str(), "RUNNING" | "IN_PROGRESS" | "PENDING"));
 
     let overall_status = if any_active || last_planner_has_tools {
         "running"
-    } else if last_step_is_final_response {
-        "done"
+    } else if let Some(status) = last_step_status {
+        status
     } else {
         "running"
     };
@@ -7754,8 +7878,79 @@ fn find_omp_session_dir(root_session_id: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Reconciles a disk-discovered swarm/subagent member's raw status with its child
+/// transcript status and whether the parent Helix session currently has an active turn.
+pub fn reconcile_swarm_member_status(
+    raw_status: &str,
+    transcript_status: Option<&str>,
+    session_is_active: bool,
+) -> String {
+    let raw_lower = raw_status.trim().to_ascii_lowercase();
+    if matches!(
+        raw_lower.as_str(),
+        "killed" | "stopped" | "failed" | "cancelled" | "canceled" | "completed"
+    ) {
+        return if raw_lower == "canceled" {
+            "cancelled".to_string()
+        } else {
+            raw_lower
+        };
+    }
+    if raw_lower == "waiting" {
+        return "waiting".to_string();
+    }
+    if raw_lower == "running" {
+        if session_is_active {
+            return "running".to_string();
+        }
+        return match transcript_status
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("waiting") => "waiting".to_string(),
+            _ => "completed".to_string(),
+        };
+    }
+    // Empty / unknown status (e.g., SUBAGENT_STATE_ALIVE or OMP .jsonl)
+    match transcript_status
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("done" | "completed") => "completed".to_string(),
+        Some("waiting") => "waiting".to_string(),
+        Some("failed" | "error") => "failed".to_string(),
+        Some("cancelled" | "canceled") => "cancelled".to_string(),
+        Some("killed") => "killed".to_string(),
+        Some("stopped") => "stopped".to_string(),
+        _ => {
+            if session_is_active {
+                "running".to_string()
+            } else {
+                "completed".to_string()
+            }
+        }
+    }
+}
+
+async fn read_antigravity_transcript_status(conversation_id: &str) -> Option<String> {
+    let brain_dir = resolve_antigravity_brain_dir(conversation_id).ok()?;
+    let transcript_path = brain_dir
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let raw = tokio::fs::read_to_string(&transcript_path).await.ok()?;
+    Some(parse_subagent_transcript_jsonl(conversation_id, &raw).status)
+}
+
 pub async fn read_swarm_members(
     root_session_id: String,
+) -> Result<Vec<SwarmMemberSnapshot>, String> {
+    read_swarm_members_with_active(root_session_id, false).await
+}
+
+pub async fn read_swarm_members_with_active(
+    root_session_id: String,
+    session_is_active: bool,
 ) -> Result<Vec<SwarmMemberSnapshot>, String> {
     let trimmed = root_session_id.trim();
     let brain_dir = resolve_antigravity_brain_dir(trimmed)?;
@@ -7768,6 +7963,17 @@ pub async fn read_swarm_members(
         Err(_) => Vec::new(),
     };
 
+    for member in &mut out {
+        if !session_is_active && member.status == "running" {
+            let ts = read_antigravity_transcript_status(&member.conversation_id).await;
+            member.status = reconcile_swarm_member_status(
+                &member.status,
+                ts.as_deref(),
+                session_is_active,
+            );
+        }
+    }
+
     let subagents_dir = brain_dir.join(".system_generated").join("subagents");
     if let Ok(mut entries) = tokio::fs::read_dir(&subagents_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
@@ -7776,11 +7982,20 @@ pub async fn read_swarm_members(
                 continue;
             }
             if let Ok(raw) = tokio::fs::read_to_string(&path).await {
-                if let Some(member) = parse_detached_subagent_json(trimmed, &raw) {
+                if let Some(mut member) = parse_detached_subagent_json(trimmed, &raw) {
                     if !out
                         .iter()
                         .any(|m| m.conversation_id == member.conversation_id)
                     {
+                        if member.status.is_empty() {
+                            let ts =
+                                read_antigravity_transcript_status(&member.conversation_id).await;
+                            member.status = reconcile_swarm_member_status(
+                                &member.status,
+                                ts.as_deref(),
+                                session_is_active,
+                            );
+                        }
                         out.push(member);
                     }
                 }
@@ -7803,11 +8018,16 @@ pub async fn read_swarm_members(
                 }
                 let composite_id = format!("omp:{}:{}", trimmed, stem);
                 if !out.iter().any(|m| m.conversation_id == composite_id) {
+                    let ts = tokio::fs::read_to_string(&path)
+                        .await
+                        .ok()
+                        .map(|raw| parse_omp_subagent_transcript_jsonl(&composite_id, &raw).status);
+                    let status = reconcile_swarm_member_status("", ts.as_deref(), session_is_active);
                     out.push(SwarmMemberSnapshot {
                         name: stem.to_string(),
                         role: "omp".to_string(),
                         conversation_id: composite_id,
-                        status: String::new(),
+                        status,
                     });
                 }
             }
@@ -7824,22 +8044,66 @@ pub async fn read_swarm_members_for_session(
     db: &Db,
     session_or_acp_id: String,
 ) -> Result<Vec<SwarmMemberSnapshot>, String> {
+    read_swarm_members_for_session_with_active(db, session_or_acp_id, false).await
+}
+
+pub async fn read_swarm_members_for_session_with_acp(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_or_acp_id: String,
+) -> Result<Vec<SwarmMemberSnapshot>, String> {
     let trimmed = session_or_acp_id.trim();
     if trimmed.is_empty() {
         return Err("Invalid subagent conversationId".to_string());
     }
-    let resolved_acp_id: Option<(Option<String>,)> =
-        query_as("SELECT acp_session_id FROM sessions WHERE id = ?")
-            .bind(trimmed)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?;
+    let resolved: Option<(String, Option<String>)> = query_as(
+        "SELECT id, acp_session_id FROM sessions WHERE id = ? OR acp_session_id = ? LIMIT 1",
+    )
+    .bind(trimmed)
+    .bind(trimmed)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let helix_session_id = resolved
+        .as_ref()
+        .map(|(id, _)| id.as_str())
+        .unwrap_or(trimmed);
+    let session_is_active = acp_manager
+        .active_turns
+        .lock()
+        .map(|m| m.contains_key(helix_session_id) || m.contains_key(trimmed))
+        .unwrap_or(false);
+    let target_id = resolved
+        .and_then(|(_, acp)| acp)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| trimmed.to_string());
+    read_swarm_members_with_active(target_id, session_is_active).await
+}
+
+pub async fn read_swarm_members_for_session_with_active(
+    db: &Db,
+    session_or_acp_id: String,
+    session_is_active: bool,
+) -> Result<Vec<SwarmMemberSnapshot>, String> {
+    let trimmed = session_or_acp_id.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid subagent conversationId".to_string());
+    }
+    let resolved_acp_id: Option<(Option<String>,)> = query_as(
+        "SELECT acp_session_id FROM sessions WHERE id = ? OR acp_session_id = ? LIMIT 1",
+    )
+    .bind(trimmed)
+    .bind(trimmed)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let target_id = resolved_acp_id
         .and_then(|(id,)| id)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| trimmed.to_string());
-    read_swarm_members(target_id).await
+    read_swarm_members_with_active(target_id, session_is_active).await
 }
 
 pub async fn read_subagent_activity(

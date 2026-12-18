@@ -551,14 +551,70 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function isTerminalSubagentStatus(status: string | undefined): boolean {
+  const s = (status ?? "").trim().toLowerCase();
+  return (
+    s === "completed" ||
+    s === "done" ||
+    s === "failed" ||
+    s === "error" ||
+    s === "cancelled" ||
+    s === "canceled" ||
+    s === "killed" ||
+    s === "stopped"
+  );
+}
+
+function isNonTerminalSubagentStatus(status: string | undefined): boolean {
+  const s = (status ?? "").trim().toLowerCase();
+  return s === "" || s === "pending" || s === "in_progress" || s === "running";
+}
+
+function parseSwarmKillTarget(tc: ToolCallState): string | null {
+  const nameLower = (tc.name ?? "").toLowerCase();
+  const titleLower = (tc.title ?? "").toLowerCase();
+  if (!((nameLower === "swarm" || /\bswarm\b/i.test(titleLower)) && tc.command)) {
+    return null;
+  }
+  const statusLower = (tc.status ?? "").toLowerCase();
+  if (statusLower === "failed" || statusLower === "error") {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(tc.command) as Record<string, unknown>;
+    if (
+      typeof parsed.action === "string" &&
+      parsed.action.trim().toLowerCase() === "kill" &&
+      typeof parsed.name === "string"
+    ) {
+      const target = parsed.name.trim().replace(/^@/, "").toLowerCase();
+      return target || null;
+    }
+  } catch {
+    // ignore invalid swarm JSON
+  }
+  return null;
+}
+
+function matchesSwarmKillTarget(role: string, target: string): boolean {
+  if (target === "all") return true;
+  const normalized = role.trim().replace(/^@/, "").toLowerCase();
+  const baseRole = normalized.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  return baseRole === target || baseRole.startsWith(`${target}-`);
+}
+
 function mergeSubagentRun(
   existing: SubagentRun | undefined,
   incoming: SubagentRun,
 ): SubagentRun {
   if (!existing) return incoming;
+  const preserveTerminalStatus =
+    isTerminalSubagentStatus(existing.status) &&
+    isNonTerminalSubagentStatus(incoming.status);
   return {
     ...existing,
     ...incoming,
+    status: preserveTerminalStatus ? existing.status : incoming.status || existing.status,
     role:
       incoming.role && incoming.role !== "Subagent"
         ? incoming.role
@@ -586,6 +642,7 @@ export function extractSubagentRuns(
   liveToolCalls: ToolCallState[],
   liveSubagents: AcpSubagentState[] = [],
   swarmMembers: SwarmMemberSnapshot[] = [],
+  sessionIsActive = false,
 ): SubagentRun[] {
   const byId = new Map<string, SubagentRun>();
   const assistantTexts: string[] = [];
@@ -593,6 +650,15 @@ export function extractSubagentRuns(
   const childToolsBySession = new Map<string, ToolCallState[]>();
 
   const recordToolCall = (tc: ToolCallState) => {
+    const killTarget = parseSwarmKillTarget(tc);
+    if (killTarget) {
+      for (const [id, run] of byId.entries()) {
+        if (run.typeName === "swarm" && matchesSwarmKillTarget(run.role, killTarget)) {
+          byId.set(id, { ...run, status: "killed" });
+        }
+      }
+      return;
+    }
     const parsedRuns = parseSubagentRunsFromToolCall(tc);
     if (parsedRuns.length > 0) {
       for (const run of parsedRuns) {
@@ -739,7 +805,11 @@ export function extractSubagentRuns(
         existing.conversationId = member.conversationId;
       }
       if (member.status) {
-        existing.status = member.status;
+        const existingIsTerminalAcp =
+          existing.source === "acp" && isTerminalSubagentStatus(existing.status);
+        if (!(existingIsTerminalAcp && isNonTerminalSubagentStatus(member.status))) {
+          existing.status = member.status;
+        }
       }
     } else {
       const isSwarmWorker = member.role === "worker";
@@ -749,8 +819,8 @@ export function extractSubagentRuns(
         typeName: isSwarmWorker ? "swarm" : member.role || "subagent",
         prompt: "",
         conversationId: member.conversationId,
-        status: member.status || "running",
-        source: "acp",
+        status: member.status || (sessionIsActive ? "running" : "completed"),
+        source: "tool",
       });
     }
   }
