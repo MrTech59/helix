@@ -57,6 +57,13 @@ describe("TitleBar", () => {
     await user.click(screen.getByRole("button", { name: "Toggle sidebar" }));
     expect(onToggleSidebar).toHaveBeenCalled();
 
+    const sidebarBtn = screen.getByRole("button", { name: "Toggle sidebar" });
+    expect(sidebarBtn).toHaveAttribute("aria-pressed", "false");
+    expect(sidebarBtn).toHaveAttribute("title", "Show sidebar");
+    expect(
+      sidebarBtn.querySelector('[data-sidebar-icon-state="closed"]'),
+    ).toBeInTheDocument();
+
     const minBtn = screen.getByRole("button", { name: "Minimize window" });
     const maxBtn = screen.getByRole("button", { name: "Maximize window" });
     const closeBtn = screen.getByRole("button", { name: "Close window" });
@@ -216,5 +223,24 @@ describe("TitleBar", () => {
         configurable: true,
       });
     }
+  });
+
+  it("reflects open and closed sidebar state on the top-left sidebar toggle icon", () => {
+    const { rerender } = render(
+      <TitleBar sidebarOpen={false} onToggleSidebar={vi.fn()} />,
+    );
+    const btn = screen.getByRole("button", { name: "Toggle sidebar" });
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveAttribute("title", "Show sidebar");
+    expect(
+      btn.querySelector('[data-sidebar-icon-state="closed"]'),
+    ).toBeInTheDocument();
+
+    rerender(<TitleBar sidebarOpen={true} onToggleSidebar={vi.fn()} />);
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(btn).toHaveAttribute("title", "Hide sidebar");
+    expect(
+      btn.querySelector('[data-sidebar-icon-state="open"]'),
+    ).toBeInTheDocument();
   });
 });

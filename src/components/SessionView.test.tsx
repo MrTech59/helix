@@ -1522,7 +1522,9 @@ describe("SessionView", () => {
     // Clicking the header side panel button toggles the panel closed and back open
     const panelHeaderBtn = screen.getByRole("button", { name: "Toggle side panel" });
     await user.click(panelHeaderBtn);
-    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+    });
     await user.click(panelHeaderBtn);
     expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
   });

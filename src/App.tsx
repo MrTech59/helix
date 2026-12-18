@@ -66,6 +66,7 @@ import {
   type AppearanceSettings,
 } from "./themes";
 import { cn } from "./lib/utils";
+import { useAnimatedPresence } from "./utils/useAnimatedPresence";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import AppTooltipLayer from "./components/AppTooltipLayer";
 import CommandPalette from "./components/CommandPalette";
@@ -170,6 +171,8 @@ function App() {
     return window.matchMedia("(max-width: 767px)").matches;
   });
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobile);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const sidebarPresence = useAnimatedPresence(sidebarOpen, 400);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     if (typeof window === "undefined") return 288;
     const saved = Number(localStorage.getItem("helix_sidebar_width"));
@@ -319,6 +322,7 @@ function App() {
     }
     e.preventDefault();
     sidebarResizeActiveRef.current = true;
+    setIsResizingSidebar(true);
     const isPointer = "pointerId" in e;
     const target = e.currentTarget;
     const pointerId = isPointer ? e.pointerId : null;
@@ -337,6 +341,7 @@ function App() {
     };
     const onEnd = () => {
       sidebarResizeActiveRef.current = false;
+      setIsResizingSidebar(false);
       if (isPointer && pointerId !== null) {
         try {
           if (target.hasPointerCapture?.(pointerId)) {
@@ -1695,6 +1700,7 @@ function App() {
       <TitleBar
         layoutMode={layoutMode}
         onChangeLayoutMode={setLayoutMode}
+        sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenCommandPalette={() => setShowPalette(true)}
         availableUpdate={availableUpdate}
@@ -1744,33 +1750,82 @@ function App() {
         </div>
       )}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {sidebarOpen &&
+        {sidebarPresence.shouldRender &&
           (isMobile ? (
-            <div className="fixed inset-0 z-40 flex pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
-              <div className="relative z-10 h-full max-w-[85vw] bg-background shadow-2xl">
+            <div
+              aria-hidden={!sidebarOpen || undefined}
+              data-state={sidebarPresence.isVisible ? "open" : "closed"}
+              className={cn(
+                "fixed inset-0 z-40 flex pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]",
+                !sidebarOpen && "pointer-events-none",
+              )}
+            >
+              <div
+                className={cn(
+                  "relative z-10 h-full max-w-[85vw] bg-background shadow-2xl will-change-transform transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  sidebarPresence.isVisible
+                    ? "translate-x-0"
+                    : "-translate-x-full",
+                )}
+              >
                 {sidebarNode}
               </div>
               <button
                 type="button"
                 aria-label="Close sidebar backdrop"
                 onClick={() => setSidebarOpen(false)}
-                className="flex-1 bg-black/50 backdrop-blur-[1px]"
+                className={cn(
+                  "flex-1 bg-black/50 backdrop-blur-[1px] transition-opacity duration-[380ms] ease-out motion-reduce:transition-none",
+                  sidebarPresence.isVisible ? "opacity-100" : "opacity-0",
+                )}
               />
             </div>
           ) : (
             <>
-              {sidebarNode}
               <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize workspace sidebar"
-                aria-valuemin={200}
-                aria-valuemax={480}
-                aria-valuenow={sidebarWidth}
-                onPointerDown={startSidebarResize}
-                onMouseDown={startSidebarResize}
-                className="relative w-1 cursor-col-resize touch-none select-none hover:bg-primary/50 active:bg-primary transition-colors shrink-0 before:content-[''] before:absolute before:inset-y-0 before:-left-2 before:-right-2"
-              />
+                aria-hidden={!sidebarOpen || undefined}
+                data-state={sidebarPresence.isVisible ? "open" : "closed"}
+                style={{
+                  width: sidebarPresence.isVisible
+                    ? `${sidebarWidth}px`
+                    : "0px",
+                }}
+                className={cn(
+                  "h-full shrink-0 overflow-hidden motion-reduce:transition-none",
+                  !isResizingSidebar &&
+                    "transition-[width,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  sidebarPresence.isVisible
+                    ? "opacity-100"
+                    : "opacity-0 pointer-events-none",
+                )}
+              >
+                <div
+                  style={{ width: `${sidebarWidth}px` }}
+                  className={cn(
+                    "h-full motion-reduce:transition-none",
+                    !isResizingSidebar &&
+                      "transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+                    sidebarPresence.isVisible
+                      ? "translate-x-0"
+                      : "-translate-x-3",
+                  )}
+                >
+                  {sidebarNode}
+                </div>
+              </div>
+              {sidebarOpen && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize workspace sidebar"
+                  aria-valuemin={200}
+                  aria-valuemax={480}
+                  aria-valuenow={sidebarWidth}
+                  onPointerDown={startSidebarResize}
+                  onMouseDown={startSidebarResize}
+                  className="relative w-1 cursor-col-resize touch-none select-none hover:bg-primary/50 active:bg-primary transition-colors shrink-0 before:content-[''] before:absolute before:inset-y-0 before:-left-2 before:-right-2"
+                />
+              )}
             </>
           ))}
 

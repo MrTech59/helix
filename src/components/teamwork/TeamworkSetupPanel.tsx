@@ -133,6 +133,8 @@ interface TeamworkSetupPanelProps {
   ) => Promise<TeamPreset>;
   onDeletePreset?: (id: string) => Promise<void>;
   onClose: () => void;
+  isOpen?: boolean;
+  isVisible?: boolean;
 }
 
 export default function TeamworkSetupPanel({
@@ -148,6 +150,8 @@ export default function TeamworkSetupPanel({
   onSavePreset,
   onDeletePreset,
   onClose,
+  isOpen = true,
+  isVisible = true,
 }: TeamworkSetupPanelProps) {
   const [internalExpandedIdx, setInternalExpandedIdx] = useState<number | null>(
     null,
@@ -573,7 +577,14 @@ export default function TeamworkSetupPanel({
   return (
     <aside
       aria-label="Team Setup & Guardrails"
-      className="fixed inset-0 z-[45] h-dvh w-full max-w-none bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col min-h-0 min-w-0 shrink-0 md:absolute md:inset-y-0 md:left-0 md:right-auto md:z-20 md:h-auto md:p-0 md:w-[380px] md:max-w-[85vw] md:border-r md:border-border md:bg-card md:shadow-2xl xl:static xl:z-auto xl:w-[400px] xl:max-w-[46vw] xl:bg-card/30 xl:shadow-none"
+      aria-hidden={!isOpen || undefined}
+      data-state={isVisible ? "open" : "closed"}
+      className={cn(
+        "fixed inset-0 z-[45] h-dvh w-full max-w-none bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] flex flex-col min-h-0 min-w-0 shrink-0 md:absolute md:inset-y-0 md:left-0 md:right-auto md:z-20 md:h-auto md:p-0 md:w-[380px] md:max-w-[85vw] md:border-r md:border-border md:bg-card md:shadow-2xl xl:static xl:z-auto xl:max-w-[46vw] xl:bg-card/30 xl:shadow-none transition-[width,transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        isVisible
+          ? "translate-x-0 opacity-100 xl:w-[400px]"
+          : "-translate-x-full xl:translate-x-0 opacity-0 xl:w-0 xl:border-r-0 overflow-hidden pointer-events-none",
+      )}
     >
       {/* Panel Header (40px height to align with workspace tab bar on desktop) */}
       <div className="shrink-0 h-12 md:h-10 flex items-center justify-between gap-2 px-2.5 md:px-3.5 border-b border-border bg-card/60">

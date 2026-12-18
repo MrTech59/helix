@@ -4,7 +4,6 @@ import {
   Columns2,
   Download,
   LayoutGrid,
-  Menu,
   Minus,
   Search,
   Square,
@@ -22,6 +21,7 @@ interface TitleBarProps {
   showWorkspaceControls?: boolean;
   layoutMode?: LayoutMode;
   onChangeLayoutMode?: (mode: LayoutMode) => void;
+  sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
   onOpenCommandPalette?: () => void;
   availableUpdate?: UpdateInfo | null;
@@ -32,10 +32,40 @@ interface TitleBarProps {
   onInstallPwa?: () => void;
 }
 
+function SidebarToggleIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+      data-sidebar-icon-state={open ? "open" : "closed"}
+    >
+      <path
+        d="M5 3h4v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"
+        fill="currentColor"
+        stroke="none"
+        className={
+          open
+            ? "opacity-100 transition-opacity duration-200 motion-reduce:transition-none"
+            : "opacity-0 transition-opacity duration-200 motion-reduce:transition-none"
+        }
+      />
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M9 3v18" />
+    </svg>
+  );
+}
+
 export default function TitleBar({
   showWorkspaceControls = true,
   layoutMode = "single",
   onChangeLayoutMode,
+  sidebarOpen = false,
   onToggleSidebar,
   onOpenCommandPalette,
   availableUpdate = null,
@@ -106,10 +136,12 @@ export default function TitleBar({
             variant="ghost"
             size="icon"
             aria-label="Toggle sidebar"
+            aria-pressed={sidebarOpen}
+            title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             onClick={onToggleSidebar}
-            className="h-9 w-9 md:h-7 md:w-7"
+            className="h-9 w-9 md:h-7 md:w-7 text-muted-foreground hover:text-foreground"
           >
-            <Menu className="h-4 w-4" />
+            <SidebarToggleIcon open={sidebarOpen} />
           </Button>
         )}
         <div className="flex items-center px-1" title="Helix">

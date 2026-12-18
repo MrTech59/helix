@@ -168,6 +168,7 @@ import {
   type ToolCallGroupItem,
 } from "./ToolCallGroup";
 import { cn } from "../lib/utils";
+import { useAnimatedPresence } from "../utils/useAnimatedPresence";
 import {
   computeMessageDurationMs,
   formatElapsedDuration,
@@ -917,6 +918,12 @@ export default function SessionView({
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
   const [showSidePanel, setShowSidePanel] = useState(false);
+  const [isResizingSidePanel, setIsResizingSidePanel] = useState(false);
+  const sidePanelPresence = useAnimatedPresence(showSidePanel, 400);
+  const teamworkSetupPresence = useAnimatedPresence(
+    teamworkEnabled && showTeamworkSetup,
+    400,
+  );
   const [sidePanelWidth, setSidePanelWidth] = useState<number>(() => {
     if (typeof window === "undefined") return 420;
     const saved = Number(localStorage.getItem("helix_side_panel_width"));
@@ -4549,16 +4556,24 @@ export default function SessionView({
       </div>
 
       <div className="relative flex-1 flex min-h-0">
-        {teamworkEnabled && showTeamworkSetup && (
+        {teamworkSetupPresence.shouldRender && (
           <>
             <button
               type="button"
               aria-label="Close team setup"
+              aria-hidden={!(teamworkEnabled && showTeamworkSetup) || undefined}
               tabIndex={-1}
               onClick={() => setShowTeamworkSetup(false)}
-              className="hidden max-xl:block max-xl:absolute max-xl:inset-0 max-xl:z-10 max-xl:bg-black/50 max-xl:cursor-default"
+              className={cn(
+                "hidden max-xl:block max-xl:absolute max-xl:inset-0 max-xl:z-10 max-xl:bg-black/50 max-xl:cursor-default transition-opacity duration-[380ms] ease-out motion-reduce:transition-none",
+                teamworkSetupPresence.isVisible
+                  ? "opacity-100"
+                  : "opacity-0 pointer-events-none",
+              )}
             />
             <TeamworkSetupPanel
+              isOpen={teamworkEnabled && showTeamworkSetup}
+              isVisible={teamworkSetupPresence.isVisible}
             config={teamworkConfig}
             onChangeConfig={setTeamworkConfig}
             presets={teamPresets}
@@ -7508,8 +7523,9 @@ export default function SessionView({
       </div>
         </div>
 
-        {showSidePanel && (
+        {sidePanelPresence.shouldRender && (
           <>
+            {showSidePanel && (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -7521,6 +7537,7 @@ export default function SessionView({
                 if (e.pointerType === "mouse" && e.button !== 0) return;
                 e.preventDefault();
                 sidePanelResizingRef.current = true;
+                setIsResizingSidePanel(true);
                 const handleEl = e.currentTarget;
                 const pointerId = e.pointerId;
                 try {
@@ -7540,6 +7557,7 @@ export default function SessionView({
                 };
                 const onEnd = () => {
                   sidePanelResizingRef.current = false;
+                  setIsResizingSidePanel(false);
                   try {
                     handleEl.releasePointerCapture?.(pointerId);
                   } catch {
@@ -7561,6 +7579,7 @@ export default function SessionView({
                 if (sidePanelResizingRef.current || e.button !== 0) return;
                 e.preventDefault();
                 sidePanelResizingRef.current = true;
+                setIsResizingSidePanel(true);
                 const startX = e.clientX;
                 const startWidth = sidePanelWidth;
                 let latestWidth = startWidth;
@@ -7573,6 +7592,7 @@ export default function SessionView({
                 };
                 const onUp = () => {
                   sidePanelResizingRef.current = false;
+                  setIsResizingSidePanel(false);
                   localStorage.setItem(
                     "helix_side_panel_width",
                     String(latestWidth),
@@ -7585,15 +7605,25 @@ export default function SessionView({
               }}
               className="relative hidden md:block w-1.5 -ml-0.5 cursor-col-resize touch-none select-none hover:bg-primary/50 active:bg-primary transition-colors shrink-0 z-10 before:content-[''] before:absolute before:inset-y-0 before:-left-2.5 before:-right-2.5"
             />
+            )}
             <aside
               aria-label="Side panel"
+              aria-hidden={!showSidePanel || undefined}
+              data-state={sidePanelPresence.isVisible ? "open" : "closed"}
               data-mobile-fullscreen={isMobileViewport ? "true" : "false"}
               style={
                 {
                   "--side-panel-width": `${sidePanelWidth}px`,
                 } as React.CSSProperties
               }
-              className="fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:w-[var(--side-panel-width)] md:max-w-[75vw] md:border-l border-border bg-background text-foreground flex flex-col shrink-0 min-w-0"
+              className={cn(
+                "fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:max-w-[75vw] md:border-l border-border bg-background text-foreground flex flex-col shrink-0 min-w-0 motion-reduce:transition-none",
+                !isResizingSidePanel &&
+                  "transition-[width,transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+                sidePanelPresence.isVisible
+                  ? "translate-x-0 opacity-100 md:w-[var(--side-panel-width)]"
+                  : "translate-x-full md:translate-x-3 opacity-0 md:w-0 md:border-l-0 overflow-hidden pointer-events-none",
+              )}
             >
             <div className="flex items-center justify-between gap-2 px-2.5 md:px-3 py-2 border-b border-border text-xs shrink-0">
               <button
