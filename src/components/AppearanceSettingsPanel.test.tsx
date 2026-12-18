@@ -6,6 +6,7 @@ import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 import {
   ACCENT_COLOR_PRESETS,
   applyThemeToDocument,
+  clonePresetToCustomTheme,
   CORNER_RADIUS_IDS,
   CORNER_RADIUS_PRESETS,
   DARK_PRESET_IDS,
@@ -15,7 +16,10 @@ import {
   hexToHsl,
   LIGHT_PRESET_IDS,
   LIGHT_THEME_PRESETS,
+  THEME_TOKEN_KEYS,
   type AppearanceSettings,
+  type CustomTheme,
+  type CustomThemeId,
 } from "../themes";
 
 function rootStyleProperty(name: string): string {
@@ -37,39 +41,78 @@ afterEach(resetDocumentState);
 
 interface RenderPanelOptions {
   initial?: Partial<AppearanceSettings>;
+  initialCustomThemes?: CustomTheme[];
   systemPrefersDark?: boolean;
 }
 
 /**
- * Mirrors the App wiring: panel patches flow into state and are applied to
- * the live document, so DOM assertions verify real end-to-end theming.
+ * Mirrors the App wiring: panel patches and custom theme CRUD flow into state
+ * and are applied to the live document, so DOM assertions verify real
+ * end-to-end theming.
  */
 function renderPanel({
   initial = {},
+  initialCustomThemes = [],
   systemPrefersDark = true,
 }: RenderPanelOptions = {}) {
   const onUpdateAppearance = vi.fn();
+  const onSaveCustomTheme = vi.fn();
+  const onDeleteCustomTheme = vi.fn();
   function Harness() {
     const [appearance, setAppearance] = useState<AppearanceSettings>({
       ...DEFAULT_APPEARANCE,
       ...initial,
     });
+    const [customThemes, setCustomThemes] =
+      useState<CustomTheme[]>(initialCustomThemes);
     useEffect(() => {
-      applyThemeToDocument(appearance, { prefersDark: systemPrefersDark });
-    }, [appearance, systemPrefersDark]);
+      applyThemeToDocument(appearance, {
+        prefersDark: systemPrefersDark,
+        customThemes,
+      });
+    }, [appearance, systemPrefersDark, customThemes]);
     return (
       <AppearanceSettingsPanel
         appearance={appearance}
+        customThemes={customThemes}
         systemPrefersDark={systemPrefersDark}
         onUpdateAppearance={(patch) => {
           onUpdateAppearance(patch);
           setAppearance((prev) => ({ ...prev, ...patch }));
         }}
+        onSaveCustomTheme={(theme) => {
+          onSaveCustomTheme(theme);
+          setCustomThemes((prev) =>
+            prev.some((t) => t.id === theme.id)
+              ? prev.map((t) => (t.id === theme.id ? theme : t))
+              : [...prev, theme],
+          );
+        }}
+        onDeleteCustomTheme={(id: CustomThemeId) => {
+          onDeleteCustomTheme(id);
+          setCustomThemes((prev) => prev.filter((t) => t.id !== id));
+          setAppearance((prev) => ({
+            ...prev,
+            darkPreset:
+              prev.darkPreset === id
+                ? DEFAULT_APPEARANCE.darkPreset
+                : prev.darkPreset,
+            lightPreset:
+              prev.lightPreset === id
+                ? DEFAULT_APPEARANCE.lightPreset
+                : prev.lightPreset,
+          }));
+        }}
       />
     );
   }
   const utils = render(<Harness />);
-  return { ...utils, onUpdateAppearance };
+  return {
+    ...utils,
+    onUpdateAppearance,
+    onSaveCustomTheme,
+    onDeleteCustomTheme,
+  };
 }
 
 function radioGroup(name: string): HTMLElement {
@@ -418,5 +461,271 @@ describe("AppearanceSettingsPanel", () => {
 
     const swatch = screen.getByRole("radio", { name: "Violet" });
     expect(swatch.className).toContain("focus-visible:ring-2");
+  });
+
+  describe("Custom themes CRUD & editor modal", () => {
+    it("renders empty state with no inline form and opens createPortal modal on document.body", async () => {
+      const user = userEvent.setup();
+      const { container } = renderPanel();
+
+      expect(screen.getByText("Custom themes (0)")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "Create Custom Theme" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Theme name")).not.toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: /create custom theme/i }),
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: "Create Custom Theme",
+      });
+      expect(dialog).toBeInTheDocument();
+      // Rendered via createPortal directly into document.body, outside panel container
+      expect(container.contains(dialog)).toBe(false);
+      expect(document.body.contains(dialog)).toBe(true);
+    });
+
+    it("clones from preset, previews granular token edits live, and cleanly reverts all 21 CSS vars on Cancel", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+
+      // Snapshot baseline CSS vars on documentElement
+      const baselineVars = Object.fromEntries(
+        THEME_TOKEN_KEYS.map((k) => [k, rootStyleProperty(`--${k}`)]),
+      );
+      const baselineTheme = document.documentElement.getAttribute("data-theme");
+      const baselinePolarity =
+        document.documentElement.getAttribute("data-polarity");
+      const baselineMeta = document
+        .querySelector('meta[name="theme-color"]')
+        ?.getAttribute("content");
+
+      await user.click(
+        screen.getByRole("button", { name: /create custom theme/i }),
+      );
+
+      // Switch base template to Helix OLED via SearchableConfigSelect
+      const baseSelect = screen.getByLabelText("Base template");
+      await user.click(baseSelect);
+      await user.click(await screen.findByRole("option", { name: /Helix OLED/i }));
+      expect(rootStyleProperty("--background")).toBe(
+        DARK_THEME_PRESETS["helix-oled"].tokens.background,
+      );
+
+      // Edit background via hex input and primary via color picker
+      const bgHexInput = screen.getByLabelText("Background hex");
+      await user.clear(bgHexInput);
+      await user.type(bgHexInput, "#040804");
+      expect(rootStyleProperty("--background")).toBe(hexToHsl("#040804"));
+
+      fireEvent.change(screen.getByLabelText("Primary color picker"), {
+        target: { value: "#00ff41" },
+      });
+      expect(rootStyleProperty("--primary")).toBe(hexToHsl("#00ff41"));
+
+      // Cancel should close modal and restore every single CSS variable with zero leaks
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(
+        screen.queryByRole("dialog", { name: "Create Custom Theme" }),
+      ).not.toBeInTheDocument();
+
+      for (const key of THEME_TOKEN_KEYS) {
+        expect(rootStyleProperty(`--${key}`)).toBe(baselineVars[key]);
+      }
+      expect(document.documentElement.getAttribute("data-theme")).toBe(
+        baselineTheme,
+      );
+      expect(document.documentElement.getAttribute("data-polarity")).toBe(
+        baselinePolarity,
+      );
+      expect(
+        document
+          .querySelector('meta[name="theme-color"]')
+          ?.getAttribute("content"),
+      ).toBe(baselineMeta);
+    });
+
+    it("reverts live preview on Escape without bubbling to parent modals and supports reset-to-base", async () => {
+      const user = userEvent.setup();
+      const parentEscListener = vi.fn();
+      window.addEventListener("keydown", parentEscListener);
+
+      try {
+        renderPanel();
+        const baselineBg = rootStyleProperty("--background");
+
+        await user.click(
+          screen.getByRole("button", { name: /create custom theme/i }),
+        );
+
+        const bgHexInput = screen.getByLabelText("Background hex");
+        await user.clear(bgHexInput);
+        await user.type(bgHexInput, "#112233");
+        expect(rootStyleProperty("--background")).toBe(hexToHsl("#112233"));
+
+        // Per-token reset reverts just background back to Nord base
+        const resetBgBtn = screen.getByRole("button", {
+          name: "Reset Background",
+        });
+        expect(resetBgBtn).toBeEnabled();
+        await user.click(resetBgBtn);
+        expect(rootStyleProperty("--background")).toBe(
+          DARK_THEME_PRESETS.nord.tokens.background,
+        );
+
+        // Edit card and primary, then use Reset to base
+        fireEvent.change(screen.getByLabelText("Card color picker"), {
+          target: { value: "#223344" },
+        });
+        expect(rootStyleProperty("--card")).toBe(hexToHsl("#223344"));
+        await user.click(screen.getByRole("button", { name: /reset to base/i }));
+        expect(rootStyleProperty("--card")).toBe(
+          DARK_THEME_PRESETS.nord.tokens.card,
+        );
+
+        // Edit again and press Escape
+        fireEvent.change(screen.getByLabelText("Background color picker"), {
+          target: { value: "#050505" },
+        });
+        expect(rootStyleProperty("--background")).toBe(hexToHsl("#050505"));
+
+        await user.keyboard("{Escape}");
+        expect(
+          screen.queryByRole("dialog", { name: "Create Custom Theme" }),
+        ).not.toBeInTheDocument();
+        expect(rootStyleProperty("--background")).toBe(baselineBg);
+      } finally {
+        window.removeEventListener("keydown", parentEscListener);
+      }
+    });
+
+    it("saves, activates, switches, and edits custom themes", async () => {
+      const user = userEvent.setup();
+      const { onSaveCustomTheme } = renderPanel();
+
+      // 1. Create and save a custom dark theme
+      await user.click(
+        screen.getByRole("button", { name: /create custom theme/i }),
+      );
+      fireEvent.change(screen.getByLabelText("Theme name"), {
+        target: { value: "Matrix Terminal" },
+      });
+      fireEvent.change(screen.getByLabelText("Background color picker"), {
+        target: { value: "#040804" },
+      });
+      fireEvent.change(screen.getByLabelText("Primary color picker"), {
+        target: { value: "#00ff41" },
+      });
+      await user.click(screen.getByRole("button", { name: /save & apply/i }));
+
+      expect(onSaveCustomTheme).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Custom themes (1)")).toBeInTheDocument();
+      expect(screen.getByText("Matrix Terminal")).toBeInTheDocument();
+      expect(rootStyleProperty("--background")).toBe(hexToHsl("#040804"));
+      expect(rootStyleProperty("--primary")).toBe(hexToHsl("#00ff41"));
+
+      // 2. Switch to a built-in preset, then back to the custom theme
+      await user.click(screen.getByRole("radio", { name: "Tokyo Night" }));
+      expect(document.documentElement.getAttribute("data-theme")).toBe(
+        "tokyo-night",
+      );
+
+      await user.click(
+        screen.getByRole("button", {
+          name: "Select custom theme Matrix Terminal",
+        }),
+      );
+      expect(rootStyleProperty("--background")).toBe(hexToHsl("#040804"));
+      expect(rootStyleProperty("--primary")).toBe(hexToHsl("#00ff41"));
+
+      // 3. Edit the existing custom theme
+      await user.click(
+        screen.getByRole("button", { name: "Edit Matrix Terminal" }),
+      );
+      expect(
+        screen.getByRole("dialog", { name: "Edit Custom Theme" }),
+      ).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Theme name"), {
+        target: { value: "Matrix v2" },
+      });
+      await user.click(screen.getByRole("button", { name: /save & apply/i }));
+      expect(screen.getByText("Matrix v2")).toBeInTheDocument();
+    });
+
+    it("duplicates and deletes inactive and active custom themes with safe fallback", async () => {
+      const user = userEvent.setup();
+      const existing = clonePresetToCustomTheme("helix-oled", "Matrix v2");
+      existing.overrides.background = hexToHsl("#040804")!;
+      const { onDeleteCustomTheme } = renderPanel({
+        initial: {
+          colorMode: "dark",
+          darkPreset: existing.id,
+          accentColor: "preset",
+        },
+        initialCustomThemes: [existing],
+      });
+
+      // 1. Duplicate the custom theme (saves & activates the copy)
+      await user.click(
+        screen.getByRole("button", { name: "Duplicate Matrix v2" }),
+      );
+      expect(
+        screen.getByRole("dialog", { name: "Create Custom Theme" }),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText("Theme name")).toHaveValue("Matrix v2 Copy");
+      await user.click(screen.getByRole("button", { name: /save & apply/i }));
+      expect(screen.getByText("Custom themes (2)")).toBeInTheDocument();
+
+      // 2. Deleting an inactive custom theme removes it immediately without confirmation
+      await user.click(
+        screen.getByRole("button", { name: "Delete Matrix v2" }),
+      );
+      expect(onDeleteCustomTheme).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Custom themes (1)")).toBeInTheDocument();
+
+      // 3. Deleting the active custom theme shows inline confirmation and falls back to Nord
+      await user.click(
+        screen.getByRole("button", { name: "Delete Matrix v2 Copy" }),
+      );
+      expect(
+        screen.getByText(/currently active\. deleting will revert to nord\./i),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Confirm delete" }));
+
+      expect(onDeleteCustomTheme).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Custom themes (0)")).toBeInTheDocument();
+      expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
+      expect(rootStyleProperty("--background")).toBe(
+        DARK_THEME_PRESETS.nord.tokens.background,
+      );
+    });
+
+    it("lists pre-existing light custom themes in Light mode and activates them", async () => {
+      const user = userEvent.setup();
+      const lightCustom = clonePresetToCustomTheme(
+        "warm-alabaster",
+        "Solar Paper",
+      );
+      lightCustom.overrides.background = hexToHsl("#fdf6e3")!;
+
+      renderPanel({
+        initial: { colorMode: "light" },
+        initialCustomThemes: [lightCustom],
+      });
+
+      expect(screen.getByText("Custom themes (1)")).toBeInTheDocument();
+      await user.click(
+        screen.getByRole("button", { name: "Select custom theme Solar Paper" }),
+      );
+      expect(document.documentElement.getAttribute("data-theme")).toBe(
+        lightCustom.id,
+      );
+      expect(document.documentElement.getAttribute("data-polarity")).toBe(
+        "light",
+      );
+      expect(rootStyleProperty("--background")).toBe(hexToHsl("#fdf6e3"));
+    });
   });
 });

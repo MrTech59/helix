@@ -15,4 +15,5 @@ pub mod skills;
 pub mod source_control;
 pub mod teamwork;
 pub mod terminal;
+pub mod theme_ai;
 pub mod voice;

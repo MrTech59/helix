@@ -1450,6 +1450,27 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::update_app_control_config(db, json_arg(args, "config")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        // Custom Themes
+        "get_custom_themes" => {
+            let res = service::get_custom_themes(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_custom_themes" => {
+            let res = service::save_custom_themes(db, json_arg(args, "themes")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "generate_custom_theme" => {
+            let input: helix_core::theme_ai::GenerateCustomThemeInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let res = service::generate_custom_theme(
+                db,
+                &state.acp_manager.secret_store,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "respond_app_control" => {
             let result = args
                 .get("result")

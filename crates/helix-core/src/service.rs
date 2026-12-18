@@ -8680,6 +8680,29 @@ pub async fn update_browser_config(
 }
 
 // ---------------------------------------------------------------------------
+// Custom Themes
+// ---------------------------------------------------------------------------
+
+pub async fn get_custom_themes(db: &Db) -> Vec<crate::theme_ai::CustomThemeRecord> {
+    crate::theme_ai::get_custom_themes(db).await
+}
+
+pub async fn save_custom_themes(
+    db: &Db,
+    themes: Vec<crate::theme_ai::CustomThemeRecord>,
+) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
+    crate::theme_ai::save_custom_themes(db, themes).await
+}
+
+pub async fn generate_custom_theme(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    input: crate::theme_ai::GenerateCustomThemeInput,
+) -> Result<crate::theme_ai::GeneratedCustomTheme, String> {
+    crate::theme_ai::generate_custom_theme(db, secret_store, input).await
+}
+
+// ---------------------------------------------------------------------------
 // App Shell Control (Opt-in AI Agent UI Control)
 // ---------------------------------------------------------------------------
 

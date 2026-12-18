@@ -27,6 +27,50 @@ export type LightThemePresetId =
   | "high-contrast-light";
 
 export type ThemePresetId = DarkThemePresetId | LightThemePresetId;
+export type CustomThemeId = `custom-${string}`;
+export type ThemeSelectionId = ThemePresetId | CustomThemeId;
+
+export interface CustomTheme {
+  /** Prefixed with "custom-" (e.g. `custom-${crypto.randomUUID()}`). Never collides with built-in preset IDs. */
+  id: CustomThemeId;
+  /** User-facing name, trimmed, 1–48 characters. */
+  name: string;
+  /** Determines `.dark` class, `color-scheme`, and which slot (darkPreset vs lightPreset) it occupies. */
+  polarity: ThemePolarity;
+  /** Built-in preset this theme was cloned from; used for fallback tokens, reset-to-base, and Shiki derivation. */
+  basePresetId: ThemePresetId;
+  /** Sparse token overrides in canonical HSL triplet format ("H S% L%"). Keys must be in THEME_TOKEN_KEYS. */
+  overrides: Partial<ThemeTokens>;
+  /** Optional in-app glassmorphism settings (translucent surfaces, backdrop blur, ambient glow). */
+  glass?: ThemeGlassSettings;
+  /** ISO-8601 timestamps. */
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThemeGlassSettings {
+  /** Master toggle for in-app glassmorphism effects. */
+  enabled: boolean;
+  /** Surface opacity for cards, sidebars, and panels (0.25 .. 1.0). */
+  surfaceOpacity: number;
+  /** Surface opacity for modals, popovers, and dialogs (0.30 .. 1.0). */
+  popoverOpacity: number;
+  /** Backdrop blur radius in pixels (0 .. 32). */
+  blurPx: number;
+  /** Border opacity (0.05 .. 1.0). */
+  borderOpacity: number;
+  /** Ambient background glow intensity (0 .. 1.0). */
+  ambientGlow: number;
+}
+
+export const DEFAULT_GLASS_SETTINGS: ThemeGlassSettings = {
+  enabled: false,
+  surfaceOpacity: 0.72,
+  popoverOpacity: 0.78,
+  blurPx: 14,
+  borderOpacity: 0.35,
+  ambientGlow: 0.35,
+};
 
 export type AccentColorId =
   | "preset"
@@ -44,8 +88,8 @@ export type CornerRadiusPreset = "sharp" | "default" | "rounded";
 
 export interface AppearanceSettings {
   colorMode: ColorMode;
-  darkPreset: DarkThemePresetId;
-  lightPreset: LightThemePresetId;
+  darkPreset: DarkThemePresetId | CustomThemeId;
+  lightPreset: LightThemePresetId | CustomThemeId;
   accentColor: AccentColorId;
   customAccentHex: string;
   fontSize: FontSizeScale;
@@ -54,8 +98,14 @@ export interface AppearanceSettings {
 
 export const APPEARANCE_STORAGE_KEY = "helix_appearance";
 export const LEGACY_THEME_STORAGE_KEY = "helix_theme";
+export const CUSTOM_THEMES_STORAGE_KEY = "helix_custom_themes";
+export const MAX_CUSTOM_THEMES = 50;
+export const MAX_CUSTOM_THEME_NAME_LEN = 48;
 
-export const DEFAULT_APPEARANCE: AppearanceSettings = {
+export const DEFAULT_APPEARANCE: AppearanceSettings & {
+  darkPreset: DarkThemePresetId;
+  lightPreset: LightThemePresetId;
+} = {
   colorMode: "dark",
   darkPreset: "nord",
   lightPreset: "helix-paper",
@@ -97,13 +147,14 @@ export type ThemeTokenKey = (typeof THEME_TOKEN_KEYS)[number];
 export type ThemeTokens = Record<ThemeTokenKey, string>;
 
 export interface ThemePreset {
-  id: ThemePresetId;
+  id: ThemeSelectionId;
   polarity: ThemePolarity;
   label: string;
   description: string;
   metaThemeColor: string;
   shikiTheme: string;
   tokens: ThemeTokens;
+  glass?: ThemeGlassSettings;
 }
 
 const DARK_DESTRUCTIVE = "0 72% 51%";
@@ -467,6 +518,18 @@ export function isLightPresetId(id: string): id is LightThemePresetId {
   return (LIGHT_PRESET_IDS as string[]).includes(id);
 }
 
+export function isValidPresetId(id: string): id is ThemePresetId {
+  return isDarkPresetId(id) || isLightPresetId(id);
+}
+
+export function isCustomThemeId(id: unknown): id is CustomThemeId {
+  return typeof id === "string" && /^custom-[a-zA-Z0-9_-]{4,64}$/.test(id);
+}
+
+export function defaultPresetForPolarity(polarity: ThemePolarity): ThemePresetId {
+  return polarity === "dark" ? "nord" : "helix-paper";
+}
+
 export function getPresetById(id: ThemePresetId): ThemePreset {
   return isDarkPresetId(id)
     ? DARK_THEME_PRESETS[id]
@@ -572,10 +635,57 @@ export function hexToHsl(hex: string): string | null {
   return rgbToHsl(rgb[0], rgb[1], rgb[2]);
 }
 
+const HSL_TRIPLET_REGEX = /^(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%$/;
+
 function parseHslTriplet(hsl: string): [number, number, number] | null {
-  const m = hsl.trim().match(/^([\d.]+)\s+([\d.]+)%\s+([\d.]+)%$/);
+  const m = hsl.trim().match(HSL_TRIPLET_REGEX);
   if (!m) return null;
-  return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])];
+  const h = parseFloat(m[1]);
+  const s = parseFloat(m[2]);
+  const l = parseFloat(m[3]);
+  if (
+    !Number.isFinite(h) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(l) ||
+    h < 0 ||
+    h > 360 ||
+    s < 0 ||
+    s > 100 ||
+    l < 0 ||
+    l > 100
+  ) {
+    return null;
+  }
+  return [h, s, l];
+}
+
+export function isValidHslTriplet(value: string): boolean {
+  return parseHslTriplet(value) !== null;
+}
+
+/**
+ * Normalize a token color from either a canonical HSL triplet ("H S% L%"),
+ * a 6-digit hex color ("#rrggbb"), or a 3-digit hex color ("#rgb") into a
+ * canonical HSL triplet. Returns null if invalid.
+ */
+export function normalizeTokenColor(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseHslTriplet(trimmed);
+  if (parsed) {
+    return `${parsed[0]} ${parsed[1]}% ${parsed[2]}%`;
+  }
+  if (isValidHexColor(trimmed)) {
+    return hexToHsl(trimmed);
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return hexToHsl(`#${r}${r}${g}${g}${b}${b}`);
+  }
+  return null;
 }
 
 function hslToRgbTriplet(hsl: string): [number, number, number] | null {
@@ -595,7 +705,17 @@ function hslToRgbTriplet(hsl: string): [number, number, number] | null {
   else if (hp < 5) rgb = [x, 0, c];
   else rgb = [c, 0, x];
   const m = ln - c / 2;
-  return rgb.map((v) => Math.round((v + m) * 255)) as [number, number, number];
+  return rgb.map((v) =>
+    Math.min(255, Math.max(0, Math.round((v + m) * 255))),
+  ) as [number, number, number];
+}
+
+/** Convert an HSL triplet ("H S% L%") to lowercase 6-digit hex ("#rrggbb"). */
+export function hslToHex(hsl: string): string | null {
+  const rgb = hslToRgbTriplet(hsl);
+  if (!rgb) return null;
+  const toHex = (n: number) => n.toString(16).padStart(2, "0");
+  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
 }
 
 /** WCAG 2.x relative luminance of an HSL triplet, in [0, 1]. */
@@ -609,6 +729,38 @@ export function relativeLuminance(hsl: string): number | null {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+/** WCAG 2.x contrast ratio between two HSL triplets, in [1, 21]. */
+export function contrastRatio(hslA: string, hslB: string): number | null {
+  const lumA = relativeLuminance(hslA);
+  const lumB = relativeLuminance(hslB);
+  if (lumA === null || lumB === null) return null;
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * Ensure `fgHsl` meets `minRatio` contrast against `bgHsl`. If it fails,
+ * returns whichever of near-white or near-black yields higher contrast.
+ */
+export function ensureReadableForeground(
+  bgHsl: string,
+  fgHsl: string,
+  minRatio = 4.5,
+): { hsl: string; adjusted: boolean } {
+  const current = contrastRatio(bgHsl, fgHsl);
+  if (current !== null && current >= minRatio) {
+    return { hsl: fgHsl, adjusted: false };
+  }
+  const whiteRatio = contrastRatio(bgHsl, NEAR_WHITE);
+  const blackRatio = contrastRatio(bgHsl, NEAR_BLACK);
+  if (whiteRatio === null || blackRatio === null) {
+    return { hsl: fgHsl, adjusted: false };
+  }
+  const chosen = whiteRatio >= blackRatio ? NEAR_WHITE : NEAR_BLACK;
+  return { hsl: chosen, adjusted: chosen !== fgHsl };
+}
+
 /**
  * Readable --primary-foreground for a given --primary triplet: near-black for
  * bright accents (luminance > 0.42, e.g. #facc15), near-white otherwise.
@@ -617,6 +769,270 @@ export function preferredPrimaryForeground(primaryHsl: string): string {
   const luminance = relativeLuminance(primaryHsl);
   if (luminance !== null && luminance > 0.42) return NEAR_BLACK;
   return NEAR_WHITE;
+}
+
+// ---------------------------------------------------------------------------
+// Custom themes (cloning, validation, sanitization, persistence)
+// ---------------------------------------------------------------------------
+
+function generateCustomThemeId(): CustomThemeId {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `custom-${crypto.randomUUID()}`;
+  }
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `custom-${Date.now().toString(36)}-${rand}`;
+}
+
+export function sanitizeCustomThemeName(
+  raw: unknown,
+  fallback = "Custom Theme",
+): string {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = raw
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .slice(0, MAX_CUSTOM_THEME_NAME_LEN)
+    .trim();
+  return cleaned || fallback;
+}
+
+export function sanitizeTokenOverrides(raw: unknown): Partial<ThemeTokens> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const record = raw as Record<string, unknown>;
+  const out: Partial<ThemeTokens> = {};
+  for (const key of THEME_TOKEN_KEYS) {
+    if (!(key in record)) continue;
+    const normalized = normalizeTokenColor(record[key]);
+    if (normalized) {
+      out[key] = normalized;
+    }
+  }
+  return out;
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const clamped = Math.min(max, Math.max(min, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function sanitizeGlassSettings(raw: unknown): ThemeGlassSettings | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const enabled = typeof record.enabled === "boolean" ? record.enabled : false;
+  return {
+    enabled,
+    surfaceOpacity: clampNumber(
+      record.surfaceOpacity,
+      0.25,
+      1,
+      DEFAULT_GLASS_SETTINGS.surfaceOpacity,
+    ),
+    popoverOpacity: clampNumber(
+      record.popoverOpacity,
+      0.3,
+      1,
+      DEFAULT_GLASS_SETTINGS.popoverOpacity,
+    ),
+    blurPx: Math.round(
+      clampNumber(record.blurPx, 0, 32, DEFAULT_GLASS_SETTINGS.blurPx),
+    ),
+    borderOpacity: clampNumber(
+      record.borderOpacity,
+      0.05,
+      1,
+      DEFAULT_GLASS_SETTINGS.borderOpacity,
+    ),
+    ambientGlow: clampNumber(
+      record.ambientGlow,
+      0,
+      1,
+      DEFAULT_GLASS_SETTINGS.ambientGlow,
+    ),
+  };
+}
+
+export function sanitizeCustomTheme(raw: unknown): CustomTheme | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (!isCustomThemeId(record.id)) return null;
+  const polarity: ThemePolarity | null =
+    record.polarity === "dark" || record.polarity === "light"
+      ? record.polarity
+      : null;
+  if (!polarity) return null;
+
+  const basePresetId: ThemePresetId =
+    typeof record.basePresetId === "string" && isValidPresetId(record.basePresetId)
+      ? record.basePresetId
+      : defaultPresetForPolarity(polarity);
+
+  const now = new Date().toISOString();
+  const createdAt =
+    typeof record.createdAt === "string" && record.createdAt.trim()
+      ? record.createdAt.trim()
+      : now;
+  const updatedAt =
+    typeof record.updatedAt === "string" && record.updatedAt.trim()
+      ? record.updatedAt.trim()
+      : createdAt;
+  const glass = sanitizeGlassSettings(record.glass);
+
+  return {
+    id: record.id,
+    name: sanitizeCustomThemeName(record.name),
+    polarity,
+    basePresetId,
+    overrides: sanitizeTokenOverrides(record.overrides),
+    ...(glass ? { glass } : {}),
+    createdAt,
+    updatedAt,
+  };
+}
+
+export function sanitizeCustomThemes(raw: unknown): CustomTheme[] {
+  let list: unknown[];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (
+    raw &&
+    typeof raw === "object" &&
+    Array.isArray((raw as Record<string, unknown>).themes)
+  ) {
+    list = (raw as Record<string, unknown>).themes as unknown[];
+  } else {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const result: CustomTheme[] = [];
+  for (const item of list) {
+    if (result.length >= MAX_CUSTOM_THEMES) break;
+    const sanitized = sanitizeCustomTheme(item);
+    if (!sanitized || seen.has(sanitized.id)) continue;
+    seen.add(sanitized.id);
+    result.push(sanitized);
+  }
+  return result;
+}
+
+/**
+ * Clone any built-in dark or light preset into a brand-new CustomTheme with
+ * empty overrides (leaving built-in presets strictly immutable).
+ */
+export function clonePresetToCustomTheme(
+  basePresetId: ThemePresetId,
+  name?: string,
+): CustomTheme {
+  const safeBaseId: ThemePresetId = isValidPresetId(basePresetId)
+    ? basePresetId
+    : "nord";
+  const base = getPresetById(safeBaseId);
+  const now = new Date().toISOString();
+  const defaultName = `${base.label} Custom`;
+  return {
+    id: generateCustomThemeId(),
+    name: sanitizeCustomThemeName(name ?? defaultName, defaultName),
+    polarity: base.polarity,
+    basePresetId: safeBaseId,
+    overrides: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** Duplicate an existing CustomTheme with a fresh ID and shallow-cloned overrides. */
+export function duplicateCustomTheme(source: CustomTheme): CustomTheme {
+  const now = new Date().toISOString();
+  const suffix = " Copy";
+  const baseName = sanitizeCustomThemeName(source.name);
+  const trimmedBase =
+    baseName.length + suffix.length > MAX_CUSTOM_THEME_NAME_LEN
+      ? baseName.slice(0, MAX_CUSTOM_THEME_NAME_LEN - suffix.length).trimEnd()
+      : baseName;
+  const copyName = sanitizeCustomThemeName(`${trimmedBase}${suffix}`);
+  const glass = sanitizeGlassSettings(source.glass);
+  return {
+    id: generateCustomThemeId(),
+    name: copyName,
+    polarity: source.polarity,
+    basePresetId: isValidPresetId(source.basePresetId)
+      ? source.basePresetId
+      : defaultPresetForPolarity(source.polarity),
+    overrides: sanitizeTokenOverrides(source.overrides),
+    ...(glass ? { glass } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Resolve a CustomTheme into a complete ThemePreset by merging validated
+ * overrides onto its base preset and deriving metaThemeColor and shikiTheme.
+ */
+export function resolveCustomThemeAsPreset(custom: CustomTheme): ThemePreset {
+  const baseId: ThemePresetId = isValidPresetId(custom.basePresetId)
+    ? custom.basePresetId
+    : defaultPresetForPolarity(custom.polarity);
+  const base = getPresetById(baseId);
+
+  const resolvedTokens = {} as ThemeTokens;
+  for (const key of THEME_TOKEN_KEYS) {
+    const override = normalizeTokenColor(custom.overrides?.[key]);
+    resolvedTokens[key] = override ?? base.tokens[key];
+  }
+
+  const metaThemeColor = hslToHex(resolvedTokens.background) ?? base.metaThemeColor;
+  const shikiTheme =
+    custom.polarity === base.polarity
+      ? base.shikiTheme
+      : custom.polarity === "dark"
+        ? "github-dark-default"
+        : "github-light-default";
+
+  const glass = sanitizeGlassSettings(custom.glass);
+
+  return {
+    id: custom.id,
+    polarity: custom.polarity,
+    label: sanitizeCustomThemeName(custom.name),
+    description: `Based on ${base.label}`,
+    metaThemeColor,
+    shikiTheme,
+    tokens: resolvedTokens,
+    ...(glass ? { glass } : {}),
+  };
+}
+
+/** Load persisted custom themes from localStorage (returns [] on missing/corrupt). */
+export function loadCustomThemes(): CustomTheme[] {
+  const storage = safeLocalStorage();
+  if (!storage) return [];
+  const raw = storage.getItem(CUSTOM_THEMES_STORAGE_KEY);
+  if (!raw) return [];
+  try {
+    return sanitizeCustomThemes(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+/** Persist custom themes to localStorage under versioned envelope and return sanitized list. */
+export function saveCustomThemesToStorage(
+  themes: readonly CustomTheme[],
+): CustomTheme[] {
+  const sanitized = sanitizeCustomThemes(themes);
+  const storage = safeLocalStorage();
+  if (!storage) return sanitized;
+  try {
+    storage.setItem(
+      CUSTOM_THEMES_STORAGE_KEY,
+      JSON.stringify({ version: 1, themes: sanitized }),
+    );
+  } catch {
+    // storage unavailable (private mode etc.)
+  }
+  return sanitized;
 }
 
 // ---------------------------------------------------------------------------
@@ -639,14 +1055,50 @@ function pickEnum<T extends string>(value: unknown, allowed: readonly T[], fallb
     : fallback;
 }
 
-function sanitizeAppearance(raw: unknown): AppearanceSettings | null {
+function pickPresetSelection<T extends DarkThemePresetId | LightThemePresetId>(
+  value: unknown,
+  allowedBuiltins: readonly T[],
+  polarity: ThemePolarity,
+  customThemes: readonly CustomTheme[],
+  fallback: T,
+): T | CustomThemeId {
+  if (typeof value === "string") {
+    if ((allowedBuiltins as readonly string[]).includes(value)) {
+      return value as T;
+    }
+    if (
+      isCustomThemeId(value) &&
+      customThemes.some((t) => t.id === value && t.polarity === polarity)
+    ) {
+      return value;
+    }
+  }
+  return fallback;
+}
+
+export function sanitizeAppearance(
+  raw: unknown,
+  customThemes: readonly CustomTheme[] = [],
+): AppearanceSettings | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;
   const hex = record.customAccentHex;
   return {
     colorMode: pickEnum(record.colorMode, COLOR_MODE_IDS, DEFAULT_APPEARANCE.colorMode),
-    darkPreset: pickEnum(record.darkPreset, DARK_PRESET_IDS, DEFAULT_APPEARANCE.darkPreset),
-    lightPreset: pickEnum(record.lightPreset, LIGHT_PRESET_IDS, DEFAULT_APPEARANCE.lightPreset),
+    darkPreset: pickPresetSelection(
+      record.darkPreset,
+      DARK_PRESET_IDS,
+      "dark",
+      customThemes,
+      DEFAULT_APPEARANCE.darkPreset as DarkThemePresetId,
+    ),
+    lightPreset: pickPresetSelection(
+      record.lightPreset,
+      LIGHT_PRESET_IDS,
+      "light",
+      customThemes,
+      DEFAULT_APPEARANCE.lightPreset as LightThemePresetId,
+    ),
     accentColor: pickEnum(record.accentColor, ACCENT_COLOR_IDS, DEFAULT_APPEARANCE.accentColor),
     customAccentHex:
       typeof hex === "string" && isValidHexColor(hex)
@@ -666,13 +1118,15 @@ function sanitizeAppearance(raw: unknown): AppearanceSettings | null {
  * migration ("light" => colorMode "light") when `helix_appearance` is absent
  * or unparseable.
  */
-export function loadAppearance(): AppearanceSettings {
+export function loadAppearance(
+  customThemes: readonly CustomTheme[] = loadCustomThemes(),
+): AppearanceSettings {
   const storage = safeLocalStorage();
   if (storage) {
     const raw = storage.getItem(APPEARANCE_STORAGE_KEY);
     if (raw) {
       try {
-        const parsed = sanitizeAppearance(JSON.parse(raw));
+        const parsed = sanitizeAppearance(JSON.parse(raw), customThemes);
         if (parsed) return parsed;
       } catch {
         // fall through to legacy migration
@@ -733,18 +1187,33 @@ export function resolvePolarity(
 export function resolveActivePreset(
   appearance: AppearanceSettings,
   prefersDark: boolean = systemPrefersDark(),
+  customThemes: readonly CustomTheme[] = [],
 ): ThemePreset {
   const polarity = resolvePolarity(appearance, prefersDark);
   if (polarity === "dark") {
-    return (
-      DARK_THEME_PRESETS[appearance.darkPreset] ??
-      DARK_THEME_PRESETS[DEFAULT_APPEARANCE.darkPreset]
-    );
+    if (isCustomThemeId(appearance.darkPreset)) {
+      const custom = customThemes.find(
+        (t) => t.id === appearance.darkPreset && t.polarity === "dark",
+      );
+      if (custom) return resolveCustomThemeAsPreset(custom);
+      return DARK_THEME_PRESETS[DEFAULT_APPEARANCE.darkPreset as DarkThemePresetId];
+    }
+    if (isDarkPresetId(appearance.darkPreset)) {
+      return DARK_THEME_PRESETS[appearance.darkPreset];
+    }
+    return DARK_THEME_PRESETS[DEFAULT_APPEARANCE.darkPreset as DarkThemePresetId];
   }
-  return (
-    LIGHT_THEME_PRESETS[appearance.lightPreset] ??
-    LIGHT_THEME_PRESETS["helix-paper"]
-  );
+  if (isCustomThemeId(appearance.lightPreset)) {
+    const custom = customThemes.find(
+      (t) => t.id === appearance.lightPreset && t.polarity === "light",
+    );
+    if (custom) return resolveCustomThemeAsPreset(custom);
+    return LIGHT_THEME_PRESETS["helix-paper"];
+  }
+  if (isLightPresetId(appearance.lightPreset)) {
+    return LIGHT_THEME_PRESETS[appearance.lightPreset];
+  }
+  return LIGHT_THEME_PRESETS["helix-paper"];
 }
 
 export interface ResolvedAccent {
@@ -837,21 +1306,12 @@ function setMetaThemeColor(hex: string): void {
   meta.setAttribute("content", hex);
 }
 
-/**
- * Apply appearance settings to the document: `.dark` class, `data-theme`,
- * `data-polarity`, `color-scheme`, `data-font-size`, `--radius`, all semantic
- * token custom properties (plus accent overrides), and `<meta
- * name="theme-color">`. Notifies theme-change subscribers.
- */
-export function applyThemeToDocument(
+function applyResolvedPresetToDom(
+  preset: ThemePreset,
+  polarity: ThemePolarity,
   appearance: AppearanceSettings,
-  options?: { prefersDark?: boolean },
+  accent: ResolvedAccent | null,
 ): ResolvedTheme {
-  const prefersDark = options?.prefersDark ?? systemPrefersDark();
-  const polarity = resolvePolarity(appearance, prefersDark);
-  const preset = resolveActivePreset(appearance, prefersDark);
-  const accent = resolveAccent(appearance, polarity);
-
   if (typeof document !== "undefined") {
     const root = document.documentElement;
     root.classList.toggle("dark", polarity === "dark");
@@ -872,6 +1332,22 @@ export function applyThemeToDocument(
       root.style.setProperty("--primary-foreground", accent.primaryForeground);
       root.style.setProperty("--ring", accent.primary);
     }
+    const glass = sanitizeGlassSettings(preset.glass);
+    if (glass?.enabled) {
+      root.setAttribute("data-glass", "true");
+      root.style.setProperty("--glass-surface-opacity", String(glass.surfaceOpacity));
+      root.style.setProperty("--glass-popover-opacity", String(glass.popoverOpacity));
+      root.style.setProperty("--glass-blur", `${glass.blurPx}px`);
+      root.style.setProperty("--glass-border-opacity", String(glass.borderOpacity));
+      root.style.setProperty("--glass-ambient-glow", String(glass.ambientGlow));
+    } else {
+      root.removeAttribute("data-glass");
+      root.style.setProperty("--glass-surface-opacity", "1");
+      root.style.setProperty("--glass-popover-opacity", "1");
+      root.style.setProperty("--glass-blur", "0px");
+      root.style.setProperty("--glass-border-opacity", "1");
+      root.style.setProperty("--glass-ambient-glow", "0");
+    }
     setMetaThemeColor(preset.metaThemeColor);
   }
 
@@ -881,4 +1357,39 @@ export function applyThemeToDocument(
     listener(themeRevision);
   }
   return lastResolved;
+}
+
+/**
+ * Apply appearance settings to the document: `.dark` class, `data-theme`,
+ * `data-polarity`, `color-scheme`, `data-font-size`, `--radius`, all semantic
+ * token custom properties (plus accent overrides), and `<meta
+ * name="theme-color">`. Notifies theme-change subscribers.
+ */
+export function applyThemeToDocument(
+  appearance: AppearanceSettings,
+  options?: { prefersDark?: boolean; customThemes?: readonly CustomTheme[] },
+): ResolvedTheme {
+  const prefersDark = options?.prefersDark ?? systemPrefersDark();
+  const polarity = resolvePolarity(appearance, prefersDark);
+  const preset = resolveActivePreset(
+    appearance,
+    prefersDark,
+    options?.customThemes,
+  );
+  const accent = resolveAccent(appearance, polarity);
+  return applyResolvedPresetToDom(preset, polarity, appearance, accent);
+}
+
+/**
+ * Apply a draft CustomTheme to the document for live preview without modifying
+ * persisted appearance or custom theme storage. Uses `accent = null` so custom
+ * `--primary`, `--primary-foreground`, and `--ring` edits are always visible.
+ * Call `applyThemeToDocument` with the committed appearance to cleanly revert.
+ */
+export function previewCustomThemeOnDocument(
+  draft: CustomTheme,
+  appearance: AppearanceSettings,
+): ResolvedTheme {
+  const preset = resolveCustomThemeAsPreset(draft);
+  return applyResolvedPresetToDom(preset, draft.polarity, appearance, null);
 }

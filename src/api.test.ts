@@ -625,6 +625,27 @@ describe("api Tauri invoke wrappers", () => {
     });
   });
 
+  it("uses exact command names and camelCase args for custom theme persistence", async () => {
+    await api.getCustomThemes();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_custom_themes");
+
+    const sampleThemes = [
+      {
+        id: "custom-matrix01" as const,
+        name: "Matrix Terminal",
+        polarity: "dark" as const,
+        basePresetId: "helix-oled" as const,
+        overrides: { primary: "135 100% 50%" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    await api.saveCustomThemes(sampleThemes);
+    expect(mockedInvoke).toHaveBeenCalledWith("save_custom_themes", {
+      themes: sampleThemes,
+    });
+  });
+
   it("uses camelCase keys for attachment data, stats, and cleanup commands", async () => {
     await api.getAttachmentData("att-1", "thumb");
     expect(mockedInvoke).toHaveBeenCalledWith("get_attachment_data", {
@@ -802,5 +823,22 @@ describe("api Tauri invoke wrappers", () => {
       }
       localStorage.clear();
     }
+  });
+
+  it("uses camelCase keys for custom theme commands including AI generation", async () => {
+    await api.getCustomThemes();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_custom_themes");
+
+    const input = {
+      prompt: "make it Matrix themed",
+      basePresetId: "helix-oled",
+      preferredPolarity: "dark" as const,
+      agentConnectionId: "agent-1",
+      currentTokens: { background: "225 18% 4.3%" },
+    };
+    await api.generateCustomTheme(input);
+    expect(mockedInvoke).toHaveBeenCalledWith("generate_custom_theme", {
+      input,
+    });
   });
 });

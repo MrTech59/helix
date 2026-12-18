@@ -67,6 +67,8 @@ vi.mock("./api", () => ({
   updateTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
   getAppControlConfig: vi.fn().mockResolvedValue({ enabled: false }),
   updateAppControlConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  getCustomThemes: vi.fn().mockResolvedValue([]),
+  saveCustomThemes: vi.fn().mockImplementation(async (themes) => themes),
   respondAppControl: vi.fn().mockResolvedValue(undefined),
   listAvailableShells: vi.fn().mockResolvedValue([]),
   listMessagesForSession: vi.fn(),

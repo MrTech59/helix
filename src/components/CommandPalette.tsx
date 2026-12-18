@@ -18,6 +18,7 @@ import {
   resolveActivePreset,
   type AppearanceSettings,
   type ColorMode,
+  type CustomTheme,
   type ThemePolarity,
   type ThemePresetId,
 } from "../themes";
@@ -37,6 +38,7 @@ interface CommandPaletteProps {
   onOpenSettings?: () => void;
   /** When provided, quick theme/mode switching commands are searchable. */
   appearance?: AppearanceSettings;
+  customThemes?: CustomTheme[];
   systemPrefersDark?: boolean;
   onUpdateAppearance?: (patch: Partial<AppearanceSettings>) => void;
   onOpenAppearanceSettings?: () => void;
@@ -66,6 +68,7 @@ export default function CommandPalette({
   onOpenMemory,
   onOpenSettings,
   appearance,
+  customThemes = [],
   systemPrefersDark,
   onUpdateAppearance,
   onOpenAppearanceSettings,
@@ -179,6 +182,7 @@ export default function CommandPalette({
       const activePresetId = resolveActivePreset(
         appearance,
         systemPrefersDark ?? true,
+        customThemes,
       ).id;
       const colorModes: Array<{ id: ColorMode; label: string }> = [
         { id: "system", label: "System" },
@@ -233,6 +237,43 @@ export default function CommandPalette({
         addPresetItem(id, LIGHT_THEME_PRESETS[id].label, "light", {
           colorMode: "light",
           lightPreset: id,
+        });
+      }
+      for (const theme of customThemes) {
+        list.push({
+          id: `theme-custom-${theme.id}`,
+          group: "Appearance",
+          label: `Theme: ${theme.name}`,
+          subtitle:
+            activePresetId === theme.id
+              ? "Active"
+              : theme.polarity === "dark"
+                ? "Custom · Dark"
+                : "Custom · Light",
+          icon: "theme",
+          keywords: [
+            "theme",
+            "appearance",
+            "custom",
+            theme.polarity,
+            theme.name.toLowerCase(),
+          ],
+          onSelect: () => {
+            onUpdateAppearance(
+              theme.polarity === "dark"
+                ? {
+                    colorMode: "dark",
+                    darkPreset: theme.id,
+                    accentColor: "preset",
+                  }
+                : {
+                    colorMode: "light",
+                    lightPreset: theme.id,
+                    accentColor: "preset",
+                  },
+            );
+            onClose();
+          },
         });
       }
     }
@@ -302,6 +343,7 @@ export default function CommandPalette({
     onOpenBackends,
     onClose,
     appearance,
+    customThemes,
     systemPrefersDark,
     onUpdateAppearance,
     onOpenAppearanceSettings,

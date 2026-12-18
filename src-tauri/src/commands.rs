@@ -887,6 +887,31 @@ pub async fn update_app_control_config(
     service::update_app_control_config(&db, config).await
 }
 
+// Custom Themes
+#[tauri::command]
+pub async fn get_custom_themes(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {
+    Ok(service::get_custom_themes(&db).await)
+}
+
+#[tauri::command]
+pub async fn save_custom_themes(
+    db: State<'_, Db>,
+    themes: Vec<helix_core::theme_ai::CustomThemeRecord>,
+) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {
+    service::save_custom_themes(&db, themes).await
+}
+
+#[tauri::command]
+pub async fn generate_custom_theme(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::theme_ai::GenerateCustomThemeInput,
+) -> Result<helix_core::theme_ai::GeneratedCustomTheme, String> {
+    service::generate_custom_theme(&db, &acp_manager.secret_store, input).await
+}
+
 #[tauri::command]
 pub async fn respond_app_control(
     acp: State<'_, Arc<AcpSessionManager>>,

@@ -1204,3 +1204,23 @@ export interface SaveAgentSkillInput {
   disableModelInvocation?: boolean;
   originalName?: string | null;
 }
+
+export interface GenerateCustomThemeInput {
+  prompt: string;
+  mode?: "create" | "refine";
+  basePresetId?: string | null;
+  preferredPolarity?: "dark" | "light" | null;
+  agentConnectionId?: string | null;
+  currentName?: string | null;
+  currentTokens?: Record<string, string> | null;
+  currentGlass?: import("./themes").ThemeGlassSettings | null;
+}
+
+export interface GeneratedCustomTheme {
+  name: string;
+  polarity: "dark" | "light";
+  tokens: Record<string, string>;
+  glass?: import("./themes").ThemeGlassSettings | null;
+  warnings: string[];
+  agentId?: string | null;
+}

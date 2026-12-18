@@ -55,7 +55,12 @@ import {
   updateTerminalConfig,
 } from "../api";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
-import { DEFAULT_APPEARANCE, type AppearanceSettings } from "../themes";
+import {
+  DEFAULT_APPEARANCE,
+  type AppearanceSettings,
+  type CustomTheme,
+  type CustomThemeId,
+} from "../themes";
 import type {
   BrowserConfig,
   DetectedShell,
@@ -93,6 +98,7 @@ export type SettingsTab =
 interface SettingsModalProps {
   settings: AppSettings;
   appearance: AppearanceSettings;
+  customThemes?: CustomTheme[];
   systemPrefersDark: boolean;
   initialTab?: SettingsTab;
   onAgentsChanged?: () => void;
@@ -100,6 +106,8 @@ interface SettingsModalProps {
   onResetSettings: () => void;
   onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
   onResetAppearance: () => void;
+  onSaveCustomTheme?: (theme: CustomTheme) => void;
+  onDeleteCustomTheme?: (id: CustomThemeId) => void;
   onOpenMemoryExplorer?: () => void;
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
@@ -179,6 +187,7 @@ const SHORTCUTS: Array<{ keys: string; description: string }> = [
 export default function SettingsModal({
   settings,
   appearance,
+  customThemes = [],
   systemPrefersDark,
   initialTab = "chat",
   onAgentsChanged,
@@ -186,6 +195,8 @@ export default function SettingsModal({
   onResetSettings,
   onUpdateAppearance,
   onResetAppearance,
+  onSaveCustomTheme,
+  onDeleteCustomTheme,
   onOpenMemoryExplorer,
   availableUpdate = null,
   isInstallingUpdate = false,
@@ -1172,8 +1183,11 @@ export default function SettingsModal({
               <div className="space-y-5">
                 <AppearanceSettingsPanel
                   appearance={appearance}
+                  customThemes={customThemes}
                   systemPrefersDark={systemPrefersDark}
                   onUpdateAppearance={onUpdateAppearance}
+                  onSaveCustomTheme={onSaveCustomTheme}
+                  onDeleteCustomTheme={onDeleteCustomTheme}
                 />
                 <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">

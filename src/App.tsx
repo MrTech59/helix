@@ -20,6 +20,7 @@ import {
   deleteSession,
   disconnectSessionAcp,
   focusSessionWindow,
+  getCustomThemes,
   getSession,
   listActiveSessions,
   listAgentConnections,
@@ -28,6 +29,7 @@ import {
   listStandaloneSessions,
   openSessionWindow,
   respondAppControl,
+  saveCustomThemes,
   sendPrompt,
   updateProject,
   updateProjectMcpServers,
@@ -60,14 +62,21 @@ import {
   type SessionControlHandle,
 } from "./appControl";
 import {
+  DEFAULT_APPEARANCE,
   applyThemeToDocument,
   loadAppearance,
+  loadCustomThemes,
   resetAppearance,
   resolvePolarity,
+  sanitizeAppearance,
+  sanitizeCustomThemes,
   saveAppearance,
+  saveCustomThemesToStorage,
   subscribeToSystemTheme,
   systemPrefersDark,
   type AppearanceSettings,
+  type CustomTheme,
+  type CustomThemeId,
 } from "./themes";
 import { cn } from "./lib/utils";
 import { useAnimatedPresence } from "./utils/useAnimatedPresence";
@@ -203,6 +212,9 @@ function App() {
     const saved = Number(localStorage.getItem("helix_split_row_ratio"));
     return Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 50;
   });
+  const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() =>
+    loadCustomThemes(),
+  );
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearance(),
   );
@@ -417,10 +429,79 @@ function App() {
     window.addEventListener("mouseup", onUp);
   };
 
+  const handleSaveCustomTheme = useCallback(
+    (theme: CustomTheme) => {
+      setCustomThemes((prev) => {
+        const exists = prev.some((t) => t.id === theme.id);
+        const updated = exists
+          ? prev.map((t) => (t.id === theme.id ? theme : t))
+          : [...prev, theme];
+        const sanitized = saveCustomThemesToStorage(updated);
+        if (!needsWebPairing) {
+          saveCustomThemes(sanitized).catch(() => {});
+        }
+        return sanitized;
+      });
+    },
+    [needsWebPairing],
+  );
+
+  const handleDeleteCustomTheme = useCallback(
+    (id: CustomThemeId) => {
+      setCustomThemes((prev) => {
+        const next = saveCustomThemesToStorage(prev.filter((t) => t.id !== id));
+        if (!needsWebPairing) {
+          saveCustomThemes(next).catch(() => {});
+        }
+        return next;
+      });
+      setAppearance((prev) => {
+        const nextDark =
+          prev.darkPreset === id ? DEFAULT_APPEARANCE.darkPreset : prev.darkPreset;
+        const nextLight =
+          prev.lightPreset === id ? DEFAULT_APPEARANCE.lightPreset : prev.lightPreset;
+        if (nextDark === prev.darkPreset && nextLight === prev.lightPreset) {
+          return prev;
+        }
+        return { ...prev, darkPreset: nextDark, lightPreset: nextLight };
+      });
+    },
+    [needsWebPairing],
+  );
+
   useEffect(() => {
-    applyThemeToDocument(appearance, { prefersDark: systemPrefersDarkState });
+    applyThemeToDocument(appearance, {
+      prefersDark: systemPrefersDarkState,
+      customThemes,
+    });
     saveAppearance(appearance);
-  }, [appearance, systemPrefersDarkState]);
+  }, [appearance, systemPrefersDarkState, customThemes]);
+
+  useEffect(() => {
+    if (needsWebPairing) return;
+    let cancelled = false;
+    getCustomThemes()
+      .then((remote) => {
+        if (cancelled) return;
+        const sanitizedRemote = sanitizeCustomThemes(remote);
+        if (sanitizedRemote.length > 0) {
+          saveCustomThemesToStorage(sanitizedRemote);
+          setCustomThemes(sanitizedRemote);
+          setAppearance((prev) => sanitizeAppearance(prev, sanitizedRemote) ?? prev);
+        } else {
+          const local = loadCustomThemes();
+          if (local.length > 0) {
+            saveCustomThemes(local).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {
+        // Offline / unsupported backend — localStorage cache remains authoritative
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBackendId, needsWebPairing]);
 
   useEffect(() => {
     return subscribeToSystemTheme((prefersDark) =>
@@ -1804,7 +1885,7 @@ function App() {
   );
 
   return (
-    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background helix-glass-canvas text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <AppTooltipLayer />
       <TitleBar
         layoutMode={layoutMode}
@@ -2024,7 +2105,7 @@ function App() {
                   onFocusCapture={() => setFocusedSessionId(sess.id)}
                   style={style}
                   className={cn(
-                    "relative min-h-0 min-w-0 bg-background overflow-hidden flex flex-col",
+                    "relative min-h-0 min-w-0 bg-background helix-glass-canvas overflow-hidden flex flex-col",
                     visibleSessions.length > 1 &&
                       (isFocused
                         ? "relative z-10 border border-primary/45 shadow-[0_0_0_1px_hsl(var(--primary)/0.12),0_0_18px_-4px_hsl(var(--primary)/0.22),inset_0_1px_0_0_hsl(var(--primary)/0.12)] transition-[border-color,box-shadow] duration-150"
@@ -2234,7 +2315,7 @@ function App() {
                 ref={tilesContainerRef}
                 style={gridStyle}
                 className={cn(
-                  "h-full w-full grid min-h-0 min-w-0 bg-background",
+                  "h-full w-full grid min-h-0 min-w-0 bg-background helix-glass-canvas",
                   layoutMode !== "single" &&
                     visibleSessions.length > 1 &&
                     "p-0.5",
@@ -2503,6 +2584,7 @@ function App() {
         <SettingsModal
           settings={settings}
           appearance={appearance}
+          customThemes={customThemes}
           systemPrefersDark={systemPrefersDarkState}
           initialTab={settingsInitialTab}
           onAgentsChanged={() => {
@@ -2516,6 +2598,8 @@ function App() {
           onResetSettings={() => setSettings({ ...DEFAULT_SETTINGS })}
           onUpdateAppearance={updateAppearance}
           onResetAppearance={() => setAppearance(resetAppearance())}
+          onSaveCustomTheme={handleSaveCustomTheme}
+          onDeleteCustomTheme={handleDeleteCustomTheme}
           onOpenMemoryExplorer={() => {
             setShowSettings(false);
             setShowMemory(true);
@@ -2587,6 +2671,7 @@ function App() {
           onOpenMcpServers={() => setShowMcpServers(true)}
           onOpenSettings={() => openSettings("chat")}
           appearance={appearance}
+          customThemes={customThemes}
           systemPrefersDark={systemPrefersDarkState}
           onUpdateAppearance={updateAppearance}
           onOpenAppearanceSettings={() => openSettings("appearance")}

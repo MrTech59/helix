@@ -6,6 +6,7 @@ import {
   APPEARANCE_STORAGE_KEY,
   CORNER_RADIUS_IDS,
   CORNER_RADIUS_PRESETS,
+  CUSTOM_THEMES_STORAGE_KEY,
   DARK_PRESET_IDS,
   DARK_THEME_PRESETS,
   DEFAULT_APPEARANCE,
@@ -14,26 +15,44 @@ import {
   LEGACY_THEME_STORAGE_KEY,
   LIGHT_PRESET_IDS,
   LIGHT_THEME_PRESETS,
+  MAX_CUSTOM_THEMES,
+  MAX_CUSTOM_THEME_NAME_LEN,
   THEME_TOKEN_KEYS,
   applyThemeToDocument,
+  clonePresetToCustomTheme,
+  contrastRatio,
+  duplicateCustomTheme,
+  ensureReadableForeground,
   getActiveShikiTheme,
   getThemeRevision,
   hexToHsl,
+  hslToHex,
+  isCustomThemeId,
   isDarkPresetId,
   isLightPresetId,
   isValidHexColor,
+  isValidHslTriplet,
+  isValidPresetId,
   loadAppearance,
+  loadCustomThemes,
+  normalizeTokenColor,
   preferredPrimaryForeground,
+  previewCustomThemeOnDocument,
   relativeLuminance,
   resetAppearance,
   resolveAccent,
   resolveActivePreset,
+  resolveCustomThemeAsPreset,
   resolvePolarity,
+  sanitizeAppearance,
+  sanitizeCustomThemes,
   saveAppearance,
+  saveCustomThemesToStorage,
   subscribeToSystemTheme,
   subscribeToThemeChanges,
   systemPrefersDark,
   type AppearanceSettings,
+  type CustomTheme,
   type ThemePreset,
 } from "./themes";
 
@@ -658,5 +677,357 @@ describe("applyThemeToDocument", () => {
     expect(rootStyleProperty("--primary")).toBe("38 92% 55%");
     expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+});
+
+describe("custom theme color helpers & validation", () => {
+  it("converts HSL triplets to hex and round-trips hex -> HSL -> hex", () => {
+    expect(hslToHex("0 0% 100%")).toBe("#ffffff");
+    expect(hslToHex("0 0% 0%")).toBe("#000000");
+    expect(hslToHex("217.2 91.2% 59.8%")).toBe("#3b82f6");
+    expect(hslToHex("120 100% 50%")).toBe("#00ff00");
+    expect(hslToHex("not-valid")).toBeNull();
+    expect(hslToHex("400 50% 50%")).toBeNull();
+
+    for (const hex of ["#040804", "#00ff41", "#3b82f6", "#f59e0b", "#faf4ed"]) {
+      const hsl = hexToHsl(hex);
+      expect(hsl).not.toBeNull();
+      const back = hslToHex(hsl!);
+      expect(back).toMatch(HEX_COLOR);
+    }
+  });
+
+  it("validates HSL triplets and normalizes hex/HSL token colors", () => {
+    expect(isValidHslTriplet("220 16% 18%")).toBe(true);
+    expect(isValidHslTriplet("217.2 91.2% 59.8%")).toBe(true);
+    expect(isValidHslTriplet("0 0% 0%")).toBe(true);
+    expect(isValidHslTriplet("360 100% 100%")).toBe(true);
+    expect(isValidHslTriplet("361 50% 50%")).toBe(false);
+    expect(isValidHslTriplet("220 101% 50%")).toBe(false);
+    expect(isValidHslTriplet("220 50% 101%")).toBe(false);
+    expect(isValidHslTriplet("-10 50% 50%")).toBe(false);
+    expect(isValidHslTriplet("not a color")).toBe(false);
+
+    expect(normalizeTokenColor("  220   16%   18% ")).toBe("220 16% 18%");
+    expect(normalizeTokenColor("#3b82f6")).toBe("217.2 91.2% 59.8%");
+    expect(normalizeTokenColor("#0f0")).toBe("120 100% 50%");
+    expect(normalizeTokenColor("#fff")).toBe("0 0% 100%");
+    expect(normalizeTokenColor("#12345")).toBeNull();
+    expect(normalizeTokenColor(42)).toBeNull();
+  });
+
+  it("computes WCAG contrast ratio and ensures readable foregrounds", () => {
+    expect(contrastRatio("0 0% 0%", "0 0% 100%")).toBeCloseTo(21, 3);
+    expect(contrastRatio("0 0% 50%", "0 0% 50%")).toBeCloseTo(1, 3);
+    expect(contrastRatio("invalid", "0 0% 100%")).toBeNull();
+
+    // Already readable pair is not adjusted.
+    expect(ensureReadableForeground("0 0% 0%", "0 0% 98%")).toEqual({
+      hsl: "0 0% 98%",
+      adjusted: false,
+    });
+    // Dark text on dark background gets adjusted to near-white.
+    expect(ensureReadableForeground("220 16% 10%", "220 16% 14%")).toEqual({
+      hsl: "0 0% 98%",
+      adjusted: true,
+    });
+    // Light text on light background gets adjusted to near-black.
+    expect(ensureReadableForeground("0 0% 98%", "0 0% 92%")).toEqual({
+      hsl: "240 10% 6%",
+      adjusted: true,
+    });
+  });
+
+  it("validates custom theme IDs and built-in preset IDs", () => {
+    expect(isValidPresetId("nord")).toBe(true);
+    expect(isValidPresetId("helix-paper")).toBe(true);
+    expect(isValidPresetId("custom-1234")).toBe(false);
+
+    expect(isCustomThemeId("custom-abc123")).toBe(true);
+    expect(isCustomThemeId("custom-a_b-1")).toBe(true);
+    expect(isCustomThemeId("custom-ab")).toBe(false); // suffix too short (<4)
+    expect(isCustomThemeId("nord")).toBe(false);
+    expect(isCustomThemeId("custom-bad space")).toBe(false);
+    expect(isCustomThemeId(null)).toBe(false);
+  });
+});
+
+describe("custom theme cloning, resolution, sanitization & persistence", () => {
+  it("clones built-in dark and light presets without mutating the source preset", () => {
+    const nordBefore = { ...DARK_THEME_PRESETS.nord.tokens };
+    const clonedDark = clonePresetToCustomTheme("nord", "My Nord");
+    expect(isCustomThemeId(clonedDark.id)).toBe(true);
+    expect(clonedDark.name).toBe("My Nord");
+    expect(clonedDark.polarity).toBe("dark");
+    expect(clonedDark.basePresetId).toBe("nord");
+    expect(clonedDark.overrides).toEqual({});
+
+    clonedDark.overrides.background = "120 50% 5%";
+    expect(DARK_THEME_PRESETS.nord.tokens).toEqual(nordBefore);
+
+    const clonedLight = clonePresetToCustomTheme("warm-alabaster");
+    expect(clonedLight.polarity).toBe("light");
+    expect(clonedLight.basePresetId).toBe("warm-alabaster");
+    expect(clonedLight.name).toBe("Warm Alabaster Custom");
+  });
+
+  it("duplicates custom themes with a new ID, clamped Copy suffix, and independent overrides", () => {
+    const source = clonePresetToCustomTheme(
+      "helix-oled",
+      "A".repeat(MAX_CUSTOM_THEME_NAME_LEN),
+    );
+    source.overrides = { primary: "135 100% 50%" };
+
+    const dup = duplicateCustomTheme(source);
+    expect(dup.id).not.toBe(source.id);
+    expect(isCustomThemeId(dup.id)).toBe(true);
+    expect(dup.name.length).toBeLessThanOrEqual(MAX_CUSTOM_THEME_NAME_LEN);
+    expect(dup.name.endsWith(" Copy")).toBe(true);
+    expect(dup.overrides).toEqual({ primary: "135 100% 50%" });
+
+    dup.overrides.primary = "0 100% 50%";
+    expect(source.overrides.primary).toBe("135 100% 50%");
+  });
+
+  it("resolves custom theme onto base preset, coerces hex overrides, and derives meta/shiki", () => {
+    const custom: CustomTheme = {
+      id: "custom-matrix01",
+      name: "Matrix Terminal",
+      polarity: "dark",
+      basePresetId: "helix-oled",
+      overrides: {
+        background: "#040804",
+        primary: "135 100% 50%",
+        // Corrupt token should fall back to base preset token
+        border: "not-a-color",
+      },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    const resolved = resolveCustomThemeAsPreset(custom);
+    expect(resolved.id).toBe("custom-matrix01");
+    expect(resolved.label).toBe("Matrix Terminal");
+    expect(resolved.description).toBe("Based on Helix OLED");
+    expect(resolved.polarity).toBe("dark");
+    expect(resolved.shikiTheme).toBe(DARK_THEME_PRESETS["helix-oled"].shikiTheme);
+    expect(resolved.tokens.background).toBe(hexToHsl("#040804"));
+    expect(resolved.tokens.primary).toBe("135 100% 50%");
+    expect(resolved.tokens.border).toBe(DARK_THEME_PRESETS["helix-oled"].tokens.border);
+    expect(resolved.metaThemeColor).toBe(hslToHex(resolved.tokens.background));
+    for (const key of THEME_TOKEN_KEYS) {
+      expect(resolved.tokens[key]).toMatch(HSL_TRIPLET);
+    }
+
+    // Polarity switched away from base preset falls back to polarity-safe Shiki theme
+    const flipped = resolveCustomThemeAsPreset({
+      ...custom,
+      polarity: "light",
+    });
+    expect(flipped.shikiTheme).toBe("github-light-default");
+  });
+
+  it("sanitizes custom themes: strips unknown keys, deduplicates, enforces cap", () => {
+    const rawList = [
+      {
+        id: "custom-valid1",
+        name: "  Neon\nNight  ",
+        polarity: "dark",
+        basePresetId: "nonexistent-preset",
+        overrides: {
+          background: "#000",
+          primary: "120 100% 50%",
+          unknownToken: "#ff0000",
+          border: "bad-value",
+        },
+      },
+      // Duplicate ID should be ignored
+      {
+        id: "custom-valid1",
+        name: "Duplicate",
+        polarity: "dark",
+        basePresetId: "nord",
+        overrides: {},
+      },
+      // Invalid ID
+      {
+        id: "nord",
+        name: "Illegal Override",
+        polarity: "dark",
+        basePresetId: "nord",
+        overrides: {},
+      },
+      // Invalid polarity
+      {
+        id: "custom-badpol",
+        name: "Sepia",
+        polarity: "sepia",
+        basePresetId: "nord",
+        overrides: {},
+      },
+    ];
+
+    const sanitized = sanitizeCustomThemes({ version: 1, themes: rawList });
+    expect(sanitized).toHaveLength(1);
+    expect(sanitized[0].id).toBe("custom-valid1");
+    expect(sanitized[0].name).toBe("Neon Night");
+    expect(sanitized[0].basePresetId).toBe("nord");
+    expect(sanitized[0].overrides).toEqual({
+      background: "0 0% 0%",
+      primary: "120 100% 50%",
+    });
+
+    // Enforce MAX_CUSTOM_THEMES cap
+    const overflow = Array.from({ length: MAX_CUSTOM_THEMES + 10 }, (_, i) => ({
+      id: `custom-item-${String(i).padStart(4, "0")}`,
+      name: `Theme ${i}`,
+      polarity: "dark",
+      basePresetId: "nord",
+      overrides: {},
+    }));
+    expect(sanitizeCustomThemes(overflow)).toHaveLength(MAX_CUSTOM_THEMES);
+  });
+
+  it("persists custom themes in localStorage and survives reload", () => {
+    const matrix = clonePresetToCustomTheme("helix-oled", "Matrix");
+    matrix.overrides = { background: "120 33% 2.4%", primary: "135 100% 50%" };
+    saveCustomThemesToStorage([matrix]);
+
+    expect(localStorage.getItem(CUSTOM_THEMES_STORAGE_KEY)).toBeTruthy();
+    const loaded = loadCustomThemes();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].id).toBe(matrix.id);
+    expect(loaded[0].overrides).toEqual(matrix.overrides);
+
+    // Corrupt storage falls back cleanly to []
+    localStorage.setItem(CUSTOM_THEMES_STORAGE_KEY, "{not json");
+    expect(loadCustomThemes()).toEqual([]);
+  });
+
+  it("resolves active custom themes and safely falls back when missing or deleted", () => {
+    const darkCustom = clonePresetToCustomTheme("tokyo-night", "Cyberpunk");
+    darkCustom.overrides = { primary: "320 100% 60%" };
+    const lightCustom = clonePresetToCustomTheme("helix-paper", "Solar");
+    lightCustom.overrides = { background: "45 40% 96%" };
+
+    const appearance: AppearanceSettings = {
+      ...DEFAULT_APPEARANCE,
+      colorMode: "system",
+      darkPreset: darkCustom.id,
+      lightPreset: lightCustom.id,
+      accentColor: "preset",
+    };
+
+    expect(resolveActivePreset(appearance, true, [darkCustom, lightCustom]).id).toBe(
+      darkCustom.id,
+    );
+    expect(resolveActivePreset(appearance, true, [darkCustom, lightCustom]).tokens.primary).toBe(
+      "320 100% 60%",
+    );
+    expect(resolveActivePreset(appearance, false, [darkCustom, lightCustom]).id).toBe(
+      lightCustom.id,
+    );
+
+    // When custom themes are deleted / missing, falls back to Nord / Helix Paper
+    expect(resolveActivePreset(appearance, true, []).id).toBe("nord");
+    expect(resolveActivePreset(appearance, false, []).id).toBe("helix-paper");
+
+    // sanitizeAppearance also drops missing custom IDs back to defaults
+    expect(sanitizeAppearance(appearance, [darkCustom])?.darkPreset).toBe(darkCustom.id);
+    expect(sanitizeAppearance(appearance, [darkCustom])?.lightPreset).toBe("helix-paper");
+    expect(sanitizeAppearance(appearance, [])?.darkPreset).toBe("nord");
+  });
+
+  it("preserves custom themes on resetAppearance", () => {
+    const custom = clonePresetToCustomTheme("nord", "My Theme");
+    saveCustomThemesToStorage([custom]);
+    saveAppearance({ ...DEFAULT_APPEARANCE, darkPreset: custom.id });
+    expect(loadAppearance().darkPreset).toBe(custom.id);
+
+    const reset = resetAppearance();
+    expect(reset.darkPreset).toBe("nord");
+    expect(loadCustomThemes()).toHaveLength(1);
+    expect(loadCustomThemes()[0].id).toBe(custom.id);
+  });
+
+  it("previews draft custom themes live and restores committed theme with zero leaked CSS vars", () => {
+    // Commit baseline Nord + Amber theme
+    applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true });
+    const baselineVars = Object.fromEntries(
+      THEME_TOKEN_KEYS.map((key) => [key, rootStyleProperty(`--${key}`)]),
+    );
+    const baselineThemeAttr = document.documentElement.getAttribute("data-theme");
+    const baselinePolarity = document.documentElement.getAttribute("data-polarity");
+    const baselineMeta = document
+      .querySelector('meta[name="theme-color"]')
+      ?.getAttribute("content");
+
+    // Preview a radically different light custom draft
+    const draft = clonePresetToCustomTheme("warm-alabaster", "Draft Light");
+    draft.overrides = {
+      background: "120 40% 95%",
+      primary: "135 100% 35%",
+      border: "120 30% 70%",
+    };
+    const previewResolved = previewCustomThemeOnDocument(draft, DEFAULT_APPEARANCE);
+
+    expect(previewResolved.polarity).toBe("light");
+    expect(previewResolved.accent).toBeNull();
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(document.documentElement.getAttribute("data-theme")).toBe(draft.id);
+    expect(document.documentElement.getAttribute("data-polarity")).toBe("light");
+    expect(rootStyleProperty("--background")).toBe("120 40% 95%");
+    // Accent is bypassed during preview so custom --primary is directly visible
+    expect(rootStyleProperty("--primary")).toBe("135 100% 35%");
+    // Preview does not write to localStorage
+    expect(localStorage.getItem(CUSTOM_THEMES_STORAGE_KEY)).toBeNull();
+
+    // Revert by re-applying committed appearance
+    applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true, customThemes: [] });
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.getAttribute("data-theme")).toBe(baselineThemeAttr);
+    expect(document.documentElement.getAttribute("data-polarity")).toBe(baselinePolarity);
+    expect(
+      document.querySelector('meta[name="theme-color"]')?.getAttribute("content"),
+    ).toBe(baselineMeta);
+    for (const key of THEME_TOKEN_KEYS) {
+      expect(rootStyleProperty(`--${key}`), `--${key}`).toBe(baselineVars[key]);
+    }
+  });
+
+  it("applies glassmorphism CSS variables when enabled and cleanly resets on revert", () => {
+    const glassTheme = clonePresetToCustomTheme("helix-oled", "Frosted OLED");
+    glassTheme.glass = {
+      enabled: true,
+      surfaceOpacity: 0.65,
+      popoverOpacity: 0.74,
+      blurPx: 18,
+      borderOpacity: 0.28,
+      ambientGlow: 0.45,
+    };
+
+    // Preview applies data-glass and CSS custom properties
+    previewCustomThemeOnDocument(glassTheme, DEFAULT_APPEARANCE);
+    expect(document.documentElement.getAttribute("data-glass")).toBe("true");
+    expect(rootStyleProperty("--glass-surface-opacity")).toBe("0.65");
+    expect(rootStyleProperty("--glass-popover-opacity")).toBe("0.74");
+    expect(rootStyleProperty("--glass-blur")).toBe("18px");
+    expect(rootStyleProperty("--glass-border-opacity")).toBe("0.28");
+    expect(rootStyleProperty("--glass-ambient-glow")).toBe("0.45");
+
+    // Persistence round-trip preserves sanitized glass settings
+    const saved = saveCustomThemesToStorage([glassTheme]);
+    expect(saved[0].glass).toEqual(glassTheme.glass);
+    expect(loadCustomThemes()[0].glass).toEqual(glassTheme.glass);
+
+    // Reverting to a standard opaque preset removes data-glass and resets vars
+    applyThemeToDocument(DEFAULT_APPEARANCE, { prefersDark: true, customThemes: saved });
+    expect(document.documentElement.getAttribute("data-glass")).toBeNull();
+    expect(rootStyleProperty("--glass-surface-opacity")).toBe("1");
+    expect(rootStyleProperty("--glass-popover-opacity")).toBe("1");
+    expect(rootStyleProperty("--glass-blur")).toBe("0px");
+    expect(rootStyleProperty("--glass-border-opacity")).toBe("1");
+    expect(rootStyleProperty("--glass-ambient-glow")).toBe("0");
   });
 });

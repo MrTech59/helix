@@ -5,39 +5,65 @@ import {
   useRef,
   useState,
 } from "react";
-import { Check, Monitor, Moon, Sun } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Monitor,
+  Moon,
+  Pencil,
+  Plus,
+  Sun,
+  Trash2,
+} from "lucide-react";
 import {
   ACCENT_COLOR_PRESETS,
+  clonePresetToCustomTheme,
   CORNER_RADIUS_IDS,
   CORNER_RADIUS_PRESETS,
   DARK_PRESET_IDS,
   DARK_THEME_PRESETS,
+  DEFAULT_APPEARANCE,
+  defaultPresetForPolarity,
+  duplicateCustomTheme,
   FONT_SIZE_SCALE_IDS,
   FONT_SIZE_SCALES,
+  getPresetById,
   isDarkPresetId,
   isLightPresetId,
   isValidHexColor,
+  isValidPresetId,
   LIGHT_PRESET_IDS,
   LIGHT_THEME_PRESETS,
+  MAX_CUSTOM_THEMES,
   resolveActivePreset,
+  resolveCustomThemeAsPreset,
   resolvePolarity,
   type AccentColorId,
   type AppearanceSettings,
   type CornerRadiusPreset,
+  type CustomTheme,
+  type CustomThemeId,
   type DarkThemePresetId,
   type FontSizeScale,
   type ColorMode,
   type LightThemePresetId,
   type ThemePolarity,
   type ThemePreset,
+  type ThemePresetId,
 } from "../themes";
 import { cn } from "../lib/utils";
+import CustomThemeEditorModal from "./CustomThemeEditorModal";
+import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 interface AppearanceSettingsPanelProps {
   appearance: AppearanceSettings;
+  customThemes?: CustomTheme[];
   systemPrefersDark: boolean;
   onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
+  onSaveCustomTheme?: (theme: CustomTheme) => void;
+  onDeleteCustomTheme?: (id: CustomThemeId) => void;
 }
 
 interface SegmentOption<T extends string> {
@@ -255,12 +281,14 @@ function ThemePresetRadiogroup({
 
 interface AccentSwatchRadiogroupProps {
   appearance: AppearanceSettings;
+  customThemes: readonly CustomTheme[];
   systemPrefersDark: boolean;
   onSelect: (id: AccentColorId) => void;
 }
 
 function AccentSwatchRadiogroup({
   appearance,
+  customThemes,
   systemPrefersDark,
   onSelect,
 }: AccentSwatchRadiogroupProps) {
@@ -271,7 +299,7 @@ function AccentSwatchRadiogroup({
       (accent) => accent.id === appearance.accentColor,
     ),
   );
-  const nativePrimary = `hsl(${resolveActivePreset(appearance, systemPrefersDark).tokens.primary})`;
+  const nativePrimary = `hsl(${resolveActivePreset(appearance, systemPrefersDark, customThemes).tokens.primary})`;
 
   return (
     <div
@@ -333,11 +361,21 @@ function AccentSwatchRadiogroup({
  */
 export default function AppearanceSettingsPanel({
   appearance,
+  customThemes = [],
   systemPrefersDark,
   onUpdateAppearance,
+  onSaveCustomTheme,
+  onDeleteCustomTheme,
 }: AppearanceSettingsPanelProps) {
   const resolvedPolarity = resolvePolarity(appearance, systemPrefersDark);
   const [polarityChoice, setPolarityChoice] = useState<ThemePolarity | null>(
+    null,
+  );
+  const [editorState, setEditorState] = useState<{
+    mode: "create" | "edit";
+    theme: CustomTheme;
+  } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<CustomThemeId | null>(
     null,
   );
   useEffect(() => {
@@ -347,6 +385,12 @@ export default function AppearanceSettingsPanel({
     appearance.colorMode === "system"
       ? (polarityChoice ?? resolvedPolarity)
       : resolvedPolarity;
+
+  const visibleCustomThemes = customThemes.filter(
+    (theme) => theme.polarity === visiblePolarity,
+  );
+  const otherPolarityCount = customThemes.length - visibleCustomThemes.length;
+  const atCustomThemeLimit = customThemes.length >= MAX_CUSTOM_THEMES;
 
   const [hexDraft, setHexDraft] = useState(appearance.customAccentHex);
   useEffect(() => {
@@ -384,6 +428,92 @@ export default function AppearanceSettingsPanel({
   const handlePresetSelect = (preset: ThemePreset) => {
     if (isDarkPresetId(preset.id)) commitDarkPreset(preset.id);
     else if (isLightPresetId(preset.id)) commitLightPreset(preset.id);
+  };
+
+  const handleSelectCustomTheme = (theme: CustomTheme) => {
+    if (theme.polarity === "dark") {
+      onUpdateAppearance(
+        appearance.colorMode === "system"
+          ? { colorMode: "dark", darkPreset: theme.id, accentColor: "preset" }
+          : { darkPreset: theme.id, accentColor: "preset" },
+      );
+    } else {
+      onUpdateAppearance(
+        appearance.colorMode === "system"
+          ? { colorMode: "light", lightPreset: theme.id, accentColor: "preset" }
+          : { lightPreset: theme.id, accentColor: "preset" },
+      );
+    }
+  };
+
+  const openCreateCustomTheme = () => {
+    const activeSlotId =
+      visiblePolarity === "dark"
+        ? appearance.darkPreset
+        : appearance.lightPreset;
+    let baseId: ThemePresetId = defaultPresetForPolarity(visiblePolarity);
+    if (isValidPresetId(activeSlotId)) {
+      baseId = activeSlotId;
+    } else {
+      const existing = customThemes.find((t) => t.id === activeSlotId);
+      if (existing && isValidPresetId(existing.basePresetId)) {
+        baseId = existing.basePresetId;
+      }
+    }
+    setConfirmDeleteId(null);
+    setEditorState({
+      mode: "create",
+      theme: clonePresetToCustomTheme(baseId),
+    });
+  };
+
+  const openEditCustomTheme = (theme: CustomTheme) => {
+    setConfirmDeleteId(null);
+    setEditorState({ mode: "edit", theme });
+  };
+
+  const openDuplicateCustomTheme = (theme: CustomTheme) => {
+    setConfirmDeleteId(null);
+    setEditorState({
+      mode: "create",
+      theme: duplicateCustomTheme(theme),
+    });
+  };
+
+  const handleSaveEditorTheme = (saved: CustomTheme) => {
+    onSaveCustomTheme?.(saved);
+    const patch: Partial<AppearanceSettings> = {
+      colorMode: saved.polarity,
+      accentColor: "preset",
+      ...(saved.polarity === "dark"
+        ? { darkPreset: saved.id }
+        : { lightPreset: saved.id }),
+    };
+    if (saved.polarity === "dark" && appearance.lightPreset === saved.id) {
+      patch.lightPreset = DEFAULT_APPEARANCE.lightPreset;
+    } else if (
+      saved.polarity === "light" &&
+      appearance.darkPreset === saved.id
+    ) {
+      patch.darkPreset = DEFAULT_APPEARANCE.darkPreset;
+    }
+    onUpdateAppearance(patch);
+    setEditorState(null);
+  };
+
+  const handleDeleteClick = (theme: CustomTheme) => {
+    const isActive =
+      appearance.darkPreset === theme.id || appearance.lightPreset === theme.id;
+    if (isActive) {
+      setConfirmDeleteId((prev) => (prev === theme.id ? null : theme.id));
+    } else {
+      onDeleteCustomTheme?.(theme.id);
+    }
+  };
+
+  const confirmDeleteTheme = (theme: CustomTheme) => {
+    setConfirmDeleteId(null);
+    onDeleteCustomTheme?.(theme.id);
   };
 
   return (
@@ -467,6 +597,208 @@ export default function AppearanceSettingsPanel({
         )}
       </section>
 
+      {/* 3b. Custom themes (CRUD via dedicated createPortal modal) */}
+      <section className="space-y-2 border-t border-border/60 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <p className="text-xs font-medium text-foreground">
+              Custom themes ({visibleCustomThemes.length})
+            </p>
+            {otherPolarityCount > 0 && (
+              <span className="text-[11px] text-muted-foreground truncate">
+                +{otherPolarityCount}{" "}
+                {visiblePolarity === "dark" ? "light" : "dark"}
+              </span>
+            )}
+          </div>
+          {visibleCustomThemes.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={atCustomThemeLimit}
+              onClick={openCreateCustomTheme}
+              className="h-7 px-2.5 text-xs shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New theme
+            </Button>
+          )}
+        </div>
+
+        {visibleCustomThemes.length === 0 ? (
+          <div className="rounded-md border border-dashed border-border/80 bg-muted/20 px-4 py-4 text-center space-y-2">
+            <p className="text-xs text-muted-foreground">
+              Clone any preset to customize surfaces, text, accents, and code
+              colors.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={atCustomThemeLimit}
+              onClick={openCreateCustomTheme}
+              className="h-7 px-2.5 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create custom theme
+            </Button>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {visibleCustomThemes.map((theme) => {
+              const resolved = resolveCustomThemeAsPreset(theme);
+              const selected =
+                visiblePolarity === "dark"
+                  ? appearance.darkPreset === theme.id
+                  : appearance.lightPreset === theme.id;
+              const isConfirmingDelete = confirmDeleteId === theme.id;
+              const fallbackLabel = getPresetById(
+                defaultPresetForPolarity(theme.polarity),
+              ).label;
+
+              return (
+                <div
+                  key={theme.id}
+                  className={cn(
+                    "rounded-md border transition-colors",
+                    selected
+                      ? "border-primary bg-primary/5 ring-1 ring-primary/40"
+                      : "border-border/80 bg-background/50 hover:border-primary/40 hover:bg-accent/30",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 p-2">
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`Select custom theme ${theme.name}`}
+                      onClick={() => handleSelectCustomTheme(theme)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="flex h-6 w-14 shrink-0 items-center gap-1 rounded-sm border px-1"
+                        style={{
+                          background: `hsl(${resolved.tokens.background})`,
+                          borderColor: `hsl(${resolved.tokens.border})`,
+                        }}
+                      >
+                        <span
+                          className="h-3 w-5 rounded-sm"
+                          style={{ background: `hsl(${resolved.tokens.card})` }}
+                        />
+                        <span
+                          className="ml-auto h-2.5 w-2.5 rounded-full"
+                          style={{
+                            background: `hsl(${resolved.tokens.primary})`,
+                          }}
+                        />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {theme.name}
+                          </span>
+                          {selected && (
+                            <span
+                              aria-label="Active custom theme"
+                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground"
+                            >
+                              <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                            </span>
+                          )}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted-foreground">
+                          {resolved.description}
+                        </span>
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Edit ${theme.name}`}
+                        title={`Edit ${theme.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditCustomTheme(theme);
+                        }}
+                        className="h-7 w-7"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Duplicate ${theme.name}`}
+                        title={`Duplicate ${theme.name}`}
+                        disabled={atCustomThemeLimit}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDuplicateCustomTheme(theme);
+                        }}
+                        className="h-7 w-7"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Delete ${theme.name}`}
+                        title={`Delete ${theme.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteClick(theme);
+                        }}
+                        className="h-7 w-7"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {isConfirmingDelete && (
+                    <div className="mx-2 mb-2 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs">
+                      <div className="flex items-start gap-1.5 text-destructive min-w-0">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                        <span>
+                          Currently active. Deleting will revert to{" "}
+                          {fallbackLabel}.
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => confirmDeleteTheme(theme)}
+                        >
+                          Confirm delete
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* 4. Accent color */}
       <section className="space-y-2 border-t border-border/60 pt-3">
         <div>
@@ -477,6 +809,7 @@ export default function AppearanceSettingsPanel({
         </div>
         <AccentSwatchRadiogroup
           appearance={appearance}
+          customThemes={customThemes}
           systemPrefersDark={systemPrefersDark}
           onSelect={(accentColor) => onUpdateAppearance({ accentColor })}
         />
@@ -540,6 +873,17 @@ export default function AppearanceSettingsPanel({
           />
         </div>
       </section>
+      {editorState && (
+        <CustomThemeEditorModal
+          mode={editorState.mode}
+          initialTheme={editorState.theme}
+          committedAppearance={appearance}
+          committedCustomThemes={customThemes}
+          systemPrefersDark={systemPrefersDark}
+          onSave={handleSaveEditorTheme}
+          onClose={() => setEditorState(null)}
+        />
+      )}
     </div>
   );
 }

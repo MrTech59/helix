@@ -34,6 +34,8 @@ import type {
   FileChangeEntry,
   FilesystemEntry,
   FilesystemListResponse,
+  GenerateCustomThemeInput,
+  GeneratedCustomTheme,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
   HindsightBank,
@@ -96,6 +98,7 @@ import type {
   WorkspaceFileContent,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
+import type { CustomTheme } from "./themes";
 
 // Projects
 export const createProject = (
@@ -1551,3 +1554,15 @@ export const syncDevinSessionMessages = (
     remoteUpdatedAt: remoteUpdatedAt ?? null,
     force: force ?? false,
   });
+
+// Custom Themes
+export const getCustomThemes = (): Promise<CustomTheme[]> =>
+  invoke("get_custom_themes");
+
+export const saveCustomThemes = (
+  themes: CustomTheme[],
+): Promise<CustomTheme[]> => invoke("save_custom_themes", { themes });
+
+export const generateCustomTheme = (
+  input: GenerateCustomThemeInput,
+): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });

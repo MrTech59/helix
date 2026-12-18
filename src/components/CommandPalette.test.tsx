@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CommandPalette from "./CommandPalette";
 import type { Project, Session } from "../types";
-import { DEFAULT_APPEARANCE } from "../themes";
+import { clonePresetToCustomTheme, DEFAULT_APPEARANCE } from "../themes";
 
 const project: Project = {
   id: "p1",
@@ -229,5 +229,44 @@ describe("CommandPalette", () => {
     expect(
       screen.queryByText("Open Appearance Settings"),
     ).not.toBeInTheDocument();
+  });
+
+  it("reveals and activates saved custom themes on search", async () => {
+    const user = userEvent.setup();
+    const onUpdateAppearance = vi.fn();
+    const onClose = vi.fn();
+    const customTheme = clonePresetToCustomTheme("helix-oled", "Matrix Grid");
+
+    render(
+      <CommandPalette
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        appearance={DEFAULT_APPEARANCE}
+        customThemes={[customTheme]}
+        systemPrefersDark={true}
+        onUpdateAppearance={onUpdateAppearance}
+        onOpenAppearanceSettings={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(search, "matrix");
+    expect(screen.getByText("Theme: Matrix Grid")).toBeInTheDocument();
+    expect(screen.getByText("Custom · Dark")).toBeInTheDocument();
+
+    await user.click(screen.getByText("Theme: Matrix Grid"));
+    expect(onUpdateAppearance).toHaveBeenCalledWith({
+      colorMode: "dark",
+      darkPreset: customTheme.id,
+      accentColor: "preset",
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
