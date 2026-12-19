@@ -1992,13 +1992,14 @@ describe("App", () => {
       expect(activeComposer).toHaveFocus();
     });
 
-    // Focusing the sidebar search input should NOT be stolen on window focus
-    const searchInput = screen.getByLabelText("Search chats");
-    searchInput.focus();
-    expect(searchInput).toHaveFocus();
+    // Focusing another text input (e.g. sidebar rename) should NOT be stolen on window focus
+    await user.click(screen.getByRole("button", { name: "Rename First Chat" }));
+    const renameInput = screen.getByLabelText("Rename sidebar chat");
+    expect(renameInput).toHaveFocus();
     window.dispatchEvent(new Event("focus"));
     await new Promise((r) => setTimeout(r, 30));
-    expect(searchInput).toHaveFocus();
+    expect(renameInput).toHaveFocus();
+    await user.keyboard("{Escape}");
 
     // Opening Command Palette (role="dialog") should NOT have focus stolen on window focus
     await user.keyboard("{Control>}k{/Control}");

@@ -195,7 +195,7 @@ describe("ProjectSidebar", () => {
     }
   });
 
-  it("supports search and status filtering, rich card metadata, and Working strip", async () => {
+  it("supports status filtering via popover with counts, rich card metadata, and Working strip", async () => {
     const user = userEvent.setup();
     const onOpenSession = vi.fn();
 
@@ -283,15 +283,34 @@ describe("ProjectSidebar", () => {
     await user.click(workingStrip);
     expect(onOpenSession).toHaveBeenCalledWith(sessions.p1[1], "focus");
 
-    // Search filter by branch
-    await user.type(screen.getByLabelText("Search chats"), "site-favorites");
-    expect(screen.getByText("Site favorites")).toBeInTheDocument();
-    expect(screen.queryByText("Needs approval task")).not.toBeInTheDocument();
+    // Status filter trigger shows amber attention indicator when an approval is pending
+    const statusTrigger = screen.getByRole("button", {
+      name: "Filter by status",
+    });
+    expect(statusTrigger.className).toContain("amber-500");
+    expect(statusTrigger).toHaveTextContent("All");
+    expect(statusTrigger).toHaveTextContent("1");
 
-    // Clear search & filter by Needs approval
-    await user.click(screen.getByRole("button", { name: "Clear search" }));
-    await user.click(screen.getByRole("button", { name: "Filter chats" }));
-    await user.click(screen.getByRole("button", { name: "Needs approval" }));
+    // Open status popover and verify counts + filter by Needs approval
+    await user.click(statusTrigger);
+    expect(
+      screen.getByRole("menuitemradio", { name: /All\s*2/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitemradio", { name: /Working\s*1/i }),
+    ).toBeInTheDocument();
+    const approvalItem = screen.getByRole("menuitemradio", {
+      name: /Needs approval\s*1/i,
+    });
+    expect(approvalItem.className).toContain("text-amber-500");
+    await user.click(approvalItem);
+
+    expect(screen.queryByRole("menu", { name: "Status filter" })).not.toBeInTheDocument();
+    expect(statusTrigger).toHaveTextContent("Approval");
+    expect(statusTrigger).toHaveAttribute(
+      "title",
+      "Filter by status: Needs approval",
+    );
     expect(screen.queryByText("Site favorites")).not.toBeInTheDocument();
     expect(screen.getByText("Needs approval task")).toBeInTheDocument();
   });
@@ -487,7 +506,7 @@ describe("ProjectSidebar", () => {
     ).toBeInTheDocument();
   });
 
-  it("caps sections at 5 chats with Show N more and bypasses the cap while searching", async () => {
+  it("caps sections at 5 chats with Show N more and bypasses the cap while filtering", async () => {
     const user = userEvent.setup();
     const manySessions: Session[] = Array.from({ length: 7 }, (_, i) => ({
       id: `s-${i + 1}`,
@@ -507,7 +526,9 @@ describe("ProjectSidebar", () => {
         selectedProjectId={null}
         openSessionIds={[]}
         focusedSessionId={null}
-        sessionActivity={{}}
+        sessionActivity={{
+          "s-7": { isLoading: true, hasPendingPermission: false },
+        }}
         onSelectProject={vi.fn()}
         onCreateProject={vi.fn()}
         onCreateSession={vi.fn()}
@@ -534,7 +555,10 @@ describe("ProjectSidebar", () => {
     await user.click(screen.getByRole("button", { name: "Show less" }));
     expect(screen.queryByText("Session 7")).not.toBeInTheDocument();
 
-    await user.type(screen.getByLabelText("Search chats"), "Session 7");
+    await user.click(screen.getByRole("button", { name: "Filter by status" }));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: /Working/i }),
+    );
     expect(screen.getByText("Session 7")).toBeInTheDocument();
   });
 
@@ -809,12 +833,12 @@ describe("ProjectSidebar", () => {
     expect(screen.queryByText("Working")).not.toBeInTheDocument();
   });
 
-  it("renders 3-row sidebar header with Ctrl+N CTA, inline filter toggle, and Projects header action", async () => {
+  it("renders 2-row sidebar header without search input, supports keyboard status menu, empty filter state, and narrow mode", async () => {
     const user = userEvent.setup();
     const onCreateStandaloneSession = vi.fn();
     const onOpenCreateProject = vi.fn();
 
-    render(
+    const { rerender } = render(
       <ProjectSidebar
         projects={sampleProjects}
         sessionsByProject={sampleSessions}
@@ -839,8 +863,10 @@ describe("ProjectSidebar", () => {
       />,
     );
 
+    // Row 1: + New chat (Ctrl+N moved to tooltip, not inside button)
     const newChatBtn = screen.getByRole("button", { name: "New chat" });
-    expect(newChatBtn).toHaveTextContent("Ctrl+N");
+    expect(newChatBtn).toHaveAttribute("title", "New chat (Ctrl+N)");
+    expect(newChatBtn).not.toHaveTextContent("Ctrl+N");
     await user.click(newChatBtn);
     expect(onCreateStandaloneSession).toHaveBeenCalledTimes(1);
 
@@ -848,19 +874,81 @@ describe("ProjectSidebar", () => {
     await user.click(screen.getByRole("button", { name: "Add project" }));
     expect(onOpenCreateProject).toHaveBeenCalledTimes(2);
 
+    // Redundant local text search input is removed
     expect(
-      screen.getByPlaceholderText("Filter chats & projects..."),
-    ).toBeInTheDocument();
+      screen.queryByPlaceholderText("Filter chats & projects..."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Search chats")).not.toBeInTheDocument();
 
-    const filterBtn = screen.getByRole("button", { name: "Filter chats" });
+    // Row 2: Status filter dropdown with keyboard support & empty filter state
+    const filterBtn = screen.getByRole("button", { name: "Filter by status" });
     expect(filterBtn.className).not.toContain("text-primary");
     await user.click(filterBtn);
-    await user.click(screen.getByRole("button", { name: "Working" }));
-    expect(filterBtn.className).toContain("text-primary");
+
+    // ArrowDown cycles options, Escape closes
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.getByRole("menuitemradio", { name: /Working/i }),
+    ).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.getByRole("menuitemradio", { name: /Needs approval/i }),
+    ).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("menu", { name: "Status filter" }),
+    ).not.toBeInTheDocument();
+
+    // Selecting Needs approval when 0 pending shows empty filter state with Show all link
+    await user.click(filterBtn);
+    await user.click(
+      screen.getByRole("menuitemradio", { name: /Needs approval/i }),
+    );
+    expect(filterBtn.className).toContain("text-amber-500");
+    expect(screen.getByText("No chats need approval.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+    expect(filterBtn).toHaveTextContent("All");
+    expect(
+      screen.queryByText("No chats need approval."),
+    ).not.toBeInTheDocument();
 
     const newProjBtn = screen.getByRole("button", { name: "New project" });
     expect(newProjBtn.className).toContain("text-foreground/75");
     expect(newProjBtn.className).toContain("hover:text-foreground");
+
+    // Narrow sidebar collapses Grouped / Recent tabs to icon-only buttons with tooltips
+    rerender(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sampleSessions}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onOpenCreateProject={onOpenCreateProject}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={onCreateStandaloneSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+        width={220}
+      />,
+    );
+    const groupedTab = screen.getByRole("button", { name: "Grouped" });
+    const recentTab = screen.getByRole("button", { name: "Recent" });
+    expect(groupedTab).toHaveAttribute("title", "Grouped");
+    expect(recentTab).toHaveAttribute("title", "Recent");
+    expect(groupedTab).not.toHaveTextContent("Grouped");
+    expect(recentTab).not.toHaveTextContent("Recent");
   });
 
   it("hides orphaned child sessions and deduplicates legacy unlinked worker runs in project lists", async () => {
@@ -944,9 +1032,6 @@ describe("ProjectSidebar", () => {
 
     await user.click(screen.getByRole("button", { name: /1 agent run/i }));
     expect(screen.getAllByText("[T1] Scaffold Vite")).toHaveLength(1);
-
-    await user.type(screen.getByLabelText("Search chats"), "Orphaned");
-    expect(screen.getByText("[T2] Orphaned Run")).toBeInTheDocument();
   });
 
   it("defaults Quick Chats and all projects to collapsed and persists expanded state", async () => {
@@ -1131,11 +1216,15 @@ describe("ProjectSidebar", () => {
     expect(screen.getByText("Chat Beta")).toBeInTheDocument();
 
     // Filtering disables Collapse/Expand all
-    await user.type(screen.getByLabelText("Search chats"), "Chat");
+    await user.click(screen.getByRole("button", { name: "Filter by status" }));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: /Working/i }),
+    );
     expect(
-      screen.getByRole("button", { name: "Collapse all" }),
+      screen.getByRole("button", { name: "Expand all" }),
     ).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    await user.click(screen.getByRole("button", { name: "Filter by status" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /All/i }));
 
     // Switching to Recent hides the Collapse/Expand all toggle
     await user.click(screen.getByRole("button", { name: "Recent" }));

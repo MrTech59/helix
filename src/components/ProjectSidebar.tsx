@@ -1,32 +1,30 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
   Clock,
   Columns2,
+  FoldVertical,
   FolderOpen,
   FolderPlus,
   GitBranch,
   Layers,
-  ListFilter,
   Loader2,
   Moon,
   Pencil,
   Pin,
   Plug,
   Plus,
-  Search,
   Server,
   Settings,
   Sparkles,
   Sun,
   Trash2,
+  UnfoldVertical,
   Users,
-  X,
 } from "lucide-react";
 import type { AgentConnection, Project, Session } from "../types";
 import { cn } from "../lib/utils";
@@ -195,9 +193,11 @@ export default function ProjectSidebar({
     null,
   );
   const [draftSessionTitle, setDraftSessionTitle] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [showFilters, setShowFilters] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const statusMenuRef = useRef<HTMLDivElement | null>(null);
+  const statusTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const statusOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [viewMode, setViewMode] = useState<SidebarViewMode>(() => {
     if (typeof window === "undefined") return "grouped";
     return localStorage.getItem("helix_sidebar_view") === "recent"
@@ -245,6 +245,30 @@ export default function ProjectSidebar({
       String(quickChatsExpanded),
     );
   }, [quickChatsExpanded]);
+
+  useEffect(() => {
+    if (!statusMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        statusMenuRef.current &&
+        !statusMenuRef.current.contains(event.target as Node)
+      ) {
+        setStatusMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setStatusMenuOpen(false);
+        statusTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [statusMenuOpen]);
 
   const togglePin = (sessionId: string) => {
     setPinnedIds((prev) =>
@@ -327,30 +351,16 @@ export default function ProjectSidebar({
     }
   };
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const isFiltering = Boolean(normalizedQuery) || statusFilter !== "all";
+  const isFiltering = statusFilter !== "all";
 
-  const matchesSession = (session: Session, project?: Project): boolean => {
+  const matchesSession = (session: Session): boolean => {
     const act = sessionActivity[session.id];
     const isRunning = act?.isLoading ?? false;
     const needsPerm = act?.hasPendingPermission ?? false;
 
     if (statusFilter === "working" && !isRunning && !needsPerm) return false;
     if (statusFilter === "approval" && !needsPerm) return false;
-
-    if (!normalizedQuery) return true;
-    const agentName = resolveAgentName(session, project) ?? "";
-    const haystack = [
-      session.title,
-      session.worktree_branch ?? "",
-      agentName,
-      act?.mode ?? "",
-      act?.model ?? "",
-      project?.name ?? "",
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(normalizedQuery);
+    return true;
   };
 
   const childrenByParentId = useMemo(() => {
@@ -372,47 +382,71 @@ export default function ProjectSidebar({
 
   const isNestedChild = (s: Session) => Boolean(s.parent_session_id);
 
+  const visibleStandalone = useMemo(
+    () => standaloneSessions.filter((s) => !isNestedChild(s)),
+    [standaloneSessions],
+  );
+
+  const visibleProjectSessions = useMemo(() => {
+    const map: Record<string, Session[]> = {};
+    for (const project of projects) {
+      const projectSessions = sessionsByProject[project.id] ?? [];
+      const nestedChildTitles = new Set<string>();
+      for (const s of projectSessions) {
+        for (const child of childrenByParentId[s.id] ?? []) {
+          nestedChildTitles.add(child.title);
+        }
+      }
+      map[project.id] = projectSessions.filter((s) => {
+        if (isNestedChild(s)) return false;
+        if (
+          !s.parent_session_id &&
+          /^\[T\d+\]\s/i.test(s.title) &&
+          nestedChildTitles.has(s.title)
+        ) {
+          return false;
+        }
+        return true;
+      });
+    }
+    return map;
+  }, [projects, sessionsByProject, childrenByParentId]);
+
+  const { totalCount, workingCount, approvalCount } = useMemo(() => {
+    const topLevel: Session[] = [
+      ...visibleStandalone,
+      ...projects.flatMap((p) => visibleProjectSessions[p.id] ?? []),
+    ];
+    let working = 0;
+    let approval = 0;
+    for (const s of topLevel) {
+      const act = sessionActivity[s.id];
+      if (act?.hasPendingPermission) {
+        approval += 1;
+        working += 1;
+      } else if (act?.isLoading) {
+        working += 1;
+      }
+    }
+    return {
+      totalCount: topLevel.length,
+      workingCount: working,
+      approvalCount: approval,
+    };
+  }, [visibleStandalone, projects, visibleProjectSessions, sessionActivity]);
+
   const filteredStandalone = useMemo(
-    () =>
-      standaloneSessions.filter(
-        (s) => (!isNestedChild(s) || Boolean(normalizedQuery)) && matchesSession(s),
-      ),
-    [standaloneSessions, childrenByParentId, normalizedQuery, statusFilter, sessionActivity, agentById, defaultAgent],
+    () => visibleStandalone.filter((s) => matchesSession(s)),
+    [visibleStandalone, statusFilter, sessionActivity],
   );
 
   const filteredProjects = useMemo(() => {
     return projects
       .map((project) => {
-        const projectSessions = sessionsByProject[project.id] ?? [];
-        const nestedChildTitles = new Set<string>();
-        for (const s of projectSessions) {
-          for (const child of childrenByParentId[s.id] ?? []) {
-            nestedChildTitles.add(child.title);
-          }
-        }
-        const allSessions = projectSessions.filter((s) => {
-          if (normalizedQuery) return true;
-          if (isNestedChild(s)) return false;
-          if (
-            !s.parent_session_id &&
-            /^\[T\d+\]\s/i.test(s.title) &&
-            nestedChildTitles.has(s.title)
-          ) {
-            return false;
-          }
-          return true;
-        });
-        const matchedSessions = allSessions.filter((s) =>
-          matchesSession(s, project),
-        );
-        const projectNameMatches =
-          Boolean(normalizedQuery) &&
-          project.name.toLowerCase().includes(normalizedQuery);
+        const allSessions = visibleProjectSessions[project.id] ?? [];
+        const matchedSessions = allSessions.filter((s) => matchesSession(s));
 
         if (isFiltering && matchedSessions.length === 0) {
-          if (statusFilter === "all" && projectNameMatches) {
-            return { project, sessions: allSessions };
-          }
           return null;
         }
         return { project, sessions: matchedSessions };
@@ -422,14 +456,10 @@ export default function ProjectSidebar({
       );
   }, [
     projects,
-    sessionsByProject,
-    childrenByParentId,
-    normalizedQuery,
+    visibleProjectSessions,
     statusFilter,
     isFiltering,
     sessionActivity,
-    agentById,
-    defaultAgent,
   ]);
 
   const activeSessions = useMemo(() => {
@@ -778,14 +808,66 @@ export default function ProjectSidebar({
     );
   };
 
+  const isCompactSidebar = typeof width === "number" && width < 260;
+
+  const statusOptions = [
+    {
+      id: "all" as const,
+      label: "All",
+      count: totalCount,
+      accent: "default" as const,
+    },
+    {
+      id: "working" as const,
+      label: "Working",
+      count: workingCount,
+      accent: "primary" as const,
+    },
+    {
+      id: "approval" as const,
+      label: "Needs approval",
+      count: approvalCount,
+      accent: "amber" as const,
+    },
+  ] as const;
+
+  const focusStatusOption = (index: number) => {
+    const total = statusOptions.length;
+    const nextIdx = ((index % total) + total) % total;
+    statusOptionRefs.current[nextIdx]?.focus();
+  };
+
+  useEffect(() => {
+    if (!statusMenuOpen) return;
+    const activeIndex = statusOptions.findIndex((o) => o.id === statusFilter);
+    statusOptionRefs.current[activeIndex >= 0 ? activeIndex : 0]?.focus();
+  }, [statusMenuOpen]);
+
+  const renderEmptyFilterState = () => (
+    <div className="px-3 py-6 text-center space-y-1.5">
+      <p className="text-xs text-muted-foreground">
+        {statusFilter === "approval"
+          ? "No chats need approval."
+          : "No working chats."}
+      </p>
+      <button
+        type="button"
+        onClick={() => setStatusFilter("all")}
+        className="text-xs font-medium text-primary hover:underline cursor-pointer"
+      >
+        Show all
+      </button>
+    </div>
+  );
+
   return (
     <aside
       style={width ? { width: `${width}px` } : undefined}
       className="w-72 max-w-full h-full border-r border-border bg-card md:bg-card/40 flex flex-col shrink-0"
     >
-      {/* Top Search & Action Bar */}
-      <div className="px-2.5 pt-2.5 pb-2 border-b border-border/80 space-y-2">
-        {/* Row 1: Primary + New chat CTA + Compact New project icon */}
+      {/* Top 2-Row Header */}
+      <div className="px-3 pt-2.5 pb-2 border-b border-border/80 space-y-2 shrink-0">
+        {/* Row 1: Primary + New chat CTA + Compact New project icon (36px) */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -793,15 +875,10 @@ export default function ProjectSidebar({
             title="New chat (Ctrl+N)"
             disabled={isCreatingSession}
             onClick={onCreateStandaloneSession}
-            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
+            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary inline-flex items-center gap-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
           >
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <Plus className="h-4 w-4 text-primary shrink-0" />
-              <span className="truncate">New chat</span>
-            </span>
-            <kbd className="hidden sm:inline-block text-[10px] font-mono text-primary/75 px-1.5 py-0.5 rounded bg-primary/10 shrink-0">
-              Ctrl+N
-            </kbd>
+            <Plus className="h-4 w-4 text-primary shrink-0" />
+            <span className="truncate">New chat</span>
           </button>
           <button
             type="button"
@@ -817,128 +894,215 @@ export default function ProjectSidebar({
           </button>
         </div>
 
-        {/* Row 2: Full-width Search Input with Inline Filter Toggle */}
-        <div className="relative w-full">
-          <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            aria-label="Search chats"
-            placeholder="Filter chats & projects..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className={cn(
-              "w-full h-8 pl-8 rounded-md bg-muted/50 border border-transparent focus:border-border focus:bg-background text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors",
-              searchQuery ? "pr-14" : "pr-8",
-            )}
-          />
-          <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearchQuery("")}
-                className="h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
+        {/* Row 2: Lightweight View Tabs + Status Filter Dropdown + Collapse/Expand All */}
+        <div className="h-7 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
-              aria-label="Filter chats"
-              title="Filter by status"
-              aria-pressed={showFilters || statusFilter !== "all"}
-              onClick={() => setShowFilters((v) => !v)}
-              className={cn(
-                "relative h-6 w-6 inline-flex items-center justify-center rounded transition-colors",
-                statusFilter !== "all"
-                  ? "bg-primary/15 text-primary"
-                  : showFilters
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
-              )}
-            >
-              <ListFilter className="h-3.5 w-3.5" />
-              {statusFilter !== "all" && (
-                <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-primary" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {showFilters && (
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "working", label: "Working" },
-                { id: "approval", label: "Needs approval" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStatusFilter(opt.id)}
-                className={cn(
-                  "px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors",
-                  statusFilter === opt.id
-                    ? "bg-primary/15 text-primary border border-primary/30"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground border border-transparent",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Row 3: Grouped | Recent Segmented Switch + Collapse/Expand All */}
-        <div className="flex items-center gap-1.5">
-          <div className="flex-1 flex items-center gap-1 rounded-md bg-muted/40 p-0.5">
-            <button
-              type="button"
+              aria-label="Grouped"
+              title="Grouped"
               aria-pressed={viewMode === "grouped"}
               onClick={() => setViewMode("grouped")}
               className={cn(
-                "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
+                "h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0",
                 viewMode === "grouped"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
+                  ? "bg-accent/80 text-foreground"
+                  : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
               )}
             >
-              <Layers className="h-3 w-3" />
-              Grouped
+              <Layers className="h-3 w-3 shrink-0" />
+              {!isCompactSidebar && <span>Grouped</span>}
             </button>
             <button
               type="button"
+              aria-label="Recent"
+              title="Recent"
               aria-pressed={viewMode === "recent"}
               onClick={() => setViewMode("recent")}
               className={cn(
-                "flex-1 h-6 inline-flex items-center justify-center gap-1.5 rounded text-[11px] font-medium transition-colors",
+                "h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0",
                 viewMode === "recent"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
+                  ? "bg-accent/80 text-foreground"
+                  : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
               )}
             >
-              <Clock className="h-3 w-3" />
-              Recent
+              <Clock className="h-3 w-3 shrink-0" />
+              {!isCompactSidebar && <span>Recent</span>}
             </button>
           </div>
-          {viewMode === "grouped" && (
-            <button
-              type="button"
-              aria-label={hasAnyExpanded ? "Collapse all" : "Expand all"}
-              title={hasAnyExpanded ? "Collapse all" : "Expand all"}
-              disabled={isFiltering}
-              onClick={handleToggleCollapseAll}
-              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border/60 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0 cursor-pointer"
-            >
-              {hasAnyExpanded ? (
-                <ChevronsDownUp className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronsUpDown className="h-3.5 w-3.5" />
+
+          <div className="flex items-center gap-1 shrink-0 min-w-0">
+            <div ref={statusMenuRef} className="relative shrink-0">
+              <button
+                ref={statusTriggerRef}
+                type="button"
+                aria-label="Filter by status"
+                title={
+                  statusFilter === "approval"
+                    ? "Filter by status: Needs approval"
+                    : statusFilter === "working"
+                      ? "Filter by status: Working"
+                      : "Filter by status"
+                }
+                aria-haspopup="menu"
+                aria-expanded={statusMenuOpen}
+                onClick={() => setStatusMenuOpen((v) => !v)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setStatusMenuOpen(true);
+                  }
+                }}
+                className={cn(
+                  "h-6 max-w-[118px] px-1.5 inline-flex items-center gap-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer",
+                  statusFilter === "approval"
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-500"
+                    : statusFilter === "working"
+                      ? "border-primary/35 bg-primary/15 text-primary"
+                      : approvalCount > 0
+                        ? "border-amber-500/35 bg-amber-500/10 text-foreground hover:bg-amber-500/15"
+                        : "border-transparent bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                )}
+              >
+                {statusFilter === "all" && approvalCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"
+                  />
+                )}
+                <span className="truncate">
+                  {statusFilter === "all"
+                    ? "All"
+                    : statusFilter === "working"
+                      ? "Working"
+                      : "Approval"}
+                </span>
+                {statusFilter === "working" && workingCount > 0 && (
+                  <span className="text-[10px] tabular-nums opacity-85 shrink-0">
+                    ({workingCount})
+                  </span>
+                )}
+                {statusFilter === "approval" && approvalCount > 0 && (
+                  <span className="text-[10px] tabular-nums opacity-85 shrink-0">
+                    ({approvalCount})
+                  </span>
+                )}
+                {statusFilter === "all" && approvalCount > 0 && (
+                  <span className="text-[10px] tabular-nums font-semibold text-amber-500 shrink-0">
+                    {approvalCount}
+                  </span>
+                )}
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 shrink-0 opacity-70 transition-transform",
+                    statusMenuOpen && "rotate-180",
+                  )}
+                />
+              </button>
+
+              {statusMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Status filter"
+                  className="absolute right-0 top-full mt-1 z-50 min-w-[172px] rounded-lg border border-border bg-popover p-1 shadow-lg text-popover-foreground"
+                >
+                  {statusOptions.map((opt, idx) => {
+                    const isSelected = statusFilter === opt.id;
+                    const highlightAmber =
+                      opt.accent === "amber" && opt.count > 0;
+                    const showCount =
+                      opt.id === "all" ? true : opt.count > 0;
+                    return (
+                      <button
+                        key={opt.id}
+                        ref={(el) => {
+                          statusOptionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        onClick={() => {
+                          setStatusFilter(opt.id);
+                          setStatusMenuOpen(false);
+                          statusTriggerRef.current?.focus();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            focusStatusOption(idx + 1);
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            focusStatusOption(idx - 1);
+                          } else if (e.key === "Home") {
+                            e.preventDefault();
+                            focusStatusOption(0);
+                          } else if (e.key === "End") {
+                            e.preventDefault();
+                            focusStatusOption(statusOptions.length - 1);
+                          }
+                        }}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
+                          isSelected
+                            ? highlightAmber
+                              ? "bg-amber-500/15 text-amber-500 font-medium"
+                              : "bg-accent text-foreground font-medium"
+                            : highlightAmber
+                              ? "text-amber-500 hover:bg-amber-500/10 focus:bg-amber-500/10"
+                              : "text-foreground/85 hover:bg-accent/70 focus:bg-accent/70 hover:text-foreground",
+                        )}
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <Check
+                            className={cn(
+                              "h-3 w-3 shrink-0",
+                              isSelected ? "opacity-100" : "opacity-0",
+                            )}
+                          />
+                          <span className="truncate">{opt.label}</span>
+                        </span>
+                        {showCount && (
+                          <span
+                            className={cn(
+                              "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-medium tabular-nums shrink-0",
+                              opt.accent === "amber"
+                                ? "bg-amber-500/20 text-amber-500"
+                                : opt.accent === "primary"
+                                  ? "bg-primary/15 text-primary"
+                                  : "bg-muted text-muted-foreground",
+                            )}
+                          >
+                            {opt.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-            </button>
-          )}
+            </div>
+
+            {viewMode === "grouped" && (
+              <button
+                type="button"
+                aria-label={hasAnyExpanded ? "Collapse all" : "Expand all"}
+                title={
+                  hasAnyExpanded
+                    ? "Collapse all projects"
+                    : "Expand all projects"
+                }
+                disabled={isFiltering}
+                onClick={handleToggleCollapseAll}
+                className="h-6 w-6 inline-flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent/70 hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0 cursor-pointer"
+              >
+                {hasAnyExpanded ? (
+                  <FoldVertical className="h-3.5 w-3.5" />
+                ) : (
+                  <UnfoldVertical className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1025,9 +1189,13 @@ export default function ProjectSidebar({
 
         {viewMode === "recent" ? (
           recentEntries.length === 0 && pinnedEntries.length === 0 ? (
-            <p className="p-4 text-center text-xs text-muted-foreground">
-              {isFiltering ? "No matching chats." : "No chats yet."}
-            </p>
+            isFiltering ? (
+              renderEmptyFilterState()
+            ) : (
+              <p className="p-4 text-center text-xs text-muted-foreground">
+                No chats yet.
+              </p>
+            )
           ) : recentEntries.length === 0 ? null : (
             <div className="space-y-1">
               {recentEntries.map(({ session, project }) =>
@@ -1041,9 +1209,7 @@ export default function ProjectSidebar({
         ) : isFiltering &&
           filteredStandalone.length === 0 &&
           filteredProjects.length === 0 ? (
-          <p className="p-4 text-center text-xs text-muted-foreground">
-            No matching chats.
-          </p>
+          renderEmptyFilterState()
         ) : (
           <>
             {(!isFiltering || filteredStandalone.length > 0) && (
