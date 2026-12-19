@@ -90,3 +90,22 @@ fn windows_only_crates_are_not_in_unconditional_dependencies() {
         }
     }
 }
+
+#[test]
+fn main_window_disables_native_drag_drop_for_html5_file_drop() {
+    let conf: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(manifest_dir().join("tauri.conf.json"))
+            .expect("src-tauri/tauri.conf.json must exist"),
+    )
+    .expect("tauri.conf.json must be valid JSON");
+
+    let windows = conf["app"]["windows"]
+        .as_array()
+        .expect("app.windows must be an array");
+    assert!(!windows.is_empty(), "app.windows must not be empty");
+    assert_eq!(
+        windows[0]["dragDropEnabled"],
+        serde_json::json!(false),
+        "main window must set dragDropEnabled=false so HTML5 drag-and-drop reaches the chat composer"
+    );
+}
