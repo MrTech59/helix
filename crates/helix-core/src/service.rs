@@ -7610,6 +7610,229 @@ async fn resolve_hermes_fallback_targets(
     targets
 }
 
+struct DevinFallbackTarget {
+    client: crate::acp::devin_api::DevinApiClient,
+    org_id: String,
+    is_current_agent: bool,
+}
+
+async fn resolve_devin_fallback_targets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session: &Session,
+    project: Option<&Project>,
+) -> Vec<DevinFallbackTarget> {
+    let rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+         FROM agent_connections \
+         WHERE transport = 'devin-cloud' \
+         ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let project_devin_cfg = match project {
+        Some(p) => get_project_devin_config(db, p.id.clone()).await.ok().flatten(),
+        None => None,
+    };
+
+    let current_id = session.agent_connection_id.as_deref();
+    let mut ordered: Vec<(&AgentConnection, bool)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if current_id == Some(row.id.as_str()) {
+            ordered.push((row, true));
+        }
+    }
+    for row in &rows {
+        if current_id != Some(row.id.as_str()) {
+            ordered.push((row, false));
+        }
+    }
+
+    let mut targets = Vec::new();
+    for (conn, is_current_agent) in ordered {
+        let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&conn.config) else {
+            continue;
+        };
+        let resolved_val = match secret_store {
+            Some(store) => match store.resolve_json_strings(db, &raw_val).await {
+                Ok((val, _)) => val,
+                Err(_) => raw_val,
+            },
+            None => raw_val,
+        };
+        let Ok(cfg) = serde_json::from_value::<crate::acp::devin_api::DevinCloudConfig>(resolved_val) else {
+            continue;
+        };
+        let Ok(client) = crate::acp::devin_api::DevinApiClient::from_config(&cfg) else {
+            continue;
+        };
+        let org_id = match cfg.effective_org_id(project_devin_cfg.as_ref()) {
+            Some(id) => id,
+            None => {
+                let key = format!("devin_discovered_org:{}", conn.id);
+                match get_app_setting(db, &key)
+                    .await
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(id) => id,
+                    None => continue,
+                }
+            }
+        };
+        targets.push(DevinFallbackTarget {
+            client,
+            org_id,
+            is_current_agent,
+        });
+    }
+    targets
+}
+
+async fn download_devin_fallback_attachment(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session: &Session,
+    project: Option<&Project>,
+    requested_path: &str,
+    max_bytes: u64,
+) -> (Option<crate::acp::devin_api::DevinDownloadedAttachment>, Option<String>) {
+    let targets = resolve_devin_fallback_targets(db, secret_store, session, project).await;
+    if targets.is_empty() {
+        return (None, None);
+    }
+
+    let direct_ref = crate::acp::devin_api::parse_devin_attachment_url(requested_path);
+    let req_basename = requested_path
+        .trim()
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let devin_sid = session
+        .acp_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut current_err: Option<String> = None;
+
+    for target in targets {
+        if let Some((ref uuid, ref name)) = direct_ref {
+            match target
+                .client
+                .download_attachment(&target.org_id, uuid, name, max_bytes)
+                .await
+            {
+                Ok(dl) => return (Some(dl), None),
+                Err(err) => {
+                    if target.is_current_agent || current_err.is_none() {
+                        current_err = Some(err);
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let Some(sid) = devin_sid else {
+            continue;
+        };
+        if req_basename.is_empty() {
+            continue;
+        }
+        match target.client.list_session_attachments(&target.org_id, sid).await {
+            Ok(atts) => {
+                if let Some(matched) = atts.iter().find(|a| {
+                    a.name.eq_ignore_ascii_case(&req_basename)
+                        || a.url
+                            .as_deref()
+                            .map(|u| u.eq_ignore_ascii_case(requested_path.trim()))
+                            .unwrap_or(false)
+                }) {
+                    match target
+                        .client
+                        .download_attachment(&target.org_id, &matched.attachment_id, &matched.name, max_bytes)
+                        .await
+                    {
+                        Ok(dl) => return (Some(dl), None),
+                        Err(err) => {
+                            if target.is_current_agent {
+                                current_err = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_err = Some(err);
+                }
+            }
+        }
+    }
+
+    (None, current_err)
+}
+
+fn devin_attachment_to_workspace_content(
+    requested_path: &str,
+    att: crate::acp::devin_api::DevinDownloadedAttachment,
+) -> WorkspaceFileContent {
+    const MAX_READ_BYTES: usize = 512 * 1024;
+    const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+    let name_path = std::path::Path::new(&att.name);
+    let image_mime = if att.mime_type.to_ascii_lowercase().starts_with("image/") {
+        Some(att.mime_type.split(';').next().unwrap_or("image/png").trim().to_string())
+    } else {
+        image_mime_for_path(name_path).map(String::from)
+    };
+
+    if let Some(mime) = image_mime {
+        if att.size_bytes <= MAX_IMAGE_BYTES {
+            let data_url = format!("data:{};base64,{}", mime, encode_base64(&att.bytes));
+            return WorkspaceFileContent {
+                path: requested_path.to_string(),
+                relative_path: att.name.clone(),
+                content: String::new(),
+                size_bytes: att.size_bytes,
+                truncated: false,
+                is_binary: true,
+                language: infer_language_from_path(name_path),
+                image_data_url: Some(data_url),
+            };
+        }
+    }
+
+    let truncated = att.bytes.len() > MAX_READ_BYTES;
+    let slice = if truncated {
+        &att.bytes[..MAX_READ_BYTES]
+    } else {
+        &att.bytes[..]
+    };
+    let probe_len = slice.len().min(8192);
+    let is_binary = slice[..probe_len].contains(&0);
+    let content = if is_binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(slice).to_string()
+    };
+
+    WorkspaceFileContent {
+        path: requested_path.to_string(),
+        relative_path: att.name.clone(),
+        content,
+        size_bytes: att.size_bytes,
+        truncated,
+        is_binary,
+        language: infer_language_from_path(name_path),
+        image_data_url: None,
+    }
+}
+
 pub async fn read_session_workspace_file(
     db: &Db,
     session_id: String,
@@ -7642,7 +7865,28 @@ pub async fn read_session_workspace_file_with_secrets(
         .map(|p| p.working_dir.trim())
         .filter(|s| !s.is_empty());
 
-    // Local-first: works immediately for local sessions and sessions switched from local to Hermes.
+    let is_devin_url = crate::acp::devin_api::parse_devin_attachment_url(&path).is_some();
+
+    // Direct Devin attachment URL: fetch authenticated via Devin API.
+    if is_devin_url {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            10 * 1024 * 1024,
+        )
+        .await;
+        if let Some(dl) = att {
+            return Ok(devin_attachment_to_workspace_content(&path, dl));
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to fetch Devin attachment '{}'", path)
+        }));
+    }
+
+    // Local-first: works immediately for local sessions and sessions switched between local & remote.
     let local_err = match read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path) {
         Ok(content) => return Ok(content),
         Err(err) => err,
@@ -7701,7 +7945,21 @@ pub async fn read_session_workspace_file_with_secrets(
         }
     }
 
-    Err(current_agent_err.unwrap_or(local_err))
+    // Fallback to Devin Cloud session attachments (if the file was attached to a Devin session).
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        10 * 1024 * 1024,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        return Ok(devin_attachment_to_workspace_content(&path, dl));
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7946,6 +8204,29 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
         .map(|p| p.working_dir.trim())
         .filter(|s| !s.is_empty());
 
+    if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await;
+        if let Some(dl) = att {
+            return Ok(WorkspaceFileDownload {
+                name: dl.name,
+                mime_type: dl.mime_type,
+                base64_data: encode_base64(&dl.bytes),
+                size_bytes: dl.size_bytes,
+            });
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to download Devin attachment '{}'", path)
+        }));
+    }
+
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => {
             let meta = std::fs::metadata(&canonical)
@@ -8009,7 +8290,25 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
         }
     }
 
-    Err(current_agent_err.unwrap_or(local_err))
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        MAX_DOWNLOAD_BYTES,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        return Ok(WorkspaceFileDownload {
+            name: dl.name,
+            mime_type: dl.mime_type,
+            base64_data: encode_base64(&dl.bytes),
+            size_bytes: dl.size_bytes,
+        });
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -8142,6 +8441,24 @@ pub async fn save_session_workspace_file_to_dir_with_secrets(
         .map(|p| p.working_dir.trim())
         .filter(|s| !s.is_empty());
 
+    if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await;
+        if let Some(dl) = att {
+            return write_bytes_to_dir_unique(&dl.name, &dl.bytes, dest_dir);
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to download Devin attachment '{}'", path)
+        }));
+    }
+
     let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
         Ok(canonical) => return copy_file_to_dir_unique(&canonical, dest_dir),
         Err(err) => err,
@@ -8177,7 +8494,20 @@ pub async fn save_session_workspace_file_to_dir_with_secrets(
         }
     }
 
-    Err(current_agent_err.unwrap_or(local_err))
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        MAX_DOWNLOAD_BYTES,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        return write_bytes_to_dir_unique(&dl.name, &dl.bytes, dest_dir);
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]

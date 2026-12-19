@@ -1495,3 +1495,281 @@ async fn live_devin_cloud_smoke_test() {
     );
     let _ = client.close().await;
 }
+
+#[tokio::test]
+async fn devin_cloud_attachment_read_download_and_session_switching() {
+    use helix_core::acp::devin_api::parse_devin_attachment_url;
+
+    assert_eq!(
+        parse_devin_attachment_url(
+            "https://app.devin.ai/attachments/64a351c6-c235-4ab8-b373-4114cecfa7e5/image.png"
+        ),
+        Some((
+            "64a351c6-c235-4ab8-b373-4114cecfa7e5".to_string(),
+            "image.png".to_string()
+        ))
+    );
+    assert_eq!(
+        parse_devin_attachment_url(
+            "ATTACHMENT:\"https://app.devin.ai/attachments/64a351c6-c235-4ab8-b373-4114cecfa7e5/image.png\""
+        ),
+        Some((
+            "64a351c6-c235-4ab8-b373-4114cecfa7e5".to_string(),
+            "image.png".to_string()
+        ))
+    );
+    assert_eq!(
+        parse_devin_attachment_url(
+            "https://api.devin.ai/v3/organizations/org_123/attachments/uuid-1/report.txt"
+        ),
+        Some(("uuid-1".to_string(), "report.txt".to_string()))
+    );
+    assert_eq!(parse_devin_attachment_url("https://example.com/attachments/a/b.png"), None);
+
+    let captured_hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits_srv = captured_hits.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let hits = hits_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = raw.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let has_auth = raw
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("authorization: bearer cog_test_secret_123"));
+                hits.lock().unwrap().push(path.clone());
+
+                if !has_auth {
+                    let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"detail\":\"Unauthorized\"}";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                if path == "/v3/organizations/org_test_99/sessions/devin-sess-42/attachments" {
+                    let body = json!([
+                        {
+                            "attachment_id": "att-img-1",
+                            "name": "image.png",
+                            "url": "https://app.devin.ai/attachments/att-img-1/image.png",
+                            "content_type": "image/png",
+                            "source": "devin"
+                        },
+                        {
+                            "attachment_id": "att-txt-2",
+                            "name": "report.txt",
+                            "url": "https://app.devin.ai/attachments/att-txt-2/report.txt",
+                            "content_type": "text/plain",
+                            "source": "devin"
+                        }
+                    ])
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else if path == "/v3/organizations/org_test_99/attachments/att-img-1/image.png" {
+                    let png: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10];
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&png).await;
+                } else if path == "/v3/organizations/org_test_99/attachments/att-txt-2/report.txt" {
+                    let body = "Devin summary report\nAll checks passed.\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else {
+                    let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_root = std::env::temp_dir().join(format!(
+        "helix-devin-att-test-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let workspace_dir = tmp_root.join("workspace");
+    let downloads_dir = tmp_root.join("downloads");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    std::fs::write(workspace_dir.join("local.md"), "local file content").unwrap();
+
+    let db = init_memory_db().await.unwrap();
+    let secret_store = helix_core::secrets::SecretStore::ephemeral();
+    secret_store
+        .create_secret(&db, "DevinTestToken", "cog_test_secret_123", "")
+        .await
+        .unwrap();
+
+    let devin_conn = service::create_agent_connection(
+        &db,
+        "Devin Cloud".to_string(),
+        "devin-cloud".to_string(),
+        json!({
+            "token": "{{secret:DevinTestToken}}",
+            "apiBaseUrl": format!("http://{}/v3", addr)
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Simulate auto-discovered org_id persisted in app_settings (same as live Devin sessions).
+    service::set_app_setting(
+        &db,
+        &format!("devin_discovered_org:{}", devin_conn.id),
+        "org_test_99",
+    )
+    .await
+    .unwrap();
+
+    let local_conn = service::create_agent_connection(
+        &db,
+        "Local Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let project = service::create_project(
+        &db,
+        "Devin Project".to_string(),
+        String::new(),
+        String::new(),
+        workspace_dir.to_string_lossy().to_string(),
+        Some(devin_conn.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Devin Session".to_string(),
+        Some(devin_conn.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("devin-sess-42")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // 1. Local-first: local.md reads locally without calling Devin API.
+    let local = service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "local.md".to_string(),
+    )
+    .await
+    .expect("local file should read locally");
+    assert_eq!(local.content, "local file content");
+    assert!(captured_hits.lock().unwrap().is_empty());
+
+    // 2. Direct Devin attachment URL reads authenticated image data URL.
+    let img = service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "https://app.devin.ai/attachments/att-img-1/image.png".to_string(),
+    )
+    .await
+    .expect("Devin attachment URL should load authenticated");
+    assert!(img
+        .image_data_url
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("data:image/png;base64,"));
+    assert_eq!(img.relative_path, "image.png");
+
+    // 3. Missing local filename falls back to listing session attachments and reading report.txt.
+    let txt = service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "report.txt".to_string(),
+    )
+    .await
+    .expect("Devin session attachment filename should resolve");
+    assert!(txt.content.contains("All checks passed."));
+    assert!(!txt.is_binary);
+
+    // 4. Download & save-to-dir for Devin attachment URL.
+    let dl = service::read_session_workspace_file_for_download_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "https://app.devin.ai/attachments/att-img-1/image.png".to_string(),
+    )
+    .await
+    .expect("Devin attachment download should succeed");
+    assert_eq!(dl.name, "image.png");
+    assert_eq!(dl.mime_type, "image/png");
+    assert_eq!(dl.size_bytes, 8);
+
+    let saved = service::save_session_workspace_file_to_dir_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "https://app.devin.ai/attachments/att-img-1/image.png".to_string(),
+        &downloads_dir,
+    )
+    .await
+    .expect("Devin attachment save-to-dir should succeed");
+    assert_eq!(saved.file_name, "image.png");
+    assert!(std::path::Path::new(&saved.saved_path).exists());
+
+    // 5. Switch session from Devin Cloud to local agent: Devin attachment URL still works.
+    sqlx::query("UPDATE sessions SET agent_connection_id = ? WHERE id = ?")
+        .bind(&local_conn.id)
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let switched = service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "https://app.devin.ai/attachments/att-img-1/image.png".to_string(),
+    )
+    .await
+    .expect("Devin attachment URL should still load after switching session to local agent");
+    assert!(switched.image_data_url.is_some());
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}

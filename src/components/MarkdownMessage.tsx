@@ -152,9 +152,19 @@ export function resolveInlineFilePath(
   return resolveInlineFileTarget(raw, knownFiles)?.path ?? null;
 }
 
+const DEVIN_ATTACHMENT_URL_RE =
+  /^https:\/\/(?:app|api)\.devin\.ai\/(?:v1\/|v3\/organizations\/[^/]+\/)?attachments\/[^/]+\/([^/\s"'?#]+)/i;
+
+export function isDevinAttachmentUrl(url: string): boolean {
+  return DEVIN_ATTACHMENT_URL_RE.test(url.trim());
+}
+
 export function parseFileUrlTarget(
   href: string,
 ): { path: string; range?: FileOpenRange } | null {
+  if (isDevinAttachmentUrl(href)) {
+    return { path: href.trim() };
+  }
   if (href.startsWith("helix-file://")) {
     const hashIdx = href.indexOf("#");
     const rawPath =
@@ -207,10 +217,19 @@ export function linkifyFileAndLineReferences(content: string): string {
   return fencedParts
     .map((part, idx) => {
       if (idx % 2 === 1) return part;
-      const tokenParts = part.split(/(\[[^\]]+\]\([^)]+\)|`[^`]+`)/g);
+      const tokenParts = part.split(
+        /(\[[^\]]+\]\([^)]+\)|`[^`]+`|ATTACHMENT:"https:\/\/(?:app|api)\.devin\.ai\/(?:v1\/|v3\/organizations\/[^/]+\/)?attachments\/[^/]+\/[^/\s"'?#]+")/gi,
+      );
       return tokenParts
         .map((seg, sIdx) => {
           if (sIdx % 2 === 1) {
+            const devinMatch = seg.match(
+              /^ATTACHMENT:"(https:\/\/(?:app|api)\.devin\.ai\/(?:v1\/|v3\/organizations\/[^/]+\/)?attachments\/[^/]+\/([^/\s"'?#]+))"$/i,
+            );
+            if (devinMatch) {
+              const [, url, name] = devinMatch;
+              return `[${name}](helix-file://${encodeURIComponent(url)})`;
+            }
             if (seg.startsWith("`") && seg.endsWith("`")) {
               const inner = seg.slice(1, -1).trim();
               const stripped = inner

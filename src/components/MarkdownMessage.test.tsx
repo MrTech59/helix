@@ -331,4 +331,45 @@ describe("MarkdownMessage", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("routes Devin Cloud attachment URLs and ATTACHMENT markers through authenticated workspace file handlers", async () => {
+    const user = userEvent.setup();
+    const devinUrl =
+      "https://app.devin.ai/attachments/64a351c6-c235-4ab8-b373-4114cecfa7e5/image.png";
+    vi.mocked(readSessionWorkspaceFile).mockResolvedValue({
+      path: devinUrl,
+      relativePath: "image.png",
+      content: "",
+      sizeBytes: 84,
+      truncated: false,
+      isBinary: true,
+      language: "text",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    const onOpenFile = vi.fn();
+    render(
+      <MarkdownMessage
+        sessionId="sess-devin-1"
+        onOpenFile={onOpenFile}
+        content={[
+          `Check this: ATTACHMENT:"${devinUrl}"`,
+          "",
+          `![Devin Screenshot](${devinUrl})`,
+        ].join("\n")}
+      />,
+    );
+
+    const img = await screen.findByRole("img", { name: "Devin Screenshot" });
+    expect(img).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    expect(readSessionWorkspaceFile).toHaveBeenCalledWith(
+      "sess-devin-1",
+      devinUrl,
+    );
+
+    const link = screen.getByRole("link", { name: "image.png" });
+    await user.click(link);
+    expect(onOpenFile).toHaveBeenCalledWith(devinUrl);
+    expect(openUrl).not.toHaveBeenCalled();
+  });
 });
