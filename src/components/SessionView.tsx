@@ -224,7 +224,12 @@ import {
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
 import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
-import { getSessionDraft, setSessionDraft } from "../utils/sessionDrafts";
+import {
+  getSessionDraft,
+  getSessionDraftAttachments,
+  setSessionDraft,
+  setSessionDraftAttachments,
+} from "../utils/sessionDrafts";
 import {
   getSessionScrollState,
   setSessionScrollState,
@@ -1035,7 +1040,23 @@ export default function SessionView({
   const showPillVoiceWaveform =
     isVoiceRecording && input.trim().length > 0 && !isInactiveTile;
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [attachments, setAttachmentsState] = useState<PromptAttachment[]>(() =>
+    getSessionDraftAttachments(session.id),
+  );
+  const setAttachments = useCallback(
+    (
+      next:
+        | PromptAttachment[]
+        | ((prev: PromptAttachment[]) => PromptAttachment[]),
+    ) => {
+      setAttachmentsState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        setSessionDraftAttachments(sessionIdRef.current, resolved);
+        return resolved;
+      });
+    },
+    [],
+  );
   const [browserComments, setBrowserComments] = useState<
     BrowserElementComment[]
   >([]);
@@ -1369,6 +1390,7 @@ export default function SessionView({
     let active = true;
     let liveStatsUpdated = false;
     setInputState(getSessionDraft(session.id));
+    setAttachmentsState(getSessionDraftAttachments(session.id));
     setResponseDurations({});
     setPlanEntries([]);
     setLiveSubagents([]);
@@ -3446,6 +3468,7 @@ export default function SessionView({
   };
 
   const handleAttachFiles = async (files: FileList | File[]) => {
+    const targetSessionId = session.id;
     const list = Array.from(files);
     if (list.length === 0) return;
     const oversized = list.filter((f) => f.size > MAX_ATTACHMENT_BYTES);
@@ -3461,7 +3484,7 @@ export default function SessionView({
       valid.map(async (file): Promise<PromptAttachment | null> => {
         const isImg = file.type.startsWith("image/");
         try {
-          const uploaded = await uploadAttachmentFile(file, session.id);
+          const uploaded = await uploadAttachmentFile(file, targetSessionId);
           if (uploaded && (uploaded.id || uploaded.data)) {
             return uploaded;
           }
@@ -3482,13 +3505,20 @@ export default function SessionView({
         }
       }),
     );
-    if (failedNames.length > 0) {
+    if (failedNames.length > 0 && sessionIdRef.current === targetSessionId) {
       setError(`Failed to read file: ${failedNames.join(", ")}`);
     }
     const loaded = results.filter((att): att is PromptAttachment => att !== null);
     if (loaded.length === 0) return;
-    setAttachments((prev) => [...prev, ...loaded]);
-    onDraftActivity?.();
+    if (sessionIdRef.current === targetSessionId) {
+      setAttachments((prev) => [...prev, ...loaded]);
+      onDraftActivity?.();
+    } else {
+      setSessionDraftAttachments(targetSessionId, [
+        ...getSessionDraftAttachments(targetSessionId),
+        ...loaded,
+      ]);
+    }
   };
 
   useEffect(() => {
