@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRightLeft,
   Bot,
   Check,
   ChevronDown,
@@ -78,6 +79,11 @@ export interface UnifiedModelPickerProps {
   onOpenChange: (open: boolean) => void;
   onSelectAgent: (agentId: string) => void;
   onChangeConfigOption: (configId: string, value: string) => void;
+  onSwitchModelWithHandoff?: (
+    configId: string,
+    value: string,
+    choiceName: string,
+  ) => void;
   onManageAgents: () => void;
 }
 
@@ -93,6 +99,7 @@ export default function UnifiedModelPicker({
   onOpenChange,
   onSelectAgent,
   onChangeConfigOption,
+  onSwitchModelWithHandoff,
   onManageAgents,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -449,7 +456,25 @@ export default function UnifiedModelPicker({
                           <div className="group/row flex items-center gap-1 rounded-md hover:bg-accent/80 pr-1">
                             <button
                               type="button"
-                              onClick={() => {
+                              title={
+                                onSwitchModelWithHandoff && !isSelected
+                                  ? "Click to switch immediately, or Shift+click to switch with context handoff…"
+                                  : undefined
+                              }
+                              onClick={(e) => {
+                                if (
+                                  e.shiftKey &&
+                                  !isSelected &&
+                                  onSwitchModelWithHandoff
+                                ) {
+                                  onSwitchModelWithHandoff(
+                                    modelOpt.id,
+                                    choice.value,
+                                    choice.name,
+                                  );
+                                  onOpenChange(false);
+                                  return;
+                                }
                                 onChangeConfigOption(modelOpt.id, choice.value);
                                 if (!reasoningOpt) {
                                   onOpenChange(false);
@@ -471,6 +496,25 @@ export default function UnifiedModelPicker({
                                 <Check className="h-4 w-4 md:h-3.5 md:w-3.5 text-primary shrink-0" />
                               )}
                             </button>
+                            {onSwitchModelWithHandoff && !isSelected && (
+                              <button
+                                type="button"
+                                aria-label={`Switch to ${choice.name} with handoff`}
+                                title="Switch with handoff… (Shift+click)"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSwitchModelWithHandoff(
+                                    modelOpt.id,
+                                    choice.value,
+                                    choice.name,
+                                  );
+                                  onOpenChange(false);
+                                }}
+                                className="h-9 w-9 md:h-auto md:w-auto md:p-1 flex items-center justify-center rounded text-muted-foreground opacity-75 md:opacity-0 md:group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-foreground hover:bg-accent transition-opacity shrink-0"
+                              >
+                                <ArrowRightLeft className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               aria-label={`${isFav ? "Unstar" : "Star"} ${choice.name}`}

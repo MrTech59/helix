@@ -756,4 +756,59 @@ describe("SettingsModal", () => {
       vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     }
   });
+
+  it("updates default context transfer mode in Chat settings and enables reset", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="chat"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: "Default context transfer mode",
+    });
+    expect(trigger).toHaveTextContent("Ask every time");
+    expect(
+      screen.getByRole("button", { name: /Reset chat settings/i }),
+    ).toBeDisabled();
+
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: "Compact then transfer" }),
+    );
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      contextTransferDefault: "compacted",
+    });
+
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, contextTransferDefault: "compacted" }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="chat"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Default context transfer mode" }),
+    ).toHaveTextContent("Compact then transfer");
+    expect(
+      screen.getByRole("button", { name: /Reset chat settings/i }),
+    ).toBeEnabled();
+  });
 });

@@ -38,8 +38,59 @@ pub struct Session {
     pub worktree_branch: Option<String>,
     pub parent_session_id: Option<String>,
     pub enabled_mcp_server_ids: Option<String>,
+    pub pending_context_mode: Option<String>,
+    pub pending_context_payload: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransferMode {
+    Recent,
+    Full,
+    Compacted,
+    Fresh,
+}
+
+impl ContextTransferMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContextTransferMode::Recent => "recent",
+            ContextTransferMode::Full => "full",
+            ContextTransferMode::Compacted => "compacted",
+            ContextTransferMode::Fresh => "fresh",
+        }
+    }
+
+    pub fn from_str_opt(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "recent" => Some(ContextTransferMode::Recent),
+            "full" => Some(ContextTransferMode::Full),
+            "compacted" => Some(ContextTransferMode::Compacted),
+            "fresh" => Some(ContextTransferMode::Fresh),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffDividerPayload {
+    pub handoff_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_model: Option<String>,
+    pub mode: ContextTransferMode,
+    pub message_count: usize,
+    pub estimated_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

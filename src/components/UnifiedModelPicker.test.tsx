@@ -264,4 +264,66 @@ describe("UnifiedModelPicker", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("keeps normal model click instant and supports opt-in handoff via secondary button and Shift+click", () => {
+    const onOpenChange = vi.fn();
+    const onChangeConfigOption = vi.fn();
+    const onSwitchModelWithHandoff = vi.fn();
+
+    render(
+      <UnifiedModelPicker
+        agents={agents}
+        selectedAgentId="ag-1"
+        configOptions={configOptions}
+        open={true}
+        onOpenChange={onOpenChange}
+        onSelectAgent={vi.fn()}
+        onChangeConfigOption={onChangeConfigOption}
+        onSwitchModelWithHandoff={onSwitchModelWithHandoff}
+        onManageAgents={vi.fn()}
+      />,
+    );
+
+    // Active model does not show handoff button
+    expect(
+      screen.queryByRole("button", {
+        name: "Switch to Gemini 4 Neon with handoff",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Normal click stays instant in-place
+    fireEvent.click(screen.getByRole("button", { name: "Opus 5.5" }));
+    expect(onChangeConfigOption).toHaveBeenCalledWith(
+      "model",
+      "claude-opus-5-5",
+    );
+    expect(onSwitchModelWithHandoff).not.toHaveBeenCalled();
+
+    // Shift+click triggers opt-in handoff and closes picker
+    onChangeConfigOption.mockClear();
+    onOpenChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Opus 5.5" }), {
+      shiftKey: true,
+    });
+    expect(onChangeConfigOption).not.toHaveBeenCalled();
+    expect(onSwitchModelWithHandoff).toHaveBeenCalledWith(
+      "model",
+      "claude-opus-5-5",
+      "Opus 5.5",
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    // Secondary handoff action button triggers opt-in handoff and closes picker
+    onSwitchModelWithHandoff.mockClear();
+    onOpenChange.mockClear();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Switch to Opus 5.5 with handoff" }),
+    );
+    expect(onSwitchModelWithHandoff).toHaveBeenCalledWith(
+      "model",
+      "claude-opus-5-5",
+      "Opus 5.5",
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

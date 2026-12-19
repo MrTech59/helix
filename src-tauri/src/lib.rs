@@ -463,6 +463,8 @@ pub fn run() {
             commands::probe_agent_config_options,
             commands::check_agent_supports_mcp_http,
             commands::set_session_config_option,
+            commands::generate_session_handoff_summary,
+            commands::switch_session_context,
             commands::respond_permission,
             commands::list_permission_rules,
             commands::delete_permission_rule,

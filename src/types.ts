@@ -50,8 +50,35 @@ export interface Session {
   worktree_branch?: string | null;
   parent_session_id?: string | null;
   enabled_mcp_server_ids?: string | null;
+  pending_context_mode?: ContextTransferMode | string | null;
+  pending_context_payload?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type ContextTransferMode = "recent" | "full" | "compacted" | "fresh";
+
+export type ContextTransferDefault = "ask" | ContextTransferMode;
+
+export interface HandoffDividerPayload {
+  handoffId: string;
+  fromAgentName?: string | null;
+  toAgentName?: string | null;
+  fromModel?: string | null;
+  toModel?: string | null;
+  mode: ContextTransferMode;
+  messageCount: number;
+  estimatedTokens: number;
+  summary?: string | null;
+}
+
+export type HandoffItem = HandoffDividerPayload;
+
+export interface SwitchSessionContextResult {
+  session: Session;
+  configOptions: SessionConfigOption[];
+  handoffMessage: Message;
+  usedNativeCompact: boolean;
 }
 
 export type McpTransport = "stdio" | "http";

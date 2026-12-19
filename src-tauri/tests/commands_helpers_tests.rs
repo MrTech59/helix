@@ -113,9 +113,14 @@ fn pick_allow_option_id_prefers_allow_kind_then_name() {
 #[test]
 fn shorten_session_title_caps_words_and_length() {
     assert_eq!(
-        shorten_session_title("  \"Contents of Temp Live-Kill Folder\"  "),
-        "Contents of Temp Live-Kill"
+        shorten_session_title("  \"Contents of Temp Live-Kill Folder Extra\"  "),
+        "Contents of Temp Live-Kill Folder"
     );
+    let capped = shorten_session_title(
+        "abcdefghijklmnopqrstuvwxyz 0123456789 abcdefghijklmnopqrstuvwxyz",
+    );
+    assert_eq!(capped, "abcdefghijklmnopqrstuvwxyz 0123456789 abcd");
+    assert_eq!(capped.chars().count(), 42);
     assert_eq!(
         shorten_session_title("hello\nsecond line ignored"),
         "hello"

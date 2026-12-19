@@ -1464,6 +1464,48 @@ pub async fn set_session_config_option(
 }
 
 #[tauri::command]
+pub async fn generate_session_handoff_summary(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<String, String> {
+    service::generate_session_handoff_summary(
+        Some(sink_for(&app)),
+        &db,
+        &acp_manager,
+        session_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn switch_session_context(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    target_agent_connection_id: Option<String>,
+    target_model_config_id: Option<String>,
+    target_model_value: Option<String>,
+    mode: helix_core::models::ContextTransferMode,
+    summary_override: Option<String>,
+) -> Result<service::SwitchSessionContextResult, String> {
+    service::switch_session_context(
+        Some(sink_for(&app)),
+        &db,
+        &acp_manager,
+        session_id,
+        target_agent_connection_id,
+        target_model_config_id,
+        target_model_value,
+        mode,
+        summary_override,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn list_permission_rules(
     db: State<'_, Db>,
     project_id: Option<String>,

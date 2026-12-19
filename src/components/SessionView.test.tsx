@@ -77,6 +77,7 @@ vi.mock("../api", () => ({
   createSessionWorktree: vi.fn(),
   getProject: vi.fn(),
   getProjectSourceControl: vi.fn().mockResolvedValue(null),
+  generateSessionHandoffSummary: vi.fn(),
   getIssue: vi.fn(),
   getPullRequest: vi.fn(),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
@@ -104,6 +105,7 @@ vi.mock("../api", () => ({
   sendPrompt: vi.fn(),
   sessionSupportsImages: vi.fn(),
   setSessionConfigOption: vi.fn(),
+  switchSessionContext: vi.fn(),
   updateSessionAgent: vi.fn(),
   updateSessionMcpServers: vi.fn(),
   updateSessionTitle: vi.fn(),
@@ -5910,6 +5912,532 @@ describe("SessionView", () => {
       } finally {
         vi.mocked(backend.isTauriEnv).mockReturnValue(true);
       }
+    });
+  });
+
+  describe("context transfer and handoff on ACP / model switch", () => {
+    const twoAgents = [
+      {
+        id: "a1",
+        name: "Claude Code",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "a2",
+        name: "Gemini CLI",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const nonEmptyMessages = [
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "user",
+        content: "Please build the context handoff modal.",
+        created_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "m2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Sure, I will implement ContextTransferModal and HandoffDivider.",
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ];
+
+    it("bypasses ContextTransferModal on empty chat and calls updateSessionAgent directly", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+      vi.mocked(api.updateSessionAgent).mockResolvedValue({
+        ...baseSession,
+        agent_connection_id: "a2",
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const modelTrigger = await screen.findByRole("button", { name: "Model" });
+      fireEvent.click(modelTrigger);
+      fireEvent.click(await screen.findByRole("button", { name: "Agent Gemini CLI" }));
+
+      await waitFor(() => {
+        expect(api.updateSessionAgent).toHaveBeenCalledWith("s1", "a2");
+      });
+      expect(api.switchSessionContext).not.toHaveBeenCalled();
+      expect(screen.queryByRole("heading", { name: "Switch Agent" })).not.toBeInTheDocument();
+    });
+
+    it("opens ContextTransferModal on non-empty ACP switch, renders HandoffDivider, and shows pending-context indicator", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(nonEmptyMessages);
+      vi.mocked(api.switchSessionContext).mockResolvedValue({
+        session: {
+          ...baseSession,
+          agent_connection_id: "a2",
+          pending_context_mode: "recent",
+          pending_context_payload: null,
+        },
+        configOptions: sampleOptions,
+        handoffMessage: {
+          id: "m-handoff-1",
+          session_id: "s1",
+          role: "handoff",
+          content: JSON.stringify({
+            handoffId: "h-1",
+            fromAgentName: "Claude Code",
+            toAgentName: "Gemini CLI",
+            mode: "recent",
+            messageCount: 2,
+            estimatedTokens: 30,
+          }),
+          created_at: "2026-01-01T00:00:03Z",
+        },
+        usedNativeCompact: false,
+      });
+
+      const onSessionUpdated = vi.fn();
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          onSessionUpdated={onSessionUpdated}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Please build the context handoff modal."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Agent Gemini CLI" }));
+
+      expect(
+        await screen.findByRole("heading", { name: "Switch Agent" }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByText("Transfer recent context"));
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+
+      await waitFor(() => {
+        expect(api.switchSessionContext).toHaveBeenCalledWith({
+          sessionId: "s1",
+          targetAgentConnectionId: "a2",
+          targetModelConfigId: null,
+          targetModelValue: null,
+          mode: "recent",
+          summaryOverride: null,
+        });
+      });
+
+      expect(onSessionUpdated).toHaveBeenCalled();
+      expect(await screen.findByText("Switched to Gemini CLI")).toBeInTheDocument();
+      expect(screen.getByTestId("pending-context-indicator")).toHaveTextContent(
+        "Recent context transfer queued for next message",
+      );
+    });
+
+    it("applies saved contextTransferDefault directly without opening modal", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(nonEmptyMessages);
+      vi.mocked(api.switchSessionContext).mockResolvedValue({
+        session: {
+          ...baseSession,
+          agent_connection_id: "a2",
+          pending_context_mode: "fresh",
+          pending_context_payload: null,
+        },
+        configOptions: sampleOptions,
+        handoffMessage: {
+          id: "m-handoff-fresh",
+          session_id: "s1",
+          role: "handoff",
+          content: JSON.stringify({
+            handoffId: "h-fresh",
+            fromAgentName: "Claude Code",
+            toAgentName: "Gemini CLI",
+            mode: "fresh",
+            messageCount: 2,
+            estimatedTokens: 30,
+          }),
+          created_at: "2026-01-01T00:00:03Z",
+        },
+        usedNativeCompact: false,
+      });
+
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          settings={{
+            showThinking: true,
+            showToolCalls: true,
+            showFileDiffs: true,
+            expandFileDiffsByDefault: false,
+            autoScrollChat: true,
+            compactMessages: false,
+            autoOpenBrowserPanel: true,
+            rememberOpenSessions: true,
+            contextTransferDefault: "fresh",
+          }}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Please build the context handoff modal."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Agent Gemini CLI" }));
+
+      await waitFor(() => {
+        expect(api.switchSessionContext).toHaveBeenCalledWith({
+          sessionId: "s1",
+          targetAgentConnectionId: "a2",
+          targetModelConfigId: null,
+          targetModelValue: null,
+          mode: "fresh",
+          summaryOverride: null,
+        });
+      });
+      expect(screen.queryByRole("heading", { name: "Switch Agent" })).not.toBeInTheDocument();
+      expect(await screen.findByText("Fresh start")).toBeInTheDocument();
+    });
+
+    it("keeps normal model click instant and opens modal on opt-in model handoff trigger", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(nonEmptyMessages);
+      vi.mocked(api.setSessionConfigOption).mockResolvedValue(sampleOptions);
+      vi.mocked(api.switchSessionContext).mockResolvedValue({
+        session: {
+          ...baseSession,
+          pending_context_mode: null,
+          pending_context_payload: null,
+        },
+        configOptions: [
+          {
+            ...sampleOptions[0],
+            currentValue: "claude-sonnet-5-5",
+          },
+          sampleOptions[1],
+        ],
+        handoffMessage: {
+          id: "m-handoff-model",
+          session_id: "s1",
+          role: "handoff",
+          content: JSON.stringify({
+            handoffId: "h-model",
+            fromAgentName: "Claude Code",
+            toAgentName: "Claude Code",
+            fromModel: "gemini-4-neon",
+            toModel: "claude-sonnet-5-5",
+            mode: "compacted",
+            messageCount: 2,
+            estimatedTokens: 30,
+            summary: "Compacted brief",
+          }),
+          created_at: "2026-01-01T00:00:04Z",
+        },
+        usedNativeCompact: true,
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      expect(
+        await screen.findByText("Please build the context handoff modal."),
+      ).toBeInTheDocument();
+
+      // Normal click -> instant setSessionConfigOption
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Claude Sonnet 5.5" }),
+      );
+      await waitFor(() => {
+        expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+          "s1",
+          "model",
+          "claude-sonnet-5-5",
+        );
+      });
+      expect(api.switchSessionContext).not.toHaveBeenCalled();
+
+      // Opt-in handoff button -> opens ContextTransferModal in model mode
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Switch to Claude Sonnet 5.5 with handoff",
+        }),
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Switch Model with Handoff" }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+
+      await waitFor(() => {
+        expect(api.switchSessionContext).toHaveBeenCalledWith({
+          sessionId: "s1",
+          targetAgentConnectionId: "a1",
+          targetModelConfigId: "model",
+          targetModelValue: "claude-sonnet-5-5",
+          mode: "compacted",
+          summaryOverride: null,
+        });
+      });
+      expect(
+        await screen.findByText("Switched to claude-sonnet-5-5"),
+      ).toBeInTheDocument();
+    });
+
+    it("renders persisted handoff messages and safely ignores malformed handoff JSON", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        ...nonEmptyMessages,
+        {
+          id: "m-bad-handoff",
+          session_id: "s1",
+          role: "handoff",
+          content: "{malformed",
+          created_at: "2026-01-01T00:00:03Z",
+        },
+        {
+          id: "m-good-handoff",
+          session_id: "s1",
+          role: "handoff",
+          content: JSON.stringify({
+            handoffId: "h-persisted",
+            fromAgentName: "Claude Code",
+            toAgentName: "Gemini CLI",
+            mode: "compacted",
+            messageCount: 12,
+            estimatedTokens: 4500,
+            summary: "Persisted handoff summary body",
+          }),
+          created_at: "2026-01-01T00:00:04Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{
+            ...baseSession,
+            pending_context_mode: "compacted",
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(await screen.findByText("Switched to Gemini CLI")).toBeInTheDocument();
+      expect(screen.getByTestId("pending-context-indicator")).toHaveTextContent(
+        "Compacted handoff summary queued for next message",
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Summary/i }));
+      expect(
+        screen.getByText("Persisted handoff summary body"),
+      ).toBeInTheDocument();
+    });
+
+    it("updating settings.contextTransferDefault back to 'ask' overrides a prior 'Remember my choice as default'", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(nonEmptyMessages);
+      vi.mocked(api.switchSessionContext).mockResolvedValue({
+        session: {
+          ...baseSession,
+          agent_connection_id: "a2",
+          pending_context_mode: "recent",
+          pending_context_payload: null,
+        },
+        configOptions: sampleOptions,
+        handoffMessage: {
+          id: "m-handoff-remember",
+          session_id: "s1",
+          role: "handoff",
+          content: JSON.stringify({
+            handoffId: "h-remember",
+            fromAgentName: "Claude Code",
+            toAgentName: "Gemini CLI",
+            mode: "recent",
+            messageCount: 2,
+            estimatedTokens: 30,
+          }),
+          created_at: "2026-01-01T00:00:03Z",
+        },
+        usedNativeCompact: false,
+      });
+
+      const baseSettings = {
+        showThinking: true,
+        showToolCalls: true,
+        showFileDiffs: true,
+        expandFileDiffsByDefault: false,
+        autoScrollChat: true,
+        compactMessages: false,
+        autoOpenBrowserPanel: true,
+        rememberOpenSessions: true,
+        contextTransferDefault: "ask" as const,
+      };
+      const onUpdateSettings = vi.fn();
+
+      const { rerender } = render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          settings={baseSettings}
+          onUpdateSettings={onUpdateSettings}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Please build the context handoff modal."),
+      ).toBeInTheDocument();
+
+      // Switch to Gemini CLI and check "Remember my choice as default"
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Gemini CLI" }),
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Switch Agent" }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByText("Transfer recent context"));
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: /Remember my choice as default/i }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+
+      await waitFor(() => {
+        expect(onUpdateSettings).toHaveBeenCalledWith({
+          contextTransferDefault: "recent",
+        });
+      });
+
+      // Parent updates settings to "recent", then user resets it to "ask" in SettingsModal
+      rerender(
+        <SessionView
+          session={{ ...baseSession, agent_connection_id: "a2" }}
+          onBack={vi.fn()}
+          settings={{ ...baseSettings, contextTransferDefault: "recent" }}
+          onUpdateSettings={onUpdateSettings}
+        />,
+      );
+      rerender(
+        <SessionView
+          session={{ ...baseSession, agent_connection_id: "a2" }}
+          onBack={vi.fn()}
+          settings={{ ...baseSettings, contextTransferDefault: "ask" }}
+          onUpdateSettings={onUpdateSettings}
+        />,
+      );
+
+      // Switching back to Claude Code should open the modal again instead of auto-applying "recent"
+      vi.mocked(api.switchSessionContext).mockClear();
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Claude Code" }),
+      );
+
+      expect(
+        await screen.findByRole("heading", { name: "Switch Agent" }),
+      ).toBeInTheDocument();
+      expect(api.switchSessionContext).not.toHaveBeenCalled();
+    });
+
+    it("does not persist rememberAsDefault when switchSessionContext fails", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(nonEmptyMessages);
+      vi.mocked(api.switchSessionContext).mockRejectedValueOnce(
+        new Error("Outgoing agent disconnected"),
+      );
+
+      const onUpdateSettings = vi.fn();
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          onUpdateSettings={onUpdateSettings}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Please build the context handoff modal."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Gemini CLI" }),
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Switch Agent" }),
+      ).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: /Remember my choice as default/i }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+
+      expect(
+        await screen.findByText(/Outgoing agent disconnected/i),
+      ).toBeInTheDocument();
+      expect(onUpdateSettings).not.toHaveBeenCalled();
+
+      // Cancel and re-trigger switch: modal should still open (no failed mode remembered)
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(
+        screen.queryByRole("heading", { name: "Switch Agent" }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Agent Gemini CLI" }),
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Switch Agent" }),
+      ).toBeInTheDocument();
+    });
+
+    it("clears pending-context indicator pill immediately when switching to Local", async () => {
+      vi.mocked(api.listAgentConnections).mockResolvedValue(twoAgents);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(nonEmptyMessages);
+      vi.mocked(api.updateSessionAgent).mockResolvedValue({
+        ...baseSession,
+        agent_connection_id: null,
+      });
+
+      render(
+        <SessionView
+          session={{
+            ...baseSession,
+            pending_context_mode: "recent",
+          }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByTestId("pending-context-indicator"),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Local only" }));
+
+      await waitFor(() => {
+        expect(api.updateSessionAgent).toHaveBeenCalledWith("s1", null);
+      });
+      expect(
+        screen.queryByTestId("pending-context-indicator"),
+      ).not.toBeInTheDocument();
     });
   });
 });

@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -14,6 +15,7 @@ import {
   ArrowDownLeft,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   ArrowUp,
   Bot,
   BookmarkPlus,
@@ -73,6 +75,8 @@ import type {
   ChatMacro,
   CompactionItem,
   ConfigOptionChoice,
+  ContextTransferDefault,
+  ContextTransferMode,
   DevinSessionInfo,
   FileChangeEntry,
   McpServer,
@@ -149,6 +153,8 @@ import PlanChecklistCard from "./PlanChecklistCard";
 import CompactionDivider, {
   parsePersistedCompaction,
 } from "./CompactionDivider";
+import HandoffDivider, { parsePersistedHandoff } from "./HandoffDivider";
+import ContextTransferModal from "./ContextTransferModal";
 import WorkspaceFilesView, {
   type ModifiedFileBadge,
 } from "./WorkspaceFilesView";
@@ -176,7 +182,12 @@ import {
   formatElapsedDuration,
   formatResponseDuration,
 } from "../lib/duration";
-import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
+import {
+  DEFAULT_SETTINGS,
+  loadSettings,
+  saveSettings,
+  type AppSettings,
+} from "../settings";
 import {
   applyCompactionToStats,
   applyUsagePayload,
@@ -265,6 +276,7 @@ import {
   createTeamPreset,
   deleteTeamPreset,
   deleteTeamworkTask,
+  generateSessionHandoffSummary,
   getProject,
   getSessionLiveState,
   getSessionStats,
@@ -290,6 +302,7 @@ import {
   sessionSupportsImages,
   setSessionConfigOption,
   skipTeamworkTask,
+  switchSessionContext,
   updateTeamworkRunConfig,
   startTeamworkRun,
   updateSessionAgent,
@@ -312,6 +325,48 @@ function parseMcpIdList(raw?: string | null): string[] | null {
   }
   return [];
 }
+
+function parsePendingContextMode(
+  raw?: string | null,
+): ContextTransferMode | null {
+  if (
+    raw === "compacted" ||
+    raw === "recent" ||
+    raw === "full" ||
+    raw === "fresh"
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+function formatPendingContextNotice(mode: ContextTransferMode): string {
+  switch (mode) {
+    case "compacted":
+      return "Compacted handoff summary queued for next message";
+    case "recent":
+      return "Recent context transfer queued for next message";
+    case "full":
+      return "Full context transfer queued for next message";
+    case "fresh":
+      return "Fresh start queued — next message will start with no prior context";
+  }
+}
+
+type PendingContextTransferRequest =
+  | {
+      kind: "agent";
+      targetAgentId: string;
+      fromLabel: string;
+      toLabel: string;
+    }
+  | {
+      kind: "model";
+      configId: string;
+      targetValue: string;
+      fromLabel: string;
+      toLabel: string;
+    };
 
 interface SessionViewProps {
   session: Session;
@@ -337,6 +392,7 @@ interface SessionViewProps {
   onDockToMainWindow?: () => void;
   onTileHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   settings?: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   onDelegateToAgent?: (opts: {
     agentConnectionId: string;
     prompt: string;
@@ -600,6 +656,7 @@ export default function SessionView({
   onDockToMainWindow,
   onTileHeaderPointerDown,
   settings,
+  onUpdateSettings,
   onDelegateToAgent,
   onBtwQuestion,
   onNewSession,
@@ -669,6 +726,44 @@ export default function SessionView({
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     session.agent_connection_id,
   );
+  const [pendingContextMode, setPendingContextMode] =
+    useState<ContextTransferMode | null>(() =>
+      parsePendingContextMode(session.pending_context_mode),
+    );
+  const [dismissedPendingNotice, setDismissedPendingNotice] = useState(false);
+  const [localTransferDefault, setLocalTransferDefault] =
+    useState<ContextTransferDefault | null>(null);
+  const [contextTransferRequest, setContextTransferRequest] =
+    useState<PendingContextTransferRequest | null>(null);
+  const [isSwitchingContext, setIsSwitchingContext] = useState(false);
+  const [switchingContextLabel, setSwitchingContextLabel] = useState<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    setPendingContextMode(parsePendingContextMode(session.pending_context_mode));
+    setDismissedPendingNotice(false);
+  }, [session.id, session.pending_context_mode]);
+
+  useEffect(() => {
+    setLocalTransferDefault(null);
+  }, [settings?.contextTransferDefault]);
+
+  const conversationStats = useMemo(() => {
+    let messageCount = 0;
+    let chars = 0;
+    for (const msg of messages) {
+      if (
+        (msg.role === "user" || msg.role === "assistant") &&
+        msg.content.trim().length > 0
+      ) {
+        messageCount += 1;
+        chars += msg.content.trim().length;
+      }
+    }
+    const estimatedTokens = chars === 0 ? 0 : Math.ceil(chars / 4);
+    return { messageCount, estimatedTokens };
+  }, [messages]);
   const [isLoading, setIsLoading] = useState(initialIsLoading);
   const pendingQueue = usePendingMessages(session.id);
   const mountedRef = useRef(true);
@@ -3042,6 +3137,7 @@ export default function SessionView({
         seenToolIds: new Set(),
       };
       try {
+        setPendingContextMode(null);
         await sendPrompt(
           turnSessionId,
           promptTextForAgent,
@@ -3919,10 +4015,134 @@ export default function SessionView({
     }
   };
 
+  const executeContextSwitch = async (
+    req: PendingContextTransferRequest,
+    opts: {
+      mode: ContextTransferMode;
+      summaryOverride?: string | null;
+      rememberAsDefault: boolean;
+    },
+  ) => {
+    const result = await switchSessionContext({
+      sessionId: session.id,
+      targetAgentConnectionId:
+        req.kind === "agent" ? req.targetAgentId : selectedAgentId,
+      targetModelConfigId: req.kind === "model" ? req.configId : null,
+      targetModelValue: req.kind === "model" ? req.targetValue : null,
+      mode: opts.mode,
+      summaryOverride: opts.summaryOverride ?? null,
+    });
+
+    if (opts.rememberAsDefault) {
+      if (onUpdateSettings) {
+        onUpdateSettings({ contextTransferDefault: opts.mode });
+      } else {
+        setLocalTransferDefault(opts.mode);
+        const current = loadSettings();
+        saveSettings({ ...current, contextTransferDefault: opts.mode });
+      }
+    }
+
+    setContextTransferRequest(null);
+    setSelectedAgentId(result.session.agent_connection_id);
+    if (result.configOptions.length > 0) {
+      setConfigOptions(result.configOptions);
+    }
+    if (result.handoffMessage) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === result.handoffMessage.id)
+          ? prev
+          : [...prev, result.handoffMessage],
+      );
+    }
+    setPendingContextMode(
+      result.usedNativeCompact
+        ? null
+        : parsePendingContextMode(result.session.pending_context_mode),
+    );
+    setDismissedPendingNotice(false);
+    onSessionUpdated?.(result.session);
+  };
+
   const pickAgent = async (id: string) => {
     const nextId = id || null;
-    await updateSessionAgent(session.id, nextId);
-    setSelectedAgentId(nextId);
+    if (nextId === selectedAgentId) return;
+
+    // Empty chats or switching to Local only bypass the context transfer modal.
+    if (!nextId || conversationStats.messageCount === 0) {
+      await updateSessionAgent(session.id, nextId);
+      setSelectedAgentId(nextId);
+      setPendingContextMode(null);
+      return;
+    }
+
+    setOpenMenu(null);
+    const fromLabel =
+      agentConnections.find((c) => c.id === selectedAgentId)?.name ??
+      "Current agent";
+    const toLabel =
+      agentConnections.find((c) => c.id === nextId)?.name ?? "Selected agent";
+    const request: PendingContextTransferRequest = {
+      kind: "agent",
+      targetAgentId: nextId,
+      fromLabel,
+      toLabel,
+    };
+
+    const effectiveDefault =
+      localTransferDefault ?? activeSettings.contextTransferDefault;
+    if (effectiveDefault !== "ask") {
+      setError(null);
+      setIsSwitchingContext(true);
+      setSwitchingContextLabel(
+        effectiveDefault === "compacted"
+          ? `Compacting and switching to ${toLabel}…`
+          : `Switching to ${toLabel}…`,
+      );
+      try {
+        await executeContextSwitch(request, {
+          mode: effectiveDefault,
+          summaryOverride: null,
+          rememberAsDefault: false,
+        });
+      } catch (e) {
+        setError(String(e));
+        setContextTransferRequest(request);
+      } finally {
+        setIsSwitchingContext(false);
+        setSwitchingContextLabel(null);
+      }
+      return;
+    }
+
+    setContextTransferRequest(request);
+  };
+
+  const handleSwitchModelWithHandoff = (
+    configId: string,
+    targetValue: string,
+    targetName: string,
+  ) => {
+    if (conversationStats.messageCount === 0) {
+      void changeConfigOption(configId, targetValue);
+      return;
+    }
+    const modelOption = configOptions.find((o) => o.id === configId);
+    const currentChoice = modelOption?.options.find(
+      (c) => c.value === modelOption.currentValue,
+    );
+    const fromLabel =
+      currentChoice?.name ??
+      modelOption?.currentValue ??
+      activeAgent?.name ??
+      "Current model";
+    setContextTransferRequest({
+      kind: "model",
+      configId,
+      targetValue,
+      fromLabel,
+      toLabel: targetName || targetValue,
+    });
   };
 
   const changeConfigOption = async (configId: string, value: string) => {
@@ -5372,6 +5592,11 @@ export default function SessionView({
             return (
               <CompactionDivider key={msg.id} item={parsedCompaction} />
             );
+          }
+          if (msg.role === "handoff") {
+            const parsedHandoff = parsePersistedHandoff(msg.content);
+            if (!parsedHandoff) return null;
+            return <HandoffDivider key={msg.id} item={parsedHandoff} />;
           }
           if (msg.role === "tool") {
             return null;
@@ -6835,6 +7060,46 @@ export default function SessionView({
         )}
 
         <div ref={composerMenuRef}>
+        {isSwitchingContext && (
+          <div
+            role="status"
+            data-testid="switching-context-banner"
+            className="mb-1.5 flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs text-primary"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+            <span className="truncate">
+              {switchingContextLabel ?? "Switching context…"}
+            </span>
+          </div>
+        )}
+        {!isSwitchingContext &&
+          pendingContextMode &&
+          !dismissedPendingNotice &&
+          !isInactiveTile && (
+            <div
+              role="status"
+              data-testid="pending-context-indicator"
+              className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <ArrowRightLeft
+                  className="h-3 w-3 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {formatPendingContextNotice(pendingContextMode)}
+                </span>
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss pending context notice"
+                onClick={() => setDismissedPendingNotice(true)}
+                className="h-4 w-4 inline-flex items-center justify-center rounded hover:bg-accent hover:text-foreground shrink-0"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
         <PendingMessagesBar
           messages={pendingQueue.items}
           paused={pendingQueue.paused}
@@ -7496,7 +7761,7 @@ export default function SessionView({
               selectedAgentId={selectedAgentId ?? ""}
               isConnectingAgent={isConnectingAgent}
               configOptions={configOptions}
-              disabled={isLoading}
+              disabled={isLoading || isSwitchingContext}
               dimmed={teamworkEnabled}
               align="right"
               open={
@@ -7512,6 +7777,11 @@ export default function SessionView({
               onChangeConfigOption={(configId, value) => {
                 void changeConfigOption(configId, value);
               }}
+              onSwitchModelWithHandoff={
+                selectedAgentId && conversationStats.messageCount > 0
+                  ? handleSwitchModelWithHandoff
+                  : undefined
+              }
               onManageAgents={() => {
                 setOpenMenu(null);
                 if (onOpenAgents) {
@@ -8838,6 +9108,22 @@ export default function SessionView({
             </div>
           </div>
         </div>
+      )}
+
+      {contextTransferRequest && (
+        <ContextTransferModal
+          open={true}
+          switchKind={contextTransferRequest.kind}
+          fromLabel={contextTransferRequest.fromLabel}
+          toLabel={contextTransferRequest.toLabel}
+          messageCount={conversationStats.messageCount}
+          estimatedTokens={conversationStats.estimatedTokens}
+          onGenerateSummary={() => generateSessionHandoffSummary(session.id)}
+          onConfirm={(opts) =>
+            executeContextSwitch(contextTransferRequest, opts)
+          }
+          onClose={() => setContextTransferRequest(null)}
+        />
       )}
     </div>
   );

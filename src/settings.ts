@@ -1,3 +1,22 @@
+import type { ContextTransferDefault } from "./types";
+
+export type { ContextTransferDefault };
+
+const VALID_CONTEXT_TRANSFER_DEFAULTS: ReadonlySet<string> = new Set([
+  "ask",
+  "compacted",
+  "recent",
+  "full",
+  "fresh",
+]);
+
+function parseContextTransferDefault(value: unknown): ContextTransferDefault {
+  if (typeof value === "string" && VALID_CONTEXT_TRANSFER_DEFAULTS.has(value)) {
+    return value as ContextTransferDefault;
+  }
+  return DEFAULT_SETTINGS.contextTransferDefault;
+}
+
 export interface AppSettings {
   showThinking: boolean;
   showToolCalls: boolean;
@@ -7,6 +26,7 @@ export interface AppSettings {
   compactMessages: boolean;
   autoOpenBrowserPanel: boolean;
   rememberOpenSessions: boolean;
+  contextTransferDefault: ContextTransferDefault;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -20,6 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   compactMessages: false,
   autoOpenBrowserPanel: true,
   rememberOpenSessions: true,
+  contextTransferDefault: "ask",
 };
 
 export function loadSettings(): AppSettings {
@@ -66,6 +87,9 @@ export function loadSettings(): AppSettings {
         typeof parsed.rememberOpenSessions === "boolean"
           ? parsed.rememberOpenSessions
           : DEFAULT_SETTINGS.rememberOpenSessions,
+      contextTransferDefault: parseContextTransferDefault(
+        parsed.contextTransferDefault,
+      ),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

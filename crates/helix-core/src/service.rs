@@ -18,8 +18,8 @@ use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
-    AgentConnection, Message, PermissionRule, Project, SecretMetadata, SecretStoreInfo,
-    SecretSummary, Session, Skill,
+    AgentConnection, ContextTransferMode, HandoffDividerPayload, Message, PermissionRule, Project,
+    SecretMetadata, SecretStoreInfo, SecretSummary, Session, Skill,
 };
 
 pub struct PendingPermission {
@@ -1038,7 +1038,7 @@ pub async fn update_session_agent(
 
     let now = Utc::now();
     query(
-        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = NULL, pending_context_payload = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&agent_connection_id)
     .bind(&now)
@@ -4072,8 +4072,174 @@ async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
     }
 }
 
-pub fn build_history_context(messages: &[Message], current_user_prompt: &str) -> String {
-    let mut chat_msgs: Vec<&Message> = messages
+const HANDOFF_SUMMARY_PROMPT: &str = "\
+Generate a concise, structured handoff brief for the next AI agent taking over this conversation. \
+Do NOT run any tools, commands, or file edits — reply with the handoff brief only.\n\n\
+Include these sections:\n\
+1. Goal & Current Objective\n\
+2. Key Decisions & Constraints\n\
+3. Files Modified / Relevant Paths\n\
+4. Current State & Open Next Steps";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchSessionContextResult {
+    pub session: Session,
+    pub config_options: Vec<SessionConfigOption>,
+    pub handoff_message: Message,
+    pub used_native_compact: bool,
+}
+
+fn extract_latest_active_plan(messages: &[Message]) -> Option<String> {
+    for msg in messages.iter().rev() {
+        if msg.role != "plan" {
+            continue;
+        }
+        if let Ok(entries) = serde_json::from_str::<Vec<PlanEntry>>(&msg.content) {
+            let lines: Vec<String> = entries
+                .into_iter()
+                .filter(|e| !e.content.trim().is_empty())
+                .map(|e| format!("- [{}] {}", e.status.trim(), e.content.trim()))
+                .collect();
+            if !lines.is_empty() {
+                return Some(lines.join("\n"));
+            }
+        }
+    }
+    None
+}
+
+fn extract_modified_files(messages: &[Message]) -> Option<String> {
+    let mut order: Vec<String> = Vec::new();
+    let mut statuses: HashMap<String, String> = HashMap::new();
+    for msg in messages {
+        if msg.role != "changes" {
+            continue;
+        }
+        if let Ok(entries) = serde_json::from_str::<Vec<FileChangeEntry>>(&msg.content) {
+            for entry in entries {
+                let path = entry.path.trim().to_string();
+                if path.is_empty() {
+                    continue;
+                }
+                if !statuses.contains_key(&path) {
+                    order.push(path.clone());
+                }
+                statuses.insert(path, entry.status.trim().to_string());
+            }
+        }
+    }
+    if order.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = order
+        .into_iter()
+        .map(|path| match statuses.get(&path).map(String::as_str) {
+            Some(status) if !status.is_empty() => format!("- {} ({})", path, status),
+            _ => format!("- {}", path),
+        })
+        .collect();
+    Some(lines.join("\n"))
+}
+
+fn find_latest_summary_anchor(messages: &[Message]) -> Option<(usize, String)> {
+    for (idx, msg) in messages.iter().enumerate().rev() {
+        if msg.role == "compaction" {
+            if let Ok(comp) = serde_json::from_str::<PersistedCompaction>(&msg.content) {
+                if comp.status.eq_ignore_ascii_case("completed") {
+                    if let Some(summary) = comp
+                        .summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some((idx, summary.to_string()));
+                    }
+                }
+            }
+        } else if msg.role == "handoff" {
+            if let Ok(handoff) = serde_json::from_str::<HandoffDividerPayload>(&msg.content) {
+                if let Some(summary) = handoff
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some((idx, summary.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn estimate_conversation_stats(messages: &[Message]) -> (usize, usize) {
+    let mut count = 0usize;
+    let mut chars = 0usize;
+    for msg in messages {
+        if (msg.role == "user" || msg.role == "assistant") && !msg.content.trim().is_empty() {
+            count += 1;
+            chars += msg.content.trim().chars().count();
+        }
+    }
+    let est_tokens = if chars == 0 { 0 } else { (chars + 3) / 4 };
+    (count, est_tokens)
+}
+
+pub fn build_transfer_context(
+    messages: &[Message],
+    current_user_prompt: &str,
+    mode: ContextTransferMode,
+    custom_summary: Option<&str>,
+) -> String {
+    if mode == ContextTransferMode::Fresh {
+        return String::new();
+    }
+
+    let active_plan = extract_latest_active_plan(messages);
+    let modified_files = extract_modified_files(messages);
+    let anchor = find_latest_summary_anchor(messages);
+
+    if mode == ContextTransferMode::Compacted {
+        let effective_summary = custom_summary
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| anchor.as_ref().map(|(_, s)| s.as_str()));
+
+        let mut sections: Vec<String> = Vec::new();
+        if let Some(summary) = effective_summary {
+            sections.push(format!("[Session Handoff Summary]\n{}", summary));
+            if let Some(ref plan) = active_plan {
+                if !summary.contains("[Active Plan]") {
+                    sections.push(format!("[Active Plan]\n{}", plan));
+                }
+            }
+            if let Some(ref files) = modified_files {
+                if !summary.contains("[Modified Files]") {
+                    sections.push(format!("[Modified Files]\n{}", files));
+                }
+            }
+        } else {
+            if let Some(plan) = active_plan {
+                sections.push(format!("[Active Plan]\n{}", plan));
+            }
+            if let Some(files) = modified_files {
+                sections.push(format!("[Modified Files]\n{}", files));
+            }
+        }
+
+        if sections.is_empty() {
+            return String::new();
+        }
+        return format!("{}\n\n[Current Message]\n", sections.join("\n\n"));
+    }
+
+    let slice_after_anchor = match anchor {
+        Some((idx, _)) => &messages[idx + 1..],
+        None => messages,
+    };
+
+    let mut chat_msgs: Vec<&Message> = slice_after_anchor
         .iter()
         .filter(|m| (m.role == "user" || m.role == "assistant") && !m.content.trim().is_empty())
         .collect();
@@ -4084,36 +4250,517 @@ pub fn build_history_context(messages: &[Message], current_user_prompt: &str) ->
         }
     }
 
-    if chat_msgs.is_empty() {
+    let lines: Vec<String> = match mode {
+        ContextTransferMode::Recent => {
+            const MAX_MESSAGES: usize = 30;
+            const MAX_CHARS: usize = 24_000;
+            let start = chat_msgs.len().saturating_sub(MAX_MESSAGES);
+            let slice = &chat_msgs[start..];
+
+            let mut collected = Vec::new();
+            let mut total_chars = 0usize;
+            for msg in slice.iter().rev() {
+                let speaker = if msg.role == "user" {
+                    "User"
+                } else {
+                    "Assistant"
+                };
+                let entry = format!("{}: {}", speaker, msg.content.trim());
+                if total_chars + entry.len() > MAX_CHARS && !collected.is_empty() {
+                    break;
+                }
+                total_chars += entry.len();
+                collected.push(entry);
+            }
+            collected.reverse();
+            collected
+        }
+        ContextTransferMode::Full => chat_msgs
+            .iter()
+            .map(|msg| {
+                let speaker = if msg.role == "user" {
+                    "User"
+                } else {
+                    "Assistant"
+                };
+                format!("{}: {}", speaker, msg.content.trim())
+            })
+            .collect(),
+        ContextTransferMode::Fresh | ContextTransferMode::Compacted => unreachable!(),
+    };
+
+    let mut sections: Vec<String> = Vec::new();
+    if let Some((_, anchor_summary)) = anchor {
+        sections.push(format!("[Prior Context Summary]\n{}", anchor_summary));
+    }
+    if !lines.is_empty() {
+        sections.push(format!("[Conversation History]\n{}", lines.join("\n\n")));
+    }
+    if let Some(plan) = active_plan {
+        sections.push(format!("[Active Plan]\n{}", plan));
+    }
+    if let Some(files) = modified_files {
+        sections.push(format!("[Modified Files]\n{}", files));
+    }
+
+    if sections.is_empty() {
         return String::new();
     }
 
-    const MAX_MESSAGES: usize = 30;
-    const MAX_CHARS: usize = 24_000;
-    let start = chat_msgs.len().saturating_sub(MAX_MESSAGES);
-    let slice = &chat_msgs[start..];
+    format!("{}\n\n[Current Message]\n", sections.join("\n\n"))
+}
 
-    let mut lines = Vec::new();
-    let mut total_chars = 0usize;
-    for msg in slice.iter().rev() {
-        let speaker = if msg.role == "user" {
-            "User"
-        } else {
-            "Assistant"
-        };
-        let entry = format!("{}: {}", speaker, msg.content.trim());
-        if total_chars + entry.len() > MAX_CHARS && !lines.is_empty() {
-            break;
-        }
-        total_chars += entry.len();
-        lines.push(entry);
-    }
-    lines.reverse();
-
-    format!(
-        "[Conversation History]\n{}\n\n[Current Message]\n",
-        lines.join("\n\n")
+pub fn build_history_context(messages: &[Message], current_user_prompt: &str) -> String {
+    build_transfer_context(
+        messages,
+        current_user_prompt,
+        ContextTransferMode::Recent,
+        None,
     )
+}
+
+async fn generate_handoff_summary_on_cached(cached: &CachedAcpSession) -> Result<String, String> {
+    cached.touch_activity();
+    let collected = Arc::new(StdMutex::new(String::new()));
+    let collected_cb = collected.clone();
+
+    let result = cached
+        .client
+        .prompt_streaming(
+            cached.acp_session_id.clone(),
+            HANDOFF_SUMMARY_PROMPT.to_string(),
+            move |update| {
+                if let SessionUpdate::TextDelta { delta } = update {
+                    if let Ok(mut buf) = collected_cb.lock() {
+                        buf.push_str(&delta);
+                    }
+                }
+            },
+        )
+        .await
+        .map_err(|e| format!("Failed to generate handoff summary from outgoing agent: {}", e))?;
+
+    let mut summary = collected
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    if summary.trim().is_empty() {
+        if let Some(fallback) = result.content {
+            summary = fallback;
+        }
+    }
+    let trimmed = summary.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Outgoing agent returned an empty handoff summary".to_string());
+    }
+    Ok(trimmed)
+}
+
+pub async fn generate_session_handoff_summary(
+    _sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Result<String, String> {
+    let prompt_lock = {
+        let mut locks = acp_manager.session_prompt_locks.lock().await;
+        locks
+            .entry(session_id.clone())
+            .or_insert_with(|| Arc::new(TokioMutex::new(())))
+            .clone()
+    };
+    let _prompt_guard = prompt_lock.lock().await;
+
+    let _session = fetch_session(db, &session_id).await?;
+    let cached = acp_manager
+        .sessions
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| {
+            "No active agent session to summarize. The outgoing agent is not connected.".to_string()
+        })?;
+
+    generate_handoff_summary_on_cached(&cached).await
+}
+
+fn find_model_value(
+    options: &[SessionConfigOption],
+    overrides: Option<&HashMap<String, String>>,
+    preferred_config_id: Option<&str>,
+) -> Option<String> {
+    if let Some(opt) = options.iter().find(|o| {
+        preferred_config_id
+            .map(|id| o.id == id)
+            .unwrap_or(false)
+            || o.category.as_deref() == Some("model")
+            || o.id.eq_ignore_ascii_case("model")
+    }) {
+        if !opt.current_value.trim().is_empty() {
+            return Some(opt.current_value.clone());
+        }
+    }
+    if let Some(map) = overrides {
+        if let Some(id) = preferred_config_id {
+            if let Some(val) = map.get(id) {
+                return Some(val.clone());
+            }
+        }
+        if let Some(val) = map.get("model") {
+            return Some(val.clone());
+        }
+    }
+    None
+}
+
+async fn session_supports_native_compact(
+    acp_manager: &AcpSessionManager,
+    cached: &CachedAcpSession,
+) -> bool {
+    if cached
+        .client
+        .available_commands()
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case("compact"))
+    {
+        return true;
+    }
+    if let Some(probed) = acp_manager
+        .probed_available_commands
+        .lock()
+        .await
+        .get(&cached.agent_id)
+    {
+        if probed
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case("compact"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn switch_session_context(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    target_agent_connection_id: Option<String>,
+    target_model_config_id: Option<String>,
+    target_model_value: Option<String>,
+    mode: ContextTransferMode,
+    summary_override: Option<String>,
+) -> Result<SwitchSessionContextResult, String> {
+    let prompt_lock = {
+        let mut locks = acp_manager.session_prompt_locks.lock().await;
+        locks
+            .entry(session_id.clone())
+            .or_insert_with(|| Arc::new(TokioMutex::new(())))
+            .clone()
+    };
+    let _prompt_guard = prompt_lock.lock().await;
+
+    let session = fetch_session(db, &session_id).await?;
+    let effective_target_agent_id = target_agent_connection_id
+        .clone()
+        .or_else(|| session.agent_connection_id.clone());
+    let is_same_agent =
+        effective_target_agent_id.is_some() && effective_target_agent_id == session.agent_connection_id;
+
+    let prior_msgs = list_messages_for_session(db, session_id.clone())
+        .await
+        .unwrap_or_default();
+    let (message_count, estimated_tokens) = estimate_conversation_stats(&prior_msgs);
+
+    let from_agent_name = match session.agent_connection_id.as_deref() {
+        Some(id) => fetch_agent_connection(db, id).await.ok().map(|a| a.name),
+        None => None,
+    };
+    let to_agent_name = match effective_target_agent_id.as_deref() {
+        Some(id) => fetch_agent_connection(db, id).await.ok().map(|a| a.name),
+        None => None,
+    };
+
+    let live_cached = acp_manager.sessions.lock().await.get(&session_id).cloned();
+    let existing_overrides = acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned();
+    let from_model = find_model_value(
+        live_cached
+            .as_ref()
+            .map(|c| c.config_options.as_slice())
+            .unwrap_or(&[]),
+        existing_overrides.as_ref(),
+        target_model_config_id.as_deref(),
+    );
+    let to_model = target_model_value.clone();
+
+    let clean_summary_override = summary_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    // Case A: Same-ACP switch with Compacted mode + native /compact available (no custom summary override)
+    if is_same_agent && mode == ContextTransferMode::Compacted && clean_summary_override.is_none() {
+        if let Some(ref cached) = live_cached {
+            if session_supports_native_compact(acp_manager, cached).await {
+                cached.touch_activity();
+                let streamed_text = Arc::new(StdMutex::new(String::new()));
+                let streamed_text_cb = streamed_text.clone();
+                let compaction_list = Arc::new(StdMutex::new(Vec::<PersistedCompaction>::new()));
+                let compaction_list_cb = compaction_list.clone();
+
+                let prompt_res = cached
+                    .client
+                    .prompt_streaming(
+                        cached.acp_session_id.clone(),
+                        "/compact".to_string(),
+                        move |update| match update {
+                            SessionUpdate::TextDelta { delta } => {
+                                if let Ok(mut buf) = streamed_text_cb.lock() {
+                                    buf.push_str(&delta);
+                                }
+                            }
+                            SessionUpdate::CompactionUpdate {
+                                compaction_id,
+                                status,
+                                summary,
+                                error,
+                                before_tokens,
+                                after_tokens,
+                            } => {
+                                if let Ok(mut list) = compaction_list_cb.lock() {
+                                    apply_compaction_update(
+                                        &mut list,
+                                        compaction_id,
+                                        status,
+                                        summary,
+                                        error,
+                                        before_tokens,
+                                        after_tokens,
+                                    );
+                                }
+                            }
+                            SessionUpdate::CompactionSummaryChunk {
+                                compaction_id,
+                                delta,
+                            } => {
+                                if let Ok(mut list) = compaction_list_cb.lock() {
+                                    append_compaction_summary_chunk(&mut list, compaction_id, &delta);
+                                }
+                            }
+                            _ => {}
+                        },
+                    )
+                    .await
+                    .map_err(|e| format!("Native /compact failed: {}", e))?;
+
+                if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
+                    entry.needs_context_reinjection = true;
+                }
+
+                let native_summary = compaction_list
+                    .lock()
+                    .ok()
+                    .and_then(|list| {
+                        list.iter()
+                            .rev()
+                            .find_map(|c| c.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                    })
+                    .or_else(|| {
+                        streamed_text
+                            .lock()
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        prompt_res
+                            .content
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                    });
+
+                let config_options = if let (Some(cfg_id), Some(val)) =
+                    (target_model_config_id.clone(), target_model_value.clone())
+                {
+                    set_session_config_option(
+                        sink.clone(),
+                        db,
+                        acp_manager,
+                        session_id.clone(),
+                        cfg_id,
+                        val,
+                    )
+                    .await?
+                } else {
+                    cached.config_options.clone()
+                };
+
+                let divider = HandoffDividerPayload {
+                    handoff_id: Uuid::new_v4().to_string(),
+                    from_agent_name,
+                    to_agent_name,
+                    from_model,
+                    to_model,
+                    mode,
+                    message_count,
+                    estimated_tokens,
+                    summary: native_summary,
+                };
+                let divider_json = serde_json::to_string(&divider).map_err(|e| e.to_string())?;
+                let handoff_message =
+                    create_message_internal(db, &session_id, "handoff", &divider_json).await?;
+                let updated_session = fetch_session(db, &session_id).await?;
+                emit_event(sink.as_ref(), "session-updated", updated_session.clone());
+
+                return Ok(SwitchSessionContextResult {
+                    session: updated_session,
+                    config_options,
+                    handoff_message,
+                    used_native_compact: true,
+                });
+            }
+        }
+    }
+
+    // Case B: ACP switch or forced-reset model switch
+    let compacted_summary = if mode == ContextTransferMode::Compacted {
+        if let Some(override_text) = clean_summary_override {
+            Some(override_text)
+        } else if let Some(ref cached) = live_cached {
+            Some(generate_handoff_summary_on_cached(cached).await?)
+        } else {
+            return Err(
+                "No active agent session to compact. Provide a handoff summary or choose Recent, Full, or Fresh."
+                    .to_string(),
+            );
+        }
+    } else {
+        None
+    };
+
+    // Tear down old AcpClient and reset per-session runtime state
+    if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
+        let _ = cached.client.close().await;
+    }
+    acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .remove(&session_id);
+    acp_manager
+        .session_agent_ids
+        .lock()
+        .await
+        .remove(&session_id);
+    acp_manager
+        .session_connect_locks
+        .lock()
+        .await
+        .remove(&session_id);
+    acp_manager.clear_session_logs(&session_id);
+
+    if let (Some(cfg_id), Some(val)) = (target_model_config_id.clone(), target_model_value.clone())
+    {
+        acp_manager
+            .session_config_overrides
+            .lock()
+            .await
+            .entry(session_id.clone())
+            .or_default()
+            .insert(cfg_id, val);
+    }
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = ?, pending_context_payload = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&effective_target_agent_id)
+    .bind(mode.as_str())
+    .bind(&compacted_summary)
+    .bind(&now)
+    .bind(&session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let divider = HandoffDividerPayload {
+        handoff_id: Uuid::new_v4().to_string(),
+        from_agent_name,
+        to_agent_name,
+        from_model,
+        to_model,
+        mode,
+        message_count,
+        estimated_tokens,
+        summary: compacted_summary,
+    };
+    let divider_json = serde_json::to_string(&divider).map_err(|e| e.to_string())?;
+    let handoff_message =
+        create_message_internal(db, &session_id, "handoff", &divider_json).await?;
+
+    let updated_session = fetch_session(db, &session_id).await?;
+
+    // Resolve refreshed config options (best-effort; never fails the switch if target agent isn't probed yet)
+    let mut config_options = if let Some(ref agent_id) = effective_target_agent_id {
+        if let Ok(agent) = fetch_agent_connection(db, agent_id).await {
+            let project = match updated_session.project_id.as_deref() {
+                Some(pid) => fetch_project(db, pid).await.ok(),
+                None => None,
+            };
+            let cwd = resolve_session_working_dir(&updated_session, project.as_ref(), &agent.config);
+            let mut opts = probe_agent_config_options_with_timeout(
+                db,
+                acp_manager,
+                agent_id.clone(),
+                Some(cwd),
+                std::time::Duration::from_secs(10),
+            )
+            .await
+            .unwrap_or_default();
+            let merged_defaults: HashMap<String, String> = merge_default_config_options(
+                &agent.default_config_options,
+                project.as_ref().map(|p| p.default_config_options.as_str()),
+            )
+            .into_iter()
+            .collect();
+            apply_config_option_values(&mut opts, &merged_defaults);
+            opts
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    if let Some(overrides) = acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned()
+    {
+        apply_config_option_values(&mut config_options, &overrides);
+    }
+
+    emit_event(sink.as_ref(), "session-updated", updated_session.clone());
+
+    Ok(SwitchSessionContextResult {
+        session: updated_session,
+        config_options,
+        handoff_message,
+        used_native_compact: false,
+    })
 }
 
 pub async fn send_prompt(
@@ -4345,7 +4992,17 @@ pub async fn send_prompt(
                     let prior_msgs = list_messages_for_session(db, session_id.clone())
                         .await
                         .unwrap_or_default();
-                    build_history_context(&prior_msgs, &original_content)
+                    let transfer_mode = session
+                        .pending_context_mode
+                        .as_deref()
+                        .and_then(ContextTransferMode::from_str_opt)
+                        .unwrap_or(ContextTransferMode::Recent);
+                    build_transfer_context(
+                        &prior_msgs,
+                        &original_content,
+                        transfer_mode,
+                        session.pending_context_payload.as_deref(),
+                    )
                 } else {
                     String::new()
                 };
@@ -4385,7 +5042,17 @@ pub async fn send_prompt(
             let prior_msgs = list_messages_for_session(db, session_id.clone())
                 .await
                 .unwrap_or_default();
-            build_history_context(&prior_msgs, &original_content)
+            let transfer_mode = session
+                .pending_context_mode
+                .as_deref()
+                .and_then(ContextTransferMode::from_str_opt)
+                .unwrap_or(ContextTransferMode::Recent);
+            build_transfer_context(
+                &prior_msgs,
+                &original_content,
+                transfer_mode,
+                session.pending_context_payload.as_deref(),
+            )
         } else {
             String::new()
         };
@@ -5547,6 +6214,12 @@ pub async fn send_prompt(
         } else if !is_slash || skill_activated {
             entry.needs_context_reinjection = false;
         }
+    }
+
+    if (!is_slash || skill_activated)
+        && (session.pending_context_mode.is_some() || session.pending_context_payload.is_some())
+    {
+        let _ = crate::db::clear_session_pending_context(db, &session_id).await;
     }
 
     let mut final_content = assistant_content

@@ -22,6 +22,7 @@ import type {
   BrowserState,
   BulkAgentSpec,
   ChatMacro,
+  ContextTransferMode,
   CreateIssueInput,
   CreatePullRequestInput,
   DetectedAcpAgent,
@@ -82,6 +83,7 @@ import type {
   StartTeamworkRunInput,
   SubagentActivitySnapshot,
   SwarmMemberSnapshot,
+  SwitchSessionContextResult,
   TeamPreset,
   TeamPresetInput,
   TeamRoleConfig,
@@ -424,6 +426,28 @@ export const setSessionConfigOption = (
   value: string,
 ): Promise<SessionConfigOption[]> =>
   invoke("set_session_config_option", { sessionId, configId, value });
+
+export const generateSessionHandoffSummary = (
+  sessionId: string,
+): Promise<string> =>
+  invoke("generate_session_handoff_summary", { sessionId });
+
+export const switchSessionContext = (params: {
+  sessionId: string;
+  targetAgentConnectionId?: string | null;
+  targetModelConfigId?: string | null;
+  targetModelValue?: string | null;
+  mode: ContextTransferMode;
+  summaryOverride?: string | null;
+}): Promise<SwitchSessionContextResult> =>
+  invoke("switch_session_context", {
+    sessionId: params.sessionId,
+    targetAgentConnectionId: params.targetAgentConnectionId ?? null,
+    targetModelConfigId: params.targetModelConfigId ?? null,
+    targetModelValue: params.targetModelValue ?? null,
+    mode: params.mode,
+    summaryOverride: params.summaryOverride ?? null,
+  });
 
 export const respondPermission = (
   requestId: string,

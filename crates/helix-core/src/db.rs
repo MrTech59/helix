@@ -76,3 +76,34 @@ pub async fn init_memory_db() -> Result<Db, sqlx::Error> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
 }
+
+pub async fn get_session_pending_context(
+    pool: &Db,
+    session_id: &str,
+) -> Result<(Option<String>, Option<String>), sqlx::Error> {
+    sqlx::query_as("SELECT pending_context_mode, pending_context_payload FROM sessions WHERE id = ?")
+        .bind(session_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn set_session_pending_context(
+    pool: &Db,
+    session_id: &str,
+    mode: Option<&str>,
+    payload: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sessions SET pending_context_mode = ?, pending_context_payload = ? WHERE id = ?",
+    )
+    .bind(mode)
+    .bind(payload)
+    .bind(session_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn clear_session_pending_context(pool: &Db, session_id: &str) -> Result<(), sqlx::Error> {
+    set_session_pending_context(pool, session_id, None, None).await
+}

@@ -841,4 +841,44 @@ describe("api Tauri invoke wrappers", () => {
       input,
     });
   });
+
+  it("uses camelCase keys for session context transfer commands", async () => {
+    await api.generateSessionHandoffSummary("sess-42");
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "generate_session_handoff_summary",
+      {
+        sessionId: "sess-42",
+      },
+    );
+
+    await api.switchSessionContext({
+      sessionId: "sess-42",
+      targetAgentConnectionId: "agent-2",
+      targetModelConfigId: "model",
+      targetModelValue: "gemini-2.5-pro",
+      mode: "compacted",
+      summaryOverride: "## Summary\nCarry over task state.",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("switch_session_context", {
+      sessionId: "sess-42",
+      targetAgentConnectionId: "agent-2",
+      targetModelConfigId: "model",
+      targetModelValue: "gemini-2.5-pro",
+      mode: "compacted",
+      summaryOverride: "## Summary\nCarry over task state.",
+    });
+
+    await api.switchSessionContext({
+      sessionId: "sess-42",
+      mode: "fresh",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("switch_session_context", {
+      sessionId: "sess-42",
+      targetAgentConnectionId: null,
+      targetModelConfigId: null,
+      targetModelValue: null,
+      mode: "fresh",
+      summaryOverride: null,
+    });
+  });
 });

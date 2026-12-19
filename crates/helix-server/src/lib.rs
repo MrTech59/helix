@@ -1339,6 +1339,32 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "generate_session_handoff_summary" => {
+            let res = service::generate_session_handoff_summary(
+                sink,
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "switch_session_context" => {
+            let mode: helix_core::models::ContextTransferMode = json_arg(args, "mode")?;
+            let res = service::switch_session_context(
+                sink,
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "targetAgentConnectionId"),
+                opt_str_arg(args, "targetModelConfigId"),
+                opt_str_arg(args, "targetModelValue"),
+                mode,
+                opt_str_arg(args, "summaryOverride"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_permission_rules" => {
             let res = service::list_permission_rules(db, opt_str_arg(args, "projectId")).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

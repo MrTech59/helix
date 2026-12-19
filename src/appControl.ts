@@ -244,7 +244,11 @@ const VALID_SETTINGS_TABS = new Set<SettingsTab>([
   "shortcuts",
   "about",
 ]);
-const ALLOWED_SETTING_KEYS: ReadonlyArray<keyof AppSettings> = [
+type BooleanSettingKey = {
+  [K in keyof AppSettings]: AppSettings[K] extends boolean ? K : never;
+}[keyof AppSettings];
+
+const ALLOWED_SETTING_KEYS: ReadonlyArray<BooleanSettingKey> = [
   "showThinking",
   "showToolCalls",
   "showFileDiffs",

@@ -55,7 +55,11 @@ import {
   updateQuickChatPermissionPolicy,
   updateTerminalConfig,
 } from "../api";
-import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type ContextTransferDefault,
+} from "../settings";
 import {
   DEFAULT_APPEARANCE,
   type AppearanceSettings,
@@ -601,6 +605,48 @@ export default function SettingsModal({
                     onUpdateSettings({ rememberOpenSessions: v })
                   }
                 />
+                </div>
+
+                <div className="pt-3 space-y-2 border-t border-border/60">
+                  <div>
+                    <h3 className="text-sm font-semibold">Context Transfer</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Choose how Helix transfers conversation history when switching ACP agents in a non-empty chat.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-1.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <label
+                        htmlFor="setting-context-transfer-default"
+                        className="block text-sm font-medium text-foreground"
+                      >
+                        Default context transfer mode
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        Applies automatically when switching agents, or choose Ask every time to pick per switch.
+                      </p>
+                    </div>
+                    <SearchableConfigSelect
+                      id="setting-context-transfer-default"
+                      ariaLabel="Default context transfer mode"
+                      optionName="Default context transfer mode"
+                      choices={[
+                        { value: "ask", name: "Ask every time" },
+                        { value: "compacted", name: "Compact then transfer" },
+                        { value: "recent", name: "Transfer recent context" },
+                        { value: "full", name: "Transfer full context" },
+                        { value: "fresh", name: "Fresh start" },
+                      ]}
+                      value={settings.contextTransferDefault}
+                      variant="compact"
+                      triggerClassName="w-full sm:w-auto sm:min-w-[180px] h-9 sm:h-8 px-2.5 rounded-md border-border text-xs shrink-0"
+                      onChange={(val) =>
+                        onUpdateSettings({
+                          contextTransferDefault: val as ContextTransferDefault,
+                        })
+                      }
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-3 space-y-2 border-t border-border/60">

@@ -2182,6 +2182,9 @@ function App() {
                     }
                     onDetachWindow={() => detachSessionToWindow(sess)}
                     settings={settings}
+                    onUpdateSettings={(patch) =>
+                      setSettings((prev) => ({ ...prev, ...patch }))
+                    }
                     onDelegateToAgent={(opts) =>
                       handleDelegateToAgent(sess, opts)
                     }
