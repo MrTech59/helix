@@ -3497,6 +3497,211 @@ describe("SessionView", () => {
     expect(chatTab).toHaveAttribute("aria-selected", "false");
   });
 
+  it("switches to the DAG view and closes the board drawer when clicking Open DAG on TeamworkMissionCard", async () => {
+    const user = userEvent.setup();
+
+    const completedRun = {
+      id: "tw-run-open-dag",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "completed" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      completedRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: completedRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const openBoardBtn = await screen.findByRole("button", {
+      name: /open board/i,
+    });
+    await user.click(openBoardBtn);
+    expect(
+      await screen.findByRole("complementary", { name: "Teamwork drawer" }),
+    ).toBeInTheDocument();
+
+    const openDagBtn = screen.getByRole("button", { name: /open dag/i });
+    await user.click(openDagBtn);
+
+    const tablist = screen.getByRole("tablist", { name: "Session views" });
+    const dagTab = within(tablist).getByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("scrolls chat to the bottom when submitting a Teamwork prompt with existing history", async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValueOnce([
+      {
+        id: "m-hist-1",
+        session_id: "s1",
+        role: "user",
+        content: "Earlier question",
+        created_at: "2026-12-14T00:00:00Z",
+      },
+      {
+        id: "m-hist-2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Earlier answer",
+        created_at: "2026-12-14T00:01:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      id: "tw-run-scroll",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Plan and build feature",
+      status: "planning",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:02:00Z",
+      updated_at: "2026-12-14T00:02:00Z",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        initialTeamwork={true}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+
+    const readingCol = screen.getByTestId("reading-column");
+    const viewport = readingCol.parentElement?.parentElement as HTMLDivElement;
+    let currentScrollTop = 100;
+    Object.defineProperty(viewport, "scrollHeight", {
+      value: 1800,
+      configurable: true,
+    });
+    Object.defineProperty(viewport, "clientHeight", {
+      value: 500,
+      configurable: true,
+    });
+    Object.defineProperty(viewport, "scrollTop", {
+      get: () => currentScrollTop,
+      set: (val: number) => {
+        currentScrollTop = val;
+      },
+      configurable: true,
+    });
+    fireEvent.scroll(viewport);
+    expect(currentScrollTop).toBe(100);
+
+    const composer = screen.getByPlaceholderText(
+      "Describe a complex task for the team to coordinate on...",
+    );
+    await user.type(composer, "Plan and build feature");
+    await user.click(screen.getByRole("button", { name: "Launch Team" }));
+
+    expect(
+      await screen.findByLabelText("Agent teamwork mission"),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(currentScrollTop).toBe(1800);
+    });
+  });
+
+  it("switches from DAG view back to Chat and scrolls to the bottom when submitting a prompt", async () => {
+    const user = userEvent.setup();
+
+    const runningRun = {
+      id: "tw-run-dag-switch",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    };
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-dag-1",
+        session_id: "s1",
+        role: "user",
+        content: "Initial prompt",
+        created_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      runningRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+    });
+    vi.mocked(api.createMessage).mockResolvedValueOnce({
+      id: "m-dag-2",
+      session_id: "s1",
+      role: "user",
+      content: "Check status from DAG",
+      created_at: "2026-12-14T00:02:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValueOnce(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Session views",
+    });
+    const dagTab = within(tablist).getByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+
+    await user.click(dagTab);
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+
+    const scrollIntoViewSpy = vi.spyOn(
+      window.HTMLElement.prototype,
+      "scrollIntoView",
+    );
+
+    try {
+      const composer = screen.getByPlaceholderText(/message|goal|prompt/i);
+      await user.type(composer, "Check status from DAG");
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(chatTab).toHaveAttribute("aria-selected", "true");
+        expect(dagTab).toHaveAttribute("aria-selected", "false");
+      });
+
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: "auto" });
+      });
+    } finally {
+      scrollIntoViewSpy.mockRestore();
+    }
+  });
+
   it("keeps the unified model picker open when switching ACP agents", async () => {
     const user = userEvent.setup();
     vi.mocked(api.listAgentConnections).mockResolvedValue([

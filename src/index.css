@@ -252,3 +252,36 @@ html[data-glass="true"] .border-border {
 .helix-cursor-diamond {
   animation: helix-cursor-diamond 1.1s ease-in-out infinite;
 }
+
+@keyframes helix-dag-edge-flow {
+  0% {
+    stroke-dashoffset: 24;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes helix-dag-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.helix-dag-edge-flow {
+  animation: helix-dag-edge-flow 1.2s linear infinite;
+}
+
+.helix-dag-progress-indeterminate {
+  animation: helix-dag-progress-indeterminate 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helix-dag-edge-flow,
+  .helix-dag-progress-indeterminate {
+    animation: none;
+  }
+}

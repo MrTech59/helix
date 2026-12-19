@@ -1271,6 +1271,7 @@ export default function SessionView({
   const savedScrollOnInit = getSessionScrollState(session.id);
   const isNearBottomRef = useRef(savedScrollOnInit?.isNearBottom ?? true);
   const hasInitialScrolledRef = useRef(false);
+  const pendingForceScrollToBottomRef = useRef(false);
   const pendingScrollRestoreRef = useRef<number | null>(
     savedScrollOnInit && !savedScrollOnInit.isNearBottom
       ? savedScrollOnInit.scrollTop
@@ -1295,6 +1296,17 @@ export default function SessionView({
       bottomRef.current?.scrollIntoView({ behavior: "auto" });
     }
   }, []);
+
+  const openTeamworkDagView = useCallback(() => {
+    setTeamworkCanvasTab("dag");
+    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
+      if (teamworkTasks.some((t) => Boolean(t.worker_session_id))) {
+        setTeamworkDrawerTab("workers");
+      } else {
+        setShowTeamworkDrawer(false);
+      }
+    }
+  }, [showTeamworkDrawer, teamworkDrawerTab, teamworkTasks]);
 
   const handleJumpToLatest = useCallback(() => {
     pendingScrollRestoreRef.current = null;
@@ -1375,6 +1387,7 @@ export default function SessionView({
     const savedScroll = getSessionScrollState(session.id);
     isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
     hasInitialScrolledRef.current = false;
+    pendingForceScrollToBottomRef.current = false;
     pendingScrollRestoreRef.current =
       savedScroll && !savedScroll.isNearBottom ? savedScroll.scrollTop : null;
     setShowJumpToLatest(false);
@@ -2230,7 +2243,30 @@ export default function SessionView({
     messages,
     streamingThought,
     toolCalls.length,
+    activeTeamworkRun?.id,
+    activeTeamworkRun?.status,
     activeSettings.autoScrollChat,
+    scrollToBottomInstant,
+  ]);
+
+  useEffect(() => {
+    if (
+      teamworkCanvasTab !== "chat" ||
+      !pendingForceScrollToBottomRef.current ||
+      !messagesContainerRef.current
+    ) {
+      return;
+    }
+    pendingForceScrollToBottomRef.current = false;
+    scrollToBottomInstant();
+    const rafId = window.requestAnimationFrame(() => {
+      scrollToBottomInstant();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    activeTeamworkRun?.id,
+    activeTeamworkRun?.status,
+    teamworkCanvasTab,
     scrollToBottomInstant,
   ]);
 
@@ -2571,8 +2607,12 @@ export default function SessionView({
     if (!usingOverride && isConnectingAgent) return;
     if (!fromQueue) {
       onDraftActivity?.();
+      if (teamworkCanvasTab === "dag") {
+        setTeamworkCanvasTab("chat");
+      }
       pendingScrollRestoreRef.current = null;
       isNearBottomRef.current = true;
+      pendingForceScrollToBottomRef.current = true;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       setSessionScrollState(sessionIdRef.current, {
@@ -3061,6 +3101,13 @@ export default function SessionView({
 
     const launchTeamworkRun = async (goalPrompt: string) => {
       setShowTeamworkSetup(false);
+      setTeamworkCanvasTab("chat");
+      isNearBottomRef.current = true;
+      pendingScrollRestoreRef.current = null;
+      setShowJumpToLatest(false);
+      setHasUnreadBelow(false);
+      pendingForceScrollToBottomRef.current = true;
+      scrollToBottomInstant();
       onTeamworkStarted?.();
       const useAutoRoles =
         Boolean(teamworkConfig.autoRoles) && !teamworkConfig.presetId;
@@ -3077,6 +3124,7 @@ export default function SessionView({
         autoRoles: useAutoRoles,
         inheritedConfigOptions,
       });
+      pendingForceScrollToBottomRef.current = true;
       setActiveTeamworkRun(run);
       setTeamworkTasks([]);
       setTeamworkNotes([]);
@@ -3084,6 +3132,7 @@ export default function SessionView({
       setShowTeamworkSetup(false);
       setTeamworkDrawerTab("board");
       setShowTeamworkDrawer(true);
+      scrollToBottomInstant();
     };
 
     const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
@@ -5221,18 +5270,7 @@ export default function SessionView({
                   type="button"
                   role="tab"
                   aria-selected={teamworkCanvasTab === "dag"}
-                  onClick={() => {
-                    setTeamworkCanvasTab("dag");
-                    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
-                      if (
-                        teamworkTasks.some((t) => Boolean(t.worker_session_id))
-                      ) {
-                        setTeamworkDrawerTab("workers");
-                      } else {
-                        setShowTeamworkDrawer(false);
-                      }
-                    }
-                  }}
+                  onClick={openTeamworkDagView}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
                     teamworkCanvasTab === "dag"
@@ -5550,6 +5588,7 @@ export default function SessionView({
                 setTeamworkDrawerTab("board");
                 setShowTeamworkDrawer((v) => !v);
               }}
+              onOpenDag={openTeamworkDagView}
               onInspectWorker={(taskId) => {
                 setSelectedWorkerTaskId(taskId);
                 setTeamworkDrawerTab("workers");
@@ -6279,7 +6318,7 @@ export default function SessionView({
                           size="sm"
                           variant="secondary"
                           className="h-7 px-2.5 text-[11px]"
-                          onClick={() => setTeamworkCanvasTab("dag")}
+                          onClick={openTeamworkDagView}
                         >
                           <LayoutGrid className="h-3 w-3 mr-1 text-violet-400" />
                           Open Execution Graph
@@ -9213,6 +9252,13 @@ export default function SessionView({
                 onClick={async () => {
                   const goal = pendingTeamworkGoal;
                   setPendingTeamworkGoal(null);
+                  setTeamworkCanvasTab("chat");
+                  isNearBottomRef.current = true;
+                  pendingScrollRestoreRef.current = null;
+                  setShowJumpToLatest(false);
+                  setHasUnreadBelow(false);
+                  pendingForceScrollToBottomRef.current = true;
+                  scrollToBottomInstant();
                   try {
                     if (
                       activeTeamworkRun.status === "planning" ||
@@ -9248,6 +9294,7 @@ export default function SessionView({
                       autoRoles: useAutoRoles,
                       inheritedConfigOptions,
                     });
+                    pendingForceScrollToBottomRef.current = true;
                     setActiveTeamworkRun(run);
                     setTeamworkTasks([]);
                     setTeamworkNotes([]);
@@ -9255,6 +9302,7 @@ export default function SessionView({
                     setShowTeamworkSetup(false);
                     setTeamworkDrawerTab("board");
                     setShowTeamworkDrawer(true);
+                    scrollToBottomInstant();
                   } catch (e) {
                     setError(String(e));
                   }
