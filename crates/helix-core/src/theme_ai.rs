@@ -53,7 +53,8 @@ pub const THEME_TOKEN_KEYS: [&str; 21] = [
     "code-border",
 ];
 
-pub const DARK_PRESET_IDS: [&str; 6] = [
+pub const DARK_PRESET_IDS: [&str; 7] = [
+    "tron-grid",
     "helix-oled",
     "midnight-slate",
     "tokyo-night",
@@ -199,7 +200,7 @@ pub fn default_preset_for_polarity(polarity: &str) -> &'static str {
     if polarity == "light" {
         "helix-paper"
     } else {
-        "nord"
+        "tron-grid"
     }
 }
 
@@ -466,7 +467,7 @@ pub struct GeneratedCustomTheme {
     pub agent_id: Option<String>,
 }
 
-/// Built-in fallback palette tokens (Nord for dark, Helix Paper for light),
+/// Built-in fallback palette tokens (Tron Grid for dark, Helix Paper for light),
 /// matching `src/themes.ts` so every missing/invalid AI token degrades cleanly.
 pub fn fallback_tokens_for_polarity(polarity: &str) -> HashMap<String, String> {
     let pairs: [(&str, &str); 21] = if polarity == "light" {
@@ -495,27 +496,27 @@ pub fn fallback_tokens_for_polarity(polarity: &str) -> HashMap<String, String> {
         ]
     } else {
         [
-            ("background", "220 16% 18%"),
-            ("foreground", "218 27% 92%"),
-            ("card", "222 16% 22%"),
-            ("card-foreground", "218 27% 92%"),
-            ("popover", "220 17% 25%"),
-            ("popover-foreground", "218 27% 92%"),
-            ("primary", "193 43% 67%"),
-            ("primary-foreground", "240 10% 6%"),
-            ("secondary", "220 16% 28%"),
-            ("secondary-foreground", "218 27% 92%"),
-            ("muted", "220 16% 28%"),
-            ("muted-foreground", "219 18% 68%"),
-            ("accent", "220 16% 28%"),
-            ("accent-foreground", "218 27% 92%"),
-            ("destructive", "0 72% 51%"),
-            ("destructive-foreground", "0 0% 98%"),
-            ("border", "220 16% 32%"),
-            ("input", "220 16% 32%"),
-            ("ring", "193 43% 67%"),
-            ("code-bg", "220 18% 15%"),
-            ("code-border", "220 16% 32%"),
+            ("background", "218.6 53.8% 5.1%"),
+            ("foreground", "202.8 100% 94.3%"),
+            ("card", "218.4 53.2% 9.2%"),
+            ("card-foreground", "202.8 100% 94.3%"),
+            ("popover", "217.7 52.2% 13.1%"),
+            ("popover-foreground", "201 100% 96.1%"),
+            ("primary", "189.2 100% 50%"),
+            ("primary-foreground", "203.5 79.3% 5.7%"),
+            ("secondary", "216.3 51.1% 18.4%"),
+            ("secondary-foreground", "200 100% 90%"),
+            ("muted", "216.9 49.4% 15.5%"),
+            ("muted-foreground", "205.6 46.6% 68.4%"),
+            ("accent", "207 63.8% 18.4%"),
+            ("accent-foreground", "186.1 100% 71.2%"),
+            ("destructive", "3.6 72.5% 45.7%"),
+            ("destructive-foreground", "12 100% 98%"),
+            ("border", "210.5 56.2% 20.6%"),
+            ("input", "210.4 55.7% 25.7%"),
+            ("ring", "189.2 100% 50%"),
+            ("code-bg", "220 60% 3.9%"),
+            ("code-border", "207.1 65.8% 21.8%"),
         ]
     };
 

@@ -12,6 +12,7 @@ export type ColorMode = "system" | "dark" | "light";
 export type ThemePolarity = "dark" | "light";
 
 export type DarkThemePresetId =
+  | "tron-grid"
   | "helix-oled"
   | "midnight-slate"
   | "tokyo-night"
@@ -107,12 +108,12 @@ export const DEFAULT_APPEARANCE: AppearanceSettings & {
   lightPreset: LightThemePresetId;
 } = {
   colorMode: "dark",
-  darkPreset: "nord",
+  darkPreset: "tron-grid",
   lightPreset: "helix-paper",
-  accentColor: "amber",
+  accentColor: "preset",
   customAccentHex: "#3b82f6",
   fontSize: "default",
-  cornerRadius: "default",
+  cornerRadius: "sharp",
 };
 
 // ---------------------------------------------------------------------------
@@ -171,6 +172,37 @@ function tokens(partial: Omit<ThemeTokens, "code-border"> & { "code-border"?: st
 }
 
 export const DARK_THEME_PRESETS: Record<DarkThemePresetId, ThemePreset> = {
+  "tron-grid": {
+    id: "tron-grid",
+    polarity: "dark",
+    label: "Tron Grid",
+    description: "Deep midnight navy with electric cyan grid accents.",
+    metaThemeColor: "#060b14",
+    shikiTheme: "nord",
+    tokens: tokens({
+      background: "218.6 53.8% 5.1%",
+      foreground: "202.8 100% 94.3%",
+      card: "218.4 53.2% 9.2%",
+      "card-foreground": "202.8 100% 94.3%",
+      popover: "217.7 52.2% 13.1%",
+      "popover-foreground": "201 100% 96.1%",
+      primary: "189.2 100% 50%",
+      "primary-foreground": "203.5 79.3% 5.7%",
+      secondary: "216.3 51.1% 18.4%",
+      "secondary-foreground": "200 100% 90%",
+      muted: "216.9 49.4% 15.5%",
+      "muted-foreground": "205.6 46.6% 68.4%",
+      accent: "207 63.8% 18.4%",
+      "accent-foreground": "186.1 100% 71.2%",
+      destructive: "3.6 72.5% 45.7%",
+      "destructive-foreground": "12 100% 98%",
+      border: "210.5 56.2% 20.6%",
+      input: "210.4 55.7% 25.7%",
+      ring: "189.2 100% 50%",
+      "code-bg": "220 60% 3.9%",
+      "code-border": "207.1 65.8% 21.8%",
+    }),
+  },
   "helix-oled": {
     id: "helix-oled",
     polarity: "dark",
@@ -527,7 +559,7 @@ export function isCustomThemeId(id: unknown): id is CustomThemeId {
 }
 
 export function defaultPresetForPolarity(polarity: ThemePolarity): ThemePresetId {
-  return polarity === "dark" ? "nord" : "helix-paper";
+  return polarity === "dark" ? "tron-grid" : "helix-paper";
 }
 
 export function getPresetById(id: ThemePresetId): ThemePreset {
@@ -926,7 +958,7 @@ export function clonePresetToCustomTheme(
 ): CustomTheme {
   const safeBaseId: ThemePresetId = isValidPresetId(basePresetId)
     ? basePresetId
-    : "nord";
+    : "tron-grid";
   const base = getPresetById(safeBaseId);
   const now = new Date().toISOString();
   const defaultName = `${base.label} Custom`;

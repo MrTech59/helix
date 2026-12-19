@@ -78,7 +78,7 @@ async fn save_custom_themes_sanitizes_invalid_entries_and_normalizes_colors() {
     let item = &saved[0];
     assert_eq!(item.id, "custom-messy01");
     assert_eq!(item.name.chars().count(), MAX_CUSTOM_THEME_NAME_LEN);
-    assert_eq!(item.base_preset_id, "nord");
+    assert_eq!(item.base_preset_id, "tron-grid");
     assert!(!item.created_at.is_empty());
     assert!(!item.updated_at.is_empty());
     assert_eq!(item.overrides.get("background").map(String::as_str), Some("0 0% 0%"));

@@ -149,25 +149,25 @@ describe("AppearanceSettingsPanel", () => {
     );
     expect(
       within(radioGroup("Theme preset")).getAllByRole("radio"),
-    ).toHaveLength(6);
-    expect(screen.getByRole("radio", { name: "Nord" })).toHaveAttribute(
+    ).toHaveLength(7);
+    expect(screen.getByRole("radio", { name: "Tron Grid" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
     expect(
-      screen.getByRole("radio", { name: "Amber" }),
+      screen.getByRole("radio", { name: "Theme default" }),
     ).toHaveAttribute("aria-checked", "true");
     expect(
       within(radioGroup("Font size")).getByRole("radio", { name: "Default" }),
     ).toHaveAttribute("aria-checked", "true");
     expect(
       within(radioGroup("Corner radius")).getByRole("radio", {
-        name: "Default",
+        name: "Sharp",
       }),
     ).toHaveAttribute("aria-checked", "true");
 
     // Defaults are live on the document too
-    expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("tron-grid");
     expect(document.documentElement).toHaveClass("dark");
   });
 
@@ -405,21 +405,21 @@ describe("AppearanceSettingsPanel", () => {
       screen.getByRole("radio", { name: "Light" }),
     );
 
-    // Back to dark, then preset grid: nord (selected) -> ArrowRight -> high-contrast-dark
+    // Back to dark, then preset grid: tron-grid (selected) -> ArrowRight -> helix-oled
     await user.click(screen.getByRole("radio", { name: "Dark" }));
-    screen.getByRole("radio", { name: "Nord" }).focus();
+    screen.getByRole("radio", { name: "Tron Grid" }).focus();
     await user.keyboard("{ArrowRight}");
     expect(document.documentElement.getAttribute("data-theme")).toBe(
-      "high-contrast-dark",
+      "helix-oled",
     );
     expect(document.activeElement).toBe(
-      screen.getByRole("radio", { name: "High Contrast Dark" }),
+      screen.getByRole("radio", { name: "Helix OLED" }),
     );
 
-    // Accents: Amber (selected) -> ArrowRight selects Rose
-    screen.getByRole("radio", { name: "Amber" }).focus();
+    // Accents: Theme default (selected) -> ArrowRight selects Cobalt
+    screen.getByRole("radio", { name: "Theme default" }).focus();
     await user.keyboard("{ArrowRight}");
-    expect(rootStyleProperty("--primary")).toBe("350 89% 63%");
+    expect(rootStyleProperty("--primary")).toBe("217 91% 60%");
 
     // Font size: Default -> ArrowLeft selects Compact
     const fontGroup = radioGroup("Font size");
@@ -431,13 +431,13 @@ describe("AppearanceSettingsPanel", () => {
       "compact",
     );
 
-    // Corner radius: Default -> ArrowRight selects Rounded
+    // Corner radius: Sharp -> ArrowRight selects Default
     const radiusGroup = radioGroup("Corner radius");
     within(radiusGroup)
-      .getByRole("radio", { name: "Default" })
+      .getByRole("radio", { name: "Sharp" })
       .focus();
     await user.keyboard("{ArrowRight}");
-    expect(rootStyleProperty("--radius")).toBe("0.75rem");
+    expect(rootStyleProperty("--radius")).toBe("0.5rem");
   });
 
   it("keeps identical control metrics and exposes hover/focus-visible states", () => {
@@ -565,14 +565,14 @@ describe("AppearanceSettingsPanel", () => {
         await user.type(bgHexInput, "#112233");
         expect(rootStyleProperty("--background")).toBe(hexToHsl("#112233"));
 
-        // Per-token reset reverts just background back to Nord base
+        // Per-token reset reverts just background back to Tron Grid base
         const resetBgBtn = screen.getByRole("button", {
           name: "Reset Background",
         });
         expect(resetBgBtn).toBeEnabled();
         await user.click(resetBgBtn);
         expect(rootStyleProperty("--background")).toBe(
-          DARK_THEME_PRESETS.nord.tokens.background,
+          DARK_THEME_PRESETS["tron-grid"].tokens.background,
         );
 
         // Edit card and primary, then use Reset to base
@@ -582,7 +582,7 @@ describe("AppearanceSettingsPanel", () => {
         expect(rootStyleProperty("--card")).toBe(hexToHsl("#223344"));
         await user.click(screen.getByRole("button", { name: /reset to base/i }));
         expect(rootStyleProperty("--card")).toBe(
-          DARK_THEME_PRESETS.nord.tokens.card,
+          DARK_THEME_PRESETS["tron-grid"].tokens.card,
         );
 
         // Edit again and press Escape
@@ -685,20 +685,20 @@ describe("AppearanceSettingsPanel", () => {
       expect(onDeleteCustomTheme).toHaveBeenCalledTimes(1);
       expect(screen.getByText("Custom themes (1)")).toBeInTheDocument();
 
-      // 3. Deleting the active custom theme shows inline confirmation and falls back to Nord
+      // 3. Deleting the active custom theme shows inline confirmation and falls back to Tron Grid
       await user.click(
         screen.getByRole("button", { name: "Delete Matrix v2 Copy" }),
       );
       expect(
-        screen.getByText(/currently active\. deleting will revert to nord\./i),
+        screen.getByText(/currently active\. deleting will revert to tron grid\./i),
       ).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Confirm delete" }));
 
       expect(onDeleteCustomTheme).toHaveBeenCalledTimes(2);
       expect(screen.getByText("Custom themes (0)")).toBeInTheDocument();
-      expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
+      expect(document.documentElement.getAttribute("data-theme")).toBe("tron-grid");
       expect(rootStyleProperty("--background")).toBe(
-        DARK_THEME_PRESETS.nord.tokens.background,
+        DARK_THEME_PRESETS["tron-grid"].tokens.background,
       );
     });
 
