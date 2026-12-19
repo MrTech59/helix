@@ -6,6 +6,13 @@ import TitleBar from "./TitleBar";
 const snapListeners: Record<string, () => void> = {};
 
 const mockIsTauri = vi.hoisted(() => ({ value: true }));
+const mockWindowState = vi.hoisted(() => ({
+  maximized: false,
+  resizeListeners: new Set<() => void>(),
+  minimize: vi.fn(),
+  toggleMaximize: vi.fn(),
+  close: vi.fn(),
+}));
 
 vi.mock("../backend", () => ({
   isTauriEnv: () => mockIsTauri.value,
@@ -22,15 +29,29 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    minimize: vi.fn(),
-    toggleMaximize: vi.fn(),
-    close: vi.fn(),
+    minimize: mockWindowState.minimize,
+    toggleMaximize: mockWindowState.toggleMaximize,
+    close: mockWindowState.close,
+    isMaximized: vi.fn(() => Promise.resolve(mockWindowState.maximized)),
+    onResized: vi.fn((cb: () => void) => {
+      mockWindowState.resizeListeners.add(cb);
+      return Promise.resolve(() => {
+        mockWindowState.resizeListeners.delete(cb);
+      });
+    }),
   }),
 }));
 
 describe("TitleBar", () => {
   beforeEach(() => {
     mockIsTauri.value = true;
+    mockWindowState.maximized = false;
+    mockWindowState.resizeListeners.clear();
+    mockWindowState.minimize.mockReset();
+    mockWindowState.toggleMaximize.mockReset().mockImplementation(async () => {
+      mockWindowState.maximized = !mockWindowState.maximized;
+    });
+    mockWindowState.close.mockReset();
   });
 
   it("renders centered search, layout controls, sidebar toggle, and snap-layout maximize button", async () => {
@@ -314,5 +335,57 @@ describe("TitleBar", () => {
     await user.click(logoMenuBtn);
     await user.click(screen.getByRole("menuitem", { name: /Quit Helix/i }));
     expect(onQuitApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates maximize button icon and labels when toggled or resized", async () => {
+    const user = userEvent.setup();
+    render(<TitleBar />);
+
+    const maxBtn = screen.getByRole("button", { name: "Maximize window" });
+    expect(maxBtn).toHaveAttribute("title", "Maximize");
+    expect(
+      maxBtn.querySelector('[data-window-maximize-state="maximize"]'),
+    ).toBeInTheDocument();
+
+    // Clicking maximize toggles to maximized and shows the Restore Down icon
+    await user.click(maxBtn);
+    expect(mockWindowState.toggleMaximize).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => {
+      const restoreBtn = screen.getByRole("button", { name: "Restore window" });
+      expect(restoreBtn).toHaveAttribute("title", "Restore");
+      expect(
+        restoreBtn.querySelector('[data-window-maximize-state="restore"]'),
+      ).toBeInTheDocument();
+    });
+
+    // External OS unmaximize / snap resize restores the single-square Maximize icon
+    mockWindowState.maximized = false;
+    act(() => {
+      for (const listener of mockWindowState.resizeListeners) {
+        listener();
+      }
+    });
+
+    await waitFor(() => {
+      const unmaxBtn = screen.getByRole("button", { name: "Maximize window" });
+      expect(unmaxBtn).toHaveAttribute("title", "Maximize");
+      expect(
+        unmaxBtn.querySelector('[data-window-maximize-state="maximize"]'),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("renders the Restore icon immediately when the window starts maximized", async () => {
+    mockWindowState.maximized = true;
+    render(<TitleBar />);
+
+    await waitFor(() => {
+      const restoreBtn = screen.getByRole("button", { name: "Restore window" });
+      expect(restoreBtn).toHaveAttribute("title", "Restore");
+      expect(
+        restoreBtn.querySelector('[data-window-maximize-state="restore"]'),
+      ).toBeInTheDocument();
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { FolderKanban, Loader2, Minus, Square, X } from "lucide-react";
+import { FolderKanban, Loader2, Minus, X } from "lucide-react";
 import {
   getCustomThemes,
   getProject,
@@ -18,9 +18,11 @@ import {
   subscribeToSystemTheme,
 } from "../themes";
 import type { Session } from "../types";
+import { useWindowMaximized } from "../utils/useWindowMaximized";
 import AppContextMenu from "./AppContextMenu";
 import AppTooltipLayer from "./AppTooltipLayer";
 import SessionView from "./SessionView";
+import { WindowMaximizeIcon } from "./WindowMaximizeIcon";
 
 interface DetachedSessionWindowProps {
   sessionId: string;
@@ -30,6 +32,7 @@ export default function DetachedSessionWindow({
   sessionId,
 }: DetachedSessionWindowProps) {
   const isTauri = isTauriEnv();
+  const { isMaximized, syncMaximized } = useWindowMaximized(isTauri);
   const [session, setSession] = useState<Session | null>(null);
   const [projectName, setProjectName] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
@@ -135,7 +138,9 @@ export default function DetachedSessionWindow({
       if (action === "minimize") {
         void win.minimize();
       } else if (action === "maximize") {
-        void win.toggleMaximize();
+        void Promise.resolve(win.toggleMaximize()).finally(() => {
+          void syncMaximized();
+        });
       } else {
         void win.close();
       }
@@ -192,12 +197,12 @@ export default function DetachedSessionWindow({
               </button>
               <button
                 type="button"
-                aria-label="Maximize window"
-                title="Maximize / Restore"
+                aria-label={isMaximized ? "Restore window" : "Maximize window"}
+                title={isMaximized ? "Restore" : "Maximize"}
                 onClick={() => runWindowAction("maximize")}
                 className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
-                <Square className="h-3 w-3" />
+                <WindowMaximizeIcon maximized={isMaximized} />
               </button>
               <button
                 type="button"

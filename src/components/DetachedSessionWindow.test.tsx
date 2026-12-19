@@ -34,17 +34,37 @@ vi.mock("./SessionView", () => ({
   ),
 }));
 
+const mockWindowState = vi.hoisted(() => ({
+  maximized: false,
+  resizeListeners: new Set<() => void>(),
+  minimize: vi.fn(),
+  toggleMaximize: vi.fn(),
+  close: vi.fn(),
+}));
+
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    minimize: vi.fn(),
-    toggleMaximize: vi.fn(),
-    close: vi.fn(),
+    minimize: mockWindowState.minimize,
+    toggleMaximize: mockWindowState.toggleMaximize,
+    close: mockWindowState.close,
+    isMaximized: vi.fn(() => Promise.resolve(mockWindowState.maximized)),
+    onResized: vi.fn((cb: () => void) => {
+      mockWindowState.resizeListeners.add(cb);
+      return Promise.resolve(() => {
+        mockWindowState.resizeListeners.delete(cb);
+      });
+    }),
   }),
 }));
 
 describe("DetachedSessionWindow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockWindowState.maximized = false;
+    mockWindowState.resizeListeners.clear();
+    mockWindowState.toggleMaximize.mockReset().mockImplementation(async () => {
+      mockWindowState.maximized = !mockWindowState.maximized;
+    });
     localStorage.clear();
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("data-glass");
@@ -154,5 +174,37 @@ describe("DetachedSessionWindow", () => {
     expect(
       document.documentElement.style.getPropertyValue("--glass-blur"),
     ).toBe("24px");
+  });
+
+  it("updates maximize button icon and label when maximized state changes", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getSession").mockResolvedValue({
+      id: "sess-max-1",
+      project_id: null,
+      title: "Maximizable Window",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<DetachedSessionWindow sessionId="sess-max-1" />);
+
+    const maxBtn = screen.getByRole("button", { name: "Maximize window" });
+    expect(maxBtn).toHaveAttribute("title", "Maximize");
+    expect(
+      maxBtn.querySelector('[data-window-maximize-state="maximize"]'),
+    ).toBeInTheDocument();
+
+    await user.click(maxBtn);
+    expect(mockWindowState.toggleMaximize).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => {
+      const restoreBtn = screen.getByRole("button", { name: "Restore window" });
+      expect(restoreBtn).toHaveAttribute("title", "Restore");
+      expect(
+        restoreBtn.querySelector('[data-window-maximize-state="restore"]'),
+      ).toBeInTheDocument();
+    });
   });
 });
