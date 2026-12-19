@@ -1026,6 +1026,7 @@ export default function SessionView({
   const [fileSearchFilter, setFileSearchFilter] = useState("");
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const lastAutocompleteTabAcceptAtRef = useRef<number>(0);
   const voiceSupported = isTauriEnv();
   const voiceInputRef = useRef<VoiceInputHandle>(null);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({
@@ -3881,12 +3882,35 @@ export default function SessionView({
     });
   };
 
+  const focusComposerInput = useCallback((cursorPos?: number) => {
+    const applyFocus = () => {
+      const el = composerInputRef.current;
+      if (!el) return;
+      el.focus();
+      if (typeof cursorPos === "number") {
+        try {
+          el.setSelectionRange(cursorPos, cursorPos);
+        } catch {
+          // ignore selection errors on detached/non-selectable inputs
+        }
+      }
+    };
+    applyFocus();
+    window.requestAnimationFrame(applyFocus);
+    window.setTimeout(() => {
+      const el = composerInputRef.current;
+      if (el && document.activeElement !== el) {
+        applyFocus();
+      }
+    }, 0);
+  }, []);
+
   const selectLinkTarget = async (item: LinkableSourceControlItem) => {
     setInput("");
     setSelectedSlashIndex(0);
     setSlashDismissed(true);
     setError(null);
-    composerInputRef.current?.focus();
+    focusComposerInput(0);
     try {
       await linkItemToSession(item);
     } catch (err) {
@@ -3905,20 +3929,19 @@ export default function SessionView({
     if (cmd.localAction === "team") {
       setTeamworkEnabled(true);
       setShowTeamworkSetup(true);
+      let nextCursor = 0;
       if (activeSlashToken) {
-        const { nextInput, nextCursor } = stripActiveSlashToken(
-          input,
-          activeSlashToken,
-        );
-        setInput(nextInput);
-        setComposerCursor(nextCursor);
+        const stripped = stripActiveSlashToken(input, activeSlashToken);
+        setInput(stripped.nextInput);
+        setComposerCursor(stripped.nextCursor);
+        nextCursor = stripped.nextCursor;
       } else {
         setInput("");
         setComposerCursor(0);
       }
       setSelectedSlashIndex(0);
       setSlashDismissed(true);
-      composerInputRef.current?.focus();
+      focusComposerInput(nextCursor);
       return;
     }
     if (cmd.source === "agent") {
@@ -3930,27 +3953,21 @@ export default function SessionView({
       setAttachedSlashCommand(cmd);
       setSelectedSlashIndex(0);
       setSlashDismissed(true);
-      composerInputRef.current?.focus();
-      requestAnimationFrame(() => {
-        const el = composerInputRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(stripped.nextCursor, stripped.nextCursor);
-        }
-      });
+      focusComposerInput(stripped.nextCursor);
       return;
     }
+    let nextCursor = cmd.name.length + 2;
     if (activeSlashToken) {
       const before = input.slice(0, activeSlashToken.start);
       const after = input.slice(activeSlashToken.end);
       const replacement = `/${cmd.name} `;
       const nextInput = `${before}${replacement}${after.replace(/^ /, "")}`;
-      const nextCursor = before.length + replacement.length;
+      nextCursor = before.length + replacement.length;
       setInput(nextInput);
       setComposerCursor(nextCursor);
     } else {
       setInput(`/${cmd.name} `);
-      setComposerCursor(cmd.name.length + 2);
+      setComposerCursor(nextCursor);
     }
     setSelectedSlashIndex(0);
     setSlashDismissed(
@@ -3958,14 +3975,14 @@ export default function SessionView({
         cmd.localAction !== "resume" &&
         cmd.localAction !== "link",
     );
-    composerInputRef.current?.focus();
+    focusComposerInput(nextCursor);
   };
 
   const selectResumeTarget = async (target: ResumeTarget) => {
     setInput("");
     setSelectedSlashIndex(0);
     setSlashDismissed(true);
-    composerInputRef.current?.focus();
+    focusComposerInput(0);
     if (target.kind === "helix") {
       onResumeSession?.(target.session);
       return;
@@ -3996,7 +4013,7 @@ export default function SessionView({
     setSelectedSlashIndex(0);
     setSlashDismissed(true);
     void changeConfigOption(configOption.id, choice.value);
-    composerInputRef.current?.focus();
+    focusComposerInput(0);
   };
 
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
@@ -4047,14 +4064,7 @@ export default function SessionView({
     );
     setSelectedMacroIndex(0);
     setMacroDismissed(true);
-    composerInputRef.current?.focus();
-    requestAnimationFrame(() => {
-      const el = composerInputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    focusComposerInput(nextCursor);
   };
 
   const activeSkillToken =
@@ -4091,14 +4101,7 @@ export default function SessionView({
     setAttachedSkill(skill);
     setSelectedSkillIndex(0);
     setSkillDismissed(true);
-    composerInputRef.current?.focus();
-    requestAnimationFrame(() => {
-      const el = composerInputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    focusComposerInput(nextCursor);
   };
 
   useEffect(() => {
@@ -4133,12 +4136,14 @@ export default function SessionView({
   }, [isMentionOpen, selectedFileIndex]);
 
   const selectMentionFile = (filePath: string) => {
-    setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `));
+    const nextInput = input.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `);
+    setInput(nextInput);
+    setComposerCursor(nextInput.length);
     setFileResults([]);
     setFileSearchFilter("");
     setSelectedFileIndex(0);
     setMentionDismissed(false);
-    composerInputRef.current?.focus();
+    focusComposerInput(nextInput.length);
   };
 
   const handleMentionKeyDown = (e: React.KeyboardEvent): boolean => {
@@ -4157,14 +4162,25 @@ export default function SessionView({
       return true;
     } else if (e.key === "Enter" || e.key === "Tab") {
       const target = displayedFiles[selectedFileIndex] ?? displayedFiles[0];
-      if (!target) return false;
+      if (!target) {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+        return false;
+      }
       e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Tab") {
+        lastAutocompleteTabAcceptAtRef.current = Date.now();
+      }
       selectMentionFile(target);
       return true;
     } else if (e.key === "Escape") {
       e.preventDefault();
       setMentionDismissed(true);
-      composerInputRef.current?.focus();
+      focusComposerInput();
       return true;
     }
     return false;
@@ -4185,12 +4201,18 @@ export default function SessionView({
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          lastAutocompleteTabAcceptAtRef.current = Date.now();
+        }
         if (isSlashArgOpen && slashArgMatch) {
           const targetChoice =
             slashArgMatch.choices[selectedSlashIndex] ??
             slashArgMatch.choices[0];
           if (!targetChoice) return;
           e.preventDefault();
+          e.stopPropagation();
           selectSlashConfigChoice(slashArgMatch.configOption, targetChoice);
           return;
         }
@@ -4200,6 +4222,7 @@ export default function SessionView({
             slashResumeMatch.targets[0];
           if (!target) return;
           e.preventDefault();
+          e.stopPropagation();
           void selectResumeTarget(target);
           return;
         }
@@ -4209,6 +4232,7 @@ export default function SessionView({
             slashLinkMatch.items[0];
           if (!target) return;
           e.preventDefault();
+          e.stopPropagation();
           void selectLinkTarget(target);
           return;
         }
@@ -4216,13 +4240,14 @@ export default function SessionView({
           matchingSlashCommands[selectedSlashIndex] ?? matchingSlashCommands[0];
         if (!target) return;
         e.preventDefault();
+        e.stopPropagation();
         selectSlashCommand(target);
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
         setSlashDismissed(true);
-        composerInputRef.current?.focus();
+        focusComposerInput();
         return;
       }
     }
@@ -4240,6 +4265,11 @@ export default function SessionView({
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          lastAutocompleteTabAcceptAtRef.current = Date.now();
+        }
         const target =
           matchingMacros[selectedMacroIndex] ?? matchingMacros[0];
         if (!target) return;
@@ -4251,7 +4281,7 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setMacroDismissed(true);
-        composerInputRef.current?.focus();
+        focusComposerInput();
         return;
       }
     }
@@ -4269,6 +4299,11 @@ export default function SessionView({
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          lastAutocompleteTabAcceptAtRef.current = Date.now();
+        }
         const target =
           matchingSkills[selectedSkillIndex] ?? matchingSkills[0];
         if (!target) return;
@@ -4280,11 +4315,21 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setSkillDismissed(true);
-        composerInputRef.current?.focus();
+        focusComposerInput();
         return;
       }
     }
     if (handleMentionKeyDown(e)) return;
+    if (
+      e.key === "Tab" &&
+      !e.shiftKey &&
+      (e.repeat || Date.now() - lastAutocompleteTabAcceptAtRef.current < 250)
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusComposerInput();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (!isConnectingAgent) {
@@ -6937,7 +6982,9 @@ export default function SessionView({
                         }}
                         type="button"
                         role="option"
+                        tabIndex={-1}
                         aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setSelectedSlashIndex(idx)}
                         onClick={() =>
                           selectSlashConfigChoice(
@@ -7001,7 +7048,9 @@ export default function SessionView({
                         }}
                         type="button"
                         role="option"
+                        tabIndex={-1}
                         aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setSelectedSlashIndex(idx)}
                         onClick={() => void selectResumeTarget(target)}
                         className={cn(
@@ -7070,7 +7119,9 @@ export default function SessionView({
                           }}
                           type="button"
                           role="option"
+                          tabIndex={-1}
                           aria-selected={isSelected}
+                          onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => setSelectedSlashIndex(idx)}
                           onClick={() => void selectLinkTarget(item)}
                           className={cn(
@@ -7125,7 +7176,9 @@ export default function SessionView({
                         }}
                         type="button"
                         role="option"
+                        tabIndex={-1}
                         aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setSelectedSlashIndex(idx)}
                         onClick={() => selectSlashCommand(cmd)}
                         className={cn(
@@ -7198,6 +7251,7 @@ export default function SessionView({
                     }}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isSelected}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedMacroIndex(idx)}
@@ -7255,6 +7309,7 @@ export default function SessionView({
                     }}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isSelected}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedSkillIndex(idx)}
@@ -7330,7 +7385,9 @@ export default function SessionView({
                       }}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={isSelected}
+                      onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setSelectedFileIndex(idx)}
                       onClick={() => selectMentionFile(filePath)}
                       className={cn(

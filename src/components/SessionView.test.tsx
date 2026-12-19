@@ -5579,6 +5579,53 @@ describe("SessionView", () => {
       expect(persistedArg?.endsWith("\nfor v0.1.46")).toBe(true);
     });
 
+    it("keeps focus in the composer (not Attach files) after Tab-selecting a macro or slash command, even on repeated Tab", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listChatMacros).mockResolvedValue([
+        {
+          id: "m1",
+          trigger: "mergerelease",
+          description: "Merge & tag",
+          template: "commit merge and tag for release",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} />);
+      const input = await screen.findByPlaceholderText(/Message/i);
+      const attachBtn = screen.getByRole("button", { name: "Attach files" });
+
+      await user.type(input, "!merge");
+      expect(
+        await screen.findByRole("option", { name: /!mergerelease/i }),
+      ).toBeInTheDocument();
+
+      // Accept macro with Tab, then immediately fire a repeat/double Tab
+      await user.keyboard("{Tab}{Tab}");
+      expect(
+        screen.getByRole("button", { name: /Remove macro !mergerelease/i }),
+      ).toBeInTheDocument();
+      expect(input).toHaveFocus();
+      expect(attachBtn).not.toHaveFocus();
+
+      // Pressing Enter immediately sends the message rather than triggering Attach files
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalled();
+      });
+
+      // Slash command Tab completion also keeps focus inside the composer
+      await user.type(input, "/ren");
+      expect(
+        await screen.findByRole("option", { name: /\/rename/i }),
+      ).toBeInTheDocument();
+      await user.keyboard("{Tab}");
+      expect(input).toHaveValue("/rename ");
+      expect(input).toHaveFocus();
+      expect(attachBtn).not.toHaveFocus();
+    });
+
     it("groups consecutive persisted tool calls into a single expandable line", async () => {
       const user = userEvent.setup();
       vi.mocked(api.listMessagesForSession).mockResolvedValue([
