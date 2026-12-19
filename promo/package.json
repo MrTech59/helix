@@ -1,0 +1,32 @@
+{
+  "name": "helix-promo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone Remotion v4 promo video workspace for Helix ACP Harness",
+  "type": "module",
+  "scripts": {
+    "audio": "node scripts/generate-audio.mjs",
+    "sync-assets": "node scripts/sync-assets.mjs",
+    "studio": "remotion studio src/index.ts",
+    "render:landscape": "remotion render src/index.ts HelixPromoLandscape out/helix-promo-16x9.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
+    "render:vertical": "remotion render src/index.ts HelixPromoVertical out/helix-promo-9x16.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p",
+    "render:all": "npm run render:landscape && npm run render:vertical",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.290",
+    "@remotion/google-fonts": "^4.0.290",
+    "@remotion/media-utils": "^4.0.290",
+    "@remotion/transitions": "^4.0.290",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.290"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.3"
+  }
+}
