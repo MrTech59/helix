@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Server,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,7 +31,9 @@ import type {
   ContainerRuntimeKind,
   Project,
   ProjectNodeMapping,
+  SshWorkerConfig,
   WorkerNode,
+  WorkerNodeKind,
   WorkerNodeProbeResult,
 } from "../types";
 import { Badge } from "./ui/badge";
@@ -71,6 +74,58 @@ function parseContainerProfileConfig(
     };
   } catch {
     return { runtime: "docker", image: "", port: 7878 };
+  }
+}
+
+function parseSshWorkerConfig(configJson?: string | null): SshWorkerConfig {
+  if (!configJson) {
+    return {
+      destination: "",
+      remotePort: 7878,
+      autoStartServer: true,
+    };
+  }
+  try {
+    const parsed = JSON.parse(configJson) as Partial<SshWorkerConfig>;
+    return {
+      destination:
+        typeof parsed.destination === "string" ? parsed.destination : "",
+      port:
+        typeof parsed.port === "number" && parsed.port > 0
+          ? parsed.port
+          : undefined,
+      identityFile:
+        typeof parsed.identityFile === "string"
+          ? parsed.identityFile
+          : undefined,
+      remoteBinary:
+        typeof parsed.remoteBinary === "string"
+          ? parsed.remoteBinary
+          : undefined,
+      remotePort:
+        typeof parsed.remotePort === "number" && parsed.remotePort > 0
+          ? parsed.remotePort
+          : 7878,
+      remoteDbPath:
+        typeof parsed.remoteDbPath === "string"
+          ? parsed.remoteDbPath
+          : undefined,
+      workingDir:
+        typeof parsed.workingDir === "string" ? parsed.workingDir : undefined,
+      sshOptions: Array.isArray(parsed.sshOptions)
+        ? parsed.sshOptions.filter((v): v is string => typeof v === "string")
+        : undefined,
+      autoStartServer:
+        typeof parsed.autoStartServer === "boolean"
+          ? parsed.autoStartServer
+          : true,
+    };
+  } catch {
+    return {
+      destination: "",
+      remotePort: 7878,
+      autoStartServer: true,
+    };
   }
 }
 
@@ -126,9 +181,7 @@ export default function WorkerNodesPanel() {
   const [isNodeModalOpen, setIsNodeModalOpen] = useState(false);
   const [editingNode, setEditingNode] = useState<WorkerNode | null>(null);
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<"remote_helix" | "container_profile">(
-    "remote_helix",
-  );
+  const [kind, setKind] = useState<WorkerNodeKind>("remote_helix");
   const [url, setUrl] = useState("");
   const [authMode, setAuthMode] = useState<"pairing" | "token">("pairing");
   const [pairingCode, setPairingCode] = useState("");
@@ -141,6 +194,13 @@ export default function WorkerNodesPanel() {
   const [containerEnvInput, setContainerEnvInput] = useState("");
   const [containerVolumesInput, setContainerVolumesInput] = useState("");
   const [containerExtraArgsInput, setContainerExtraArgsInput] = useState("");
+  const [sshDestination, setSshDestination] = useState("");
+  const [sshPort, setSshPort] = useState("");
+  const [sshIdentityFile, setSshIdentityFile] = useState("");
+  const [sshRemoteBinary, setSshRemoteBinary] = useState("");
+  const [sshRemotePort, setSshRemotePort] = useState("7878");
+  const [sshWorkingDir, setSshWorkingDir] = useState("");
+  const [sshAutoStartServer, setSshAutoStartServer] = useState(true);
   const [labelsInput, setLabelsInput] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -197,6 +257,13 @@ export default function WorkerNodesPanel() {
     setContainerEnvInput("");
     setContainerVolumesInput("");
     setContainerExtraArgsInput("");
+    setSshDestination("");
+    setSshPort("");
+    setSshIdentityFile("");
+    setSshRemoteBinary("");
+    setSshRemotePort("7878");
+    setSshWorkingDir("");
+    setSshAutoStartServer(true);
     setLabelsInput("");
     setEnabled(true);
     setError(null);
@@ -210,8 +277,12 @@ export default function WorkerNodesPanel() {
   const openEditModal = (node: WorkerNode) => {
     setEditingNode(node);
     setName(node.name);
-    const resolvedKind =
-      node.kind === "container_profile" ? "container_profile" : "remote_helix";
+    const resolvedKind: WorkerNodeKind =
+      node.kind === "container_profile"
+        ? "container_profile"
+        : node.kind === "ssh_remote"
+          ? "ssh_remote"
+          : "remote_helix";
     setKind(resolvedKind);
     setUrl(node.url);
     setAuthMode("pairing");
@@ -226,6 +297,29 @@ export default function WorkerNodesPanel() {
       setContainerEnvInput(formatEnvLines(cfg.env));
       setContainerVolumesInput((cfg.volumes ?? []).join("\n"));
       setContainerExtraArgsInput((cfg.extraArgs ?? []).join(" "));
+      setSshDestination("");
+      setSshPort("");
+      setSshIdentityFile("");
+      setSshRemoteBinary("");
+      setSshRemotePort("7878");
+      setSshWorkingDir("");
+      setSshAutoStartServer(true);
+    } else if (resolvedKind === "ssh_remote") {
+      const cfg = parseSshWorkerConfig(node.configJson);
+      setSshDestination(cfg.destination);
+      setSshPort(cfg.port ? String(cfg.port) : "");
+      setSshIdentityFile(cfg.identityFile ?? "");
+      setSshRemoteBinary(cfg.remoteBinary ?? "");
+      setSshRemotePort(String(cfg.remotePort ?? 7878));
+      setSshWorkingDir(cfg.workingDir ?? "");
+      setSshAutoStartServer(cfg.autoStartServer ?? true);
+      setContainerRuntime("docker");
+      setContainerImage("");
+      setContainerNetwork("");
+      setContainerPort("7878");
+      setContainerEnvInput("");
+      setContainerVolumesInput("");
+      setContainerExtraArgsInput("");
     } else {
       setContainerRuntime("docker");
       setContainerImage("");
@@ -234,6 +328,13 @@ export default function WorkerNodesPanel() {
       setContainerEnvInput("");
       setContainerVolumesInput("");
       setContainerExtraArgsInput("");
+      setSshDestination("");
+      setSshPort("");
+      setSshIdentityFile("");
+      setSshRemoteBinary("");
+      setSshRemotePort("7878");
+      setSshWorkingDir("");
+      setSshAutoStartServer(true);
     }
     setLabelsInput(node.labels.join(", "));
     setEnabled(node.enabled);
@@ -278,6 +379,10 @@ export default function WorkerNodesPanel() {
       setError("Container image is required for container profiles.");
       return;
     }
+    if (kind === "ssh_remote" && !sshDestination.trim()) {
+      setError("SSH destination is required for SSH remote worker nodes.");
+      return;
+    }
     setIsSaving(true);
     setError(null);
     try {
@@ -307,6 +412,32 @@ export default function WorkerNodesPanel() {
           ...(extraArgs.length > 0 ? { extraArgs } : {}),
         };
         configJson = JSON.stringify(profileConfig);
+      } else if (kind === "ssh_remote") {
+        const parsedSshPort = sshPort.trim()
+          ? Number.parseInt(sshPort.trim(), 10)
+          : undefined;
+        const parsedRemotePort = Number.parseInt(sshRemotePort.trim(), 10);
+        const sshConfig: SshWorkerConfig = {
+          destination: sshDestination.trim(),
+          ...(parsedSshPort && Number.isFinite(parsedSshPort) && parsedSshPort > 0
+            ? { port: parsedSshPort }
+            : {}),
+          ...(sshIdentityFile.trim()
+            ? { identityFile: sshIdentityFile.trim() }
+            : {}),
+          ...(sshRemoteBinary.trim()
+            ? { remoteBinary: sshRemoteBinary.trim() }
+            : {}),
+          remotePort:
+            Number.isFinite(parsedRemotePort) && parsedRemotePort > 0
+              ? parsedRemotePort
+              : 7878,
+          ...(sshWorkingDir.trim()
+            ? { workingDir: sshWorkingDir.trim() }
+            : {}),
+          autoStartServer: sshAutoStartServer,
+        };
+        configJson = JSON.stringify(sshConfig);
       }
 
       const input = {
@@ -320,7 +451,9 @@ export default function WorkerNodesPanel() {
             ? pairingCode.trim()
             : null,
         authToken:
-          kind === "remote_helix" && authMode === "token" && authToken.trim()
+          ((kind === "remote_helix" && authMode === "token") ||
+            kind === "ssh_remote") &&
+          authToken.trim()
             ? authToken.trim()
             : null,
         labels,
@@ -517,8 +650,12 @@ export default function WorkerNodesPanel() {
             const osLabel = formatOsBadge(node);
             const nodeMappings = mappingsByNode[node.id] ?? [];
             const isContainer = node.kind === "container_profile";
+            const isSsh = node.kind === "ssh_remote";
             const containerCfg = isContainer
               ? parseContainerProfileConfig(node.configJson)
+              : null;
+            const sshCfg = isSsh
+              ? parseSshWorkerConfig(node.configJson)
               : null;
             return (
               <div
@@ -530,6 +667,8 @@ export default function WorkerNodesPanel() {
                     <div className="flex items-center gap-2 flex-wrap">
                       {isContainer ? (
                         <Container className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      ) : isSsh ? (
+                        <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                       ) : (
                         <Server className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                       )}
@@ -544,6 +683,10 @@ export default function WorkerNodesPanel() {
                       {isContainer ? (
                         <Badge variant="outline" className="text-[10px]">
                           {containerCfg?.runtime ?? "docker"}
+                        </Badge>
+                      ) : isSsh ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          SSH Tunnel
                         </Badge>
                       ) : (
                         <Badge
@@ -565,6 +708,12 @@ export default function WorkerNodesPanel() {
                         {containerCfg.network
                           ? ` • net:${containerCfg.network}`
                           : ""}
+                      </p>
+                    ) : isSsh && sshCfg?.destination ? (
+                      <p className="text-[11px] font-mono text-muted-foreground truncate">
+                        ssh://{sshCfg.destination}
+                        {sshCfg.port ? `:${sshCfg.port}` : ""}
+                        {` → 127.0.0.1:${sshCfg.remotePort ?? 7878}`}
                       </p>
                     ) : (
                       node.url && (
@@ -737,21 +886,149 @@ export default function WorkerNodesPanel() {
                   <select
                     id="wn-kind"
                     value={kind}
-                    onChange={(e) =>
-                      setKind(
-                        e.target.value as "remote_helix" | "container_profile",
-                      )
-                    }
+                    onChange={(e) => setKind(e.target.value as WorkerNodeKind)}
                     className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
                   >
                     <option value="remote_helix">
                       Remote Helix Server (Windows / macOS / Linux)
+                    </option>
+                    <option value="ssh_remote">
+                      SSH Remote Tunnel (Auto-Tunnel)
                     </option>
                     <option value="container_profile">
                       Ephemeral Container Profile (Docker / Podman)
                     </option>
                   </select>
                 </div>
+
+                {kind === "ssh_remote" && (
+                  <>
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-ssh-destination"
+                      >
+                        SSH Destination
+                      </label>
+                      <Input
+                        id="wn-ssh-destination"
+                        value={sshDestination}
+                        onChange={(e) => setSshDestination(e.target.value)}
+                        placeholder="user@host or ~/.ssh/config alias"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label
+                          className="text-xs font-medium"
+                          htmlFor="wn-ssh-port"
+                        >
+                          SSH Port (optional)
+                        </label>
+                        <Input
+                          id="wn-ssh-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={sshPort}
+                          onChange={(e) => setSshPort(e.target.value)}
+                          placeholder="22"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          className="text-xs font-medium"
+                          htmlFor="wn-ssh-remote-port"
+                        >
+                          Remote Server Port
+                        </label>
+                        <Input
+                          id="wn-ssh-remote-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={sshRemotePort}
+                          onChange={(e) => setSshRemotePort(e.target.value)}
+                          placeholder="7878"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-ssh-identity-file"
+                      >
+                        Identity File (optional)
+                      </label>
+                      <Input
+                        id="wn-ssh-identity-file"
+                        value={sshIdentityFile}
+                        onChange={(e) => setSshIdentityFile(e.target.value)}
+                        placeholder="~/.ssh/id_ed25519"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-ssh-remote-binary"
+                      >
+                        Remote Binary Path (optional)
+                      </label>
+                      <Input
+                        id="wn-ssh-remote-binary"
+                        value={sshRemoteBinary}
+                        onChange={(e) => setSshRemoteBinary(e.target.value)}
+                        placeholder="helix-server"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-ssh-working-dir"
+                      >
+                        Default Remote Working Dir (optional)
+                      </label>
+                      <Input
+                        id="wn-ssh-working-dir"
+                        value={sshWorkingDir}
+                        onChange={(e) => setSshWorkingDir(e.target.value)}
+                        placeholder="/home/user/workspace"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-ssh-auth-token"
+                      >
+                        Auth Token (optional)
+                      </label>
+                      <Input
+                        id="wn-ssh-auth-token"
+                        type="password"
+                        value={authToken}
+                        onChange={(e) => setAuthToken(e.target.value)}
+                        placeholder="Leave blank to auto-seed ephemeral token"
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs">
+                      <input
+                        id="wn-ssh-auto-start"
+                        type="checkbox"
+                        checked={sshAutoStartServer}
+                        onChange={(e) =>
+                          setSshAutoStartServer(e.target.checked)
+                        }
+                      />
+                      Auto-start remote helix-server if not running
+                    </label>
+                  </>
+                )}
 
                 {kind === "container_profile" && (
                   <>

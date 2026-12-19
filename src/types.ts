@@ -1262,7 +1262,7 @@ export interface GeneratedCustomTheme {
   agentId?: string | null;
 }
 
-export type WorkerNodeKind = "remote_helix" | "container_profile";
+export type WorkerNodeKind = "remote_helix" | "container_profile" | "ssh_remote";
 export type WorkerSyncStrategy = "git_remote" | "git_bundle" | "none";
 export type ContainerRuntimeKind = "docker" | "podman";
 
@@ -1277,12 +1277,28 @@ export interface ContainerProfileConfig {
   workingDir?: string | null;
 }
 
+export interface SshWorkerConfig {
+  destination: string;
+  port?: number | null;
+  identityFile?: string | null;
+  remoteBinary?: string | null;
+  remotePort?: number;
+  remoteDbPath?: string | null;
+  workingDir?: string | null;
+  sshOptions?: string[];
+  autoStartServer?: boolean;
+}
+
+export type WorkerPermissionMode = "allow_all" | "ask" | "read_only" | "deny_all";
+
 export interface WorkerNode {
   id: string;
   name: string;
   kind: WorkerNodeKind | string;
   url: string;
   hasToken: boolean;
+  environmentId?: string | null;
+  maxPermissionMode?: WorkerPermissionMode | string;
   os?: string | null;
   arch?: string | null;
   version?: string | null;
@@ -1301,6 +1317,8 @@ export interface UpsertWorkerNodeInput {
   url?: string;
   authToken?: string | null;
   pairingCode?: string | null;
+  environmentId?: string | null;
+  maxPermissionMode?: WorkerPermissionMode | string | null;
   labels?: string[];
   defaultAgentConnectionId?: string | null;
   configJson?: string;
@@ -1334,6 +1352,7 @@ export interface RemoteAgentSummary {
 }
 
 export interface WorkerCapabilities {
+  environmentId?: string | null;
   os: string;
   arch: string;
   version: string;
@@ -1346,4 +1365,30 @@ export interface WorkerNodeProbeResult {
   online: boolean;
   capabilities?: WorkerCapabilities | null;
   error?: string | null;
+}
+
+export interface DelegateRemoteTaskInput {
+  parentSessionId: string;
+  targetNodeId: string;
+  prompt: string;
+  title?: string | null;
+  agentConnectionId?: string | null;
+  useWorktree?: boolean;
+  keepAlive?: boolean;
+  autoApprove?: boolean;
+  configOptions?: Record<string, string>;
+}
+
+export interface DelegateRemoteTaskResult {
+  sessionId: string;
+  remoteTaskId: string;
+  nodeId: string;
+  nodeName: string;
+  nodeKind: WorkerNodeKind | string;
+  status: string;
+  error?: string | null;
+  keepAlive: boolean;
+  remoteSessionId?: string | null;
+  remoteWorkingDir?: string | null;
+  output: string;
 }

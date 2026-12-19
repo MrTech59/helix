@@ -139,6 +139,8 @@ pub struct PairedDevice {
     pub id: String,
     pub device_id: String,
     pub device_name: String,
+    #[serde(default)]
+    pub scopes: String,
     pub created_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
 }

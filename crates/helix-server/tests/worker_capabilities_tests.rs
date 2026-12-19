@@ -45,6 +45,8 @@ async fn coordinator_pairs_and_probes_peer_helix_server_capabilities() {
             auth_token: None,
             device_id: None,
             pairing_code: Some(pairing.code),
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec!["test".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),

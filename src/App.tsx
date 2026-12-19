@@ -17,6 +17,7 @@ import {
   createProject,
   createSession,
   createSessionWorktree,
+  delegateRemoteTask,
   deleteSession,
   disconnectSessionAcp,
   focusSessionWindow,
@@ -1118,8 +1119,37 @@ function App() {
 
   const handleDelegateToAgent = async (
     parentSession: Session,
-    opts: { agentConnectionId: string; prompt: string; useWorktree: boolean },
+    opts: {
+      agentConnectionId: string;
+      prompt: string;
+      useWorktree: boolean;
+      targetNodeId?: string | null;
+      keepAlive?: boolean;
+    },
   ) => {
+    if (opts.targetNodeId) {
+      const result = await delegateRemoteTask({
+        parentSessionId: parentSession.id,
+        targetNodeId: opts.targetNodeId,
+        prompt: opts.prompt,
+        agentConnectionId: opts.agentConnectionId || null,
+        useWorktree: opts.useWorktree,
+        keepAlive: Boolean(opts.keepAlive),
+      });
+      if (parentSession.project_id) {
+        await refreshProjectSessions(parentSession.project_id);
+      } else {
+        await loadProjects();
+      }
+      try {
+        const child = await getSession(result.sessionId);
+        openSession(child, "tile");
+      } catch {
+        // Ignore if mirror session cannot be fetched immediately
+      }
+      return result;
+    }
+
     const words = opts.prompt.trim().split(/\s+/).slice(0, 5).join(" ");
     const shortTitle =
       words.length > 40 ? `${words.slice(0, 39)}…` : words || "Delegated task";

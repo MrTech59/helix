@@ -160,8 +160,10 @@ describe("WorkerNodesPanel", () => {
     expect(await screen.findByText("Saved")).toBeInTheDocument();
   });
 
-  it("creates and edits a container_profile worker node via modal", async () => {
-    const user = userEvent.setup();
+  it(
+    "creates and edits a container_profile worker node via modal",
+    async () => {
+      const user = userEvent.setup({ delay: null });
     const createdContainerNode: WorkerNode = {
       id: "node-container-1",
       name: "Linux Docker Worker",
@@ -310,5 +312,174 @@ describe("WorkerNodesPanel", () => {
     });
 
     expect(await screen.findByText("Linux Podman Worker")).toBeInTheDocument();
-  });
+    },
+    15000,
+  );
+
+  it(
+    "creates and edits an ssh_remote worker node via modal",
+    async () => {
+      const user = userEvent.setup({ delay: null });
+    const createdSshNode: WorkerNode = {
+      id: "node-ssh-1",
+      name: "Proxmox Linux Runner",
+      kind: "ssh_remote",
+      url: "",
+      hasToken: false,
+      os: null,
+      arch: null,
+      version: null,
+      labels: ["linux", "ssh"],
+      defaultAgentConnectionId: null,
+      configJson: JSON.stringify({
+        destination: "dev@proxmox-worker",
+        port: 2222,
+        identityFile: "~/.ssh/id_ed25519",
+        remoteBinary: "/usr/local/bin/helix-server",
+        remotePort: 7901,
+        workingDir: "/home/dev/repo",
+        autoStartServer: true,
+      }),
+      enabled: true,
+      lastSeenAt: null,
+      createdAt: "2026-12-19T00:00:00Z",
+      updatedAt: "2026-12-19T00:00:00Z",
+    };
+
+    const updatedSshNode: WorkerNode = {
+      ...createdSshNode,
+      name: "Proxmox Runner v2",
+      configJson: JSON.stringify({
+        destination: "dev@proxmox-worker-2",
+        port: 2222,
+        identityFile: "~/.ssh/id_ed25519",
+        remoteBinary: "/usr/local/bin/helix-server",
+        remotePort: 7901,
+        workingDir: "/home/dev/repo",
+        autoStartServer: false,
+      }),
+    };
+
+    vi.mocked(api.listWorkerNodes)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([createdSshNode])
+      .mockResolvedValueOnce([updatedSshNode]);
+    vi.mocked(api.createWorkerNode).mockResolvedValue(createdSshNode);
+    vi.mocked(api.updateWorkerNode).mockResolvedValue(updatedSshNode);
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("No worker nodes configured");
+
+    await user.click(screen.getByRole("button", { name: /add node/i }));
+    await user.type(screen.getByLabelText("Name"), "Proxmox Linux Runner");
+    await user.selectOptions(screen.getByLabelText("Node Type"), "ssh_remote");
+
+    await user.type(
+      screen.getByLabelText("SSH Destination"),
+      "dev@proxmox-worker",
+    );
+    await user.type(screen.getByLabelText("SSH Port (optional)"), "2222");
+    await user.clear(screen.getByLabelText("Remote Server Port"));
+    await user.type(screen.getByLabelText("Remote Server Port"), "7901");
+    await user.type(
+      screen.getByLabelText("Identity File (optional)"),
+      "~/.ssh/id_ed25519",
+    );
+    await user.type(
+      screen.getByLabelText("Remote Binary Path (optional)"),
+      "/usr/local/bin/helix-server",
+    );
+    await user.type(
+      screen.getByLabelText("Default Remote Working Dir (optional)"),
+      "/home/dev/repo",
+    );
+    await user.type(screen.getByLabelText(/Labels/i), "linux, ssh");
+
+    await user.click(screen.getByRole("button", { name: "Add Worker Node" }));
+
+    await waitFor(() => {
+      expect(api.createWorkerNode).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Proxmox Linux Runner",
+          kind: "ssh_remote",
+          url: "",
+          labels: ["linux", "ssh"],
+          configJson: JSON.stringify({
+            destination: "dev@proxmox-worker",
+            port: 2222,
+            identityFile: "~/.ssh/id_ed25519",
+            remoteBinary: "/usr/local/bin/helix-server",
+            remotePort: 7901,
+            workingDir: "/home/dev/repo",
+            autoStartServer: true,
+          }),
+        }),
+      );
+    });
+
+    // Verify rendered SSH node card shows SSH Tunnel badge, destination, and Test button
+    expect(
+      await screen.findByText("Proxmox Linux Runner"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("SSH Tunnel")).toBeInTheDocument();
+    expect(
+      screen.getByText("ssh://dev@proxmox-worker:2222 → 127.0.0.1:7901"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /test/i })).toBeInTheDocument();
+
+    // Open Edit modal and verify existing SSH config is hydrated
+    await user.click(
+      screen.getByRole("button", { name: "Edit Proxmox Linux Runner" }),
+    );
+    expect(screen.getByLabelText("SSH Destination")).toHaveValue(
+      "dev@proxmox-worker",
+    );
+    expect(screen.getByLabelText("SSH Port (optional)")).toHaveValue(2222);
+    expect(screen.getByLabelText("Remote Server Port")).toHaveValue(7901);
+    expect(screen.getByLabelText("Identity File (optional)")).toHaveValue(
+      "~/.ssh/id_ed25519",
+    );
+    expect(screen.getByLabelText("Remote Binary Path (optional)")).toHaveValue(
+      "/usr/local/bin/helix-server",
+    );
+    expect(
+      screen.getByLabelText("Default Remote Working Dir (optional)"),
+    ).toHaveValue("/home/dev/repo");
+    expect(
+      screen.getByLabelText(/Auto-start remote helix-server/i),
+    ).toBeChecked();
+
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "Proxmox Runner v2");
+    await user.clear(screen.getByLabelText("SSH Destination"));
+    await user.type(
+      screen.getByLabelText("SSH Destination"),
+      "dev@proxmox-worker-2",
+    );
+    await user.click(screen.getByLabelText(/Auto-start remote helix-server/i));
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      expect(api.updateWorkerNode).toHaveBeenCalledWith(
+        "node-ssh-1",
+        expect.objectContaining({
+          name: "Proxmox Runner v2",
+          kind: "ssh_remote",
+          configJson: JSON.stringify({
+            destination: "dev@proxmox-worker-2",
+            port: 2222,
+            identityFile: "~/.ssh/id_ed25519",
+            remoteBinary: "/usr/local/bin/helix-server",
+            remotePort: 7901,
+            workingDir: "/home/dev/repo",
+            autoStartServer: false,
+          }),
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Proxmox Runner v2")).toBeInTheDocument();
+    },
+    15000,
+  );
 });

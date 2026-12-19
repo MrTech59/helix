@@ -2784,3 +2784,13 @@ pub async fn set_coordinator_advertise_url(
 ) -> Result<Option<String>, String> {
     service::set_coordinator_advertise_url(&db, url).await
 }
+
+#[tauri::command]
+pub async fn delegate_remote_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::worker::DelegateRemoteTaskInput,
+) -> Result<helix_core::worker::DelegateRemoteTaskResult, String> {
+    service::delegate_remote_task(Some(sink_for(&app)), &db, &acp_manager, input).await
+}

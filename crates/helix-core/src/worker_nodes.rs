@@ -10,12 +10,20 @@ use crate::secrets::SecretStore;
 
 pub const WORKER_KIND_REMOTE_HELIX: &str = "remote_helix";
 pub const WORKER_KIND_CONTAINER_PROFILE: &str = "container_profile";
+pub const WORKER_KIND_SSH_REMOTE: &str = "ssh_remote";
 
 pub const SYNC_STRATEGY_GIT_REMOTE: &str = "git_remote";
 pub const SYNC_STRATEGY_GIT_BUNDLE: &str = "git_bundle";
 pub const SYNC_STRATEGY_NONE: &str = "none";
 
 pub const COORDINATOR_ADVERTISE_URL_KEY: &str = "coordinator_advertise_url";
+pub const SERVER_ENVIRONMENT_ID_KEY: &str = "server_environment_id";
+pub const WORKER_MAX_PERMISSION_MODE_KEY: &str = "worker_max_permission_mode";
+
+pub const PERMISSION_MODE_DENY_ALL: &str = "deny_all";
+pub const PERMISSION_MODE_READ_ONLY: &str = "read_only";
+pub const PERMISSION_MODE_ASK: &str = "ask";
+pub const PERMISSION_MODE_ALLOW_ALL: &str = "allow_all";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct WorkerNodeRow {
@@ -26,6 +34,8 @@ struct WorkerNodeRow {
     auth_token_ciphertext: Option<Vec<u8>>,
     auth_token_nonce: Option<Vec<u8>>,
     device_id: Option<String>,
+    environment_id: Option<String>,
+    max_permission_mode: String,
     os: Option<String>,
     arch: Option<String>,
     version: Option<String>,
@@ -47,6 +57,8 @@ pub struct WorkerNode {
     pub url: String,
     pub has_token: bool,
     pub device_id: Option<String>,
+    pub environment_id: Option<String>,
+    pub max_permission_mode: String,
     pub os: Option<String>,
     pub arch: Option<String>,
     pub version: Option<String>,
@@ -79,6 +91,8 @@ impl From<WorkerNodeRow> for WorkerNode {
             url: row.url,
             has_token,
             device_id: row.device_id,
+            environment_id: row.environment_id,
+            max_permission_mode: row.max_permission_mode,
             os: row.os,
             arch: row.arch,
             version: row.version,
@@ -93,7 +107,7 @@ impl From<WorkerNodeRow> for WorkerNode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpsertWorkerNodeInput {
     pub name: String,
@@ -107,6 +121,10 @@ pub struct UpsertWorkerNodeInput {
     pub device_id: Option<String>,
     #[serde(default)]
     pub pairing_code: Option<String>,
+    #[serde(default)]
+    pub environment_id: Option<String>,
+    #[serde(default)]
+    pub max_permission_mode: Option<String>,
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]
@@ -170,6 +188,8 @@ pub struct RemoteAgentSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerCapabilities {
+    #[serde(default)]
+    pub environment_id: Option<String>,
     pub os: String,
     pub arch: String,
     pub version: String,
@@ -193,11 +213,13 @@ pub fn normalize_node_url(raw: &str) -> String {
 fn validate_kind(kind: &str) -> Result<String, String> {
     let clean = kind.trim();
     match clean {
-        WORKER_KIND_REMOTE_HELIX | WORKER_KIND_CONTAINER_PROFILE => Ok(clean.to_string()),
+        WORKER_KIND_REMOTE_HELIX | WORKER_KIND_CONTAINER_PROFILE | WORKER_KIND_SSH_REMOTE => {
+            Ok(clean.to_string())
+        }
         "" => Ok(WORKER_KIND_REMOTE_HELIX.to_string()),
         other => Err(format!(
-            "Unsupported worker node kind '{}'. Expected '{}' or '{}'.",
-            other, WORKER_KIND_REMOTE_HELIX, WORKER_KIND_CONTAINER_PROFILE
+            "Unsupported worker node kind '{}'. Expected '{}', '{}', or '{}'.",
+            other, WORKER_KIND_REMOTE_HELIX, WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_SSH_REMOTE
         )),
     }
 }
@@ -214,6 +236,157 @@ fn validate_sync_strategy(strategy: &str) -> Result<String, String> {
             other, SYNC_STRATEGY_GIT_REMOTE, SYNC_STRATEGY_GIT_BUNDLE, SYNC_STRATEGY_NONE
         )),
     }
+}
+
+pub fn validate_permission_mode(mode: &str) -> Result<String, String> {
+    let clean = mode.trim().to_ascii_lowercase();
+    match clean.as_str() {
+        "" | PERMISSION_MODE_ALLOW_ALL => Ok(PERMISSION_MODE_ALLOW_ALL.to_string()),
+        PERMISSION_MODE_ASK => Ok(PERMISSION_MODE_ASK.to_string()),
+        PERMISSION_MODE_READ_ONLY => Ok(PERMISSION_MODE_READ_ONLY.to_string()),
+        PERMISSION_MODE_DENY_ALL => Ok(PERMISSION_MODE_DENY_ALL.to_string()),
+        other => Err(format!(
+            "Unsupported permission mode '{}'. Expected '{}', '{}', '{}', or '{}'.",
+            other,
+            PERMISSION_MODE_ALLOW_ALL,
+            PERMISSION_MODE_ASK,
+            PERMISSION_MODE_READ_ONLY,
+            PERMISSION_MODE_DENY_ALL
+        )),
+    }
+}
+
+fn permission_mode_rank(mode: &str) -> u8 {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        PERMISSION_MODE_DENY_ALL => 0,
+        PERMISSION_MODE_READ_ONLY => 1,
+        PERMISSION_MODE_ASK => 2,
+        PERMISSION_MODE_ALLOW_ALL => 3,
+        // Never fail open on unknown modes.
+        _ => 2,
+    }
+}
+
+fn permission_mode_from_rank(rank: u8) -> &'static str {
+    match rank {
+        0 => PERMISSION_MODE_DENY_ALL,
+        1 => PERMISSION_MODE_READ_ONLY,
+        2 => PERMISSION_MODE_ASK,
+        _ => PERMISSION_MODE_ALLOW_ALL,
+    }
+}
+
+/// Clamp `requested` permission mode so it never exceeds `ceiling`.
+/// Ordering (most restrictive to least restrictive): `deny_all < read_only < ask < allow_all`.
+pub fn clamp_permission_mode(requested: &str, ceiling: &str) -> String {
+    let r = permission_mode_rank(requested);
+    let c = permission_mode_rank(ceiling);
+    permission_mode_from_rank(r.min(c)).to_string()
+}
+
+/// Verify a peer's reported `environment_id` against the pinned `environment_id` on a `WorkerNode`.
+///
+/// - If `pinned` is `Some`: fails fast when `reported` is missing or differs.
+/// - If `pinned` is `None` and `reported` is `Some(id)`: returns `Ok(Some(id))` so the caller can pin it (TOFU).
+/// - If both are `None`: returns `Ok(None)` for backwards compatibility with legacy peers.
+pub fn verify_environment_id(
+    node_name: &str,
+    pinned: Option<&str>,
+    reported: Option<&str>,
+) -> Result<Option<String>, String> {
+    let clean_pinned = pinned.map(str::trim).filter(|s| !s.is_empty());
+    let clean_reported = reported.map(str::trim).filter(|s| !s.is_empty());
+
+    match (clean_pinned, clean_reported) {
+        (Some(expected), Some(actual)) => {
+            if actual == expected {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "Worker node '{}' environment_id mismatch: expected '{}', got '{}'. Refusing to connect (host identity changed).",
+                    node_name, expected, actual
+                ))
+            }
+        }
+        (Some(expected), None) => Err(format!(
+            "Worker node '{}' is pinned to environment_id '{}' but peer did not report an environment_id.",
+            node_name, expected
+        )),
+        (None, Some(actual)) => Ok(Some(actual.to_string())),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Return the stable, persistent `environment_id` UUID for this `helix-server` instance,
+/// generating and persisting it in `app_settings` on first call.
+pub async fn get_or_create_environment_id(db: &Db) -> Result<String, String> {
+    if let Some(existing) = crate::service::get_app_setting(db, SERVER_ENVIRONMENT_ID_KEY)
+        .await
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(existing);
+    }
+    let new_id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    query("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)")
+        .bind(SERVER_ENVIRONMENT_ID_KEY)
+        .bind(&new_id)
+        .bind(&now)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    crate::service::get_app_setting(db, SERVER_ENVIRONMENT_ID_KEY)
+        .await
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Failed to persist server_environment_id".to_string())
+}
+
+/// Persist a newly pinned `environment_id` on a `worker_nodes` row (only if not already set).
+pub async fn pin_worker_node_environment_id(
+    db: &Db,
+    node_id: &str,
+    environment_id: &str,
+) -> Result<(), String> {
+    let clean = environment_id.trim();
+    if clean.is_empty() {
+        return Ok(());
+    }
+    let now = Utc::now();
+    query(
+        "UPDATE worker_nodes SET environment_id = COALESCE(environment_id, ?), updated_at = ? WHERE id = ?",
+    )
+    .bind(clean)
+    .bind(&now)
+    .bind(node_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Resolve an optional peer-local `max_permission_mode` ceiling from `HELIX_WORKER_MAX_PERMISSION_MODE`
+/// or `app_settings` (`worker_max_permission_mode`).
+pub async fn resolve_local_worker_max_permission_mode(db: &Db) -> Option<String> {
+    if let Ok(env_val) = std::env::var("HELIX_WORKER_MAX_PERMISSION_MODE") {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            if let Ok(valid) = validate_permission_mode(trimmed) {
+                return Some(valid);
+            }
+        }
+    }
+    if let Some(val) = crate::service::get_app_setting(db, WORKER_MAX_PERMISSION_MODE_KEY).await {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            if let Ok(valid) = validate_permission_mode(trimmed) {
+                return Some(valid);
+            }
+        }
+    }
+    None
 }
 
 fn normalize_labels(labels: &[String]) -> Vec<String> {
@@ -233,6 +406,8 @@ struct PairApiResponse {
     token: String,
     #[serde(default)]
     device_id: Option<String>,
+    #[serde(default)]
+    environment_id: Option<String>,
     #[serde(default)]
     os: Option<String>,
     #[serde(default)]
@@ -343,6 +518,16 @@ pub async fn create_worker_node(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
+    let mut environment_id = input
+        .environment_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let max_permission_mode = match input.max_permission_mode.as_deref() {
+        Some(m) => validate_permission_mode(m)?,
+        None => PERMISSION_MODE_ALLOW_ALL.to_string(),
+    };
     let mut os: Option<String> = None;
     let mut arch: Option<String> = None;
     let mut version: Option<String> = None;
@@ -356,6 +541,13 @@ pub async fn create_worker_node(
             .filter(|s| !s.is_empty())
         {
             let paired = exchange_pairing_code(&url, code, &name).await?;
+            if let Some(new_env) = verify_environment_id(
+                &name,
+                environment_id.as_deref(),
+                paired.environment_id.as_deref(),
+            )? {
+                environment_id = Some(new_env);
+            }
             resolved_token = Some(paired.token);
             if paired.device_id.is_some() {
                 device_id = paired.device_id;
@@ -384,6 +576,9 @@ pub async fn create_worker_node(
             .map_err(|e| format!("Invalid config JSON: {}", e))?;
         input.config_json.trim().to_string()
     };
+    if kind == WORKER_KIND_SSH_REMOTE {
+        crate::worker::SshWorkerConfig::from_json(&config_json)?;
+    }
 
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -391,9 +586,10 @@ pub async fn create_worker_node(
     query(
         r#"INSERT INTO worker_nodes (
             id, name, kind, url, auth_token_ciphertext, auth_token_nonce, device_id,
+            environment_id, max_permission_mode,
             os, arch, version, labels_json, default_agent_connection_id,
             config_json, enabled, last_seen_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     )
     .bind(&id)
     .bind(&name)
@@ -402,6 +598,8 @@ pub async fn create_worker_node(
     .bind(&ciphertext)
     .bind(&nonce)
     .bind(&device_id)
+    .bind(&environment_id)
+    .bind(&max_permission_mode)
     .bind(&os)
     .bind(&arch)
     .bind(&version)
@@ -450,6 +648,17 @@ pub async fn update_worker_node(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .or(existing.device_id);
+    let mut environment_id = input
+        .environment_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or(existing.environment_id);
+    let max_permission_mode = match input.max_permission_mode.as_deref() {
+        Some(m) => validate_permission_mode(m)?,
+        None => existing.max_permission_mode,
+    };
     let mut os = existing.os;
     let mut arch = existing.arch;
     let mut version = existing.version;
@@ -477,6 +686,9 @@ pub async fn update_worker_node(
         if paired.device_id.is_some() {
             device_id = paired.device_id;
         }
+        if paired.environment_id.is_some() {
+            environment_id = paired.environment_id;
+        }
         if paired.os.is_some() {
             os = paired.os;
         }
@@ -498,11 +710,15 @@ pub async fn update_worker_node(
             .map_err(|e| format!("Invalid config JSON: {}", e))?;
         input.config_json.trim().to_string()
     };
+    if kind == WORKER_KIND_SSH_REMOTE {
+        crate::worker::SshWorkerConfig::from_json(&config_json)?;
+    }
 
     let now = Utc::now();
     query(
         r#"UPDATE worker_nodes SET
             name = ?, kind = ?, url = ?, auth_token_ciphertext = ?, auth_token_nonce = ?, device_id = ?,
+            environment_id = ?, max_permission_mode = ?,
             os = ?, arch = ?, version = ?, labels_json = ?, default_agent_connection_id = ?,
             config_json = ?, enabled = ?, last_seen_at = ?, updated_at = ?
         WHERE id = ?"#,
@@ -513,6 +729,8 @@ pub async fn update_worker_node(
     .bind(&ciphertext)
     .bind(&nonce)
     .bind(&device_id)
+    .bind(&environment_id)
+    .bind(&max_permission_mode)
     .bind(&os)
     .bind(&arch)
     .bind(&version)
@@ -540,7 +758,10 @@ pub async fn delete_worker_node(db: &Db, id: &str) -> Result<(), String> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HealthFallbackResponse {
+    #[serde(default)]
+    environment_id: Option<String>,
     #[serde(default)]
     os: Option<String>,
     #[serde(default)]
@@ -554,28 +775,95 @@ pub async fn probe_worker_node(
     secret_store: &SecretStore,
     id: &str,
 ) -> Result<WorkerNodeProbeResult, String> {
+    let ssh_manager = crate::worker::SshTunnelManager::default();
+    probe_worker_node_with_ssh_manager(db, secret_store, id, &ssh_manager).await
+}
+
+pub async fn probe_worker_node_with_ssh_manager(
+    db: &Db,
+    secret_store: &SecretStore,
+    id: &str,
+    ssh_manager: &crate::worker::SshTunnelManager,
+) -> Result<WorkerNodeProbeResult, String> {
     let node = get_worker_node(db, id).await?;
+    if node.kind == WORKER_KIND_SSH_REMOTE {
+        let cfg = match crate::worker::SshWorkerConfig::from_json(&node.config_json) {
+            Ok(c) => c,
+            Err(err) => {
+                return Ok(WorkerNodeProbeResult {
+                    node,
+                    online: false,
+                    capabilities: None,
+                    error: Some(err),
+                });
+            }
+        };
+        let stored_token = get_worker_node_token(db, secret_store, id).await?;
+        let tunnel_key = format!("probe-{}", node.id);
+        let handle = match ssh_manager
+            .ensure_tunnel(&tunnel_key, &cfg, stored_token, node.device_id.clone())
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                return Ok(WorkerNodeProbeResult {
+                    node,
+                    online: false,
+                    capabilities: None,
+                    error: Some(err),
+                });
+            }
+        };
+
+        let result = probe_http_worker_endpoint(
+            db,
+            &node,
+            &handle.base_url,
+            Some(handle.token.as_str()),
+            Some(handle.device_id.as_str()),
+        )
+        .await;
+        let _ = ssh_manager.close_tunnel(&tunnel_key).await;
+        return result;
+    }
+
     if node.kind != WORKER_KIND_REMOTE_HELIX {
         return Ok(WorkerNodeProbeResult {
             node,
             online: false,
             capabilities: None,
-            error: Some("Health probing is only supported for remote_helix nodes".to_string()),
+            error: Some(
+                "Health probing is only supported for remote_helix and ssh_remote nodes"
+                    .to_string(),
+            ),
         });
     }
 
     let token = get_worker_node_token(db, secret_store, id).await?;
+    probe_http_worker_endpoint(db, &node, &node.url, token.as_deref(), node.device_id.as_deref())
+        .await
+}
+
+async fn probe_http_worker_endpoint(
+    db: &Db,
+    node: &WorkerNode,
+    base_url: &str,
+    token: Option<&str>,
+    device_id: Option<&str>,
+) -> Result<WorkerNodeProbeResult, String> {
+    let id = node.id.as_str();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
 
-    let caps_url = format!("{}/api/worker/capabilities", node.url);
+    let clean_base = base_url.trim().trim_end_matches('/');
+    let caps_url = format!("{}/api/worker/capabilities", clean_base);
     let mut req = client.get(&caps_url);
-    if let Some(ref tok) = token {
+    if let Some(tok) = token {
         req = req.header("Authorization", format!("Bearer {}", tok));
     }
-    if let Some(ref dev_id) = node.device_id {
+    if let Some(dev_id) = device_id {
         req = req.header("X-Helix-Device-Id", dev_id);
     }
 
@@ -585,10 +873,26 @@ pub async fn probe_worker_node(
                 .json::<WorkerCapabilities>()
                 .await
                 .map_err(|e| format!("Invalid capabilities payload: {}", e))?;
+            let new_env_pin = match verify_environment_id(
+                &node.name,
+                node.environment_id.as_deref(),
+                caps.environment_id.as_deref(),
+            ) {
+                Ok(pin) => pin,
+                Err(mismatch_err) => {
+                    return Ok(WorkerNodeProbeResult {
+                        node: node.clone(),
+                        online: false,
+                        capabilities: Some(caps),
+                        error: Some(mismatch_err),
+                    });
+                }
+            };
             let now = Utc::now();
             let _ = query(
-                "UPDATE worker_nodes SET os = ?, arch = ?, version = ?, last_seen_at = ?, updated_at = ? WHERE id = ?",
+                "UPDATE worker_nodes SET environment_id = COALESCE(environment_id, ?), os = ?, arch = ?, version = ?, last_seen_at = ?, updated_at = ? WHERE id = ?",
             )
+            .bind(&new_env_pin)
             .bind(&caps.os)
             .bind(&caps.arch)
             .bind(&caps.version)
@@ -607,21 +911,38 @@ pub async fn probe_worker_node(
         }
         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
             // Peer may be an older helix-server without /api/worker/capabilities; fall back to /api/health.
-            let health_url = format!("{}/api/health", node.url);
+            let health_url = format!("{}/api/health", clean_base);
             match client.get(&health_url).send().await {
                 Ok(hresp) if hresp.status().is_success() => {
                     let h = hresp
                         .json::<HealthFallbackResponse>()
                         .await
                         .unwrap_or(HealthFallbackResponse {
+                            environment_id: None,
                             os: None,
                             arch: None,
                             version: None,
                         });
+                    let new_env_pin = match verify_environment_id(
+                        &node.name,
+                        node.environment_id.as_deref(),
+                        h.environment_id.as_deref(),
+                    ) {
+                        Ok(pin) => pin,
+                        Err(mismatch_err) => {
+                            return Ok(WorkerNodeProbeResult {
+                                node: node.clone(),
+                                online: false,
+                                capabilities: None,
+                                error: Some(mismatch_err),
+                            });
+                        }
+                    };
                     let now = Utc::now();
                     let _ = query(
-                        "UPDATE worker_nodes SET os = COALESCE(?, os), arch = COALESCE(?, arch), version = COALESCE(?, version), last_seen_at = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE worker_nodes SET environment_id = COALESCE(environment_id, ?), os = COALESCE(?, os), arch = COALESCE(?, arch), version = COALESCE(?, version), last_seen_at = ?, updated_at = ? WHERE id = ?",
                     )
+                    .bind(&new_env_pin)
                     .bind(&h.os)
                     .bind(&h.arch)
                     .bind(&h.version)
@@ -641,13 +962,13 @@ pub async fn probe_worker_node(
                     })
                 }
                 Ok(hresp) => Ok(WorkerNodeProbeResult {
-                    node,
+                    node: node.clone(),
                     online: false,
                     capabilities: None,
                     error: Some(format!("Health check failed with HTTP {}", hresp.status())),
                 }),
                 Err(e) => Ok(WorkerNodeProbeResult {
-                    node,
+                    node: node.clone(),
                     online: false,
                     capabilities: None,
                     error: Some(format!("Failed to reach peer: {}", e)),
@@ -658,14 +979,14 @@ pub async fn probe_worker_node(
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
             Ok(WorkerNodeProbeResult {
-                node,
+                node: node.clone(),
                 online: false,
                 capabilities: None,
                 error: Some(format!("Peer returned HTTP {}: {}", status, body)),
             })
         }
         Err(e) => Ok(WorkerNodeProbeResult {
-            node,
+            node: node.clone(),
             online: false,
             capabilities: None,
             error: Some(format!("Failed to connect to peer: {}", e)),
@@ -810,7 +1131,10 @@ pub async fn get_local_worker_capabilities(db: &Db) -> Result<WorkerCapabilities
         .map(|o| o.status.success())
         .unwrap_or(false);
 
+    let environment_id = get_or_create_environment_id(db).await?;
+
     Ok(WorkerCapabilities {
+        environment_id: Some(environment_id),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),

@@ -390,16 +390,23 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
     let db = init_memory_db().await.unwrap();
     let acp_manager = Arc::new(AcpSessionManager::default());
 
+    // Bind and immediately drop a loopback port so the peer URL is guaranteed unreachable
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unreachable_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
     let node = service::create_worker_node(
         &db,
         &acp_manager,
         UpsertWorkerNodeInput {
             name: "Linux Node".to_string(),
             kind: "remote_helix".to_string(),
-            url: "http://192.168.1.189:7878".to_string(),
+            url: format!("http://127.0.0.1:{}", unreachable_port),
             auth_token: Some("peer-secret".to_string()),
             device_id: Some("coord-dev".to_string()),
             pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
@@ -435,7 +442,7 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
         .unwrap_or("")
         .contains("No project path mapping"));
 
-    // 2. Add mapping, but Coordinator Advertise URL is still missing -> fails cleanly
+    // 2. Add mapping; without Coordinator Advertise URL, executor proceeds to peer health check and fails cleanly on unreachable peer
     service::upsert_project_node_mapping(
         &db,
         UpsertProjectNodeMappingInput {
@@ -460,11 +467,15 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
         })
         .await;
     assert_eq!(outcome2.status, "failed");
-    assert!(outcome2
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("Coordinator Advertise URL"));
+    assert!(
+        outcome2
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Failed to reach peer"),
+        "unexpected error: {:?}",
+        outcome2.error
+    );
 
     // Verify existing rework loop handles the failed remote task cleanly
     let failed_task = get_teamwork_task(&db, &task.id).await.unwrap();
@@ -592,7 +603,18 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
                 }
             }
 
-            if first_line.starts_with("POST /api/worker/tasks ") {
+            if first_line.starts_with("GET /api/health") {
+                let body = r#"{"status":"ok"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if first_line.starts_with("POST /api/auth/ws-ticket") {
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if first_line.starts_with("POST /api/worker/tasks ") {
                 if let Some(end) = header_end {
                     if let Ok(body_json) = serde_json::from_slice::<Value>(&buf[end..]) {
                         if let Some(tok) = body_json
@@ -637,6 +659,8 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
             auth_token: Some("peer-tok".to_string()),
             device_id: Some("coord-dev".to_string()),
             pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),

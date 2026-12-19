@@ -12,11 +12,16 @@ use crate::db::Db;
 use crate::events::EventSink;
 use crate::service::{self, AcpSessionManager};
 use crate::teamwork::TeamworkSessionBinding;
+use crate::worker_nodes::{
+    clamp_permission_mode, resolve_local_worker_max_permission_mode, PERMISSION_MODE_ALLOW_ALL,
+    PERMISSION_MODE_ASK,
+};
 
 use super::git_sync::{
     create_detached_worktree, fetch_git_bundle, fetch_remote_branch, remove_worktree,
     resolve_commit_sha,
 };
+use super::ws_mcp::WsMcpBridge;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
@@ -25,6 +30,13 @@ pub enum RemoteSyncSpec {
     GitBundle {
         bundle_url: String,
         bundle_token: String,
+        #[serde(default)]
+        commit_sha: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GitBundlePush {
+        #[serde(default)]
+        bundle_id: Option<String>,
         #[serde(default)]
         commit_sha: Option<String>,
     },
@@ -58,9 +70,11 @@ fn default_max_continuations() -> usize {
 pub struct RemoteTaskSpec {
     #[serde(default)]
     pub remote_task_id: String,
+    #[serde(default)]
     pub run_id: String,
     #[serde(default)]
     pub task_id: String,
+    #[serde(default)]
     pub task_key: String,
     pub title: String,
     pub prompt: String,
@@ -73,12 +87,42 @@ pub struct RemoteTaskSpec {
     pub agent_connection_id: Option<String>,
     #[serde(default)]
     pub config_options: HashMap<String, String>,
+    #[serde(default)]
     pub coordinator_mcp_url: String,
+    #[serde(default)]
     pub coordinator_mcp_token: String,
+    #[serde(default)]
+    pub mcp_via_ws: bool,
     #[serde(default = "default_true")]
     pub auto_approve: bool,
+    #[serde(default)]
+    pub max_permission_mode: Option<String>,
     #[serde(default = "default_max_continuations")]
     pub max_continuations: usize,
+    #[serde(default)]
+    pub keep_alive: bool,
+}
+
+/// Resolve the effective permission mode for a remote worker task by clamping
+/// the requested mode (`allow_all` if `auto_approve`, else `ask`) against both
+/// the task/node `max_permission_mode` ceiling and any peer-local `server_ceiling`.
+pub fn resolve_effective_permission_mode(
+    auto_approve: bool,
+    max_permission_mode: Option<&str>,
+    server_ceiling: Option<&str>,
+) -> String {
+    let mut mode = if auto_approve {
+        PERMISSION_MODE_ALLOW_ALL.to_string()
+    } else {
+        PERMISSION_MODE_ASK.to_string()
+    };
+    if let Some(ceiling) = max_permission_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        mode = clamp_permission_mode(&mode, ceiling);
+    }
+    if let Some(local_ceiling) = server_ceiling.map(str::trim).filter(|s| !s.is_empty()) {
+        mode = clamp_permission_mode(&mode, local_ceiling);
+    }
+    mode
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,10 +137,20 @@ struct ActiveRemoteTask {
     local_session_id: Arc<TokioMutex<Option<String>>>,
 }
 
+struct PushedBundleEntry {
+    bundle_id: String,
+    path: PathBuf,
+    uploaded_at: Instant,
+}
+
+const PUSHED_BUNDLE_STALE_SECS: u64 = 3600;
+
 /// Manages active remote Teamwork tasks executing on a peer `helix-server`.
 #[derive(Default)]
 pub struct PeerWorkerManager {
     active_tasks: Arc<TokioMutex<HashMap<String, ActiveRemoteTask>>>,
+    pushed_bundles: Arc<TokioMutex<HashMap<String, PushedBundleEntry>>>,
+    ws_mcp_bridge: Arc<TokioMutex<Option<Arc<WsMcpBridge>>>>,
 }
 
 struct RemoteWorkerEventSink {
@@ -240,6 +294,8 @@ fn emit_worker_finished(
     status: &str,
     error: Option<String>,
     duration_ms: u64,
+    remote_session_id: Option<String>,
+    remote_working_dir: Option<String>,
 ) {
     sink.emit(
         "worker:finished",
@@ -248,6 +304,8 @@ fn emit_worker_finished(
             "status": status,
             "error": error,
             "durationMs": duration_ms,
+            "remoteSessionId": remote_session_id,
+            "remoteWorkingDir": remote_working_dir,
         }),
     );
 }
@@ -255,6 +313,123 @@ fn emit_worker_finished(
 impl PeerWorkerManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Store a git bundle pushed by the coordinator for `remote_task_id` in a temporary
+    /// file and return its generated `bundle_id`.
+    pub async fn store_pushed_bundle(
+        &self,
+        remote_task_id: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let task_id = remote_task_id.trim();
+        if task_id.is_empty() {
+            return Err("remoteTaskId cannot be empty".to_string());
+        }
+        if bytes.is_empty() {
+            return Err("Git bundle payload cannot be empty".to_string());
+        }
+
+        let bundle_id = Uuid::new_v4().to_string();
+        let safe_task: String = task_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(48)
+            .collect();
+        let temp_path = std::env::temp_dir().join(format!(
+            "helix-pushed-bundle-{}-{}.bundle",
+            safe_task,
+            Uuid::new_v4().simple()
+        ));
+
+        tokio::fs::write(&temp_path, bytes)
+            .await
+            .map_err(|e| format!("Failed to persist pushed git bundle: {}", e))?;
+
+        let mut old_paths = Vec::new();
+        {
+            let mut bundles = self.pushed_bundles.lock().await;
+            if let Some(prev) = bundles.insert(
+                task_id.to_string(),
+                PushedBundleEntry {
+                    bundle_id: bundle_id.clone(),
+                    path: temp_path,
+                    uploaded_at: Instant::now(),
+                },
+            ) {
+                old_paths.push(prev.path);
+            }
+
+            // Opportunistically prune orphaned bundles older than 1 hour.
+            let stale_keys: Vec<String> = bundles
+                .iter()
+                .filter(|(k, entry)| {
+                    k.as_str() != task_id
+                        && entry.uploaded_at.elapsed().as_secs() > PUSHED_BUNDLE_STALE_SECS
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in stale_keys {
+                if let Some(entry) = bundles.remove(&k) {
+                    old_paths.push(entry.path);
+                }
+            }
+        }
+
+        for old_path in old_paths {
+            let _ = tokio::fs::remove_file(&old_path).await;
+        }
+
+        Ok(bundle_id)
+    }
+
+    /// Remove any pushed git bundle associated with `remote_task_id` and delete its file.
+    pub async fn remove_pushed_bundle(&self, remote_task_id: &str) {
+        let removed = self.pushed_bundles.lock().await.remove(remote_task_id);
+        if let Some(entry) = removed {
+            let _ = tokio::fs::remove_file(&entry.path).await;
+        }
+    }
+
+    /// Returns `true` if a pushed git bundle is currently staged for `remote_task_id`.
+    pub async fn has_pushed_bundle(&self, remote_task_id: &str) -> bool {
+        self.pushed_bundles
+            .lock()
+            .await
+            .contains_key(remote_task_id)
+    }
+
+    /// Lazily start (or return the existing) local loopback `WsMcpBridge` used when
+    /// remote tasks proxy Teamwork MCP calls over the `/api/events` WebSocket.
+    pub async fn get_or_start_ws_mcp_bridge(&self) -> Result<Arc<WsMcpBridge>, String> {
+        let mut guard = self.ws_mcp_bridge.lock().await;
+        if let Some(ref existing) = *guard {
+            return Ok(Arc::clone(existing));
+        }
+        let bridge = WsMcpBridge::start().await?;
+        *guard = Some(Arc::clone(&bridge));
+        Ok(bridge)
+    }
+
+    /// Deliver a `worker:mcp_response` payload received over `/api/events` WebSocket
+    /// back to the waiting local `WsMcpBridge` HTTP request.
+    pub async fn complete_mcp_response(
+        &self,
+        request_id: &str,
+        remote_task_id: Option<&str>,
+        result: Result<String, String>,
+    ) -> bool {
+        let bridge = self.ws_mcp_bridge.lock().await.clone();
+        match bridge {
+            Some(b) => b.complete_response(request_id, remote_task_id, result).await,
+            None => false,
+        }
     }
 
     pub async fn start_task(
@@ -270,9 +445,6 @@ impl PeerWorkerManager {
         if spec.prompt.trim().is_empty() {
             return Err("prompt is required".to_string());
         }
-        if spec.run_id.trim().is_empty() {
-            return Err("runId is required".to_string());
-        }
 
         if spec.remote_task_id.trim().is_empty() {
             spec.remote_task_id = Uuid::new_v4().to_string();
@@ -284,6 +456,15 @@ impl PeerWorkerManager {
         let remote_task_id = spec.remote_task_id.clone();
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let local_session_id_slot: Arc<TokioMutex<Option<String>>> = Arc::new(TokioMutex::new(None));
+
+        let has_teamwork_context = !spec.run_id.trim().is_empty();
+        let use_ws_mcp =
+            has_teamwork_context && (spec.mcp_via_ws || spec.coordinator_mcp_url.trim().is_empty());
+        let ws_mcp_bridge = if use_ws_mcp {
+            Some(self.get_or_start_ws_mcp_bridge().await?)
+        } else {
+            None
+        };
 
         {
             let mut map = self.active_tasks.lock().await;
@@ -303,6 +484,7 @@ impl PeerWorkerManager {
         }
 
         let active_tasks = Arc::clone(&self.active_tasks);
+        let pushed_bundles = Arc::clone(&self.pushed_bundles);
         let task_id_bg = remote_task_id.clone();
 
         tokio::spawn(async move {
@@ -313,6 +495,8 @@ impl PeerWorkerManager {
                 spec,
                 cancel_rx,
                 local_session_id_slot,
+                pushed_bundles,
+                ws_mcp_bridge,
             )
             .await;
             active_tasks.lock().await.remove(&task_id_bg);
@@ -359,8 +543,10 @@ impl PeerWorkerManager {
 }
 
 async fn sync_repository(
+    remote_task_id: &str,
     working_dir: &str,
     sync: &RemoteSyncSpec,
+    pushed_bundles: &Arc<TokioMutex<HashMap<String, PushedBundleEntry>>>,
 ) -> Result<Option<String>, String> {
     match sync {
         RemoteSyncSpec::GitBundle {
@@ -412,6 +598,55 @@ async fn sync_repository(
             let _ = tokio::fs::remove_file(&temp_bundle).await;
             fetch_res.map(Some)
         }
+        RemoteSyncSpec::GitBundlePush {
+            bundle_id,
+            commit_sha,
+        } => {
+            let bundle_path = {
+                let bundles = pushed_bundles.lock().await;
+                let expected_id = bundle_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(entry) = bundles.get(remote_task_id) {
+                    if let Some(exp) = expected_id {
+                        if entry.bundle_id != exp {
+                            return Err(format!(
+                                "Pushed git bundle ID mismatch for task '{}' (expected {}, got {})",
+                                remote_task_id, exp, entry.bundle_id
+                            ));
+                        }
+                    }
+                    entry.path.clone()
+                } else if let Some(exp) = expected_id {
+                    bundles
+                        .values()
+                        .find(|e| e.bundle_id == exp)
+                        .map(|e| e.path.clone())
+                        .ok_or_else(|| {
+                            format!(
+                                "No pushed git bundle found for task '{}' (bundleId {})",
+                                remote_task_id, exp
+                            )
+                        })?
+                } else {
+                    return Err(format!(
+                        "No pushed git bundle uploaded for remote task '{}'",
+                        remote_task_id
+                    ));
+                }
+            };
+
+            let wd = working_dir.to_string();
+            let expected = commit_sha.clone();
+            let fetch_res = tokio::task::spawn_blocking(move || {
+                fetch_git_bundle(&wd, &bundle_path, expected.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Pushed bundle fetch task failed: {}", e))?;
+
+            fetch_res.map(Some)
+        }
         RemoteSyncSpec::GitRemote {
             remote,
             branch,
@@ -460,6 +695,8 @@ async fn run_remote_task(
     spec: RemoteTaskSpec,
     mut cancel_rx: watch::Receiver<bool>,
     local_session_id_slot: Arc<TokioMutex<Option<String>>>,
+    pushed_bundles: Arc<TokioMutex<HashMap<String, PushedBundleEntry>>>,
+    ws_mcp_bridge: Option<Arc<WsMcpBridge>>,
 ) {
     let started = Instant::now();
     let remote_task_id = spec.remote_task_id.clone();
@@ -468,6 +705,8 @@ async fn run_remote_task(
     let mut created_worktree: Option<PathBuf> = None;
     let mut created_project_id: Option<String> = None;
     let mut created_session_id: Option<String> = None;
+    let mut effective_working_dir_out: Option<String> = None;
+    let mut registered_ws_mcp = false;
 
     let outcome: Result<&'static str, String> = async {
         if *cancel_rx.borrow() {
@@ -481,7 +720,8 @@ async fn run_remote_task(
             Some("Syncing repository"),
         );
 
-        let synced_sha = sync_repository(&working_dir, &spec.sync).await?;
+        let synced_sha =
+            sync_repository(&remote_task_id, &working_dir, &spec.sync, &pushed_bundles).await?;
 
         if *cancel_rx.borrow() {
             return Ok("cancelled");
@@ -535,11 +775,15 @@ async fn run_remote_task(
         };
 
         let proj_name = format!("__helix_remote_worker_{}", &remote_task_id[..8.min(remote_task_id.len())]);
-        let perm_policy = if spec.auto_approve {
-            Some("allow_all".to_string())
-        } else {
-            None
-        };
+        let server_ceiling = resolve_local_worker_max_permission_mode(&db).await;
+        let effective_perm_mode = resolve_effective_permission_mode(
+            spec.auto_approve,
+            spec.max_permission_mode.as_deref(),
+            server_ceiling.as_deref(),
+        );
+        let perm_policy = Some(effective_perm_mode.clone());
+        effective_working_dir_out = Some(effective_working_dir.clone());
+
         let project = service::create_project(
             &db,
             proj_name,
@@ -553,7 +797,11 @@ async fn run_remote_task(
         .await?;
         created_project_id = Some(project.id.clone());
 
-        let sess_title = format!("[Remote {}] {}", spec.task_key, spec.title);
+        let sess_title = if spec.task_key.trim().is_empty() {
+            format!("[Remote] {}", spec.title)
+        } else {
+            format!("[Remote {}] {}", spec.task_key, spec.title)
+        };
         let session = service::create_session(
             &db,
             Some(project.id.clone()),
@@ -564,7 +812,7 @@ async fn run_remote_task(
         created_session_id = Some(session.id.clone());
         *local_session_id_slot.lock().await = Some(session.id.clone());
 
-        if spec.auto_approve {
+        if effective_perm_mode == PERMISSION_MODE_ALLOW_ALL {
             acp_manager
                 .session_allow_all
                 .lock()
@@ -576,17 +824,34 @@ async fn run_remote_task(
             .mark_headless_only(&session.id)
             .await;
 
-        acp_manager.teamwork_session_bindings.lock().await.insert(
-            session.id.clone(),
-            TeamworkSessionBinding::RemoteWorker {
-                run_id: spec.run_id.clone(),
-                task_id: spec.task_id.clone(),
-                task_key: spec.task_key.clone(),
-                remote_task_id: remote_task_id.clone(),
-                coordinator_mcp_url: spec.coordinator_mcp_url.clone(),
-                coordinator_mcp_token: spec.coordinator_mcp_token.clone(),
-            },
-        );
+        let has_teamwork_context = !spec.run_id.trim().is_empty();
+        let effective_mcp_url = if let Some(ref bridge) = ws_mcp_bridge {
+            bridge
+                .register_task(
+                    remote_task_id.clone(),
+                    Arc::clone(&event_sink),
+                    spec.coordinator_mcp_token.clone(),
+                )
+                .await;
+            registered_ws_mcp = true;
+            bridge.url_for_task(&remote_task_id)
+        } else {
+            spec.coordinator_mcp_url.clone()
+        };
+
+        if has_teamwork_context {
+            acp_manager.teamwork_session_bindings.lock().await.insert(
+                session.id.clone(),
+                TeamworkSessionBinding::RemoteWorker {
+                    run_id: spec.run_id.clone(),
+                    task_id: spec.task_id.clone(),
+                    task_key: spec.task_key.clone(),
+                    remote_task_id: remote_task_id.clone(),
+                    coordinator_mcp_url: effective_mcp_url,
+                    coordinator_mcp_token: spec.coordinator_mcp_token.clone(),
+                },
+            );
+        }
 
         let worker_sink: Arc<dyn EventSink> = Arc::new(RemoteWorkerEventSink {
             inner: Arc::clone(&event_sink),
@@ -667,35 +932,74 @@ async fn run_remote_task(
     }
     .await;
 
-    // Guaranteed cleanup regardless of success, failure, or cancellation.
-    if let Some(sid) = created_session_id {
-        acp_manager
-            .teamwork_session_bindings
-            .lock()
-            .await
-            .remove(&sid);
-        acp_manager.session_allow_all.lock().await.remove(&sid);
-        acp_manager.browser_pool.close_session(&sid).await;
-        if let Some(cached) = acp_manager.sessions.lock().await.remove(&sid) {
-            let _ = cached.client.close().await;
+    // Guaranteed cleanup of transient transfer/bridge resources regardless of keep_alive.
+    if registered_ws_mcp {
+        if let Some(ref bridge) = ws_mcp_bridge {
+            bridge.unregister_task(&remote_task_id).await;
         }
-        let _ = service::delete_session(&db, &acp_manager, sid).await;
     }
-    if let Some(pid) = created_project_id {
-        let _ = service::delete_project(&db, &acp_manager, pid).await;
+    if let Some(entry) = pushed_bundles.lock().await.remove(&remote_task_id) {
+        let _ = tokio::fs::remove_file(&entry.path).await;
     }
-    if let Some(wt_path) = created_worktree {
-        let wd = working_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || remove_worktree(&wd, &wt_path)).await;
-    }
+
+    let retain_session = spec.keep_alive && matches!(outcome, Ok("completed"));
+    let (emitted_session_id, emitted_working_dir) = if retain_session {
+        if let Some(ref sid) = created_session_id {
+            acp_manager
+                .teamwork_session_bindings
+                .lock()
+                .await
+                .remove(sid);
+            acp_manager.browser_pool.close_session(sid).await;
+        }
+        (created_session_id.clone(), effective_working_dir_out.clone())
+    } else {
+        if let Some(sid) = created_session_id {
+            acp_manager
+                .teamwork_session_bindings
+                .lock()
+                .await
+                .remove(&sid);
+            acp_manager.session_allow_all.lock().await.remove(&sid);
+            acp_manager.browser_pool.close_session(&sid).await;
+            if let Some(cached) = acp_manager.sessions.lock().await.remove(&sid) {
+                let _ = cached.client.close().await;
+            }
+            let _ = service::delete_session(&db, &acp_manager, sid).await;
+        }
+        if let Some(pid) = created_project_id {
+            let _ = service::delete_project(&db, &acp_manager, pid).await;
+        }
+        if let Some(wt_path) = created_worktree {
+            let wd = working_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || remove_worktree(&wd, &wt_path)).await;
+        }
+        (None, None)
+    };
 
     let duration_ms = started.elapsed().as_millis() as u64;
     match outcome {
         Ok(final_status) => {
-            emit_worker_finished(&event_sink, &remote_task_id, final_status, None, duration_ms);
+            emit_worker_finished(
+                &event_sink,
+                &remote_task_id,
+                final_status,
+                None,
+                duration_ms,
+                emitted_session_id,
+                emitted_working_dir,
+            );
         }
         Err(err) => {
-            emit_worker_finished(&event_sink, &remote_task_id, "failed", Some(err), duration_ms);
+            emit_worker_finished(
+                &event_sink,
+                &remote_task_id,
+                "failed",
+                Some(err),
+                duration_ms,
+                None,
+                None,
+            );
         }
     }
 }

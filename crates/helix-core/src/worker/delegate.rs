@@ -1,0 +1,1063 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::query;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use uuid::Uuid;
+
+use crate::db::Db;
+use crate::events::EventSink;
+use crate::service::{self, AcpSessionManager};
+use crate::teamwork::executor::{build_peer_events_ws_url, build_peer_events_ws_url_with_ticket};
+use crate::worker_nodes::{
+    self, clamp_permission_mode, pin_worker_node_environment_id, verify_environment_id,
+    PERMISSION_MODE_ALLOW_ALL, PERMISSION_MODE_ASK, SYNC_STRATEGY_GIT_BUNDLE, SYNC_STRATEGY_NONE,
+    WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_REMOTE_HELIX, WORKER_KIND_SSH_REMOTE,
+};
+
+use super::container::{
+    sanitize_container_name, ActiveWorkerContainer, CliContainerRuntime, ContainerLaunchRequest,
+    ContainerProfileConfig, ContainerRuntime,
+};
+use super::git_sync::{
+    create_git_bundle_bytes, delete_local_ref, delete_remote_branch, push_ephemeral_branch,
+    resolve_repo_root, snapshot_working_tree,
+};
+use super::peer::{RemoteSyncSpec, RemoteTaskAccepted, RemoteTaskSpec};
+use super::ssh::{SshTunnelManager, SshWorkerConfig};
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegateRemoteTaskInput {
+    pub parent_session_id: String,
+    pub target_node_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub agent_connection_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub use_worktree: bool,
+    #[serde(default)]
+    pub keep_alive: bool,
+    #[serde(default = "default_true")]
+    pub auto_approve: bool,
+    #[serde(default)]
+    pub config_options: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegateRemoteTaskResult {
+    pub session_id: String,
+    pub remote_task_id: String,
+    pub node_id: String,
+    pub node_name: String,
+    pub node_kind: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub keep_alive: bool,
+    pub remote_session_id: Option<String>,
+    pub remote_working_dir: Option<String>,
+    pub output: String,
+}
+
+struct DelegateGitCleanupGuard {
+    local_dir: Option<String>,
+    snapshot_ref: Option<String>,
+    remote_branch: Option<(String, String)>,
+    cleaned: bool,
+}
+
+impl DelegateGitCleanupGuard {
+    fn new() -> Self {
+        Self {
+            local_dir: None,
+            snapshot_ref: None,
+            remote_branch: None,
+            cleaned: false,
+        }
+    }
+
+    async fn cleanup_now(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        self.cleaned = true;
+        if let Some(dir) = self.local_dir.take() {
+            let snap = self.snapshot_ref.take();
+            let branch = self.remote_branch.take();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(r) = snap {
+                    let _ = delete_local_ref(&dir, &r);
+                }
+                if let Some((remote, br)) = branch {
+                    let _ = delete_remote_branch(&dir, &remote, &br);
+                }
+            })
+            .await;
+        }
+    }
+}
+
+impl Drop for DelegateGitCleanupGuard {
+    fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        self.cleaned = true;
+        if let Some(dir) = self.local_dir.take() {
+            let snap = self.snapshot_ref.take();
+            let branch = self.remote_branch.take();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    if let Some(r) = snap {
+                        let _ = delete_local_ref(&dir, &r);
+                    }
+                    if let Some((remote, br)) = branch {
+                        let _ = delete_remote_branch(&dir, &remote, &br);
+                    }
+                });
+            }
+        }
+    }
+}
+
+struct DelegateSshTunnelGuard {
+    tunnel_manager: Arc<SshTunnelManager>,
+    tunnel_key: String,
+    disarmed: bool,
+}
+
+impl DelegateSshTunnelGuard {
+    fn new(tunnel_manager: Arc<SshTunnelManager>, tunnel_key: String) -> Self {
+        Self {
+            tunnel_manager,
+            tunnel_key,
+            disarmed: false,
+        }
+    }
+
+    async fn cleanup_now(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        let _ = self.tunnel_manager.close_tunnel(&self.tunnel_key).await;
+    }
+}
+
+impl Drop for DelegateSshTunnelGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        let mgr = self.tunnel_manager.clone();
+        let key = self.tunnel_key.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = mgr.close_tunnel(&key).await;
+            });
+        }
+    }
+}
+
+struct DelegateContainerGuard {
+    runtime: Arc<dyn ContainerRuntime>,
+    runtime_bin: String,
+    container_id: String,
+    active_containers: Arc<tokio::sync::Mutex<HashMap<String, ActiveWorkerContainer>>>,
+    task_key: String,
+    disarmed: bool,
+}
+
+impl DelegateContainerGuard {
+    fn new(
+        runtime: Arc<dyn ContainerRuntime>,
+        runtime_bin: String,
+        container_id: String,
+        active_containers: Arc<tokio::sync::Mutex<HashMap<String, ActiveWorkerContainer>>>,
+        task_key: String,
+    ) -> Self {
+        Self {
+            runtime,
+            runtime_bin,
+            container_id,
+            active_containers,
+            task_key,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+
+    async fn cleanup_now(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        self.active_containers.lock().await.remove(&self.task_key);
+        let _ = self
+            .runtime
+            .remove(&self.runtime_bin, &self.container_id)
+            .await;
+    }
+}
+
+impl Drop for DelegateContainerGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        let rt = self.runtime.clone();
+        let bin = self.runtime_bin.clone();
+        let cid = self.container_id.clone();
+        let active = self.active_containers.clone();
+        let key = self.task_key.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                active.lock().await.remove(&key);
+                let _ = rt.remove(&bin, &cid).await;
+            });
+        }
+    }
+}
+
+async fn request_ws_ticket(
+    client: &reqwest::Client,
+    peer_url: &str,
+    peer_token: &str,
+    peer_device_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let ticket_url = format!("{}/api/auth/ws-ticket", peer_url.trim_end_matches('/'));
+    let mut req = client
+        .post(&ticket_url)
+        .header("Authorization", format!("Bearer {}", peer_token));
+    if let Some(dev_id) = peer_device_id {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to request WS ticket from {}: {}", ticket_url, e))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Peer WS ticket request failed (HTTP {}): {}",
+            status, body
+        ));
+    }
+    let json_val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid WS ticket response: {}", e))?;
+    let ticket = json_val
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Peer WS ticket response missing 'ticket' field".to_string())?;
+    Ok(Some(ticket))
+}
+
+async fn poll_container_health(
+    base_url: &str,
+    poll_interval: Duration,
+    timeout: Duration,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let health_url = format!("{}/api/health", base_url.trim_end_matches('/'));
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut last_err = "no response".to_string();
+
+    while tokio::time::Instant::now() < deadline {
+        match client.get(&health_url).send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(()),
+            Ok(resp) => last_err = format!("HTTP {}", resp.status()),
+            Err(e) => last_err = e.to_string(),
+        }
+        tokio::time::sleep(poll_interval).await;
+    }
+
+    Err(format!(
+        "Timed out waiting for container health at {} ({})",
+        health_url, last_err
+    ))
+}
+
+async fn resolve_session_local_working_dir(
+    db: &Db,
+    session: &crate::models::Session,
+) -> Option<PathBuf> {
+    if let Some(wt) = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(PathBuf::from(wt));
+    }
+    if let Some(pid) = session.project_id.as_deref() {
+        if let Ok(proj) = service::get_project(db, pid.to_string()).await {
+            let wd = proj.working_dir.trim();
+            if !wd.is_empty() {
+                return Some(PathBuf::from(wd));
+            }
+        }
+    }
+    None
+}
+
+fn derive_short_title(prompt: &str, explicit: Option<&str>) -> String {
+    if let Some(t) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return t.to_string();
+    }
+    let words: Vec<&str> = prompt.split_whitespace().take(5).collect();
+    let joined = words.join(" ");
+    if joined.is_empty() {
+        "Delegated task".to_string()
+    } else if joined.chars().count() > 40 {
+        let truncated: String = joined.chars().take(39).collect();
+        format!("{}…", truncated)
+    } else {
+        joined
+    }
+}
+
+struct PeerConnectionParams {
+    peer_url: String,
+    peer_token: String,
+    peer_device_id: Option<String>,
+    remote_working_dir: String,
+    sync_strategy: String,
+    remote_agent_connection_id: Option<String>,
+}
+
+/// Dispatch a general-purpose delegated task from any chat session to an enabled
+/// `WorkerNode` (`remote_helix`, `ssh_remote`, or `container_profile`) outside Teamwork.
+pub async fn delegate_remote_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    input: DelegateRemoteTaskInput,
+) -> Result<DelegateRemoteTaskResult, String> {
+    delegate_remote_task_with_transports(
+        sink,
+        db,
+        acp_manager,
+        input,
+        None,
+        Arc::new(CliContainerRuntime),
+    )
+    .await
+}
+
+/// Testable entry point allowing custom `SshTunnelManager` and `ContainerRuntime` injection.
+pub async fn delegate_remote_task_with_transports(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    input: DelegateRemoteTaskInput,
+    ssh_tunnel_manager: Option<Arc<SshTunnelManager>>,
+    container_runtime: Arc<dyn ContainerRuntime>,
+) -> Result<DelegateRemoteTaskResult, String> {
+    if input.parent_session_id.trim().is_empty() {
+        return Err("parentSessionId is required".to_string());
+    }
+    if input.target_node_id.trim().is_empty() {
+        return Err("targetNodeId is required".to_string());
+    }
+    if input.prompt.trim().is_empty() {
+        return Err("prompt is required".to_string());
+    }
+
+    let parent_session = service::get_session(db, input.parent_session_id.clone()).await?;
+    let node = worker_nodes::get_worker_node(db, &input.target_node_id).await?;
+    if !node.enabled {
+        return Err(format!("Worker node '{}' is disabled.", node.name));
+    }
+
+    let existing_mapping = match parent_session.project_id.as_deref() {
+        Some(pid) => worker_nodes::list_project_node_mappings(db, Some(pid), Some(&node.id))
+            .await
+            .ok()
+            .and_then(|mut list| list.pop()),
+        None => None,
+    };
+
+    let remote_task_id = Uuid::new_v4().to_string();
+
+    let mut ssh_guard: Option<DelegateSshTunnelGuard> = None;
+    let mut container_guard: Option<DelegateContainerGuard> = None;
+
+    let conn = match node.kind.as_str() {
+        WORKER_KIND_REMOTE_HELIX => {
+            let token =
+                worker_nodes::get_worker_node_token(db, &acp_manager.secret_store, &node.id)
+                    .await?
+                    .ok_or_else(|| {
+                        format!(
+                            "Worker node '{}' has no auth token configured — pair it in Settings → Worker Nodes.",
+                            node.name
+                        )
+                    })?;
+            let peer_url = node.url.trim().trim_end_matches('/').to_string();
+            let http_client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+            let health_url = format!("{}/api/health", peer_url);
+            let resp = http_client.get(&health_url).send().await.map_err(|e| {
+                format!(
+                    "Failed to reach peer '{}' health endpoint ({}): {}",
+                    node.name, health_url, e
+                )
+            })?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Peer '{}' health check failed before dispatch (HTTP {}).",
+                    node.name,
+                    resp.status()
+                ));
+            }
+            let reported_env_id = resp
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| {
+                    v.get("environmentId")
+                        .and_then(|e| e.as_str())
+                        .map(|s| s.to_string())
+                });
+            if let Some(new_env_id) = verify_environment_id(
+                &node.name,
+                node.environment_id.as_deref(),
+                reported_env_id.as_deref(),
+            )? {
+                let _ = pin_worker_node_environment_id(db, &node.id, &new_env_id).await;
+            }
+
+            let mapping = existing_mapping.ok_or_else(|| {
+                format!(
+                    "No project path mapping configured for worker node '{}' — configure Paths in Settings → Worker Nodes.",
+                    node.name
+                )
+            })?;
+
+            PeerConnectionParams {
+                peer_url,
+                peer_token: token,
+                peer_device_id: node.device_id.clone(),
+                remote_working_dir: mapping.remote_working_dir,
+                sync_strategy: mapping.sync_strategy,
+                remote_agent_connection_id: mapping.remote_agent_connection_id,
+            }
+        }
+        WORKER_KIND_SSH_REMOTE => {
+            let ssh_cfg = SshWorkerConfig::from_json(&node.config_json).map_err(|e| {
+                format!(
+                    "Invalid SSH worker configuration on '{}': {}",
+                    node.name, e
+                )
+            })?;
+            let stored_token =
+                worker_nodes::get_worker_node_token(db, &acp_manager.secret_store, &node.id)
+                    .await?;
+            let tunnel_mgr = ssh_tunnel_manager.unwrap_or_else(|| acp_manager.ssh_tunnels.clone());
+            let tunnel_key = format!("delegate-{}", remote_task_id);
+            let handle = tunnel_mgr
+                .ensure_tunnel(&tunnel_key, &ssh_cfg, stored_token, node.device_id.clone())
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Failed to establish SSH worker tunnel to '{}' ({}): {}",
+                        node.name, ssh_cfg.destination, e
+                    )
+                })?;
+
+            let mut guard = DelegateSshTunnelGuard::new(tunnel_mgr, tunnel_key);
+
+            match verify_environment_id(
+                &node.name,
+                node.environment_id.as_deref(),
+                handle.environment_id.as_deref(),
+            ) {
+                Ok(Some(new_env_id)) => {
+                    let _ = pin_worker_node_environment_id(db, &node.id, &new_env_id).await;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    guard.cleanup_now().await;
+                    return Err(e);
+                }
+            }
+
+            let (remote_working_dir, sync_strategy, remote_agent_connection_id) =
+                match existing_mapping {
+                    Some(m) => (
+                        m.remote_working_dir,
+                        m.sync_strategy,
+                        m.remote_agent_connection_id,
+                    ),
+                    None => {
+                        let wd = ssh_cfg.working_dir.clone().ok_or_else(|| {
+                            format!(
+                                "No project path mapping or default working directory configured for SSH worker node '{}'.",
+                                node.name
+                            )
+                        })?;
+                        (wd, SYNC_STRATEGY_GIT_BUNDLE.to_string(), None)
+                    }
+                };
+
+            ssh_guard = Some(guard);
+
+            PeerConnectionParams {
+                peer_url: handle.base_url.trim_end_matches('/').to_string(),
+                peer_token: handle.token,
+                peer_device_id: Some(handle.device_id),
+                remote_working_dir,
+                sync_strategy,
+                remote_agent_connection_id,
+            }
+        }
+        WORKER_KIND_CONTAINER_PROFILE => {
+            let profile = ContainerProfileConfig::from_json(&node.config_json).map_err(|e| {
+                format!(
+                    "Invalid container profile configuration on '{}': {}",
+                    node.name, e
+                )
+            })?;
+            let ephemeral_token = format!("hwc_{}", Uuid::new_v4().simple());
+            let ephemeral_device_id = format!("container-delegate-{}", Uuid::new_v4().simple());
+            let container_name = sanitize_container_name(&format!(
+                "helix-delegate-{}",
+                &remote_task_id[..8.min(remote_task_id.len())]
+            ));
+            let mut env = profile.env.clone();
+            env.insert("HELIX_HOST".to_string(), "0.0.0.0".to_string());
+            env.insert("HELIX_PORT".to_string(), profile.port.to_string());
+            env.insert("HELIX_WORKER_TOKEN".to_string(), ephemeral_token.clone());
+            env.insert(
+                "HELIX_WORKER_DEVICE_ID".to_string(),
+                ephemeral_device_id.clone(),
+            );
+            env.entry("HELIX_DB".to_string())
+                .or_insert_with(|| "/tmp/helix-worker.db".to_string());
+
+            let launch_req = ContainerLaunchRequest {
+                runtime: profile.runtime.clone(),
+                image: profile.image.clone(),
+                container_name,
+                internal_port: profile.port,
+                env,
+                volumes: profile.volumes.clone(),
+                network: profile.network.clone(),
+                extra_args: profile.extra_args.clone(),
+                command: vec![
+                    "helix-server".to_string(),
+                    "--host".to_string(),
+                    "0.0.0.0".to_string(),
+                    "--port".to_string(),
+                    profile.port.to_string(),
+                ],
+            };
+            let started = container_runtime.start(&launch_req).await.map_err(|e| {
+                format!(
+                    "Failed to start ephemeral worker container for '{}': {}",
+                    node.name, e
+                )
+            })?;
+
+            acp_manager.active_worker_containers.lock().await.insert(
+                remote_task_id.clone(),
+                ActiveWorkerContainer {
+                    runtime: profile.runtime.clone(),
+                    container_id: started.container_id.clone(),
+                    base_url: started.base_url.clone(),
+                    token: ephemeral_token.clone(),
+                    device_id: ephemeral_device_id.clone(),
+                },
+            );
+
+            let mut guard = DelegateContainerGuard::new(
+                container_runtime.clone(),
+                profile.runtime.clone(),
+                started.container_id.clone(),
+                acp_manager.active_worker_containers.clone(),
+                remote_task_id.clone(),
+            );
+
+            if let Err(e) = poll_container_health(
+                &started.base_url,
+                Duration::from_millis(250),
+                Duration::from_secs(45),
+            )
+            .await
+            {
+                guard.cleanup_now().await;
+                return Err(format!(
+                    "Ephemeral container '{}' failed health check: {}",
+                    node.name, e
+                ));
+            }
+
+            let (remote_working_dir, sync_strategy, remote_agent_connection_id) =
+                match existing_mapping {
+                    Some(m) => (
+                        m.remote_working_dir,
+                        m.sync_strategy,
+                        m.remote_agent_connection_id,
+                    ),
+                    None => (
+                        profile
+                            .working_dir
+                            .clone()
+                            .unwrap_or_else(|| "/workspace".to_string()),
+                        SYNC_STRATEGY_GIT_BUNDLE.to_string(),
+                        None,
+                    ),
+                };
+
+            container_guard = Some(guard);
+
+            PeerConnectionParams {
+                peer_url: started.base_url.trim_end_matches('/').to_string(),
+                peer_token: ephemeral_token,
+                peer_device_id: Some(ephemeral_device_id),
+                remote_working_dir,
+                sync_strategy,
+                remote_agent_connection_id,
+            }
+        }
+        other => {
+            return Err(format!(
+                "Worker node '{}' has unsupported kind '{}' for remote delegation.",
+                node.name, other
+            ));
+        }
+    };
+
+    let exec_result = execute_remote_delegation(
+        sink,
+        db,
+        &parent_session,
+        &node,
+        &remote_task_id,
+        &input,
+        conn,
+    )
+    .await;
+
+    // Clean up local SSH tunnel (the remote server & kept-alive session remain alive on the SSH host).
+    if let Some(mut guard) = ssh_guard {
+        guard.cleanup_now().await;
+    }
+
+    // For container_profile: keep the container running if keep_alive succeeded; otherwise remove it.
+    if let Some(mut guard) = container_guard {
+        let keep_container = input.keep_alive
+            && matches!(&exec_result, Ok(res) if res.status == "completed");
+        if keep_container {
+            guard.disarm();
+        } else {
+            guard.cleanup_now().await;
+        }
+    }
+
+    exec_result
+}
+
+async fn execute_remote_delegation(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    parent_session: &crate::models::Session,
+    node: &worker_nodes::WorkerNode,
+    remote_task_id: &str,
+    input: &DelegateRemoteTaskInput,
+    conn: PeerConnectionParams,
+) -> Result<DelegateRemoteTaskResult, String> {
+    let base_title = derive_short_title(&input.prompt, input.title.as_deref());
+    let child_title = format!("{} ({})", base_title, node.name);
+
+    let child_session = service::create_session(
+        db,
+        parent_session.project_id.clone(),
+        child_title,
+        parent_session.agent_connection_id.clone(),
+    )
+    .await?;
+
+    let now = Utc::now();
+    let _ = query("UPDATE sessions SET parent_session_id = ?, updated_at = ? WHERE id = ?")
+        .bind(&parent_session.id)
+        .bind(&now)
+        .bind(&child_session.id)
+        .execute(db)
+        .await;
+
+    let _ = service::create_message(
+        db,
+        child_session.id.clone(),
+        "user".to_string(),
+        input.prompt.clone(),
+        None,
+    )
+    .await;
+
+    let mut git_cleanup = DelegateGitCleanupGuard::new();
+
+    // Prepare git sync if local session has a git working directory and sync_strategy != "none"
+    let local_dir = resolve_session_local_working_dir(db, parent_session).await;
+    let is_local_git = local_dir
+        .as_ref()
+        .map(|p| p.exists() && resolve_repo_root(&p.to_string_lossy()).is_ok())
+        .unwrap_or(false);
+
+    let sync_spec = if conn.sync_strategy == SYNC_STRATEGY_NONE || !is_local_git {
+        RemoteSyncSpec::None
+    } else {
+        let local_working_dir = local_dir.unwrap().to_string_lossy().to_string();
+        git_cleanup.local_dir = Some(local_working_dir.clone());
+
+        let dir_for_snap = local_working_dir.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            snapshot_working_tree(&dir_for_snap, Some("refs/helix-snapshots"))
+        })
+        .await
+        .map_err(|e| format!("Snapshot task panicked: {}", e))??;
+        git_cleanup.snapshot_ref = snapshot.snapshot_ref.clone();
+
+        if conn.sync_strategy == SYNC_STRATEGY_GIT_BUNDLE {
+            let dir_for_bundle = local_working_dir.clone();
+            let sha_for_bundle = snapshot.commit_sha.clone();
+            let (_sha, bundle_bytes) = tokio::task::spawn_blocking(move || {
+                create_git_bundle_bytes(&dir_for_bundle, &sha_for_bundle)
+            })
+            .await
+            .map_err(|e| format!("Git bundle creation task panicked: {}", e))??;
+
+            let upload_url = format!("{}/api/worker/tasks/{}/bundle", conn.peer_url, remote_task_id);
+            let upload_client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .build()
+                .map_err(|e| format!("Failed to build bundle upload HTTP client: {}", e))?;
+            let mut upload_req = upload_client
+                .post(&upload_url)
+                .header("Authorization", format!("Bearer {}", conn.peer_token))
+                .header("Content-Type", "application/octet-stream")
+                .body(bundle_bytes);
+            if let Some(ref dev_id) = conn.peer_device_id {
+                upload_req = upload_req.header("X-Helix-Device-Id", dev_id);
+            }
+            let upload_resp = upload_req.send().await.map_err(|e| {
+                format!(
+                    "Failed to push git bundle to peer '{}' ({}): {}",
+                    node.name, upload_url, e
+                )
+            })?;
+            if !upload_resp.status().is_success() {
+                let status = upload_resp.status();
+                let body = upload_resp.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Peer '{}' rejected git bundle upload (HTTP {}): {}",
+                    node.name, status, body
+                ));
+            }
+            let bundle_id = upload_resp.json::<Value>().await.ok().and_then(|v| {
+                v.get("bundleId")
+                    .and_then(|b| b.as_str())
+                    .map(|s| s.to_string())
+            });
+
+            RemoteSyncSpec::GitBundlePush {
+                bundle_id,
+                commit_sha: Some(snapshot.commit_sha),
+            }
+        } else {
+            let short_task = &remote_task_id[..8.min(remote_task_id.len())];
+            let branch = format!("helix-delegate-{}", short_task);
+            let dir_for_push = local_working_dir.clone();
+            let sha_for_push = snapshot.commit_sha.clone();
+            let branch_for_push = branch.clone();
+            tokio::task::spawn_blocking(move || {
+                push_ephemeral_branch(&dir_for_push, "origin", &sha_for_push, &branch_for_push)
+            })
+            .await
+            .map_err(|e| format!("Git push task panicked: {}", e))??;
+
+            git_cleanup.remote_branch = Some(("origin".to_string(), branch.clone()));
+            RemoteSyncSpec::GitRemote {
+                remote: Some("origin".to_string()),
+                branch,
+                commit_sha: Some(snapshot.commit_sha),
+            }
+        }
+    };
+
+    // Connect to peer /api/events WS BEFORE dispatching POST /api/worker/tasks
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let ws_url = match request_ws_ticket(
+        &http_client,
+        &conn.peer_url,
+        &conn.peer_token,
+        conn.peer_device_id.as_deref(),
+    )
+    .await?
+    {
+        Some(ticket) => build_peer_events_ws_url_with_ticket(&conn.peer_url, &ticket)?,
+        None => build_peer_events_ws_url(
+            &conn.peer_url,
+            Some(&conn.peer_token),
+            conn.peer_device_id.as_deref(),
+        )?,
+    };
+
+    let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| {
+        format!(
+            "Failed to connect to peer events WebSocket on '{}': {}",
+            node.name, e
+        )
+    })?;
+
+    let requested_perm_mode = if input.auto_approve {
+        PERMISSION_MODE_ALLOW_ALL
+    } else {
+        PERMISSION_MODE_ASK
+    };
+    let effective_perm_mode = clamp_permission_mode(requested_perm_mode, &node.max_permission_mode);
+
+    let effective_agent_id = input
+        .agent_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or(conn.remote_agent_connection_id)
+        .or_else(|| node.default_agent_connection_id.clone());
+
+    let effective_use_worktree =
+        input.use_worktree || !matches!(sync_spec, RemoteSyncSpec::None);
+
+    let spec = RemoteTaskSpec {
+        remote_task_id: remote_task_id.to_string(),
+        run_id: String::new(),
+        task_id: remote_task_id.to_string(),
+        task_key: "DELEGATE".to_string(),
+        title: base_title,
+        prompt: input.prompt.clone(),
+        working_dir: conn.remote_working_dir,
+        sync: sync_spec,
+        use_worktree: effective_use_worktree,
+        agent_connection_id: effective_agent_id,
+        config_options: input.config_options.clone(),
+        coordinator_mcp_url: String::new(),
+        coordinator_mcp_token: String::new(),
+        mcp_via_ws: false,
+        auto_approve: effective_perm_mode == PERMISSION_MODE_ALLOW_ALL,
+        max_permission_mode: Some(node.max_permission_mode.clone()),
+        max_continuations: 0,
+        keep_alive: input.keep_alive,
+    };
+
+    let dispatch_url = format!("{}/api/worker/tasks", conn.peer_url);
+    let mut req = http_client
+        .post(&dispatch_url)
+        .header("Authorization", format!("Bearer {}", conn.peer_token))
+        .json(&spec);
+    if let Some(ref dev_id) = conn.peer_device_id {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "Failed to dispatch delegated task to peer '{}' ({}): {}",
+            node.name, dispatch_url, e
+        )
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Peer '{}' rejected remote task dispatch (HTTP {}): {}",
+            node.name, status, body
+        ));
+    }
+    let _ = resp.json::<RemoteTaskAccepted>().await;
+
+    // Stream events until worker:finished
+    let mut accumulated_text = String::new();
+    let mut finished_status = "failed".to_string();
+    let mut finished_error: Option<String> = None;
+    let mut remote_session_id: Option<String> = None;
+    let mut remote_working_dir: Option<String> = None;
+
+    let (_, mut ws_rx) = ws_stream.split();
+    while let Some(msg_res) = ws_rx.next().await {
+        match msg_res {
+            Ok(WsMessage::Text(text)) => {
+                let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                if payload.get("remoteTaskId").and_then(|v| v.as_str()) != Some(remote_task_id) {
+                    continue;
+                }
+
+                match event_name {
+                    "worker:chunk" => {
+                        let kind = payload
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("text");
+                        let delta = payload.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                        if !delta.is_empty() {
+                            if kind == "thought" {
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "prompt-update",
+                                        json!({
+                                            "session_id": child_session.id,
+                                            "type": "thoughtDelta",
+                                            "delta": delta,
+                                        }),
+                                    );
+                                }
+                            } else {
+                                accumulated_text.push_str(delta);
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "prompt-update",
+                                        json!({
+                                            "session_id": child_session.id,
+                                            "type": "delta",
+                                            "delta": delta,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "worker:tool_call" => {
+                        if let Some(ref s) = sink {
+                            s.emit(
+                                "prompt-update",
+                                json!({
+                                    "session_id": child_session.id,
+                                    "type": "toolCall",
+                                    "toolCallId": payload.get("toolCallId"),
+                                    "title": payload.get("title"),
+                                    "name": payload.get("name"),
+                                    "status": payload.get("status"),
+                                    "kind": payload.get("kind"),
+                                    "command": payload.get("command"),
+                                    "output": payload.get("output"),
+                                }),
+                            );
+                        }
+                    }
+                    "worker:finished" => {
+                        finished_status = payload
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("completed")
+                            .to_string();
+                        finished_error = payload
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        remote_session_id = payload
+                            .get("remoteSessionId")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        remote_working_dir = payload
+                            .get("remoteWorkingDir")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        if let Some(ref s) = sink {
+                            s.emit(
+                                "prompt-update",
+                                json!({
+                                    "session_id": child_session.id,
+                                    "type": "done",
+                                }),
+                            );
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(WsMessage::Close(_)) => break,
+            Ok(_) => {}
+            Err(e) => {
+                if finished_error.is_none() {
+                    finished_error = Some(format!(
+                        "Lost connection to peer '{}' events stream: {}",
+                        node.name, e
+                    ));
+                }
+                break;
+            }
+        }
+    }
+
+    if !accumulated_text.trim().is_empty() {
+        let _ = service::create_message(
+            db,
+            child_session.id.clone(),
+            "assistant".to_string(),
+            accumulated_text.clone(),
+            None,
+        )
+        .await;
+    }
+
+    git_cleanup.cleanup_now().await;
+
+    Ok(DelegateRemoteTaskResult {
+        session_id: child_session.id,
+        remote_task_id: remote_task_id.to_string(),
+        node_id: node.id.clone(),
+        node_name: node.name.clone(),
+        node_kind: node.kind.clone(),
+        status: finished_status,
+        error: finished_error,
+        keep_alive: input.keep_alive,
+        remote_session_id,
+        remote_working_dir,
+        output: accumulated_text,
+    })
+}

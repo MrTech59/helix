@@ -20,8 +20,8 @@ pub use super::executor::{
     bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task, poll_container_health,
     resolve_effective_target_node_id, select_worker_executor, select_worker_executor_for_task,
     EphemeralContainerExecutor, LocalWorkerExecutor, PeerStreamBridgeState,
-    RemoteHelixWorkerExecutor, RemotePeerOverride, WorkerExecContext, WorkerExecOutcome,
-    WorkerExecutor,
+    RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor, WorkerExecContext,
+    WorkerExecOutcome, WorkerExecutor,
 };
 
 use super::{

@@ -119,7 +119,7 @@ import TeamworkSetupPanel, {
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
-import DelegateModal from "./DelegateModal";
+import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
 import { DiffReviewPanel } from "./DiffReviewPanel";
 import SessionSourceControlChips, {
   notifySessionSourceControlLinksChanged,
@@ -393,11 +393,9 @@ interface SessionViewProps {
   onTileHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   settings?: AppSettings;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
-  onDelegateToAgent?: (opts: {
-    agentConnectionId: string;
-    prompt: string;
-    useWorktree: boolean;
-  }) => Promise<void>;
+  onDelegateToAgent?: (
+    opts: DelegateTaskOptions,
+  ) => Promise<import("../types").DelegateRemoteTaskResult | void>;
   onBtwQuestion?: (opts: {
     question: string;
     agentConnectionId: string | null;

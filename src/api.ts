@@ -80,6 +80,7 @@ import type {
   Skill,
   SkillScope,
   SourceControlConfig,
+  SshWorkerConfig,
   StartTeamworkRunInput,
   SubagentActivitySnapshot,
   SwarmMemberSnapshot,
@@ -97,6 +98,8 @@ import type {
   WorkerCapabilities,
   WorkerNode,
   WorkerNodeProbeResult,
+  DelegateRemoteTaskInput,
+  DelegateRemoteTaskResult,
   Transport,
   UpdateTeamworkTaskPatch,
   UpsertTeamworkTaskInput,
@@ -1600,7 +1603,26 @@ export const generateCustomTheme = (
   input: GenerateCustomThemeInput,
 ): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });
 
-// Worker Nodes (Distributed / Multi-OS / Container Workers)
+// Worker Nodes (Distributed / Multi-OS / Container / SSH Workers)
+export type { SshWorkerConfig };
+
+export const createSshWorkerNode = (params: {
+  name: string;
+  sshConfig: SshWorkerConfig;
+  authToken?: string | null;
+  labels?: string[];
+  enabled?: boolean;
+}): Promise<WorkerNode> =>
+  createWorkerNode({
+    name: params.name,
+    kind: "ssh_remote",
+    url: "",
+    authToken: params.authToken ?? null,
+    labels: params.labels ?? [],
+    configJson: JSON.stringify(params.sshConfig),
+    enabled: params.enabled ?? true,
+  });
+
 export const listWorkerNodes = (): Promise<WorkerNode[]> =>
   invoke("list_worker_nodes");
 
@@ -1649,3 +1671,8 @@ export const setCoordinatorAdvertiseUrl = (
   url: string | null,
 ): Promise<string | null> =>
   invoke("set_coordinator_advertise_url", { url: url ?? null });
+
+export const delegateRemoteTask = (
+  input: DelegateRemoteTaskInput,
+): Promise<DelegateRemoteTaskResult> =>
+  invoke("delegate_remote_task", { input });

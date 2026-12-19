@@ -188,6 +188,7 @@ pub struct AcpSessionManager {
     pub task_tokens: Arc<crate::worker::tokens::TaskTokenRegistry>,
     pub active_worker_containers:
         Arc<TokioMutex<HashMap<String, crate::worker::ActiveWorkerContainer>>>,
+    pub ssh_tunnels: Arc<crate::worker::SshTunnelManager>,
 }
 
 impl Default for AcpSessionManager {
@@ -231,6 +232,7 @@ impl Default for AcpSessionManager {
             attachment_store: Arc::new(crate::attachments::AttachmentStore::default()),
             task_tokens: Arc::new(crate::worker::tokens::TaskTokenRegistry::default()),
             active_worker_containers: Arc::new(TokioMutex::new(HashMap::new())),
+            ssh_tunnels: Arc::new(crate::worker::SshTunnelManager::default()),
         }
     }
 }
@@ -3546,6 +3548,51 @@ pub fn pick_allow_option_id(options: &[PermissionOption]) -> Option<String> {
     options.first().map(|o| o.option_id.clone())
 }
 
+pub fn pick_reject_option_id(options: &[PermissionOption]) -> Option<String> {
+    if let Some(opt) = options.iter().find(|o| {
+        o.kind
+            .as_deref()
+            .map(|k| {
+                let low = k.to_ascii_lowercase();
+                low.starts_with("reject") || low.starts_with("deny")
+            })
+            .unwrap_or(false)
+    }) {
+        return Some(opt.option_id.clone());
+    }
+    if let Some(opt) = options.iter().find(|o| {
+        let id = o.option_id.to_ascii_lowercase();
+        let name = o.name.to_ascii_lowercase();
+        id.contains("reject")
+            || id.contains("deny")
+            || name.contains("reject")
+            || name.contains("deny")
+    }) {
+        return Some(opt.option_id.clone());
+    }
+    None
+}
+
+pub fn is_read_only_tool(kind: Option<&str>, tool_name: &str) -> bool {
+    if let Some(k) = kind.map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(k.as_str(), "read" | "search" | "fetch" | "think") {
+            return true;
+        }
+        if matches!(k.as_str(), "edit" | "delete" | "move" | "execute" | "write") {
+            return false;
+        }
+    }
+    let low = tool_name.trim().to_ascii_lowercase();
+    low.starts_with("read")
+        || low.starts_with("list")
+        || low.starts_with("find")
+        || low.starts_with("search")
+        || low.starts_with("grep")
+        || low.starts_with("get_")
+        || low.contains("read_file")
+        || low.contains("list_dir")
+}
+
 pub async fn list_permission_rules(
     db: &Db,
     project_id: Option<String>,
@@ -5189,6 +5236,7 @@ pub async fn send_prompt(
                 let tool_key = tool_name.clone().unwrap_or_else(|| title.clone());
 
                 let mut auto_reason: Option<&'static str> = None;
+                let mut deny_reason: Option<&'static str> = None;
                 if let Some(ref pid) = project_id_perm {
                     if let Ok(Some((policy,))) = query_as::<_, (String,)>(
                         "SELECT permission_policy FROM projects WHERE id = ?",
@@ -5197,12 +5245,48 @@ pub async fn send_prompt(
                     .fetch_optional(&db_pool)
                     .await
                     {
-                        if policy == "allow_all" {
-                            auto_reason = Some("project policy (allow_all)");
+                        match policy.as_str() {
+                            "allow_all" => {
+                                auto_reason = Some("project policy (allow_all)");
+                            }
+                            "deny_all" => {
+                                deny_reason = Some("project policy (deny_all)");
+                            }
+                            "read_only" => {
+                                if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                    auto_reason = Some("project policy (read_only)");
+                                } else {
+                                    deny_reason = Some("project policy (read_only)");
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
                     auto_reason = Some("quick chat policy (allow_all)");
+                }
+                if let Some(reason) = deny_reason {
+                    emit_console(
+                        sink_perm.as_ref(),
+                        Some(&console_logs_perm),
+                        &session_id_perm,
+                        "warn",
+                        Some(tool_key.clone()),
+                        format!("Auto-denied {} ({})", tool_key, reason),
+                    );
+                    if let Some(reject_opt_id) = pick_reject_option_id(&parsed.options) {
+                        return Ok(serde_json::json!({
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": reject_opt_id
+                            }
+                        }));
+                    }
+                    return Ok(serde_json::json!({
+                        "outcome": {
+                            "outcome": "cancelled"
+                        }
+                    }));
                 }
                 if auto_reason.is_none()
                     && session_allow_all.lock().await.contains(&session_id_perm)
@@ -12206,4 +12290,13 @@ pub async fn set_coordinator_advertise_url(
     url: Option<String>,
 ) -> Result<Option<String>, String> {
     crate::worker_nodes::set_coordinator_advertise_url(db, url).await
+}
+
+pub async fn delegate_remote_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    input: crate::worker::DelegateRemoteTaskInput,
+) -> Result<crate::worker::DelegateRemoteTaskResult, String> {
+    crate::worker::delegate_remote_task(sink, db, acp_manager, input).await
 }

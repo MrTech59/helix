@@ -367,6 +367,8 @@ async fn remote_helix_worker_executor_dispatches_snapshots_streams_and_completes
             auth_token: Some(paired.token),
             device_id: Some(paired.device_id),
             pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec!["linux".to_string()],
             default_agent_connection_id: Some(peer_agent.id.clone()),
             config_json: "{}".to_string(),

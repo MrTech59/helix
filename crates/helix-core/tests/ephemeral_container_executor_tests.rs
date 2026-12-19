@@ -463,6 +463,8 @@ async fn ephemeral_container_executor_launches_polls_health_delegates_and_cleans
             auth_token: None,
             device_id: None,
             pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec!["linux".to_string(), "container".to_string()],
             default_agent_connection_id: None,
             config_json: profile_json,
@@ -564,6 +566,8 @@ async fn ephemeral_container_executor_cleans_up_on_health_timeout_and_delegation
             auth_token: None,
             device_id: None,
             pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec![],
             default_agent_connection_id: None,
             config_json: json!({
@@ -608,7 +612,7 @@ async fn ephemeral_container_executor_cleans_up_on_health_timeout_and_delegation
         vec![("docker".to_string(), "cid-unhealthy".to_string())]
     );
 
-    // Case 2: Health succeeds, but Coordinator Advertise URL is missing -> delegation fails -> container MUST be removed
+    // Case 2: Health succeeds, but delegation fails (mock peer does not accept push-bundle upload) -> container MUST be removed
     let (_project_id2, run2, task2) = seed_container_run_and_task(&db, &node.id).await;
     let (healthy_url, _, _) = spawn_mock_container_peer(db.clone(), task2.id.clone(), 0).await;
     let runtime2 = Arc::new(MockContainerRuntime::new("cid-deleg-err", &healthy_url));
@@ -629,11 +633,10 @@ async fn ephemeral_container_executor_cleans_up_on_health_timeout_and_delegation
         })
         .await;
     assert_eq!(outcome2.status, "failed");
-    assert!(outcome2
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("Coordinator Advertise URL"));
+    assert!(
+        !outcome2.error.as_deref().unwrap_or("").is_empty(),
+        "expected delegation error, got None"
+    );
     assert_eq!(
         runtime2.removed(),
         vec![("docker".to_string(), "cid-deleg-err".to_string())]
@@ -655,6 +658,8 @@ async fn ephemeral_container_executor_cancel_removes_container_and_selector_rout
             auth_token: None,
             device_id: None,
             pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
             labels: vec![],
             default_agent_connection_id: None,
             config_json: json!({

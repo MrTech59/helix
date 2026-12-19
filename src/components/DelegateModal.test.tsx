@@ -1,0 +1,183 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import DelegateModal from "./DelegateModal";
+import type {
+  AgentConnection,
+  DelegateRemoteTaskResult,
+  WorkerNode,
+} from "../types";
+
+vi.mock("../api", () => ({
+  listWorkerNodes: vi.fn().mockResolvedValue([]),
+}));
+
+const sampleAgents: AgentConnection[] = [
+  {
+    id: "agent-1",
+    name: "Claude Code",
+    transport: "stdio",
+    config: JSON.stringify({ command: "claude-code-acp" }),
+    is_default: true,
+    default_config_options: "{}",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const sampleWorkerNodes: WorkerNode[] = [
+  {
+    id: "node-remote",
+    name: "Build Linux",
+    kind: "remote_helix",
+    url: "http://10.0.0.5:8765",
+    hasToken: true,
+    labels: ["linux"],
+    configJson: "{}",
+    enabled: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "node-ssh",
+    name: "Proxmox Dev",
+    kind: "ssh_remote",
+    url: "ssh://dev@10.0.0.8",
+    hasToken: false,
+    labels: [],
+    configJson: JSON.stringify({ destination: "dev@10.0.0.8" }),
+    enabled: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "node-disabled",
+    name: "Disabled Box",
+    kind: "remote_helix",
+    url: "http://10.0.0.9:8765",
+    hasToken: false,
+    labels: [],
+    configJson: "{}",
+    enabled: false,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+];
+
+describe("DelegateModal", () => {
+  it("delegates locally by default and closes on completion", async () => {
+    const user = userEvent.setup();
+    const onDelegate = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    render(
+      <DelegateModal
+        agents={sampleAgents}
+        defaultAgentId="agent-1"
+        hasProject={true}
+        workerNodes={sampleWorkerNodes}
+        onDelegate={onDelegate}
+        onClose={onClose}
+      />,
+    );
+
+    // Keep-alive toggle should not be shown for Local execution
+    expect(
+      screen.queryByLabelText(/Keep remote session alive/i),
+    ).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Task Prompt"), "Run local tests");
+    await user.click(
+      screen.getByRole("button", { name: "Launch delegated session" }),
+    );
+
+    await waitFor(() => {
+      expect(onDelegate).toHaveBeenCalledWith({
+        agentConnectionId: "agent-1",
+        prompt: "Run local tests",
+        useWorktree: true,
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("allows targeting an enabled WorkerNode, toggling keep-alive, and displays remote session info on completion", async () => {
+    const user = userEvent.setup();
+    const remoteResult: DelegateRemoteTaskResult = {
+      sessionId: "local-mirror-1",
+      remoteTaskId: "rt-keep-99",
+      nodeId: "node-ssh",
+      nodeName: "Proxmox Dev",
+      nodeKind: "ssh_remote",
+      status: "completed",
+      error: null,
+      keepAlive: true,
+      remoteSessionId: "remote-sess-abc",
+      remoteWorkingDir: "/home/dev/repo/.helix-worktrees/remote-rt-keep-99",
+      output: "All checks passed remotely.",
+    };
+    const onDelegate = vi.fn().mockResolvedValue(remoteResult);
+    const onClose = vi.fn();
+
+    render(
+      <DelegateModal
+        agents={sampleAgents}
+        defaultAgentId="agent-1"
+        hasProject={true}
+        workerNodes={sampleWorkerNodes}
+        onDelegate={onDelegate}
+        onClose={onClose}
+      />,
+    );
+
+    // Open Execution Target dropdown
+    await user.click(screen.getByRole("button", { name: "Execution Target" }));
+
+    // Disabled node must not appear; enabled nodes must appear
+    expect(screen.queryByText(/Disabled Box/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Build Linux \(Remote Helix\)/)).toBeInTheDocument();
+
+    // Select the SSH remote node
+    await user.click(screen.getByText(/Proxmox Dev \(SSH Tunnel\)/));
+
+    // Toggle "Keep remote session alive"
+    const keepAliveCheckbox = screen.getByLabelText(
+      /Keep remote session alive/i,
+    );
+    expect(keepAliveCheckbox).not.toBeChecked();
+    await user.click(keepAliveCheckbox);
+    expect(keepAliveCheckbox).toBeChecked();
+
+    await user.type(
+      screen.getByLabelText("Task Prompt"),
+      "Run remote build and keep session open",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Dispatch to remote worker" }),
+    );
+
+    await waitFor(() => {
+      expect(onDelegate).toHaveBeenCalledWith({
+        agentConnectionId: "",
+        prompt: "Run remote build and keep session open",
+        useWorktree: true,
+        targetNodeId: "node-ssh",
+        keepAlive: true,
+      });
+    });
+
+    // Modal stays open to display remote session info
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("remote-delegate-result")).toBeInTheDocument();
+    expect(screen.getByTestId("remote-session-id")).toHaveTextContent(
+      "remote-sess-abc",
+    );
+    expect(screen.getByTestId("remote-working-dir")).toHaveTextContent(
+      "/home/dev/repo/.helix-worktrees/remote-rt-keep-99",
+    );
+    expect(screen.getByText(/All checks passed remotely\./)).toBeInTheDocument();
+
+    // Clicking Done closes the modal
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sqlx::query;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -16,11 +16,13 @@ use crate::service::{self, AcpSessionManager};
 use crate::worker::{
     self, sanitize_container_name, ActiveWorkerContainer, CliContainerRuntime,
     ContainerLaunchRequest, ContainerProfileConfig, ContainerRuntime, RemoteSyncSpec,
-    RemoteTaskAccepted, RemoteTaskSpec,
+    RemoteTaskAccepted, RemoteTaskSpec, SshTunnelManager, SshWorkerConfig,
 };
 use crate::worker_nodes::{
-    self, ProjectNodeMapping, SYNC_STRATEGY_GIT_BUNDLE, SYNC_STRATEGY_NONE,
-    WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_REMOTE_HELIX,
+    self, clamp_permission_mode, pin_worker_node_environment_id, verify_environment_id,
+    ProjectNodeMapping, PERMISSION_MODE_ALLOW_ALL, PERMISSION_MODE_ASK, SYNC_STRATEGY_GIT_BUNDLE,
+    SYNC_STRATEGY_NONE, WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_REMOTE_HELIX,
+    WORKER_KIND_SSH_REMOTE,
 };
 
 use super::engine::{build_worker_prompt, mark_task_failed};
@@ -103,6 +105,9 @@ pub async fn select_worker_executor_for_task(
         Some(node_id) => match worker_nodes::get_worker_node(db, &node_id).await {
             Ok(node) if node.kind == WORKER_KIND_CONTAINER_PROFILE => {
                 Arc::new(EphemeralContainerExecutor::new(node_id))
+            }
+            Ok(node) if node.kind == WORKER_KIND_SSH_REMOTE => {
+                Arc::new(SshRemoteWorkerExecutor::new(node_id))
             }
             _ => Arc::new(RemoteHelixWorkerExecutor::new(node_id)),
         },
@@ -468,12 +473,76 @@ pub fn build_peer_events_ws_url(
     Ok(url.to_string())
 }
 
+/// Convert an HTTP(S) base URL to a WebSocket `/api/events` URL using a single-use WS upgrade ticket.
+pub fn build_peer_events_ws_url_with_ticket(base_url: &str, ticket: &str) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{}", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{}", rest)
+    } else {
+        return Err(format!(
+            "Unsupported worker node URL scheme (expected http:// or https://): {}",
+            base_url
+        ));
+    };
+
+    let mut url = url::Url::parse(&format!("{}/api/events", ws_base))
+        .map_err(|e| format!("Invalid peer WebSocket URL: {}", e))?;
+    url.query_pairs_mut().append_pair("ticket", ticket.trim());
+    Ok(url.to_string())
+}
+
+async fn request_peer_ws_ticket(
+    client: &reqwest::Client,
+    peer_url: &str,
+    peer_token: &str,
+    peer_device_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let ticket_url = format!("{}/api/auth/ws-ticket", peer_url.trim_end_matches('/'));
+    let mut req = client
+        .post(&ticket_url)
+        .header("Authorization", format!("Bearer {}", peer_token));
+    if let Some(dev_id) = peer_device_id {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to request WS ticket from {}: {}", ticket_url, e))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Peer WS ticket request failed (HTTP {}): {}",
+            status, body
+        ));
+    }
+    let json_val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid WS ticket response: {}", e))?;
+    let ticket = json_val
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Peer WS ticket response missing 'ticket' field".to_string())?;
+    Ok(Some(ticket))
+}
+
 #[derive(Debug, Default)]
 pub struct PeerStreamBridgeState {
     pub accumulated_text: String,
     pub finished: bool,
     pub finished_status: Option<String>,
     pub finished_error: Option<String>,
+    pub remote_session_id: Option<String>,
+    pub remote_working_dir: Option<String>,
 }
 
 /// Bridge a single JSON message from a peer's `/api/events` WebSocket into coordinator
@@ -695,6 +764,16 @@ pub async fn bridge_peer_worker_event(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
+            state.remote_session_id = payload
+                .get("remoteSessionId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string());
+            state.remote_working_dir = payload
+                .get("remoteWorkingDir")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string());
 
             emit_worker_stream(
                 sink,
@@ -709,6 +788,8 @@ pub async fn bridge_peer_worker_event(
                     "status": state.finished_status,
                     "error": state.finished_error,
                     "durationMs": payload.get("durationMs"),
+                    "remoteSessionId": state.remote_session_id,
+                    "remoteWorkingDir": state.remote_working_dir,
                 }),
             );
             if let Some(s) = sink {
@@ -724,6 +805,30 @@ pub async fn bridge_peer_worker_event(
         }
         _ => false,
     }
+}
+
+fn parse_ws_mcp_request(raw_msg: &str, expected_remote_task_id: &str) -> Option<(String, String)> {
+    let envelope = serde_json::from_str::<Value>(raw_msg).ok()?;
+    if envelope.get("event").and_then(|v| v.as_str()) != Some("worker:mcp_request") {
+        return None;
+    }
+    let payload = envelope.get("payload")?;
+    let msg_remote_id = payload.get("remoteTaskId").and_then(|v| v.as_str())?;
+    if msg_remote_id != expected_remote_task_id {
+        return None;
+    }
+    let request_id = payload
+        .get("requestId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let body = match payload.get("body") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+        None => return None,
+    };
+    Some((request_id, body))
 }
 
 #[async_trait]
@@ -762,7 +867,9 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             };
         }
         let kind_allowed = node.kind == WORKER_KIND_REMOTE_HELIX
-            || (self.peer_override.is_some() && node.kind == WORKER_KIND_CONTAINER_PROFILE);
+            || (self.peer_override.is_some()
+                && (node.kind == WORKER_KIND_CONTAINER_PROFILE
+                    || node.kind == WORKER_KIND_SSH_REMOTE));
         if !kind_allowed {
             let msg = format!(
                 "Worker node '{}' has unsupported kind '{}' for remote execution.",
@@ -880,16 +987,89 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             }
         };
 
-        // 3. Resolve coordinator advertise URL
-        let Some(coord_url) = worker_nodes::resolve_coordinator_advertise_url(&db).await else {
-            let msg = "Coordinator Advertise URL is not configured — set it in Settings → Worker Nodes so remote workers can reach Teamwork MCP and Git Bundle endpoints.".to_string();
-            let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
-            return WorkerExecOutcome {
-                task_id: task.id,
-                status: "failed".to_string(),
-                error: Some(msg),
-            };
+        // 3. Resolve optional coordinator advertise URL.
+        // When unset/empty, use NAT-friendly push-based git bundles and WS-proxied Teamwork MCP.
+        let coord_url = worker_nodes::resolve_coordinator_advertise_url(&db).await;
+        let use_ws_mcp = coord_url.is_none();
+
+        // 3b. Verify / pin persistent environment_id before creating mirror session or dispatching
+        let http_client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let err = format!("Failed to build HTTP client: {}", e);
+                let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err.clone()).await;
+                return WorkerExecOutcome {
+                    task_id: task.id,
+                    status: "failed".to_string(),
+                    error: Some(err),
+                };
+            }
         };
+
+        if self.peer_override.is_none() {
+            let health_url = format!("{}/api/health", peer_url);
+            match http_client.get(&health_url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let reported_env_id = resp
+                        .json::<Value>()
+                        .await
+                        .ok()
+                        .and_then(|v| {
+                            v.get("environmentId")
+                                .and_then(|e| e.as_str())
+                                .map(|s| s.to_string())
+                        });
+                    match verify_environment_id(
+                        &node.name,
+                        node.environment_id.as_deref(),
+                        reported_env_id.as_deref(),
+                    ) {
+                        Ok(Some(new_env_id)) => {
+                            let _ = pin_worker_node_environment_id(&db, &node.id, &new_env_id).await;
+                        }
+                        Ok(None) => {}
+                        Err(mismatch_err) => {
+                            let _ =
+                                mark_task_failed(&db, sink.as_ref(), &task.id, mismatch_err.clone())
+                                    .await;
+                            return WorkerExecOutcome {
+                                task_id: task.id,
+                                status: "failed".to_string(),
+                                error: Some(mismatch_err),
+                            };
+                        }
+                    }
+                }
+                Ok(resp) => {
+                    let msg = format!(
+                        "Peer '{}' health check failed before dispatch (HTTP {}).",
+                        node.name,
+                        resp.status()
+                    );
+                    let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
+                    return WorkerExecOutcome {
+                        task_id: task.id,
+                        status: "failed".to_string(),
+                        error: Some(msg),
+                    };
+                }
+                Err(e) => {
+                    let msg = format!(
+                        "Failed to reach peer '{}' health endpoint ({}): {}",
+                        node.name, health_url, e
+                    );
+                    let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
+                    return WorkerExecOutcome {
+                        task_id: task.id,
+                        status: "failed".to_string(),
+                        error: Some(msg),
+                    };
+                }
+            }
+        }
 
         // 4. Create local mirror child session & persist remote_task_id + resolved_os
         let child_title = format!("[{}] {} ({})", task.task_key, task.title, node.name);
@@ -967,15 +1147,71 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             cleanup_guard.snapshot_ref = snapshot.snapshot_ref.clone();
 
             if mapping.sync_strategy == SYNC_STRATEGY_GIT_BUNDLE {
-                let bundle_url = format!(
-                    "{}/api/teamwork/runs/{}/bundle?ref={}",
-                    coord_url, run.id, snapshot.commit_sha
-                );
-                Ok(RemoteSyncSpec::GitBundle {
-                    bundle_url,
-                    bundle_token: task_token.clone(),
-                    commit_sha: Some(snapshot.commit_sha),
-                })
+                if let Some(ref base_coord_url) = coord_url {
+                    let bundle_url = format!(
+                        "{}/api/teamwork/runs/{}/bundle?ref={}",
+                        base_coord_url, run.id, snapshot.commit_sha
+                    );
+                    Ok(RemoteSyncSpec::GitBundle {
+                        bundle_url,
+                        bundle_token: task_token.clone(),
+                        commit_sha: Some(snapshot.commit_sha),
+                    })
+                } else {
+                    // NAT-friendly push-based git bundle upload directly to peer
+                    let dir_for_bundle = local_working_dir.clone();
+                    let sha_for_bundle = snapshot.commit_sha.clone();
+                    let (_sha, bundle_bytes) = tokio::task::spawn_blocking(move || {
+                        worker::create_git_bundle_bytes(&dir_for_bundle, &sha_for_bundle)
+                    })
+                    .await
+                    .map_err(|e| format!("Git bundle creation task panicked: {}", e))??;
+
+                    let upload_url = format!(
+                        "{}/api/worker/tasks/{}/bundle",
+                        peer_url, remote_task_id
+                    );
+                    let upload_client = reqwest::Client::builder()
+                        .timeout(Duration::from_secs(120))
+                        .build()
+                        .map_err(|e| format!("Failed to build bundle upload HTTP client: {}", e))?;
+                    let mut upload_req = upload_client
+                        .post(&upload_url)
+                        .header("Authorization", format!("Bearer {}", peer_token))
+                        .header("Content-Type", "application/octet-stream")
+                        .body(bundle_bytes);
+                    if let Some(ref dev_id) = peer_device_id {
+                        upload_req = upload_req.header("X-Helix-Device-Id", dev_id);
+                    }
+                    let upload_resp = upload_req.send().await.map_err(|e| {
+                        format!(
+                            "Failed to push git bundle to peer '{}' ({}): {}",
+                            node.name, upload_url, e
+                        )
+                    })?;
+                    if !upload_resp.status().is_success() {
+                        let status = upload_resp.status();
+                        let body = upload_resp.text().await.unwrap_or_default();
+                        return Err(format!(
+                            "Peer '{}' rejected git bundle upload (HTTP {}): {}",
+                            node.name, status, body
+                        ));
+                    }
+                    let bundle_id = upload_resp
+                        .json::<Value>()
+                        .await
+                        .ok()
+                        .and_then(|v| {
+                            v.get("bundleId")
+                                .and_then(|b| b.as_str())
+                                .map(|s| s.to_string())
+                        });
+
+                    Ok(RemoteSyncSpec::GitBundlePush {
+                        bundle_id,
+                        commit_sha: Some(snapshot.commit_sha),
+                    })
+                }
             } else {
                 // Default: git_remote
                 let short_run = &run.id[..6.min(run.id.len())];
@@ -1020,11 +1256,24 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
         };
 
         // 7. Connect to peer /api/events WebSocket BEFORE dispatching POST /api/worker/tasks
-        let ws_url = match build_peer_events_ws_url(
+        // Prefer a single-use short-lived WS ticket; fall back to legacy query auth only on HTTP 404.
+        let ws_url = match request_peer_ws_ticket(
+            &http_client,
             &peer_url,
-            Some(&peer_token),
+            &peer_token,
             peer_device_id.as_deref(),
-        ) {
+        )
+        .await
+        {
+            Ok(Some(ticket)) => build_peer_events_ws_url_with_ticket(&peer_url, &ticket),
+            Ok(None) => build_peer_events_ws_url(
+                &peer_url,
+                Some(&peer_token),
+                peer_device_id.as_deref(),
+            ),
+            Err(err) => Err(err),
+        };
+        let ws_url = match ws_url {
             Ok(u) => u,
             Err(err) => {
                 cleanup_guard.cleanup_now().await;
@@ -1037,7 +1286,7 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             }
         };
 
-        let mut ws_stream = match tokio_tungstenite::connect_async(&ws_url).await {
+        let ws_stream = match tokio_tungstenite::connect_async(&ws_url).await {
             Ok((stream, _)) => stream,
             Err(e) => {
                 let err = format!(
@@ -1068,6 +1317,19 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             task.max_retries.clamp(0, 10)
         } as usize;
 
+        let requested_perm_mode = if cfg.auto_approve_workers {
+            PERMISSION_MODE_ALLOW_ALL
+        } else {
+            PERMISSION_MODE_ASK
+        };
+        let effective_perm_mode =
+            clamp_permission_mode(requested_perm_mode, &node.max_permission_mode);
+
+        let coordinator_mcp_url = match coord_url {
+            Some(ref base) => format!("{}/api/teamwork/mcp/run/{}/task/{}", base, run.id, task.id),
+            None => String::new(),
+        };
+
         let spec = RemoteTaskSpec {
             remote_task_id: remote_task_id.clone(),
             run_id: run.id.clone(),
@@ -1080,32 +1342,16 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             use_worktree: task.use_worktree || mapping.sync_strategy != SYNC_STRATEGY_NONE,
             agent_connection_id: remote_agent_id,
             config_options: effective_config_options,
-            coordinator_mcp_url: format!(
-                "{}/api/teamwork/mcp/run/{}/task/{}",
-                coord_url, run.id, task.id
-            ),
+            coordinator_mcp_url,
             coordinator_mcp_token: task_token.clone(),
-            auto_approve: cfg.auto_approve_workers,
+            mcp_via_ws: use_ws_mcp,
+            auto_approve: effective_perm_mode == PERMISSION_MODE_ALLOW_ALL,
+            max_permission_mode: Some(node.max_permission_mode.clone()),
             max_continuations,
+            keep_alive: false,
         };
 
         let dispatch_url = format!("{}/api/worker/tasks", peer_url);
-        let http_client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let err = format!("Failed to build HTTP client: {}", e);
-                cleanup_guard.cleanup_now().await;
-                let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err.clone()).await;
-                return WorkerExecOutcome {
-                    task_id: task.id,
-                    status: "failed".to_string(),
-                    error: Some(err),
-                };
-            }
-        };
 
         let mut req = http_client
             .post(&dispatch_url)
@@ -1150,11 +1396,71 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             }
         }
 
-        // 9. Stream peer events until worker:finished or WS closes
+        // 9. Stream peer events (and proxy WS MCP requests) until worker:finished or WS closes
+        let (mut ws_sink, mut ws_rx) = ws_stream.split();
+        let (ws_out_tx, mut ws_out_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
+        let ws_writer_handle = tokio::spawn(async move {
+            while let Some(msg) = ws_out_rx.recv().await {
+                if ws_sink.send(msg).await.is_err() {
+                    break;
+                }
+            }
+        });
+
         let mut bridge_state = PeerStreamBridgeState::default();
-        while let Some(msg_res) = ws_stream.next().await {
+        while let Some(msg_res) = ws_rx.next().await {
             match msg_res {
                 Ok(WsMessage::Text(text)) => {
+                    if let Some((request_id, body_str)) =
+                        parse_ws_mcp_request(text.as_str(), &remote_task_id)
+                    {
+                        let db_mcp = db.clone();
+                        let sink_mcp = sink.clone();
+                        let acp_mcp = acp_manager.clone();
+                        let run_id_mcp = run.id.clone();
+                        let task_id_mcp = task.id.clone();
+                        let remote_task_id_mcp = remote_task_id.clone();
+                        let task_token_mcp = task_token.clone();
+                        let ws_tx = ws_out_tx.clone();
+                        tokio::spawn(async move {
+                            let response_envelope = if acp_mcp
+                                .task_tokens
+                                .verify_for_task(&task_token_mcp, &run_id_mcp, &task_id_mcp)
+                                .await
+                            {
+                                let resp_json = super::mcp::handle_worker_mcp_jsonrpc(
+                                    &db_mcp,
+                                    sink_mcp.as_ref(),
+                                    Some(acp_mcp),
+                                    &run_id_mcp,
+                                    &task_id_mcp,
+                                    body_str.as_bytes(),
+                                )
+                                .await;
+                                json!({
+                                    "event": "worker:mcp_response",
+                                    "payload": {
+                                        "remoteTaskId": remote_task_id_mcp,
+                                        "requestId": request_id,
+                                        "body": resp_json,
+                                    }
+                                })
+                            } else {
+                                json!({
+                                    "event": "worker:mcp_response",
+                                    "payload": {
+                                        "remoteTaskId": remote_task_id_mcp,
+                                        "requestId": request_id,
+                                        "error": "Unauthorized: invalid or expired task token",
+                                    }
+                                })
+                            };
+                            let _ =
+                                ws_tx.send(WsMessage::Text(response_envelope.to_string().into()));
+                        });
+                        continue;
+                    }
+
                     let done = bridge_peer_worker_event(
                         &db,
                         sink.as_ref(),
@@ -1186,6 +1492,8 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
                 }
             }
         }
+        drop(ws_out_tx);
+        ws_writer_handle.abort();
 
         // Persist accumulated assistant output into mirror child session for history inspection
         if !bridge_state.accumulated_text.trim().is_empty() {
@@ -1721,7 +2029,265 @@ impl WorkerExecutor for EphemeralContainerExecutor {
     }
 }
 
-/// Cancel whichever executor (local, remote, or ephemeral container) owns `task_id`.
+// ---------------------------------------------------------------------------
+// SshRemoteWorkerExecutor
+// ---------------------------------------------------------------------------
+
+pub struct SshRemoteWorkerExecutor {
+    pub node_id: String,
+    pub tunnel_manager: Option<Arc<SshTunnelManager>>,
+}
+
+impl SshRemoteWorkerExecutor {
+    pub fn new(node_id: String) -> Self {
+        Self {
+            node_id,
+            tunnel_manager: None,
+        }
+    }
+
+    pub fn with_tunnel_manager(node_id: String, tunnel_manager: Arc<SshTunnelManager>) -> Self {
+        Self {
+            node_id,
+            tunnel_manager: Some(tunnel_manager),
+        }
+    }
+}
+
+/// Drop guard that ensures an SSH `-L` tunnel is closed cleanly even if the task future
+/// is dropped/aborted or panics before explicit async cleanup runs.
+struct SshTunnelCleanupGuard {
+    tunnel_manager: Arc<SshTunnelManager>,
+    tunnel_key: String,
+    disarmed: bool,
+}
+
+impl SshTunnelCleanupGuard {
+    fn new(tunnel_manager: Arc<SshTunnelManager>, tunnel_key: String) -> Self {
+        Self {
+            tunnel_manager,
+            tunnel_key,
+            disarmed: false,
+        }
+    }
+
+    async fn cleanup_now(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        let _ = self.tunnel_manager.close_tunnel(&self.tunnel_key).await;
+    }
+}
+
+impl Drop for SshTunnelCleanupGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        let mgr = self.tunnel_manager.clone();
+        let key = self.tunnel_key.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = mgr.close_tunnel(&key).await;
+            });
+        }
+    }
+}
+
+#[async_trait]
+impl WorkerExecutor for SshRemoteWorkerExecutor {
+    async fn execute(&self, ctx: WorkerExecContext) -> WorkerExecOutcome {
+        let task_id = ctx.task.id.clone();
+
+        // 1. Resolve worker node & parse SSH config
+        let node = match worker_nodes::get_worker_node(&ctx.db, &self.node_id).await {
+            Ok(n) => n,
+            Err(e) => {
+                let msg = format!("Failed to resolve worker node '{}': {}", self.node_id, e);
+                let _ = mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, msg.clone()).await;
+                return WorkerExecOutcome {
+                    task_id,
+                    status: "failed".to_string(),
+                    error: Some(msg),
+                };
+            }
+        };
+
+        if !node.enabled {
+            let msg = format!("SSH worker node '{}' is disabled.", node.name);
+            let _ = mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, msg.clone()).await;
+            return WorkerExecOutcome {
+                task_id,
+                status: "failed".to_string(),
+                error: Some(msg),
+            };
+        }
+
+        if node.kind != WORKER_KIND_SSH_REMOTE {
+            let msg = format!(
+                "Worker node '{}' has kind '{}' (expected '{}').",
+                node.name, node.kind, WORKER_KIND_SSH_REMOTE
+            );
+            let _ = mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, msg.clone()).await;
+            return WorkerExecOutcome {
+                task_id,
+                status: "failed".to_string(),
+                error: Some(msg),
+            };
+        }
+
+        let ssh_cfg = match SshWorkerConfig::from_json(&node.config_json) {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!(
+                    "Invalid SSH worker configuration on '{}': {}",
+                    node.name, e
+                );
+                let _ = mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, msg.clone()).await;
+                return WorkerExecOutcome {
+                    task_id,
+                    status: "failed".to_string(),
+                    error: Some(msg),
+                };
+            }
+        };
+
+        let stored_token = match worker_nodes::get_worker_node_token(
+            &ctx.db,
+            &ctx.acp_manager.secret_store,
+            &node.id,
+        )
+        .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                let msg = format!(
+                    "Failed to decrypt stored token for SSH worker node '{}': {}",
+                    node.name, e
+                );
+                let _ = mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, msg.clone()).await;
+                return WorkerExecOutcome {
+                    task_id,
+                    status: "failed".to_string(),
+                    error: Some(msg),
+                };
+            }
+        };
+
+        // 2. Open SSH -L tunnel & verify /api/health (launching remote helix-server if needed)
+        let tunnel_mgr = self
+            .tunnel_manager
+            .clone()
+            .unwrap_or_else(|| ctx.acp_manager.ssh_tunnels.clone());
+
+        let handle = match tunnel_mgr
+            .ensure_tunnel(&task_id, &ssh_cfg, stored_token, node.device_id.clone())
+            .await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                let msg = format!(
+                    "Failed to establish SSH worker tunnel to '{}' ({}): {}",
+                    node.name, ssh_cfg.destination, e
+                );
+                let _ = mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, msg.clone()).await;
+                return WorkerExecOutcome {
+                    task_id,
+                    status: "failed".to_string(),
+                    error: Some(msg),
+                };
+            }
+        };
+
+        let mut cleanup_guard = SshTunnelCleanupGuard::new(tunnel_mgr.clone(), task_id.clone());
+
+        // 3. Verify / pin persistent environment_id from /api/health
+        match verify_environment_id(
+            &node.name,
+            node.environment_id.as_deref(),
+            handle.environment_id.as_deref(),
+        ) {
+            Ok(Some(new_env_id)) => {
+                let _ = pin_worker_node_environment_id(&ctx.db, &node.id, &new_env_id).await;
+            }
+            Ok(None) => {}
+            Err(mismatch_err) => {
+                cleanup_guard.cleanup_now().await;
+                let _ =
+                    mark_task_failed(&ctx.db, ctx.sink.as_ref(), &task_id, mismatch_err.clone())
+                        .await;
+                return WorkerExecOutcome {
+                    task_id,
+                    status: "failed".to_string(),
+                    error: Some(mismatch_err),
+                };
+            }
+        }
+
+        // 4. Delegate execution to RemoteHelixWorkerExecutor over the SSH loopback tunnel
+        let remote_exec = RemoteHelixWorkerExecutor::with_peer_override(
+            self.node_id.clone(),
+            RemotePeerOverride {
+                url: handle.base_url.clone(),
+                token: handle.token.clone(),
+                device_id: Some(handle.device_id.clone()),
+                os: handle.os.clone().or_else(|| node.os.clone()),
+                default_working_dir: ssh_cfg.working_dir.clone(),
+            },
+        );
+        let outcome = remote_exec.execute(ctx).await;
+
+        // 5. Tear down SSH tunnel cleanly
+        cleanup_guard.cleanup_now().await;
+
+        outcome
+    }
+
+    async fn cancel(
+        &self,
+        db: &Db,
+        acp_manager: &AcpSessionManager,
+        task_id: &str,
+    ) -> Result<(), String> {
+        let task = get_teamwork_task(db, task_id).await?;
+        acp_manager
+            .task_tokens
+            .revoke_for_task(&task.run_id, task_id)
+            .await;
+
+        let tunnel_mgr = self
+            .tunnel_manager
+            .clone()
+            .unwrap_or_else(|| acp_manager.ssh_tunnels.clone());
+
+        if let Some(handle) = tunnel_mgr.get_active(task_id).await {
+            if let Some(remote_task_id) = task.remote_task_id {
+                if let Ok(client) = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(5))
+                    .build()
+                {
+                    let cancel_url = format!(
+                        "{}/api/worker/tasks/{}/cancel",
+                        handle.base_url.trim_end_matches('/'),
+                        remote_task_id
+                    );
+                    let _ = client
+                        .post(&cancel_url)
+                        .header("Authorization", format!("Bearer {}", handle.token))
+                        .header("X-Helix-Device-Id", &handle.device_id)
+                        .send()
+                        .await;
+                }
+            }
+            tunnel_mgr.close_tunnel(task_id).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Cancel whichever executor (local, remote, ephemeral container, or SSH remote) owns `task_id`.
 pub async fn cancel_worker_task(
     db: &Db,
     acp_manager: &AcpSessionManager,

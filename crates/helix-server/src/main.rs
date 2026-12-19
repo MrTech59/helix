@@ -108,16 +108,25 @@ async fn main() {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "helix-ephemeral-coordinator".to_string());
-            helix_core::auth::seed_preauthorized_device(
+            let worker_scopes = std::env::var("HELIX_WORKER_SCOPES")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| helix_core::auth::SCOPE_RPC_FULL.to_string());
+            helix_core::auth::seed_preauthorized_device_with_scopes(
                 &db,
                 &worker_device_id,
                 "Helix Ephemeral Coordinator",
                 trimmed,
+                &worker_scopes,
             )
             .await
             .expect("failed to seed ephemeral worker auth token");
         }
     }
+    let environment_id = helix_core::worker_nodes::get_or_create_environment_id(&db)
+        .await
+        .expect("failed to initialize server environment_id");
     let secret_store = SecretStore::init(db_path.parent())
         .expect("failed to initialize helix-server secret store");
     let secret_backend = secret_store.info().backend;
@@ -145,6 +154,7 @@ async fn main() {
     let pairing_url = format!("http://{}/?pair={}", addr, pairing.code);
     println!("============================================================");
     println!("Helix ACP Server ({} / {})", std::env::consts::OS, std::env::consts::ARCH);
+    println!("Environment:   {}", environment_id);
     println!("Listening on:  http://{}", addr);
     println!("Database:      {}", db_path.display());
     println!("Secrets key:   {}", secret_backend);

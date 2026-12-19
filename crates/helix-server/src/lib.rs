@@ -19,7 +19,9 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use helix_core::auth::{
-    list_paired_devices, revoke_paired_device, verify_device_token, AuthManager,
+    authenticate_device_token, list_paired_devices, revoke_paired_device, scopes_satisfy,
+    verify_device_token_with_scope, AuthManager, AuthenticatedDevice, SCOPE_RPC_FULL,
+    SCOPE_WORKER_EXEC, SCOPE_WORKER_READ,
 };
 use helix_core::db::Db;
 use helix_core::events::{EventHub, EventSink};
@@ -94,6 +96,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/auth/pair", post(pair))
         .route("/api/auth/pairing-code", post(create_pairing_code))
+        .route("/api/auth/ws-ticket", post(create_ws_ticket))
         .route("/api/devices", get(get_devices))
         .route("/api/devices/{id}", delete(remove_device))
         .route("/api/rpc/{command}", post(rpc_dispatch))
@@ -102,6 +105,11 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/events", get(ws_events))
         .route("/api/worker/capabilities", get(worker_capabilities))
         .route("/api/worker/tasks", post(worker_start_task))
+        .route(
+            "/api/worker/tasks/{remote_task_id}/bundle",
+            post(worker_upload_task_bundle)
+                .layer(axum::extract::DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
         .route(
             "/api/worker/tasks/{remote_task_id}/cancel",
             post(worker_cancel_task),
@@ -189,9 +197,13 @@ pub async fn start_server_on(
         .map_err(|e| e.to_string())
 }
 
-async fn health() -> Json<Value> {
+async fn health(State(state): State<Arc<ServerState>>) -> Json<Value> {
+    let environment_id = helix_core::worker_nodes::get_or_create_environment_id(&state.db)
+        .await
+        .ok();
     Json(json!({
         "status": "ok",
+        "environmentId": environment_id,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "version": env!("CARGO_PKG_VERSION"),
@@ -204,6 +216,8 @@ struct PairRequest {
     code: String,
     device_id: String,
     device_name: String,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
 }
 
 async fn pair(
@@ -212,21 +226,36 @@ async fn pair(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let res = state
         .auth
-        .pair_device(&state.db, &body.code, &body.device_id, &body.device_name)
+        .pair_device_with_scopes(
+            &state.db,
+            &body.code,
+            &body.device_id,
+            &body.device_name,
+            body.scopes.as_deref(),
+        )
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let environment_id = helix_core::worker_nodes::get_or_create_environment_id(&state.db)
+        .await
+        .ok();
 
     Ok(Json(json!({
         "token": res.token,
         "deviceId": res.device_id,
         "deviceName": res.device_name,
+        "scopes": res.scopes,
+        "environmentId": environment_id,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "version": env!("CARGO_PKG_VERSION"),
     })))
 }
 
-async fn require_auth(headers: &HeaderMap, state: &ServerState) -> Result<(), (StatusCode, Json<Value>)> {
+async fn require_auth_scope(
+    headers: &HeaderMap,
+    state: &ServerState,
+    required_scope: &str,
+) -> Result<AuthenticatedDevice, (StatusCode, Json<Value>)> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -239,18 +268,47 @@ async fn require_auth(headers: &HeaderMap, state: &ServerState) -> Result<(), (S
         .map(str::trim)
         .unwrap_or("");
 
-    let ok = verify_device_token(&state.db, token, device_id)
+    let device = authenticate_device_token(&state.db, token, device_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
 
-    if ok {
-        Ok(())
-    } else {
-        Err((
+    let Some(device) = device else {
+        return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "Unauthorized: invalid or mismatched device token" })),
-        ))
+        ));
+    };
+
+    if !scopes_satisfy(&device.scopes, required_scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("Forbidden: device token lacks required scope '{}'", required_scope)
+            })),
+        ));
     }
+
+    Ok(device)
+}
+
+async fn require_auth(headers: &HeaderMap, state: &ServerState) -> Result<(), (StatusCode, Json<Value>)> {
+    require_auth_scope(headers, state, SCOPE_RPC_FULL).await?;
+    Ok(())
+}
+
+async fn create_ws_ticket(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let device = require_auth_scope(&headers, &state, SCOPE_WORKER_READ).await?;
+    let info = state
+        .auth
+        .issue_ws_ticket(&device.device_id, &device.scopes, None)
+        .await;
+    Ok(Json(json!({
+        "ticket": info.ticket,
+        "expiresAt": info.expires_at,
+    })))
 }
 
 pub fn render_qr_unicode(data: &str) -> Result<String, String> {
@@ -338,7 +396,7 @@ async fn worker_capabilities(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_auth(&headers, &state).await?;
+    require_auth_scope(&headers, &state, SCOPE_WORKER_READ).await?;
     let caps = service::get_local_worker_capabilities(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
@@ -513,9 +571,15 @@ async fn teamwork_run_bundle(
 async fn worker_start_task(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
-    Json(spec): Json<RemoteTaskSpec>,
+    body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    require_auth(&headers, &state).await?;
+    require_auth_scope(&headers, &state, SCOPE_WORKER_EXEC).await?;
+    let spec: RemoteTaskSpec = serde_json::from_slice(&body).map_err(|e| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": format!("Invalid RemoteTaskSpec payload: {}", e) })),
+        )
+    })?;
     let accepted = state
         .peer_workers
         .start_task(
@@ -535,12 +599,39 @@ async fn worker_start_task(
     Ok((StatusCode::ACCEPTED, Json(body)))
 }
 
+async fn worker_upload_task_bundle(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(remote_task_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth_scope(&headers, &state, SCOPE_WORKER_EXEC).await?;
+    if body.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Git bundle payload cannot be empty" })),
+        ));
+    }
+    let size_bytes = body.len();
+    let bundle_id = state
+        .peer_workers
+        .store_pushed_bundle(&remote_task_id, &body)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({
+        "ok": true,
+        "remoteTaskId": remote_task_id,
+        "bundleId": bundle_id,
+        "sizeBytes": size_bytes,
+    })))
+}
+
 async fn worker_cancel_task(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
     Path(remote_task_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_auth(&headers, &state).await?;
+    require_auth_scope(&headers, &state, SCOPE_WORKER_EXEC).await?;
     state
         .peer_workers
         .cancel_task(&state.acp_manager, &state.event_sink, &remote_task_id)
@@ -556,8 +647,12 @@ async fn worker_cancel_task(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WsAuthQuery {
-    token: String,
-    device_id: String,
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
 }
 
 async fn ws_events(
@@ -565,10 +660,28 @@ async fn ws_events(
     Query(query): Query<WsAuthQuery>,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    let ok = verify_device_token(&state.db, &query.token, &query.device_id)
-        .await
-        .unwrap_or(false);
-    if !ok {
+    let authorized = if let Some(ticket) = query
+        .ticket
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match state.auth.consume_ws_ticket(ticket).await {
+            Some((_dev_id, scopes)) => scopes_satisfy(&scopes, SCOPE_WORKER_READ),
+            None => false,
+        }
+    } else if let (Some(token), Some(device_id)) = (
+        query.token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        query.device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        verify_device_token_with_scope(&state.db, token, device_id, SCOPE_WORKER_READ)
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    if !authorized {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "Unauthorized WebSocket connection" })),
@@ -623,9 +736,42 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         }
     });
 
+    let state_recv = Arc::clone(&state);
     let mut recv_task = tokio::spawn(async move {
         while let Some(msg) = receiver.next().await {
             match msg {
+                Ok(WsMessage::Text(text)) => {
+                    if let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) {
+                        if envelope.get("event").and_then(|v| v.as_str())
+                            == Some("worker:mcp_response")
+                        {
+                            let payload = envelope.get("payload").unwrap_or(&Value::Null);
+                            if let Some(request_id) =
+                                payload.get("requestId").and_then(|v| v.as_str())
+                            {
+                                let remote_task_id =
+                                    payload.get("remoteTaskId").and_then(|v| v.as_str());
+                                let result = if let Some(err) =
+                                    payload.get("error").and_then(|v| v.as_str())
+                                {
+                                    Err(err.to_string())
+                                } else if let Some(body) =
+                                    payload.get("body").and_then(|v| v.as_str())
+                                {
+                                    Ok(body.to_string())
+                                } else if let Some(body_val) = payload.get("body") {
+                                    Ok(body_val.to_string())
+                                } else {
+                                    Err("Missing body in worker:mcp_response".to_string())
+                                };
+                                state_recv
+                                    .peer_workers
+                                    .complete_mcp_response(request_id, remote_task_id, result)
+                                    .await;
+                            }
+                        }
+                    }
+                }
                 Ok(WsMessage::Close(_)) | Err(_) => break,
                 Ok(_) => {}
             }
@@ -847,7 +993,7 @@ async fn get_attachment_http(
         query.device_id.as_deref().map(str::trim).unwrap_or("")
     };
 
-    let ok = verify_device_token(&state.db, token, device_id)
+    let ok = verify_device_token_with_scope(&state.db, token, device_id, SCOPE_RPC_FULL)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     if !ok {
@@ -2608,6 +2754,16 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "set_coordinator_advertise_url" => {
             let res =
                 service::set_coordinator_advertise_url(db, opt_str_arg(args, "url")).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delegate_remote_task" => {
+            let input: helix_core::worker::DelegateRemoteTaskInput = serde_json::from_value(
+                args.get("input")
+                    .cloned()
+                    .ok_or_else(|| "Missing input".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::delegate_remote_task(sink, db, acp, input).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         other => Err(format!("Unknown RPC command: {}", other)),
