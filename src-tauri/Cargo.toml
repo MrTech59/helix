@@ -1,6 +1,6 @@
 [package]
 name = "helix-acp-harness"
-version = "0.1.66"
+version = "0.1.67"
 description = "Desktop ACP agent harness with projects, sessions, and memory"
 authors = ["Justim Odendaal"]
 edition = "2024"
