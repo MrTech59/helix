@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use helix_core::db::Db;
+use helix_core::events::{EventHub, EventSink};
 use helix_core::service::{get_app_setting, set_app_setting, AcpSessionManager};
 use helix_server::{
     build_router_with_asset_lookup, render_qr_svg, start_server_on, AssetLookup, ServerState,
@@ -172,6 +173,8 @@ impl EmbeddedServerManager {
         app: &tauri::AppHandle,
         db: Db,
         acp_manager: Arc<AcpSessionManager>,
+        event_hub: Arc<EventHub>,
+        event_sink: Arc<dyn EventSink>,
         cfg: EmbeddedServerConfig,
     ) -> EmbeddedServerStatus {
         {
@@ -205,7 +208,7 @@ impl EmbeddedServerManager {
         };
 
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
-        let state = ServerState::with_shared(db, acp_manager);
+        let state = ServerState::with_shared_events(db, acp_manager, event_hub.sender(), event_sink);
         let app_handle = app.clone();
         let asset_lookup: AssetLookup = Arc::new(move |rel_path: &str| {
             let clean = rel_path.trim_start_matches('/');

@@ -771,6 +771,8 @@ export interface SessionLiveState {
   subagents: AcpSubagentState[];
   compactions?: CompactionItem[];
   pendingPermissions?: PermissionRequestEvent[];
+  consoleEntries?: AcpConsoleEntry[];
+  acpLogs?: AcpLogEntry[];
 }
 
 export interface ActiveSessionsSummary {

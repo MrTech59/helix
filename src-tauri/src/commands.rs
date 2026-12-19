@@ -6,7 +6,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use helix_core::acp::protocol::{AcpListedSession, AvailableCommand, SessionConfigOption};
 use helix_core::db::Db;
-use helix_core::events::EventSink;
+use helix_core::events::{EventHub, EventSink, FanoutEventSink};
 use helix_core::models::{
     AgentConnection, Message, PermissionRule, Project, Session, Skill,
 };
@@ -17,7 +17,7 @@ pub use helix_core::service::{
     shorten_session_title, AcpSessionManager,
 };
 
-struct TauriEventSink(AppHandle);
+pub struct TauriEventSink(pub AppHandle);
 
 impl EventSink for TauriEventSink {
     fn emit(&self, event: &str, payload: Value) {
@@ -25,7 +25,17 @@ impl EventSink for TauriEventSink {
     }
 }
 
+pub fn build_shared_event_sink(app: AppHandle, event_hub: Arc<EventHub>) -> Arc<dyn EventSink> {
+    Arc::new(FanoutEventSink::new(vec![
+        Arc::new(TauriEventSink(app)),
+        event_hub,
+    ]))
+}
+
 fn sink_for(app: &AppHandle) -> Arc<dyn EventSink> {
+    if let Some(shared) = app.try_state::<Arc<dyn EventSink>>() {
+        return shared.inner().clone();
+    }
     Arc::new(TauriEventSink(app.clone()))
 }
 
@@ -946,8 +956,7 @@ pub async fn browser_open(
     url: String,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_open(&db, &acp, &sink, url, session_id).await
 }
 
@@ -958,8 +967,7 @@ pub async fn browser_back(
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_back(&db, &acp, &sink, session_id).await
 }
 
@@ -970,8 +978,7 @@ pub async fn browser_forward(
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_forward(&db, &acp, &sink, session_id).await
 }
 
@@ -982,8 +989,7 @@ pub async fn browser_reload(
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_reload(&db, &acp, &sink, session_id).await
 }
 
@@ -994,8 +1000,7 @@ pub async fn browser_screenshot(
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_screenshot(&db, &acp, &sink, session_id).await
 }
 
@@ -1008,8 +1013,7 @@ pub async fn browser_scroll(
     amount: i64,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_scroll(&db, &acp, &sink, direction, amount, session_id).await
 }
 
@@ -1022,8 +1026,7 @@ pub async fn browser_click_at(
     y_ratio: f64,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_click_at(&db, &acp, &sink, x_ratio, y_ratio, session_id).await
 }
 
@@ -1036,8 +1039,7 @@ pub async fn browser_send_key(
     text: Option<String>,
     session_id: Option<String>,
 ) -> Result<helix_core::browser::BrowserState, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_send_key(&db, &acp, &sink, key, text, session_id).await
 }
 
@@ -1049,8 +1051,7 @@ pub async fn browser_manual_login(
     url: Option<String>,
     session_id: Option<String>,
 ) -> Result<String, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_manual_login(&db, &acp, &sink, url, session_id).await
 }
 
@@ -1060,8 +1061,7 @@ pub async fn browser_close(
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<(), String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_close(&acp, &sink, session_id).await
 }
 
@@ -1072,8 +1072,7 @@ pub async fn browser_pick_element(
     acp: State<'_, Arc<AcpSessionManager>>,
     session_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let sink: std::sync::Arc<dyn helix_core::events::EventSink> =
-        std::sync::Arc::new(TauriEventSink(app));
+    let sink = sink_for(&app);
     service::browser_pick_element(&db, &acp, &sink, session_id).await
 }
 
@@ -1215,7 +1214,7 @@ pub async fn native_browser_open(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Rect};
+    use tauri::{LogicalPosition, LogicalSize, Manager, Rect};
 
     let parsed = parse_native_browser_url(&url)?;
 
@@ -1238,12 +1237,12 @@ pub async fn native_browser_open(
     let window = app
         .get_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
-    let app_handle = app.clone();
+    let nav_sink = sink_for(&app);
     let nav_session_id = session_id.clone();
 
     let builder = tauri::webview::WebviewBuilder::new(&label, tauri::WebviewUrl::External(parsed))
         .on_navigation(move |nav_url| {
-            let _ = app_handle.emit(
+            nav_sink.emit(
                 "native-browser-navigated",
                 serde_json::json!({
                     "sessionId": nav_session_id,
@@ -1654,6 +1653,7 @@ pub async fn set_embedded_server_config(
     app: AppHandle,
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
+    event_hub: State<'_, Arc<EventHub>>,
     server: State<'_, crate::remote_server::EmbeddedServerManager>,
     enabled: bool,
     host: Option<String>,
@@ -1673,7 +1673,14 @@ pub async fn set_embedded_server_config(
     crate::remote_server::save_config(&db, &cfg).await?;
     if cfg.enabled {
         Ok(server
-            .start(&app, db.inner().clone(), acp_manager.inner().clone(), cfg)
+            .start(
+                &app,
+                db.inner().clone(),
+                acp_manager.inner().clone(),
+                event_hub.inner().clone(),
+                sink_for(&app),
+                cfg,
+            )
             .await)
     } else {
         Ok(server.stop(cfg).await)

@@ -3953,6 +3953,157 @@ describe("SessionView", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("hydrates buffered console and ACP logs on late join and syncs on ws-connected and remote turn start", async () => {
+    const handlers: Record<string, (event: { payload: unknown }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      handlers[eventName] = cb as (event: { payload: unknown }) => void;
+      return () => {};
+    });
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-initial",
+        session_id: "s1",
+        role: "user",
+        content: "Started on desktop",
+        created_at: "2026-12-15T19:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+      sessionId: "s1",
+      isRunning: true,
+      startedAtMs: 1700000000000,
+      streamingText: "Desktop in-flight reply",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      consoleEntries: [
+        {
+          sessionId: "s1",
+          timestamp: "2026-12-15T19:00:01Z",
+          source: "info",
+          title: "Agent",
+          text: "Hydrated desktop console line",
+        },
+      ],
+      acpLogs: [
+        {
+          sessionId: "s1",
+          timestamp: "2026-12-15T19:00:01Z",
+          direction: "out",
+          summary: "Hydrated ACP prompt frame",
+          raw: "{\"method\":\"session/prompt\"}",
+        },
+      ],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Desktop in-flight reply"),
+    ).toBeInTheDocument();
+
+    // Open the side panel Console and ACP Log tabs to verify hydrated entries
+    fireEvent.click(screen.getByRole("button", { name: "Toggle side panel" }));
+    const launcher = screen.getByLabelText("Side panel launcher");
+    fireEvent.click(within(launcher).getByRole("button", { name: /Console/i }));
+    expect(
+      await screen.findByText("Hydrated desktop console line"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add side panel tab" }));
+    const launcherAgain = screen.getByLabelText("Side panel launcher");
+    fireEvent.click(
+      within(launcherAgain).getByRole("button", { name: /ACP Log/i }),
+    );
+    expect(
+      await screen.findByText("Hydrated ACP prompt frame"),
+    ).toBeInTheDocument();
+
+    // Switch back to Console tab and verify subsequent live console entry appends cleanly
+    fireEvent.click(screen.getByRole("button", { name: /^Console/i }));
+    await act(async () => {
+      handlers["acp-console"]?.({
+        payload: {
+          sessionId: "s1",
+          timestamp: "2026-12-15T19:00:02Z",
+          source: "info",
+          title: "Agent",
+          text: "Live streamed console line",
+        },
+      });
+    });
+    expect(
+      await screen.findByText("Live streamed console line"),
+    ).toBeInTheDocument();
+
+    // Initial ws-connected triggers syncSessionState to close any handshake race gap
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+      sessionId: "s1",
+      isRunning: false,
+      startedAtMs: 0,
+      streamingText: "",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      consoleEntries: [
+        {
+          sessionId: "s1",
+          timestamp: "2026-12-15T19:00:03Z",
+          source: "info",
+          title: "Agent",
+          text: "Synced after ws-connected",
+        },
+      ],
+      acpLogs: [],
+    });
+
+    await act(async () => {
+      handlers["ws-connected"]?.({ payload: { backendId: "b1" } });
+    });
+    expect(
+      await screen.findByText("Synced after ws-connected"),
+    ).toBeInTheDocument();
+
+    // When another device starts a new turn while this viewer is idle, receiving a delta
+    // refreshes persisted messages so the remote user prompt appears alongside the live stream
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-initial",
+        session_id: "s1",
+        role: "user",
+        content: "Started on desktop",
+        created_at: "2026-12-15T19:00:00Z",
+      },
+      {
+        id: "m-remote-2",
+        session_id: "s1",
+        role: "user",
+        content: "Follow-up sent from desktop",
+        created_at: "2026-12-15T19:02:00Z",
+      },
+    ]);
+
+    await act(async () => {
+      handlers["prompt-update"]?.({
+        payload: {
+          session_id: "s1",
+          type: "delta",
+          delta: "Second turn live chunk",
+        },
+      });
+    });
+
+    expect(
+      await screen.findByText("Follow-up sent from desktop"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Second turn live chunk"),
+    ).toBeInTheDocument();
+  });
+
   it("routes main chat messages to sendPrompt (live orchestrator) when teamwork run is running", async () => {
     const user = userEvent.setup();
     vi.mocked(api.sendPrompt).mockResolvedValue(undefined);

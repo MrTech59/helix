@@ -880,6 +880,12 @@ function App() {
     void syncActiveSessions();
 
     register(
+      backendListen("ws-connected", () => {
+        void syncActiveSessions();
+      }),
+    );
+
+    register(
       backendListen("ws-reconnected", () => {
         void syncActiveSessions();
       }),

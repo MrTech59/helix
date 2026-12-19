@@ -140,3 +140,54 @@ async fn embedded_router_serves_health_spa_assets_and_pairing_with_graceful_shut
     let _ = tx.send(());
     srv.await.unwrap();
 }
+
+#[tokio::test]
+async fn shared_event_hub_and_fanout_sink_wire_desktop_and_embedded_server_state() {
+    use helix_core::events::{EventHub, EventSink, FanoutEventSink};
+    use std::sync::Mutex;
+
+    struct CaptureSink(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+    impl EventSink for CaptureSink {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.to_string(), payload));
+        }
+    }
+
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let desktop_captured = Arc::new(Mutex::new(Vec::new()));
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let shared_sink: Arc<dyn EventSink> = Arc::new(FanoutEventSink::new(vec![
+        Arc::new(CaptureSink(desktop_captured.clone())),
+        hub.clone(),
+    ]));
+
+    let state = ServerState::with_shared_events(db, acp, hub.sender(), shared_sink.clone());
+    let mut rx = state.events_tx.subscribe();
+
+    shared_sink.emit(
+        "acp-console",
+        serde_json::json!({ "sessionId": "s-embedded", "text": "desktop-log" }),
+    );
+    let raw = rx.recv().await.unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["event"], "acp-console");
+    assert_eq!(parsed["payload"]["text"], "desktop-log");
+
+    state.event_sink.emit(
+        "prompt-update",
+        serde_json::json!({ "session_id": "s-embedded", "delta": "remote-chunk" }),
+    );
+    let raw2 = rx.recv().await.unwrap();
+    let parsed2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+    assert_eq!(parsed2["event"], "prompt-update");
+    assert_eq!(parsed2["payload"]["delta"], "remote-chunk");
+
+    let captured = desktop_captured.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(captured[0].0, "acp-console");
+    assert_eq!(captured[1].0, "prompt-update");
+}

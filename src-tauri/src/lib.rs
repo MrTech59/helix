@@ -230,11 +230,24 @@ pub fn run() {
                 tokio::task::spawn_blocking(|| {
                     let _ = helix_core::acp::discovery::enriched_search_dirs();
                 });
+                let event_hub = Arc::new(helix_core::events::EventHub::with_default_capacity());
+                let shared_event_sink =
+                    commands::build_shared_event_sink(handle.clone(), event_hub.clone());
+                handle.manage(event_hub.clone());
+                handle.manage(shared_event_sink.clone());
+
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
                 if cfg.enabled {
                     let _ = embedded_server
-                        .start(&handle, pool.clone(), acp_manager.clone(), cfg)
+                        .start(
+                            &handle,
+                            pool.clone(),
+                            acp_manager.clone(),
+                            event_hub.clone(),
+                            shared_event_sink.clone(),
+                            cfg,
+                        )
                         .await;
                 }
                 handle.manage(pool.clone());

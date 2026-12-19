@@ -1269,6 +1269,12 @@ export default function SessionView({
       liveState: Awaited<ReturnType<typeof getSessionLiveState>> | undefined,
     ) => {
       if (!active) return;
+      if (liveState?.consoleEntries && liveState.consoleEntries.length > 0) {
+        setConsoleEntries(liveState.consoleEntries);
+      }
+      if (liveState?.acpLogs && liveState.acpLogs.length > 0) {
+        setAcpLogs(liveState.acpLogs);
+      }
       if (liveState?.isRunning) {
         setIsLoading(true);
         setStreamingThought(liveState.streamingThought ?? "");
@@ -1367,7 +1373,12 @@ export default function SessionView({
     void loadMessages()
       .then(() => getSessionLiveState?.(session.id))
       .then((live) => {
-        if (live?.isRunning || (live?.pendingPermissions?.length ?? 0) > 0) {
+        if (
+          live?.isRunning ||
+          (live?.pendingPermissions?.length ?? 0) > 0 ||
+          (live?.consoleEntries?.length ?? 0) > 0 ||
+          (live?.acpLogs?.length ?? 0) > 0
+        ) {
           applyHydratedLiveState(live);
         }
       })
@@ -1428,7 +1439,41 @@ export default function SessionView({
     let unlistenConsole: UnlistenFn | undefined;
     let unlistenBrowser: UnlistenFn | undefined;
     let unlistenNativeAgentOpen: UnlistenFn | undefined;
+    let unlistenConnected: UnlistenFn | undefined;
     let unlistenReconnect: UnlistenFn | undefined;
+
+    const syncRemoteTurnStart = () => {
+      if (isLoadingRef.current || isLocalSendInFlightRef.current) return;
+      isLoadingRef.current = true;
+      setIsLoading(true);
+      void listMessagesForSession(session.id)
+        .then((data) => {
+          if (!active) return;
+          setMessages((prev) => {
+            const tail = prev[prev.length - 1];
+            if (tail && tail.id.startsWith("streaming-")) {
+              const lastPersisted = data[data.length - 1];
+              if (
+                lastPersisted &&
+                lastPersisted.role === "assistant" &&
+                lastPersisted.content === tail.content
+              ) {
+                return data;
+              }
+              return [...data, tail];
+            }
+            return data;
+          });
+        })
+        .catch(() => {});
+    };
+
+    listen("ws-connected", () => {
+      void syncSessionState();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlistenConnected = fn;
+    });
 
     listen("ws-reconnected", () => {
       void syncSessionState();
@@ -1440,6 +1485,7 @@ export default function SessionView({
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
       if (event.payload.type === "delta" && event.payload.delta) {
+        syncRemoteTurnStart();
         setIsLoading(true);
         setLiveActivityPhase("responding");
         const timing = turnTimingRef.current;
@@ -1458,6 +1504,7 @@ export default function SessionView({
         }
         appendStreamingDelta(event.payload.delta);
       } else if (event.payload.type === "thoughtDelta" && event.payload.delta) {
+        syncRemoteTurnStart();
         setIsLoading(true);
         setLiveActivityPhase("thinking");
         const timing = turnTimingRef.current;
@@ -1487,6 +1534,7 @@ export default function SessionView({
       ) {
         setConfigOptions(event.payload.configOptions);
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
+        syncRemoteTurnStart();
         setIsLoading(true);
         const incoming = event.payload;
         const callId = incoming.toolCallId!;
@@ -1951,6 +1999,7 @@ export default function SessionView({
       if (unlistenConsole) unlistenConsole();
       if (unlistenBrowser) unlistenBrowser();
       if (unlistenNativeAgentOpen) unlistenNativeAgentOpen();
+      if (unlistenConnected) unlistenConnected();
       if (unlistenReconnect) unlistenReconnect();
       if (unlistenTeamworkRun) unlistenTeamworkRun();
       if (unlistenTeamworkTask) unlistenTeamworkTask();
@@ -2212,7 +2261,7 @@ export default function SessionView({
   const appendStreamingDelta = (delta: string) => {
     setMessages((prev) => {
       const last = prev[prev.length - 1];
-      if (last && last.role === "assistant") {
+      if (last && last.role === "assistant" && last.id.startsWith("streaming-")) {
         return [
           ...prev.slice(0, -1),
           { ...last, content: last.content + delta },

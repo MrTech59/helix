@@ -338,6 +338,8 @@ function ensureWsConnected(remote: RemoteBackend) {
     if (wsInstance !== ws) return;
     if (wsHasOpenedOnce) {
       emitSyntheticWsEvent("ws-reconnected", { backendId: remote.id });
+    } else {
+      emitSyntheticWsEvent("ws-connected", { backendId: remote.id });
     }
     wsHasOpenedOnce = true;
   };

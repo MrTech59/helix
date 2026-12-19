@@ -22,7 +22,7 @@ use helix_core::auth::{
     list_paired_devices, revoke_paired_device, verify_device_token, AuthManager,
 };
 use helix_core::db::Db;
-use helix_core::events::EventSink;
+use helix_core::events::{EventHub, EventSink};
 use helix_core::service::{self, list_pending_permission_events, AcpSessionManager};
 use helix_core::worker::{PeerWorkerManager, RemoteTaskSpec};
 
@@ -63,8 +63,18 @@ impl ServerState {
     }
 
     pub fn with_shared(db: Db, acp_manager: Arc<AcpSessionManager>) -> Arc<Self> {
-        let (events_tx, _) = broadcast::channel(512);
-        let event_sink: Arc<dyn EventSink> = Arc::new(WsEventSink::new(events_tx.clone()));
+        let hub = Arc::new(EventHub::with_default_capacity());
+        let events_tx = hub.sender();
+        let event_sink: Arc<dyn EventSink> = hub;
+        Self::with_shared_events(db, acp_manager, events_tx, event_sink)
+    }
+
+    pub fn with_shared_events(
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+        events_tx: broadcast::Sender<String>,
+        event_sink: Arc<dyn EventSink>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             db,
             acp_manager,
@@ -571,6 +581,9 @@ async fn ws_events(
 async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
     let (mut sender, mut receiver) = socket.split();
 
+    // Subscribe before replaying pending permissions so events emitted during replay are not missed.
+    let mut rx = state.events_tx.subscribe();
+
     // Replay any currently pending permission requests so reconnecting devices (e.g. phones) can answer them.
     for pending in list_pending_permission_events(&state.acp_manager).await {
         let msg = json!({
@@ -583,21 +596,50 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         }
     }
 
-    let mut rx = state.events_tx.subscribe();
-    let send_task = tokio::spawn(async move {
-        while let Ok(msg) = rx.recv().await {
-            if sender.send(WsMessage::Text(msg.into())).await.is_err() {
-                break;
+    let mut send_task = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(msg) => {
+                    if sender.send(WsMessage::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    eprintln!(
+                        "[helix-server] WebSocket subscriber lagged by {} events; requesting client resync",
+                        skipped
+                    );
+                    let resync = json!({
+                        "event": "ws-reconnected",
+                        "payload": { "lagged": skipped },
+                    })
+                    .to_string();
+                    if sender.send(WsMessage::Text(resync.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });
 
-    while let Some(Ok(msg)) = receiver.next().await {
-        if matches!(msg, WsMessage::Close(_)) {
-            break;
+    let mut recv_task = tokio::spawn(async move {
+        while let Some(msg) = receiver.next().await {
+            match msg {
+                Ok(WsMessage::Close(_)) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    });
+
+    tokio::select! {
+        _ = &mut send_task => {
+            recv_task.abort();
+        }
+        _ = &mut recv_task => {
+            send_task.abort();
         }
     }
-    send_task.abort();
 }
 
 fn str_arg(args: &Value, key: &str) -> Result<String, String> {

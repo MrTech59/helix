@@ -132,14 +132,32 @@ describe("backend transport & device pairing", () => {
       "Laptop",
     );
 
+    const connectedHandler = vi.fn();
     const reconnectHandler = vi.fn();
+    const unlistenConnected = await backendListen(
+      "ws-connected",
+      connectedHandler,
+    );
     const unlisten = await backendListen("ws-reconnected", reconnectHandler);
     expect(sockets).toHaveLength(1);
 
-    // Initial open does NOT fire ws-reconnected
+    // Initial open fires ws-connected, and does NOT fire ws-reconnected
     sockets[0].readyState = 1;
     sockets[0].onopen?.();
+    expect(connectedHandler).toHaveBeenCalledTimes(1);
     expect(reconnectHandler).not.toHaveBeenCalled();
+
+    // Server-pushed ws-reconnected lag frame triggers reconnectHandler
+    sockets[0].onmessage?.({
+      data: JSON.stringify({
+        event: "ws-reconnected",
+        payload: { lagged: 7 },
+      }),
+    });
+    expect(reconnectHandler).toHaveBeenCalledTimes(1);
+    expect(reconnectHandler).toHaveBeenLastCalledWith({
+      payload: { lagged: 7 },
+    });
 
     // Visibility resume while open fires ws-reconnected
     Object.defineProperty(document, "visibilityState", {
@@ -147,17 +165,19 @@ describe("backend transport & device pairing", () => {
       value: "visible",
     });
     document.dispatchEvent(new Event("visibilitychange"));
-    expect(reconnectHandler).toHaveBeenCalledTimes(1);
+    expect(reconnectHandler).toHaveBeenCalledTimes(2);
 
-    // Close -> scheduled reconnect -> second open fires ws-reconnected
+    // Close -> scheduled reconnect -> second open fires ws-reconnected (and not ws-connected again)
     sockets[0].readyState = 3;
     sockets[0].onclose?.();
     vi.advanceTimersByTime(2000);
     expect(sockets).toHaveLength(2);
     sockets[1].readyState = 1;
     sockets[1].onopen?.();
-    expect(reconnectHandler).toHaveBeenCalledTimes(2);
+    expect(connectedHandler).toHaveBeenCalledTimes(1);
+    expect(reconnectHandler).toHaveBeenCalledTimes(3);
 
+    unlistenConnected();
     unlisten();
     removeRemoteBackend(backend.id);
     vi.useRealTimers();

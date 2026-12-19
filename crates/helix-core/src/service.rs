@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -33,6 +33,8 @@ pub struct PendingPermission {
 pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 pub const NO_RESUME_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+pub const MAX_SESSION_CONSOLE_ENTRIES: usize = 500;
+pub const MAX_SESSION_ACP_LOGS: usize = 200;
 
 #[derive(Clone)]
 pub struct CachedAcpSession {
@@ -98,6 +100,10 @@ pub struct SessionLiveState {
     pub compactions: Vec<PersistedCompaction>,
     #[serde(default)]
     pub pending_permissions: Vec<Value>,
+    #[serde(default)]
+    pub console_entries: Vec<AcpConsoleEvent>,
+    #[serde(default)]
+    pub acp_logs: Vec<AcpLogEvent>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -154,6 +160,8 @@ pub struct AcpSessionManager {
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    pub session_console_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
+    pub session_acp_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_pool: Arc<crate::browser::BrowserManagerPool>,
@@ -201,6 +209,8 @@ impl Default for AcpSessionManager {
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
+            session_console_logs: Arc::new(StdMutex::new(HashMap::new())),
+            session_acp_logs: Arc::new(StdMutex::new(HashMap::new())),
             memory_mcp: TokioMutex::new(None),
             browser_manager: Arc::new(crate::browser::BrowserManager::default()),
             browser_pool: Arc::new(crate::browser::BrowserManagerPool::default()),
@@ -256,6 +266,39 @@ impl AcpSessionManager {
         self.idle_timeout = idle_timeout;
         self.no_resume_idle_timeout = no_resume_idle_timeout;
         self
+    }
+
+    pub fn push_console_entry(&self, entry: AcpConsoleEvent) {
+        record_console_entry(&self.session_console_logs, entry);
+    }
+
+    pub fn push_acp_log(&self, entry: AcpLogEvent) {
+        record_acp_log(&self.session_acp_logs, entry);
+    }
+
+    pub fn get_console_entries(&self, session_id: &str) -> Vec<AcpConsoleEvent> {
+        self.session_console_logs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).map(|q| q.iter().cloned().collect()))
+            .unwrap_or_default()
+    }
+
+    pub fn get_acp_logs(&self, session_id: &str) -> Vec<AcpLogEvent> {
+        self.session_acp_logs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).map(|q| q.iter().cloned().collect()))
+            .unwrap_or_default()
+    }
+
+    pub fn clear_session_logs(&self, session_id: &str) {
+        if let Ok(mut map) = self.session_console_logs.lock() {
+            map.remove(session_id);
+        }
+        if let Ok(mut map) = self.session_acp_logs.lock() {
+            map.remove(session_id);
+        }
     }
 
     pub async fn agent_probe_lock(&self, agent_connection_id: &str) -> Arc<TokioMutex<()>> {
@@ -421,6 +464,9 @@ pub async fn get_session_live_state(
         .map(|p| p.event_payload.clone())
         .collect();
 
+    let console_entries = acp_manager.get_console_entries(&session_id);
+    let acp_logs = acp_manager.get_acp_logs(&session_id);
+
     let entry = acp_manager
         .active_turns
         .lock()
@@ -465,10 +511,12 @@ pub async fn get_session_live_state(
             subagents,
             compactions,
             pending_permissions,
+            console_entries,
+            acp_logs,
         });
     }
 
-    if !pending_permissions.is_empty() {
+    if !pending_permissions.is_empty() || !console_entries.is_empty() || !acp_logs.is_empty() {
         return Some(SessionLiveState {
             session_id,
             is_running: false,
@@ -480,6 +528,8 @@ pub async fn get_session_live_state(
             subagents: Vec::new(),
             compactions: Vec::new(),
             pending_permissions,
+            console_entries,
+            acp_logs,
         });
     }
 
@@ -984,6 +1034,7 @@ pub async fn update_session_agent(
     acp_manager.session_config_overrides.lock().await.remove(&id);
     acp_manager.session_agent_ids.lock().await.remove(&id);
     acp_manager.session_connect_locks.lock().await.remove(&id);
+    acp_manager.clear_session_logs(&id);
 
     let now = Utc::now();
     query(
@@ -1025,6 +1076,7 @@ pub async fn delete_session(
         acp_manager.session_config_overrides.lock().await.remove(child_id);
         acp_manager.session_agent_ids.lock().await.remove(child_id);
         acp_manager.session_connect_locks.lock().await.remove(child_id);
+        acp_manager.clear_session_logs(child_id);
     }
 
     if !child_ids.is_empty() {
@@ -1044,6 +1096,7 @@ pub async fn delete_session(
     acp_manager.session_config_overrides.lock().await.remove(&id);
     acp_manager.session_agent_ids.lock().await.remove(&id);
     acp_manager.session_connect_locks.lock().await.remove(&id);
+    acp_manager.clear_session_logs(&id);
 
     let mut deleted_session_ids = vec![id.clone()];
     for (child_id,) in &child_ids {
@@ -1925,24 +1978,73 @@ struct PermissionRequestEvent {
     options: Vec<PermissionOption>,
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AcpLogEvent {
-    session_id: String,
-    timestamp: String,
-    direction: String,
-    summary: String,
-    raw: String,
+pub struct AcpLogEvent {
+    pub session_id: String,
+    pub timestamp: String,
+    pub direction: String,
+    pub summary: String,
+    pub raw: String,
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AcpConsoleEvent {
-    session_id: String,
-    timestamp: String,
-    source: String,
-    title: Option<String>,
-    text: String,
+pub struct AcpConsoleEvent {
+    pub session_id: String,
+    pub timestamp: String,
+    pub source: String,
+    pub title: Option<String>,
+    pub text: String,
+}
+
+fn record_console_entry(
+    store: &StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>,
+    entry: AcpConsoleEvent,
+) {
+    let Ok(mut map) = store.lock() else {
+        return;
+    };
+    let queue = map.entry(entry.session_id.clone()).or_default();
+    if let Some(last) = queue.back_mut() {
+        if entry.source == "thought"
+            && last.source == "thought"
+            && last.title.as_deref().unwrap_or("") == entry.title.as_deref().unwrap_or("")
+        {
+            last.text.push_str(&entry.text);
+            return;
+        }
+        if entry.source == "stdout"
+            && last.source == "stdout"
+            && last.title.as_deref().map(|t| !t.is_empty()).unwrap_or(false)
+            && last.title == entry.title
+            && !last.text.ends_with('\n')
+        {
+            last.text.push_str(&entry.text);
+            return;
+        }
+    }
+    if entry.source == "thought" && entry.text.trim().is_empty() {
+        return;
+    }
+    queue.push_back(entry);
+    while queue.len() > MAX_SESSION_CONSOLE_ENTRIES {
+        queue.pop_front();
+    }
+}
+
+fn record_acp_log(
+    store: &StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>,
+    entry: AcpLogEvent,
+) {
+    let Ok(mut map) = store.lock() else {
+        return;
+    };
+    let queue = map.entry(entry.session_id.clone()).or_default();
+    queue.push_back(entry);
+    while queue.len() > MAX_SESSION_ACP_LOGS {
+        queue.pop_front();
+    }
 }
 
 fn emit_event<T: serde::Serialize>(sink: Option<&Arc<dyn EventSink>>, event: &str, payload: T) {
@@ -1953,24 +2055,36 @@ fn emit_event<T: serde::Serialize>(sink: Option<&Arc<dyn EventSink>>, event: &st
     }
 }
 
+fn emit_acp_log(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
+    entry: AcpLogEvent,
+) {
+    if let Some(store) = acp_logs {
+        record_acp_log(store, entry.clone());
+    }
+    emit_event(sink, "acp-log", entry);
+}
+
 fn emit_console(
     sink: Option<&Arc<dyn EventSink>>,
+    console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     session_id: &str,
     source: &str,
     title: Option<String>,
     text: impl Into<String>,
 ) {
-    emit_event(
-        sink,
-        "acp-console",
-        AcpConsoleEvent {
-            session_id: session_id.to_string(),
-            timestamp: Utc::now().to_rfc3339(),
-            source: source.to_string(),
-            title,
-            text: text.into(),
-        },
-    );
+    let entry = AcpConsoleEvent {
+        session_id: session_id.to_string(),
+        timestamp: Utc::now().to_rfc3339(),
+        source: source.to_string(),
+        title,
+        text: text.into(),
+    };
+    if let Some(store) = console_logs {
+        record_console_entry(store, entry.clone());
+    }
+    emit_event(sink, "acp-console", entry);
 }
 
 fn summarize_acp_message(raw: &str) -> String {
@@ -2575,14 +2689,19 @@ async fn ensure_acp_session(
     };
     let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
 
-    let on_stderr: Option<StderrCallback> = sink.map(|s| {
-        let sink_err = s.clone();
-        let sid_err = session_id.to_string();
-        let cb: StderrCallback = Arc::new(move |line: String| {
-            emit_console(Some(&sink_err), &sid_err, "stderr", None, line);
-        });
-        cb
-    });
+    let console_logs_err = acp_manager.session_console_logs.clone();
+    let sid_err = session_id.to_string();
+    let sink_err = sink.cloned();
+    let on_stderr: Option<StderrCallback> = Some(Arc::new(move |line: String| {
+        emit_console(
+            sink_err.as_ref(),
+            Some(&console_logs_err),
+            &sid_err,
+            "stderr",
+            None,
+            line,
+        );
+    }));
 
     let project_devin_cfg = if agent.transport == "devin-cloud" {
         if let Some(pid) = session.project_id.as_deref() {
@@ -2797,6 +2916,7 @@ async fn ensure_acp_session(
                         Err(e) => {
                             emit_console(
                                 sink,
+                                Some(&acp_manager.session_console_logs),
                                 session_id,
                                 "mcp",
                                 Some(srv.name.clone()),
@@ -2838,6 +2958,7 @@ async fn ensure_acp_session(
                     context_sent = true;
                     emit_console(
                         sink,
+                        Some(&acp_manager.session_console_logs),
                         session_id,
                         "info",
                         Some(agent.name.clone()),
@@ -2848,6 +2969,7 @@ async fn ensure_acp_session(
                 Err(err) => {
                     emit_console(
                         sink,
+                        Some(&acp_manager.session_console_logs),
                         session_id,
                         "info",
                         Some(agent.name.clone()),
@@ -2888,6 +3010,7 @@ async fn ensure_acp_session(
     if !context_sent {
         emit_console(
             sink,
+            Some(&acp_manager.session_console_logs),
             session_id,
             "info",
             Some(agent.name.clone()),
@@ -2925,6 +3048,7 @@ async fn ensure_acp_session(
                 config_options = updated;
                 emit_console(
                     sink,
+                    Some(&acp_manager.session_console_logs),
                     session_id,
                     "info",
                     None,
@@ -2939,6 +3063,7 @@ async fn ensure_acp_session(
                 }
                 emit_console(
                     sink,
+                    Some(&acp_manager.session_console_logs),
                     session_id,
                     "info",
                     None,
@@ -2952,6 +3077,7 @@ async fn ensure_acp_session(
                 );
                 emit_console(
                     sink,
+                    Some(&acp_manager.session_console_logs),
                     session_id,
                     "stderr",
                     None,
@@ -3569,6 +3695,7 @@ pub async fn cancel_prompt(
     if let Some(entry) = cached {
         emit_console(
             sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
             &session_id,
             "info",
             None,
@@ -4075,6 +4202,7 @@ pub async fn send_prompt(
             memory_prefix.push_str(&block);
             emit_console(
                 sink.as_ref(),
+                Some(&acp_manager.session_console_logs),
                 &session_id,
                 "info",
                 None,
@@ -4182,6 +4310,7 @@ pub async fn send_prompt(
                     if let Ok(body) = crate::skills::load_skill_body(&skill.file_path) {
                         emit_console(
                             sink.as_ref(),
+                            Some(&acp_manager.session_console_logs),
                             &session_id,
                             "info",
                             None,
@@ -4309,15 +4438,17 @@ pub async fn send_prompt(
     };
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
+    let console_logs_cb = acp_manager.session_console_logs.clone();
 
     let sink_log = sink.clone();
     let session_id_log = session_id.clone();
+    let acp_logs_cb = acp_manager.session_acp_logs.clone();
     let traffic_logger: TrafficLogger = Arc::new(move |direction: &str, raw: &str| {
         let summary = summarize_acp_message(raw);
         eprintln!("[acp {}] {}", direction, summary);
-        emit_event(
+        emit_acp_log(
             sink_log.as_ref(),
-            "acp-log",
+            Some(&acp_logs_cb),
             AcpLogEvent {
                 session_id: session_id_log.clone(),
                 timestamp: Utc::now().to_rfc3339(),
@@ -4338,6 +4469,8 @@ pub async fn send_prompt(
     let project_id_perm = session.project_id.clone();
     let sink_perm = sink.clone();
     let session_id_perm = session_id.clone();
+    let console_logs_perm = acp_manager.session_console_logs.clone();
+    let acp_logs_perm = acp_manager.session_acp_logs.clone();
     let server_req_handler: ServerRequestHandler = Arc::new(move |method: String, params: Value| {
         let pending_perms = pending_perms.clone();
         let session_allow_all = session_allow_all.clone();
@@ -4349,6 +4482,8 @@ pub async fn send_prompt(
         let project_id_perm = project_id_perm.clone();
         let sink_perm = sink_perm.clone();
         let session_id_perm = session_id_perm.clone();
+        let console_logs_perm = console_logs_perm.clone();
+        let acp_logs_perm = acp_logs_perm.clone();
         Box::pin(async move {
             if method == "session/request_permission" {
                 let parsed: PermissionRequestParams =
@@ -4445,9 +4580,9 @@ pub async fn send_prompt(
 
                 if let Some(reason) = auto_reason {
                     if let Some(allow_opt_id) = pick_allow_option_id(&parsed.options) {
-                        emit_event(
+                        emit_acp_log(
                             sink_perm.as_ref(),
-                            "acp-log",
+                            Some(&acp_logs_perm),
                             AcpLogEvent {
                                 session_id: session_id_perm.clone(),
                                 timestamp: Utc::now().to_rfc3339(),
@@ -4463,6 +4598,7 @@ pub async fn send_prompt(
                         );
                         emit_console(
                             sink_perm.as_ref(),
+                            Some(&console_logs_perm),
                             &session_id_perm,
                             "info",
                             Some(tool_key.clone()),
@@ -4518,6 +4654,7 @@ pub async fn send_prompt(
 
                 emit_console(
                     sink_perm.as_ref(),
+                    Some(&console_logs_perm),
                     &session_id_perm,
                     "info",
                     tool_name,
@@ -4626,9 +4763,9 @@ pub async fn send_prompt(
                     .map_err(|e| (-32602, e))?;
                 Ok(serde_json::json!({}))
             } else {
-                emit_event(
+                emit_acp_log(
                     sink_perm.as_ref(),
-                    "acp-log",
+                    Some(&acp_logs_perm),
                     AcpLogEvent {
                         session_id: session_id_perm,
                         timestamp: Utc::now().to_rfc3339(),
@@ -4743,7 +4880,14 @@ pub async fn send_prompt(
     let turn_started = std::time::Instant::now();
     let metric_tracker = Arc::new(StdMutex::new(TurnMetricTracker::default()));
     let metric_tracker_cb = metric_tracker.clone();
-    emit_console(sink.as_ref(), &session_id, "info", None, "Prompt sent");
+    emit_console(
+        sink.as_ref(),
+        Some(&acp_manager.session_console_logs),
+        &session_id,
+        "info",
+        None,
+        "Prompt sent",
+    );
 
     let hydrated_attachments =
         hydrate_prompt_attachments(db, &acp_manager.attachment_store, attachments).await;
@@ -4893,7 +5037,14 @@ pub async fn send_prompt(
                                 },
                             },
                         );
-                        emit_console(sink_cb.as_ref(), &session_id_cb, "thought", None, delta);
+                        emit_console(
+                            sink_cb.as_ref(),
+                            Some(&console_logs_cb),
+                            &session_id_cb,
+                            "thought",
+                            None,
+                            delta,
+                        );
                     }
                 }
                 SessionUpdate::AvailableCommands { commands } => {
@@ -5025,6 +5176,7 @@ pub async fn send_prompt(
                         };
                         emit_console(
                             sink_cb.as_ref(),
+                            Some(&console_logs_cb),
                             &session_id_cb,
                             "command",
                             name.clone().or_else(|| Some(title.clone())),
@@ -5035,6 +5187,7 @@ pub async fn send_prompt(
                         if !out.trim().is_empty() {
                             emit_console(
                                 sink_cb.as_ref(),
+                                Some(&console_logs_cb),
                                 &session_id_cb,
                                 "stdout",
                                 Some(title.clone()),
@@ -5044,6 +5197,7 @@ pub async fn send_prompt(
                     } else if effective_status == "completed" || effective_status == "failed" {
                         emit_console(
                             sink_cb.as_ref(),
+                            Some(&console_logs_cb),
                             &session_id_cb,
                             "info",
                             name.clone(),
@@ -5114,6 +5268,7 @@ pub async fn send_prompt(
                         };
                         emit_console(
                             sink_cb.as_ref(),
+                            Some(&console_logs_cb),
                             &session_id_cb,
                             if compaction.status.eq_ignore_ascii_case("failed") {
                                 "stderr"
@@ -5199,6 +5354,7 @@ pub async fn send_prompt(
                                 .unwrap_or(&sub.session_id);
                             emit_console(
                                 sink_cb.as_ref(),
+                                Some(&console_logs_cb),
                                 &session_id_cb,
                                 if sub.status == "failed" {
                                     "stderr"
@@ -5227,6 +5383,7 @@ pub async fn send_prompt(
                 SessionUpdate::Unknown { kind, .. } => {
                     emit_console(
                         sink_cb.as_ref(),
+                        Some(&console_logs_cb),
                         &session_id_cb,
                         "info",
                         Some("acp".to_string()),
@@ -5236,6 +5393,7 @@ pub async fn send_prompt(
                 SessionUpdate::Error { message } => {
                     emit_console(
                         sink_cb.as_ref(),
+                        Some(&console_logs_cb),
                         &session_id_cb,
                         "stderr",
                         None,
@@ -5278,6 +5436,7 @@ pub async fn send_prompt(
             let err_msg = e.to_string();
             emit_console(
                 sink.as_ref(),
+                Some(&acp_manager.session_console_logs),
                 &session_id,
                 "stderr",
                 None,
@@ -5415,6 +5574,7 @@ pub async fn send_prompt(
 
     emit_console(
         sink.as_ref(),
+        Some(&acp_manager.session_console_logs),
         &session_id,
         "info",
         None,
@@ -10962,6 +11122,7 @@ pub async fn disconnect_session_acp(
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
         let _ = cached.client.close().await;
     }
+    acp_manager.clear_session_logs(&session_id);
     Ok(())
 }
 
