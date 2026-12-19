@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::stream::SplitSink;
@@ -1616,4 +1616,550 @@ impl Transport for HermesGatewayTransport {
         guard.shutdown().await;
         Ok(())
     }
+}
+
+#[derive(Clone)]
+struct CachedHttpAuth {
+    client: reqwest::Client,
+    bearer_token: Option<String>,
+    created_at: Instant,
+}
+
+static HERMES_HTTP_AUTH_CACHE: OnceLock<Mutex<HashMap<String, CachedHttpAuth>>> = OnceLock::new();
+
+fn http_auth_cache_key(base_url: &str, config: &HermesGatewayConfig) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(base_url.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.token.as_deref().unwrap_or("").trim().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.username.as_deref().unwrap_or("").trim().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.password.as_deref().unwrap_or("").as_bytes());
+    base64url_no_pad(&hasher.finalize())
+}
+
+async fn authenticate_http_session(
+    base_url: &str,
+    config: &HermesGatewayConfig,
+    timeout: Duration,
+) -> std::result::Result<(reqwest::Client, Option<String>), String> {
+    let client = reqwest::Client::builder()
+        .cookie_store(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    if let Some(tok) = config
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok((client, Some(tok.to_string())));
+    }
+
+    let username = config.username.as_deref().map(str::trim).unwrap_or("");
+    let password = config.password.as_deref().unwrap_or("");
+
+    if !username.is_empty() && !password.is_empty() {
+        let mut provider_name = "password".to_string();
+        if let Ok(resp) = client
+            .get(format!("{}/api/auth/providers", base_url))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(list) = body.get("providers").and_then(|v| v.as_array()) {
+                        if let Some(found) = list.iter().find(|p| {
+                            p.get("supports_password")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        }) {
+                            if let Some(name) = found.get("name").and_then(|v| v.as_str()) {
+                                provider_name = name.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let code_verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let code_challenge = base64url_no_pad(&Sha256::digest(code_verifier.as_bytes()));
+        let pkce_state = Uuid::new_v4().simple().to_string();
+        let redirect_uri = "http://127.0.0.1:49152/callback";
+        let _ = client
+            .get(format!("{}/auth/native/authorize", base_url))
+            .query(&[
+                ("provider", provider_name.as_str()),
+                ("code_challenge", code_challenge.as_str()),
+                ("code_challenge_method", "S256"),
+                ("redirect_uri", redirect_uri),
+                ("state", pkce_state.as_str()),
+            ])
+            .send()
+            .await;
+
+        let login_resp = client
+            .post(format!("{}/auth/password-login", base_url))
+            .json(&json!({
+                "provider": provider_name,
+                "username": username,
+                "password": password,
+                "next": "",
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Hermes Gateway login request failed: {}", e))?;
+
+        if login_resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err("Hermes Gateway login failed: invalid username or password".to_string());
+        }
+        if !login_resp.status().is_success() {
+            let status = login_resp.status();
+            let text = login_resp.text().await.unwrap_or_default();
+            return Err(format!("Hermes Gateway login failed ({}): {}", status, text));
+        }
+
+        let login_json: Value = login_resp.json().await.unwrap_or(Value::Null);
+        let native_code = login_json
+            .get("next")
+            .and_then(|v| v.as_str())
+            .and_then(|next_url| reqwest::Url::parse(next_url).ok())
+            .and_then(|parsed| {
+                parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "code")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .filter(|c| !c.is_empty());
+
+        if let Some(code) = native_code {
+            let token_resp = client
+                .post(format!("{}/auth/native/token", base_url))
+                .json(&json!({
+                    "code": code,
+                    "code_verifier": code_verifier,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Hermes Gateway native token request failed: {}", e))?;
+            if !token_resp.status().is_success() {
+                let status = token_resp.status();
+                let text = token_resp.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Hermes Gateway native token exchange failed ({}): {}",
+                    status, text
+                ));
+            }
+            let token_json: Value = token_resp
+                .json()
+                .await
+                .map_err(|e| format!("Hermes Gateway native token parse failed: {}", e))?;
+            let access_token = token_json
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "Hermes Gateway native token response missing access_token".to_string()
+                })?;
+            return Ok((client, Some(access_token.to_string())));
+        }
+
+        return Ok((client, None));
+    }
+
+    if let Ok(html_resp) = client.get(format!("{}/", base_url)).send().await {
+        if html_resp.status().is_success() {
+            if let Ok(html) = html_resp.text().await {
+                if let Some(tok) = extract_injected_session_token(&html) {
+                    return Ok((client, Some(tok)));
+                }
+            }
+        }
+    }
+
+    Ok((client, None))
+}
+
+async fn get_cached_http_auth(
+    base_url: &str,
+    config: &HermesGatewayConfig,
+    timeout: Duration,
+    force_refresh: bool,
+) -> std::result::Result<(reqwest::Client, Option<String>), String> {
+    const AUTH_CACHE_TTL: Duration = Duration::from_secs(300);
+    let cache = HERMES_HTTP_AUTH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = http_auth_cache_key(base_url, config);
+
+    if !force_refresh {
+        let guard = cache.lock().await;
+        if let Some(entry) = guard.get(&key) {
+            if entry.created_at.elapsed() < AUTH_CACHE_TTL {
+                return Ok((entry.client.clone(), entry.bearer_token.clone()));
+            }
+        }
+    }
+
+    let (client, bearer_token) = authenticate_http_session(base_url, config, timeout).await?;
+    let mut guard = cache.lock().await;
+    guard.insert(
+        key,
+        CachedHttpAuth {
+            client: client.clone(),
+            bearer_token: bearer_token.clone(),
+            created_at: Instant::now(),
+        },
+    );
+    Ok((client, bearer_token))
+}
+
+async fn send_authenticated_get(
+    base_url: &str,
+    config: &HermesGatewayConfig,
+    endpoint: &str,
+    query: &[(&str, &str)],
+    timeout: Duration,
+) -> std::result::Result<reqwest::Response, String> {
+    let url = format!("{}{}", base_url, endpoint);
+    for attempt in 0..2 {
+        let (client, bearer) =
+            get_cached_http_auth(base_url, config, timeout, attempt == 1).await?;
+        let mut req = client.get(&url).query(query);
+        if let Some(ref tok) = bearer {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Hermes Gateway request to {} failed: {}", endpoint, e))?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err(format!(
+        "Hermes Gateway request to {} failed: unauthorized",
+        endpoint
+    ))
+}
+
+fn is_remote_image_path(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico")
+    )
+}
+
+fn build_remote_candidate_paths(requested_path: &str, remote_cwd: Option<&str>) -> Vec<String> {
+    let norm = requested_path.trim().replace('\\', "/");
+    if norm.is_empty() {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    let is_abs = norm.starts_with('/') || norm.starts_with('~');
+    if !is_abs {
+        if let Some(cwd) = remote_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_windows_drive_path(s))
+        {
+            let trimmed_cwd = cwd.trim_end_matches('/');
+            let joined = format!("{}/{}", trimmed_cwd, norm.trim_start_matches("./"));
+            candidates.push(joined);
+        }
+    }
+    if !candidates.iter().any(|c| c == &norm) {
+        candidates.push(norm);
+    }
+    candidates
+}
+
+fn extract_filename_from_content_disposition(header: Option<&str>) -> Option<String> {
+    let raw = header?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed
+            .strip_prefix("filename=")
+            .or_else(|| trimmed.strip_prefix("FILENAME="))
+        {
+            let unquoted = val.trim().trim_matches('"').trim_matches('\'').trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn estimate_data_url_byte_size(data_url: &str) -> u64 {
+    let Some((_, b64)) = data_url.split_once(";base64,") else {
+        return data_url.len() as u64;
+    };
+    let trimmed = b64.trim();
+    let pad = trimmed.bytes().rev().take(2).filter(|&b| b == b'=').count();
+    ((trimmed.len() * 3) / 4).saturating_sub(pad) as u64
+}
+
+#[derive(Debug, Clone)]
+pub struct HermesRemoteFile {
+    pub path: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub is_binary: bool,
+    pub language: String,
+    pub image_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HermesRemoteDownload {
+    pub name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub size_bytes: u64,
+}
+
+pub async fn read_remote_file(
+    config: &HermesGatewayConfig,
+    requested_path: &str,
+    remote_cwd: Option<&str>,
+    session_id: Option<&str>,
+) -> std::result::Result<HermesRemoteFile, String> {
+    let base_url = normalize_base_url(&config.url).map_err(|e| e.to_string())?;
+    let candidates = build_remote_candidate_paths(requested_path, remote_cwd);
+    if candidates.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+    let profile = config
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut last_err = String::from("Failed to read file from Hermes Gateway");
+    for candidate in &candidates {
+        let mut query: Vec<(&str, &str)> = vec![("path", candidate.as_str())];
+        if let Some(p) = profile {
+            query.push(("profile", p));
+        }
+        if let Some(s) = sid {
+            query.push(("session_id", s));
+        }
+
+        if is_remote_image_path(candidate) {
+            let resp = send_authenticated_get(
+                &base_url,
+                config,
+                "/api/fs/read-data-url",
+                &query,
+                Duration::from_secs(15),
+            )
+            .await?;
+            if resp.status().is_success() {
+                let body: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| format!("Invalid Hermes read-data-url response: {}", e))?;
+                if let Some(data_url) = body
+                    .get("dataUrl")
+                    .or_else(|| body.get("data_url"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    let size_bytes = body
+                        .get("byteSize")
+                        .or_else(|| body.get("size"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or_else(|| estimate_data_url_byte_size(data_url));
+                    let resolved_path = body
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(candidate.as_str())
+                        .to_string();
+                    return Ok(HermesRemoteFile {
+                        path: resolved_path,
+                        content: String::new(),
+                        size_bytes,
+                        truncated: false,
+                        is_binary: true,
+                        language: "text".to_string(),
+                        image_data_url: Some(data_url.to_string()),
+                    });
+                }
+                last_err = "Hermes read-data-url response missing dataUrl".to_string();
+            } else {
+                let st = resp.status();
+                let txt = resp.text().await.unwrap_or_default();
+                last_err = format!("Hermes Gateway failed to read '{}' ({}): {}", candidate, st, txt);
+            }
+            continue;
+        }
+
+        let resp = send_authenticated_get(
+            &base_url,
+            config,
+            "/api/fs/read-text",
+            &query,
+            Duration::from_secs(15),
+        )
+        .await?;
+        if resp.status().is_success() {
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Hermes read-text response: {}", e))?;
+            let is_binary = body
+                .get("binary")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let content = if is_binary {
+                String::new()
+            } else {
+                body.get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let size_bytes = body
+                .get("byteSize")
+                .or_else(|| body.get("size"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(content.len() as u64);
+            let truncated = body
+                .get("truncated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let language = body
+                .get("language")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("text")
+                .to_string();
+            let resolved_path = body
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(candidate.as_str())
+                .to_string();
+            return Ok(HermesRemoteFile {
+                path: resolved_path,
+                content,
+                size_bytes,
+                truncated,
+                is_binary,
+                language,
+                image_data_url: None,
+            });
+        } else {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            last_err = format!("Hermes Gateway failed to read '{}' ({}): {}", candidate, st, txt);
+        }
+    }
+
+    Err(last_err)
+}
+
+pub async fn download_remote_file(
+    config: &HermesGatewayConfig,
+    requested_path: &str,
+    remote_cwd: Option<&str>,
+    session_id: Option<&str>,
+    max_bytes: u64,
+) -> std::result::Result<HermesRemoteDownload, String> {
+    let base_url = normalize_base_url(&config.url).map_err(|e| e.to_string())?;
+    let candidates = build_remote_candidate_paths(requested_path, remote_cwd);
+    if candidates.is_empty() {
+        return Err("File path cannot be empty".to_string());
+    }
+    let profile = config
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut last_err = String::from("Failed to download file from Hermes Gateway");
+    for candidate in &candidates {
+        let mut query: Vec<(&str, &str)> = vec![("path", candidate.as_str())];
+        if let Some(p) = profile {
+            query.push(("profile", p));
+        }
+        if let Some(s) = sid {
+            query.push(("session_id", s));
+        }
+
+        let resp = send_authenticated_get(
+            &base_url,
+            config,
+            "/api/fs/download",
+            &query,
+            Duration::from_secs(30),
+        )
+        .await?;
+        if resp.status().is_success() {
+            if let Some(cl) = resp.content_length() {
+                if cl > max_bytes {
+                    return Err(format!(
+                        "File exceeds {} MB download limit ({} bytes)",
+                        max_bytes / (1024 * 1024),
+                        cl
+                    ));
+                }
+            }
+            let mime_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "application/octet-stream".to_string());
+            let cd_name = extract_filename_from_content_disposition(
+                resp.headers()
+                    .get(reqwest::header::CONTENT_DISPOSITION)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("Failed to read Hermes download stream: {}", e))?;
+            let size_bytes = bytes.len() as u64;
+            if size_bytes > max_bytes {
+                return Err(format!(
+                    "File exceeds {} MB download limit ({} bytes)",
+                    max_bytes / (1024 * 1024),
+                    size_bytes
+                ));
+            }
+            let fallback_name = candidate
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("download")
+                .to_string();
+            return Ok(HermesRemoteDownload {
+                name: cd_name.unwrap_or(fallback_name),
+                mime_type,
+                bytes: bytes.to_vec(),
+                size_bytes,
+            });
+        } else {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            last_err = format!(
+                "Hermes Gateway failed to download '{}' ({}): {}",
+                candidate, st, txt
+            );
+        }
+    }
+
+    Err(last_err)
 }

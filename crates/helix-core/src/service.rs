@@ -7531,8 +7531,96 @@ pub fn read_workspace_file_with_fallback(
     read_workspace_file_at(parent_dir, requested_path).map_err(|_| primary_err)
 }
 
+struct HermesFallbackTarget {
+    config: crate::acp::hermes_gateway::HermesGatewayConfig,
+    is_current_agent: bool,
+}
+
+fn resolve_remote_unix_cwd(
+    session: &Session,
+    project: Option<&Project>,
+) -> Option<String> {
+    let candidates = [
+        session.worktree_path.as_deref(),
+        project.map(|p| p.working_dir.as_str()),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        let trimmed = cand.trim();
+        if trimmed.starts_with('/') {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+async fn resolve_hermes_fallback_targets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session: &Session,
+) -> Vec<HermesFallbackTarget> {
+    let rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+         FROM agent_connections \
+         WHERE transport = 'hermes-gateway' \
+         ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut targets = Vec::new();
+    let current_id = session.agent_connection_id.as_deref();
+
+    // Put the session's current agent first (if it's a hermes-gateway), then any other
+    // configured hermes-gateway connections so sessions switched between local & Hermes
+    // can still open files created while on Hermes.
+    let mut ordered: Vec<(&AgentConnection, bool)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if current_id == Some(row.id.as_str()) {
+            ordered.push((row, true));
+        }
+    }
+    for row in &rows {
+        if current_id != Some(row.id.as_str()) {
+            ordered.push((row, false));
+        }
+    }
+
+    for (conn, is_current_agent) in ordered {
+        let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&conn.config) else {
+            continue;
+        };
+        let resolved_val = match secret_store {
+            Some(store) => match store.resolve_json_strings(db, &raw_val).await {
+                Ok((val, _)) => val,
+                Err(_) => raw_val,
+            },
+            None => raw_val,
+        };
+        if let Ok(gw_cfg) =
+            serde_json::from_value::<crate::acp::hermes_gateway::HermesGatewayConfig>(resolved_val)
+        {
+            targets.push(HermesFallbackTarget {
+                config: gw_cfg,
+                is_current_agent,
+            });
+        }
+    }
+
+    targets
+}
+
 pub async fn read_session_workspace_file(
     db: &Db,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileContent, String> {
+    read_session_workspace_file_with_secrets(db, None, session_id, path).await
+}
+
+pub async fn read_session_workspace_file_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
     session_id: String,
     path: String,
 ) -> Result<WorkspaceFileContent, String> {
@@ -7553,7 +7641,67 @@ pub async fn read_session_workspace_file(
         .as_ref()
         .map(|p| p.working_dir.trim())
         .filter(|s| !s.is_empty());
-    read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path)
+
+    // Local-first: works immediately for local sessions and sessions switched from local to Hermes.
+    let local_err = match read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path) {
+        Ok(content) => return Ok(content),
+        Err(err) => err,
+    };
+
+    // Fallback to remote Hermes Gateway `/api/fs/*` for Hermes sessions (or sessions switched from Hermes).
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::read_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+        )
+        .await
+        {
+            Ok(remote) => {
+                let rel = match remote_cwd.as_deref() {
+                    Some(rcwd) => remote
+                        .path
+                        .strip_prefix(rcwd.trim_end_matches('/'))
+                        .map(|s| s.trim_start_matches('/').to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| remote.path.clone()),
+                    None => remote.path.clone(),
+                };
+                let language = if remote.language == "text" {
+                    infer_language_from_path(std::path::Path::new(&remote.path))
+                } else {
+                    remote.language
+                };
+                return Ok(WorkspaceFileContent {
+                    path: remote.path,
+                    relative_path: rel,
+                    content: remote.content,
+                    size_bytes: remote.size_bytes,
+                    truncated: remote.truncated,
+                    is_binary: remote.is_binary,
+                    language,
+                    image_data_url: remote.image_data_url,
+                });
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
+    }
+
+    Err(current_agent_err.unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7770,31 +7918,98 @@ pub async fn read_session_workspace_file_for_download(
     session_id: String,
     path: String,
 ) -> Result<WorkspaceFileDownload, String> {
+    read_session_workspace_file_for_download_with_secrets(db, None, session_id, path).await
+}
+
+pub async fn read_session_workspace_file_for_download_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileDownload, String> {
     const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
-    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
-    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false)?;
-    let meta = std::fs::metadata(&canonical)
-        .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
-    let size_bytes = meta.len();
-    if size_bytes > MAX_DOWNLOAD_BYTES {
-        return Err(format!(
-            "File exceeds 25 MB download limit ({} bytes)",
-            size_bytes
-        ));
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    let fallback_project_dir = project
+        .as_ref()
+        .map(|p| p.working_dir.trim())
+        .filter(|s| !s.is_empty());
+
+    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
+        Ok(canonical) => {
+            let meta = std::fs::metadata(&canonical)
+                .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+            let size_bytes = meta.len();
+            if size_bytes > MAX_DOWNLOAD_BYTES {
+                return Err(format!(
+                    "File exceeds 25 MB download limit ({} bytes)",
+                    size_bytes
+                ));
+            }
+            let raw_bytes = std::fs::read(&canonical)
+                .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+            let name = canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+                .to_string();
+            return Ok(WorkspaceFileDownload {
+                name,
+                mime_type: download_mime_for_path(&canonical),
+                base64_data: encode_base64(&raw_bytes),
+                size_bytes,
+            });
+        }
+        Err(err) => err,
+    };
+
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::download_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await
+        {
+            Ok(remote) => {
+                return Ok(WorkspaceFileDownload {
+                    name: remote.name,
+                    mime_type: remote.mime_type,
+                    base64_data: encode_base64(&remote.bytes),
+                    size_bytes: remote.size_bytes,
+                });
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
     }
-    let raw_bytes =
-        std::fs::read(&canonical).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
-    let name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("download")
-        .to_string();
-    Ok(WorkspaceFileDownload {
-        name,
-        mime_type: download_mime_for_path(&canonical),
-        base64_data: encode_base64(&raw_bytes),
-        size_bytes,
-    })
+
+    Err(current_agent_err.unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7848,15 +8063,121 @@ pub fn copy_file_to_dir_unique(
     })
 }
 
+pub fn write_bytes_to_dir_unique(
+    orig_name: &str,
+    bytes: &[u8],
+    dest_dir: &std::path::Path,
+) -> Result<SavedDownloadResult, String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create Downloads directory: {}", e))?;
+
+    let clean_name = std::path::Path::new(orig_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let stem = std::path::Path::new(clean_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(clean_name);
+    let ext = std::path::Path::new(clean_name)
+        .extension()
+        .and_then(|e| e.to_str());
+
+    let mut candidate_name = clean_name.to_string();
+    let mut dest_path = dest_dir.join(&candidate_name);
+    let mut counter: usize = 1;
+    while dest_path.exists() {
+        candidate_name = match ext {
+            Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, counter, e),
+            _ => format!("{} ({})", stem, counter),
+        };
+        dest_path = dest_dir.join(&candidate_name);
+        counter += 1;
+    }
+
+    std::fs::write(&dest_path, bytes)
+        .map_err(|e| format!("Failed to write file to Downloads: {}", e))?;
+
+    Ok(SavedDownloadResult {
+        saved_path: strip_windows_verbatim_prefix(&dest_path),
+        file_name: candidate_name,
+        size_bytes: bytes.len() as u64,
+    })
+}
+
 pub async fn save_session_workspace_file_to_dir(
     db: &Db,
     session_id: String,
     path: String,
     dest_dir: &std::path::Path,
 ) -> Result<SavedDownloadResult, String> {
-    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
-    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false)?;
-    copy_file_to_dir_unique(&canonical, dest_dir)
+    save_session_workspace_file_to_dir_with_secrets(db, None, session_id, path, dest_dir).await
+}
+
+pub async fn save_session_workspace_file_to_dir_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+    dest_dir: &std::path::Path,
+) -> Result<SavedDownloadResult, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    let fallback_project_dir = project
+        .as_ref()
+        .map(|p| p.working_dir.trim())
+        .filter(|s| !s.is_empty());
+
+    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
+        Ok(canonical) => return copy_file_to_dir_unique(&canonical, dest_dir),
+        Err(err) => err,
+    };
+
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::download_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await
+        {
+            Ok(remote) => {
+                return write_bytes_to_dir_unique(&remote.name, &remote.bytes, dest_dir);
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
+    }
+
+    Err(current_agent_err.unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]

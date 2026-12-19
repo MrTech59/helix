@@ -1470,8 +1470,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_session_workspace_file" => {
-            let res = service::read_session_workspace_file(
+            let res = service::read_session_workspace_file_with_secrets(
                 db,
+                Some(&state.acp_manager.secret_store),
                 str_arg(args, "sessionId")?,
                 str_arg(args, "path")?,
             )
@@ -1479,8 +1480,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_session_workspace_file_for_download" => {
-            let res = service::read_session_workspace_file_for_download(
+            let res = service::read_session_workspace_file_for_download_with_secrets(
                 db,
+                Some(&state.acp_manager.secret_store),
                 str_arg(args, "sessionId")?,
                 str_arg(args, "path")?,
             )

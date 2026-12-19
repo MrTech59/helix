@@ -1660,10 +1660,17 @@ pub async fn list_session_workspace_files(
 #[tauri::command]
 pub async fn read_session_workspace_file(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     path: String,
 ) -> Result<helix_core::service::WorkspaceFileContent, String> {
-    service::read_session_workspace_file(&db, session_id, path).await
+    service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1682,10 +1689,17 @@ pub async fn reveal_session_workspace_file(
 #[tauri::command]
 pub async fn read_session_workspace_file_for_download(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     path: String,
 ) -> Result<service::WorkspaceFileDownload, String> {
-    service::read_session_workspace_file_for_download(&db, session_id, path).await
+    service::read_session_workspace_file_for_download_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1700,6 +1714,7 @@ pub fn open_file_in_default_app(app: AppHandle, path: String) -> Result<(), Stri
 pub async fn download_session_workspace_file(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     path: String,
 ) -> Result<service::SavedDownloadResult, String> {
@@ -1707,7 +1722,14 @@ pub async fn download_session_workspace_file(
         .path()
         .download_dir()
         .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
-    service::save_session_workspace_file_to_dir(&db, session_id, path, &downloads_dir).await
+    service::save_session_workspace_file_to_dir_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+        &downloads_dir,
+    )
+    .await
 }
 
 #[tauri::command]
