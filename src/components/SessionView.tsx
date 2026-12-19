@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { backendListen as listen } from "../backend";
+import { backendListen as listen, isTauriEnv } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
   AlertTriangle,
@@ -898,6 +898,7 @@ export default function SessionView({
   const [fileSearchFilter, setFileSearchFilter] = useState("");
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const voiceSupported = isTauriEnv();
   const voiceInputRef = useRef<VoiceInputHandle>(null);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({
     phase: "idle",
@@ -3343,7 +3344,7 @@ export default function SessionView({
   );
 
   useEffect(() => {
-    if (isInactiveTile) return;
+    if (isInactiveTile || !voiceSupported) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -3362,7 +3363,7 @@ export default function SessionView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isInactiveTile, voiceState.phase]);
+  }, [isInactiveTile, voiceSupported, voiceState.phase]);
 
   useEffect(() => {
     linkableLoadedProjectRef.current = null;
@@ -7419,12 +7420,14 @@ export default function SessionView({
               }}
             />
 
-            <VoiceInputButton
-              ref={voiceInputRef}
-              onTranscript={handleVoiceTranscript}
-              onNotice={handleVoiceNotice}
-              onVoiceStateChange={setVoiceState}
-            />
+            {voiceSupported && (
+              <VoiceInputButton
+                ref={voiceInputRef}
+                onTranscript={handleVoiceTranscript}
+                onNotice={handleVoiceNotice}
+                onVoiceStateChange={setVoiceState}
+              />
+            )}
 
             {isLoading ? (
               <div className="flex items-center gap-1.5">

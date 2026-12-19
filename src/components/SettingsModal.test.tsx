@@ -724,4 +724,36 @@ describe("SettingsModal", () => {
     ).toBeInTheDocument();
     expect(api.listAgentSkills).toHaveBeenCalledWith(null);
   });
+
+  it("hides the Voice tab and dictation shortcut when running in a web browser", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          initialTab="voice"
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(screen.queryByRole("tab", { name: "Voice" })).not.toBeInTheDocument();
+      // Falls back to Chat tab when initialTab="voice" on web
+      expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      await user.click(screen.getByRole("tab", { name: "Shortcuts" }));
+      expect(screen.queryByText("Ctrl+Shift+D")).not.toBeInTheDocument();
+    } finally {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    }
+  });
 });

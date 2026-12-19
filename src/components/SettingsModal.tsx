@@ -177,14 +177,14 @@ function ToggleRow({
   );
 }
 
-const SHORTCUTS: Array<{ keys: string; description: string }> = [
+const SHORTCUTS: Array<{ keys: string; description: string; desktopOnly?: boolean }> = [
   { keys: "Ctrl+K", description: "Open command palette / search" },
   { keys: "Ctrl+,", description: "Open Settings" },
   { keys: "Enter", description: "Send message" },
   { keys: "Shift+Enter", description: "Insert new line in message" },
   { keys: "/", description: "Trigger slash command picker" },
   { keys: "@", description: "Mention workspace files" },
-  { keys: "Ctrl+Shift+D", description: "Start / stop voice dictation" },
+  { keys: "Ctrl+Shift+D", description: "Start / stop voice dictation", desktopOnly: true },
 ];
 
 export default function SettingsModal({
@@ -209,14 +209,19 @@ export default function SettingsModal({
   onUpdateFound,
   onClose,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const isDesktopApp = isTauriEnv();
+  const resolveTab = (tab: SettingsTab): SettingsTab =>
+    !isDesktopApp && tab === "voice" ? "chat" : tab;
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    resolveTab(initialTab),
+  );
   const [perfLogVersion, setPerfLogVersion] = useState(0);
   const [perfCopied, setPerfCopied] = useState(false);
   const [showRemoteBrowserExePicker, setShowRemoteBrowserExePicker] =
     useState(false);
   useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+    setActiveTab(resolveTab(initialTab));
+  }, [initialTab, isDesktopApp]);
   const [memConfig, setMemConfig] = useState<MemoryConfig>({
     provider: "local",
     retrievalMode: "mcp",
@@ -452,7 +457,7 @@ export default function SettingsModal({
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "macros", label: "Macros", icon: Zap },
     { id: "skills", label: "Skills", icon: Sparkles },
-    { id: "voice", label: "Voice", icon: Mic },
+    ...(isDesktopApp ? [{ id: "voice" as const, label: "Voice", icon: Mic }] : []),
     { id: "agents", label: "ACP Agents", icon: Bot },
     { id: "worker_nodes", label: "Worker Nodes", icon: Server },
     { id: "secrets", label: "Secrets", icon: KeyRound },
@@ -531,7 +536,7 @@ export default function SettingsModal({
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
             {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
-            {activeTab === "voice" && <VoiceSettingsPanel />}
+            {activeTab === "voice" && isDesktopApp && <VoiceSettingsPanel />}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div className="mb-1">
@@ -1254,7 +1259,7 @@ export default function SettingsModal({
                   </p>
                 </div>
                 <div className="border-t border-border/60 divide-y divide-border/60">
-                  {SHORTCUTS.map((item) => (
+                  {SHORTCUTS.filter((item) => !item.desktopOnly || isDesktopApp).map((item) => (
                     <div
                       key={item.keys}
                       className="flex items-center justify-between gap-3 py-2.5 text-xs"

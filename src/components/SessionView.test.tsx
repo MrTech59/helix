@@ -7,6 +7,7 @@ import { clearAllSessionDrafts } from "../utils/sessionDrafts";
 import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
+import * as backend from "../backend";
 import {
   clearPendingMessages,
   getPendingQueueState,
@@ -21,7 +22,7 @@ vi.mock("../backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../backend")>();
   return {
     ...actual,
-    isTauriEnv: () => true,
+    isTauriEnv: vi.fn(() => true),
     getActiveBackendId: () => "local",
     getActiveRemoteBackend: () => null,
   };
@@ -5733,6 +5734,30 @@ describe("SessionView", () => {
         );
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("voice dictation visibility", () => {
+    it("shows the voice input button in the desktop app and hides it in a web browser", async () => {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      expect(
+        await screen.findByRole("button", { name: "Voice input" }),
+      ).toBeInTheDocument();
+      unmount();
+
+      vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+      try {
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+        await screen.findByRole("textbox");
+        expect(
+          screen.queryByRole("button", { name: "Voice input" }),
+        ).not.toBeInTheDocument();
+      } finally {
+        vi.mocked(backend.isTauriEnv).mockReturnValue(true);
       }
     });
   });
