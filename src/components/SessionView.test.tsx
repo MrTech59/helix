@@ -6446,4 +6446,67 @@ describe("SessionView", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  describe("drag and drop file attachments", () => {
+    it("shows drop overlay on file drag and attaches dropped files to the chat composer", async () => {
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+      const file = new File(["hello world"], "readme.txt", {
+        type: "text/plain",
+      });
+
+      const dragData = {
+        types: ["Files"],
+        files: [file],
+        dropEffect: "none",
+      };
+
+      fireEvent.dragEnter(composer, { dataTransfer: dragData });
+      fireEvent.dragOver(composer, { dataTransfer: dragData });
+
+      expect(screen.getByTestId("chat-file-drop-overlay")).toBeInTheDocument();
+      expect(dragData.dropEffect).toBe("copy");
+
+      fireEvent.drop(composer, { dataTransfer: dragData });
+
+      expect(
+        screen.queryByTestId("chat-file-drop-overlay"),
+      ).not.toBeInTheDocument();
+      expect(await screen.findByText("readme.txt")).toBeInTheDocument();
+    });
+
+    it("ignores non-file drags and shows an error when a folder is dropped", async () => {
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+
+      // Plain text drag should not show the file drop overlay
+      fireEvent.dragEnter(composer, {
+        dataTransfer: { types: ["text/plain"], files: [] },
+      });
+      expect(
+        screen.queryByTestId("chat-file-drop-overlay"),
+      ).not.toBeInTheDocument();
+
+      // Dropping a directory should report a friendly error
+      fireEvent.drop(composer, {
+        dataTransfer: {
+          types: ["Files"],
+          items: [
+            {
+              kind: "file",
+              webkitGetAsEntry: () => ({ isDirectory: true, name: "src" }),
+              getAsFile: () => new File([], "src"),
+            },
+          ],
+          files: [],
+        },
+      });
+
+      expect(
+        await screen.findByText(/Folders cannot be attached directly: src/i),
+      ).toBeInTheDocument();
+    });
+  });
 });

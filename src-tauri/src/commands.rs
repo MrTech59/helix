@@ -2703,6 +2703,7 @@ pub async fn open_session_window(
         .min_inner_size(480.0, 420.0)
         .decorations(false)
         .resizable(true)
+        .disable_drag_drop_handler()
         .build()
         .map_err(|e| format!("Failed to open session window: {}", e))?;
 

@@ -59,6 +59,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Upload,
   Users,
   Wrench,
   X,
@@ -222,6 +223,7 @@ import {
   usePendingMessages,
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
+import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
 import { getSessionDraft, setSessionDraft } from "../utils/sessionDrafts";
 import {
   getSessionScrollState,
@@ -3454,8 +3456,9 @@ export default function SessionView({
       );
     }
     if (valid.length === 0) return;
-    const loaded = await Promise.all(
-      valid.map(async (file): Promise<PromptAttachment> => {
+    const failedNames: string[] = [];
+    const results = await Promise.all(
+      valid.map(async (file): Promise<PromptAttachment | null> => {
         const isImg = file.type.startsWith("image/");
         try {
           const uploaded = await uploadAttachmentFile(file, session.id);
@@ -3465,17 +3468,83 @@ export default function SessionView({
         } catch {
           // Fall back to inline base64 (e.g. mocked/legacy backends)
         }
-        return {
-          kind: (isImg ? "image" : "file") as "image" | "file",
-          data: await fileToBase64(file),
-          mimeType: file.type || "application/octet-stream",
-          name: file.name || (isImg ? "pasted-image.png" : "attachment"),
-          size: file.size,
-        };
+        try {
+          return {
+            kind: (isImg ? "image" : "file") as "image" | "file",
+            data: await fileToBase64(file),
+            mimeType: file.type || "application/octet-stream",
+            name: file.name || (isImg ? "pasted-image.png" : "attachment"),
+            size: file.size,
+          };
+        } catch {
+          failedNames.push(file.name || "file");
+          return null;
+        }
       }),
     );
+    if (failedNames.length > 0) {
+      setError(`Failed to read file: ${failedNames.join(", ")}`);
+    }
+    const loaded = results.filter((att): att is PromptAttachment => att !== null);
+    if (loaded.length === 0) return;
     setAttachments((prev) => [...prev, ...loaded]);
     onDraftActivity?.();
+  };
+
+  useEffect(() => {
+    if (!isDraggingFiles) return;
+    const clearDragState = () => setIsDraggingFiles(false);
+    window.addEventListener("dragend", clearDragState);
+    window.addEventListener("drop", clearDragState);
+    window.addEventListener("blur", clearDragState);
+    return () => {
+      window.removeEventListener("dragend", clearDragState);
+      window.removeEventListener("drop", clearDragState);
+      window.removeEventListener("blur", clearDragState);
+    };
+  }, [isDraggingFiles]);
+
+  const handlePaneDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    setIsDraggingFiles(true);
+  };
+
+  const handlePaneDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    if (!isDraggingFiles) {
+      setIsDraggingFiles(true);
+    }
+  };
+
+  const handlePaneDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handlePaneDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer);
+    if (skippedDirectories.length > 0) {
+      setError(
+        `Folders cannot be attached directly: ${skippedDirectories.join(", ")}`,
+      );
+    }
+    if (files.length > 0) {
+      if (isMobileViewport && !isInactiveTile) {
+        setIsMobileComposerExpanded(true);
+      }
+      void handleAttachFiles(files);
+      composerInputRef.current?.focus();
+    }
   };
 
   const activeSlashToken = findActiveSlashToken(input, composerCursor);
@@ -4739,8 +4808,29 @@ export default function SessionView({
   return (
     <div
       ref={paneRootRef}
-      className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
+      onDragEnter={handlePaneDragEnter}
+      onDragOver={handlePaneDragOver}
+      onDragLeave={handlePaneDragLeave}
+      onDrop={handlePaneDrop}
+      className="relative flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
     >
+      {isDraggingFiles && (
+        <div
+          data-testid="chat-file-drop-overlay"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-[1px] p-4"
+        >
+          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-card/95 px-6 py-5 shadow-lg text-center">
+            <Upload className="h-6 w-6 text-primary" />
+            <p className="text-sm font-medium text-foreground">
+              Drop files to attach
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Up to 20 MB per file
+            </p>
+          </div>
+        </div>
+      )}
       <div
         data-pane-header="true"
         data-pane-focused={compact ? (isFocused ? "true" : "false") : undefined}
@@ -7255,27 +7345,9 @@ export default function SessionView({
                 ? "rounded-full border border-input bg-card/90 shadow-sm hover:border-border"
                 : "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring",
             isDraggingFiles
-              ? "border-primary ring-2 ring-primary/40"
+              ? "border-primary ring-2 ring-primary/40 bg-primary/[0.03]"
               : !isInactiveTile && !isMobileCompactComposer && "border-input",
           )}
-          onDragOver={(e) => {
-            if (e.dataTransfer?.types?.includes("Files")) {
-              e.preventDefault();
-              setIsDraggingFiles(true);
-            }
-          }}
-          onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              setIsDraggingFiles(false);
-            }
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDraggingFiles(false);
-            if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-              handleAttachFiles(e.dataTransfer.files);
-            }
-          }}
           onSubmit={(e) => {
             e.preventDefault();
             send();
