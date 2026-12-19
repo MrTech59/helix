@@ -6713,5 +6713,54 @@ describe("SessionView", () => {
         await screen.findByText(/Folders cannot be attached directly: src/i),
       ).toBeInTheDocument();
     });
+
+    it("preserves draft attachments when switching to another chat tab and back", async () => {
+      const sessionA: Session = {
+        ...baseSession,
+        id: "draft-att-s1",
+        title: "Chat A",
+      };
+      const sessionB: Session = {
+        ...baseSession,
+        id: "draft-att-s2",
+        title: "Chat B",
+      };
+
+      const { unmount } = render(<SessionView session={sessionA} />);
+      const composerA = await screen.findByPlaceholderText("Type a message...");
+
+      const file1 = new File(["one"], "spec.md", { type: "text/markdown" });
+      const file2 = new File(["two"], "diagram.png", { type: "image/png" });
+      fireEvent.drop(composerA, {
+        dataTransfer: { types: ["Files"], files: [file1, file2] },
+      });
+
+      expect(await screen.findByText("spec.md")).toBeInTheDocument();
+      expect(await screen.findByText("diagram.png")).toBeInTheDocument();
+
+      // Switch away to Chat B (unmounting Chat A)
+      unmount();
+      const viewB = render(<SessionView session={sessionB} />);
+      await screen.findByPlaceholderText("Type a message...");
+      expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+      expect(screen.queryByText("diagram.png")).not.toBeInTheDocument();
+
+      // Switch back to Chat A — both attachments should still be there
+      viewB.unmount();
+      const restoredA = render(<SessionView session={sessionA} />);
+      expect(await screen.findByText("spec.md")).toBeInTheDocument();
+      expect(await screen.findByText("diagram.png")).toBeInTheDocument();
+
+      // Removing one attachment updates the persisted draft across rerender switches
+      fireEvent.click(screen.getByRole("button", { name: "Remove spec.md" }));
+      expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+
+      restoredA.rerender(<SessionView session={sessionB} />);
+      expect(screen.queryByText("diagram.png")).not.toBeInTheDocument();
+
+      restoredA.rerender(<SessionView session={sessionA} />);
+      expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+      expect(await screen.findByText("diagram.png")).toBeInTheDocument();
+    });
   });
 });
