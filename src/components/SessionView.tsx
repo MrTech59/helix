@@ -813,6 +813,7 @@ export default function SessionView({
     maxRetries: 10,
     autoRunPlan: false,
     autoApproveWorkers: true,
+    autoRoles: true,
   }));
   const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
   const [teamworkTasks, setTeamworkTasks] = useState<TeamworkTask[]>([]);
@@ -2828,18 +2829,33 @@ export default function SessionView({
     setShowThought(false);
     setLiveActivityPhase("working");
 
+    const buildInheritedSessionConfigOptions = (): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const opt of configOptions) {
+        if (opt.id && opt.currentValue) {
+          out[opt.id] = opt.currentValue;
+        }
+      }
+      return out;
+    };
+
     const launchTeamworkRun = async (goalPrompt: string) => {
       setShowTeamworkSetup(false);
       onTeamworkStarted?.();
+      const useAutoRoles =
+        Boolean(teamworkConfig.autoRoles) && !teamworkConfig.presetId;
+      const inheritedConfigOptions = buildInheritedSessionConfigOptions();
       const run = await startTeamworkRun({
         sessionId: session.id,
         goalPrompt,
-        presetId: teamworkConfig.presetId,
-        roles: teamworkConfig.roles,
+        presetId: useAutoRoles ? null : teamworkConfig.presetId,
+        roles: useAutoRoles ? undefined : teamworkConfig.roles,
         maxParallelWorkers: teamworkConfig.maxParallelWorkers,
         maxRetries: teamworkConfig.maxRetries,
         autoRunPlan: teamworkConfig.autoRunPlan,
         autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+        autoRoles: useAutoRoles,
+        inheritedConfigOptions,
       });
       setActiveTeamworkRun(run);
       setTeamworkTasks([]);
@@ -4789,7 +4805,9 @@ export default function SessionView({
               isOpen={teamworkEnabled && showTeamworkSetup}
               isVisible={teamworkSetupPresence.isVisible}
             config={teamworkConfig}
-            onChangeConfig={setTeamworkConfig}
+            onChangeConfig={(next) =>
+              setTeamworkConfig({ ...next, autoRoles: false })
+            }
             presets={teamPresets}
             agents={agentConnections}
             workerNodes={workerNodes}
@@ -4946,10 +4964,20 @@ export default function SessionView({
                   No execution graph yet
                 </div>
                 <p className="text-xs max-w-md">
-                  Describe your goal in the composer below to let your{" "}
-                  {teamworkConfig.roles.filter((r) => r.enabled !== false)
-                    .length}
-                  -agent team generate a parallel DAG execution graph.
+                  {teamworkConfig.autoRoles && !teamworkConfig.presetId ? (
+                    <>
+                      Describe your goal in the composer below — Helix will
+                      automatically design tailored roles and a parallel DAG
+                      execution graph for you to approve.
+                    </>
+                  ) : (
+                    <>
+                      Describe your goal in the composer below to let your{" "}
+                      {teamworkConfig.roles.filter((r) => r.enabled !== false)
+                        .length}
+                      -agent team generate a parallel DAG execution graph.
+                    </>
+                  )}
                 </p>
                 <Button
                   type="button"
@@ -5008,9 +5036,18 @@ export default function SessionView({
               </div>
               <div className="space-y-1.5 max-w-md">
                 <h3 className="text-sm font-semibold text-foreground">
-                  Define your goal and let the{" "}
-                  {teamworkConfig.roles.filter((r) => r.enabled !== false).length}
-                  -agent team orchestrate the solution.
+                  {teamworkConfig.autoRoles && !teamworkConfig.presetId ? (
+                    <>
+                      Describe your goal — Helix will automatically design the
+                      right team roles and plan for you to approve.
+                    </>
+                  ) : (
+                    <>
+                      Define your goal and let the{" "}
+                      {teamworkConfig.roles.filter((r) => r.enabled !== false).length}
+                      -agent team orchestrate the solution.
+                    </>
+                  )}
                 </h3>
                 {showTeamworkSetup ? (
                   <p className="text-xs text-muted-foreground">
@@ -7361,6 +7398,13 @@ export default function SessionView({
               enabled={teamworkEnabled}
               onToggleEnabled={(next) => {
                 setTeamworkEnabled(next);
+                if (next && !activeTeamworkRun) {
+                  setTeamworkConfig((prev) => ({
+                    ...prev,
+                    presetId: null,
+                    autoRoles: true,
+                  }));
+                }
                 if (!next) {
                   setShowTeamworkSetup(false);
                   setTeamworkCanvasTab("chat");
@@ -7375,6 +7419,13 @@ export default function SessionView({
               onMenuOpenChange={(open) =>
                 setOpenMenu(open ? "teamwork" : null)
               }
+              onSelectAuto={() => {
+                setTeamworkConfig((prev) => ({
+                  ...prev,
+                  presetId: null,
+                  autoRoles: true,
+                }));
+              }}
               onSelectPreset={(preset) => {
                 let parsedRoles = teamworkConfig.roles;
                 try {
@@ -7392,6 +7443,7 @@ export default function SessionView({
                   maxRetries: preset.max_retries,
                   autoRunPlan: preset.auto_run_plan,
                   autoApproveWorkers: preset.auto_approve_workers,
+                  autoRoles: false,
                 });
               }}
               onEditTeam={() => setShowTeamworkSetup(true)}
@@ -7403,6 +7455,7 @@ export default function SessionView({
                   maxRetries: 10,
                   autoRunPlan: false,
                   autoApproveWorkers: true,
+                  autoRoles: false,
                 });
                 setShowTeamworkSetup(true);
               }}
@@ -8383,6 +8436,32 @@ export default function SessionView({
             onOpenWorkerSession={onOpenSession}
             workspaceDir={projectWorkingDir}
             onOpenWorkspaceFile={openWorkspaceFile}
+            onUpdateRunRoles={async (runId, roles) => {
+              try {
+                const updated = await updateTeamworkRunConfig(runId, { roles });
+                setActiveTeamworkRun(updated);
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+            onSaveRunTeamAsPreset={async (name, roles) => {
+              try {
+                const saved = await createTeamPreset({
+                  name,
+                  description: `Saved from teamwork run`,
+                  projectId: session.project_id ?? null,
+                  roles,
+                  maxParallelWorkers: teamworkConfig.maxParallelWorkers,
+                  maxRetries: teamworkConfig.maxRetries,
+                  autoRunPlan: teamworkConfig.autoRunPlan,
+                  autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+                  isDefault: false,
+                });
+                setTeamPresets((prev) => [saved, ...prev]);
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
           />
           </>
         )}
@@ -8721,15 +8800,26 @@ export default function SessionView({
                     setPendingTeamworkGoal(null);
                     setShowTeamworkSetup(false);
                     onTeamworkStarted?.();
+                    const useAutoRoles =
+                      Boolean(teamworkConfig.autoRoles) &&
+                      !teamworkConfig.presetId;
+                    const inheritedConfigOptions: Record<string, string> = {};
+                    for (const opt of configOptions) {
+                      if (opt.id && opt.currentValue) {
+                        inheritedConfigOptions[opt.id] = opt.currentValue;
+                      }
+                    }
                     const run = await startTeamworkRun({
                       sessionId: session.id,
                       goalPrompt: goal,
-                      presetId: teamworkConfig.presetId,
-                      roles: teamworkConfig.roles,
+                      presetId: useAutoRoles ? null : teamworkConfig.presetId,
+                      roles: useAutoRoles ? undefined : teamworkConfig.roles,
                       maxParallelWorkers: teamworkConfig.maxParallelWorkers,
                       maxRetries: teamworkConfig.maxRetries,
                       autoRunPlan: teamworkConfig.autoRunPlan,
                       autoApproveWorkers: teamworkConfig.autoApproveWorkers,
+                      autoRoles: useAutoRoles,
+                      inheritedConfigOptions,
                     });
                     setActiveTeamworkRun(run);
                     setTeamworkTasks([]);

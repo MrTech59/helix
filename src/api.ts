@@ -84,6 +84,7 @@ import type {
   SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
+  TeamRoleConfig,
   TeamworkNote,
   TeamworkRun,
   TeamworkRunSnapshot,
@@ -1172,12 +1173,14 @@ export const updateTeamworkRunConfig = (
   patch: {
     maxRetries?: number | null;
     maxParallelWorkers?: number | null;
+    roles?: TeamRoleConfig[] | null;
   },
 ): Promise<TeamworkRun> =>
   invoke("update_teamwork_run_config", {
     runId,
     maxRetries: patch.maxRetries ?? null,
     maxParallelWorkers: patch.maxParallelWorkers ?? null,
+    roles: patch.roles ?? null,
   });
 
 export const skipTeamworkTask = (taskId: string): Promise<TeamworkTask> =>

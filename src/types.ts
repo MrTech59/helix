@@ -704,6 +704,8 @@ export interface StartTeamworkRunInput {
   maxRetries?: number;
   autoRunPlan?: boolean;
   autoApproveWorkers?: boolean;
+  autoRoles?: boolean;
+  inheritedConfigOptions?: Record<string, string>;
 }
 
 export interface UpsertTeamworkTaskInput {

@@ -1896,6 +1896,7 @@ pub async fn update_teamwork_run_config(
     run_id: String,
     max_retries: Option<i64>,
     max_parallel_workers: Option<i64>,
+    roles: Option<Vec<helix_core::teamwork::TeamRoleConfig>>,
 ) -> Result<helix_core::teamwork::TeamworkRun, String> {
     helix_core::teamwork::engine::update_teamwork_run_config(
         Some(sink_for(&app)),
@@ -1904,6 +1905,7 @@ pub async fn update_teamwork_run_config(
         run_id,
         max_retries,
         max_parallel_workers,
+        roles,
     )
     .await
 }

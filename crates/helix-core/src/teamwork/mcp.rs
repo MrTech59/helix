@@ -13,7 +13,7 @@ use crate::events::EventSink;
 use crate::service::AcpSessionManager;
 
 use super::{
-    add_teamwork_note, get_teamwork_run, get_teamwork_task,
+    add_teamwork_note, apply_auto_generated_roles, get_teamwork_run, get_teamwork_task,
     list_teamwork_notes, list_teamwork_tasks, upsert_teamwork_tasks, TeamworkTask,
     UpsertTeamworkTaskInput,
 };
@@ -269,10 +269,23 @@ async fn handle_jsonrpc(
             if is_planner {
                 tools.push(json!({
                     "name": "teamwork_upsert_tasks",
-                    "description": "Create or update tasks on the shared teamwork board. Validates that dependencies form a valid DAG.",
+                    "description": "Create or update tasks on the shared teamwork board (and optionally define tailored worker roles in Auto Team mode). Validates that dependencies form a valid DAG.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
+                            "roles": {
+                                "type": "array",
+                                "description": "Optional tailored worker roles to define for this run (used in Auto Team mode).",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "role": { "type": "string", "description": "Lowercase snake_case role key (e.g. backend_engineer, qa_tester)" },
+                                        "label": { "type": "string", "description": "Short human-readable role title" },
+                                        "instructions": { "type": "string", "description": "Actionable instructions for workers assigned this role" }
+                                    },
+                                    "required": ["role", "label"]
+                                }
+                            },
                             "tasks": {
                                 "type": "array",
                                 "items": {
@@ -488,6 +501,13 @@ async fn handle_tool_call(
                 .ok_or_else(|| "Missing 'tasks' array".to_string())?;
             let inputs: Vec<UpsertTeamworkTaskInput> =
                 serde_json::from_value(tasks_val).map_err(|e| format!("Invalid tasks: {}", e))?;
+            let incoming_roles: Vec<Value> = args
+                .get("roles")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let task_roles: Vec<String> = inputs.iter().map(|t| t.assigned_role.clone()).collect();
+            let _ = apply_auto_generated_roles(db, sink, run_id, &incoming_roles, &task_roles).await;
             let saved = upsert_teamwork_tasks(db, sink, run_id.to_string(), inputs).await?;
             if let Some(mgr) = acp_manager {
                 if let Ok(run) = get_teamwork_run(db, run_id).await {
@@ -700,6 +720,7 @@ async fn handle_tool_call(
                 run_id.to_string(),
                 max_retries,
                 max_parallel_workers,
+                None,
             )
             .await?;
             Ok(serde_json::to_string_pretty(&json!({

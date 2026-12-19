@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  BookmarkPlus,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Database,
   Eye,
@@ -16,12 +20,14 @@ import {
   RotateCcw,
   Server,
   SkipForward,
+  Sparkles,
   Trash2,
   Users,
   X,
 } from "lucide-react";
 import type {
   AgentConnection,
+  TeamRoleConfig,
   TeamworkNote,
   TeamworkRun,
   TeamworkRunStats,
@@ -32,7 +38,10 @@ import type {
 } from "../../types";
 import { cn } from "../../lib/utils";
 import { resolveRoleLabel } from "../../utils/roleLabels";
-import { resolveTaskExecutionTarget } from "../../utils/teamworkConfig";
+import {
+  parseTeamworkRunConfig,
+  resolveTaskExecutionTarget,
+} from "../../utils/teamworkConfig";
 import {
   formatCompactTokens,
   formatStatDuration,
@@ -83,6 +92,11 @@ interface TeamworkDrawerProps {
   onOpenWorkerSession?: (sessionId: string) => void;
   workspaceDir?: string | null;
   onOpenWorkspaceFile?: (path: string) => void;
+  onUpdateRunRoles?: (runId: string, roles: TeamRoleConfig[]) => Promise<void> | void;
+  onSaveRunTeamAsPreset?: (
+    name: string,
+    roles: TeamRoleConfig[],
+  ) => Promise<void> | void;
 }
 
 type DrawerTab = "board" | "workers" | "feed";
@@ -112,6 +126,8 @@ export default function TeamworkDrawer({
   onOpenWorkerSession,
   workspaceDir,
   onOpenWorkspaceFile,
+  onUpdateRunRoles,
+  onSaveRunTeamAsPreset,
 }: TeamworkDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>(initialTab);
   useEffect(() => {
@@ -134,6 +150,69 @@ export default function TeamworkDrawer({
   const [inspectedNoteId, setInspectedNoteId] = useState<string | null>(null);
   const [noteInput, setNoteInput] = useState("");
   const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [rolesExpanded, setRolesExpanded] = useState(false);
+  const [editingRoleKey, setEditingRoleKey] = useState<string | null>(null);
+  const [savingRoles, setSavingRoles] = useState(false);
+  const [showSavePresetForm, setShowSavePresetForm] = useState(false);
+  const [presetNameDraft, setPresetNameDraft] = useState("");
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetSaved, setPresetSaved] = useState(false);
+
+  const parsedRunConfig = useMemo(
+    () => parseTeamworkRunConfig(run.config_json),
+    [run.config_json],
+  );
+
+  const normalizedRunRoles: TeamRoleConfig[] = useMemo(
+    () =>
+      parsedRunConfig.roles.map((r) => ({
+        role: r.role,
+        label: r.label || resolveRoleLabel(r.role),
+        agentConnectionId: r.agentConnectionId ?? null,
+        configOptions: r.configOptions ?? {},
+        instructions: r.instructions ?? "",
+        enabled: r.enabled !== false,
+        targetNodeId: r.targetNodeId ?? null,
+      })),
+    [parsedRunConfig.roles],
+  );
+
+  const [roleDrafts, setRoleDrafts] = useState<TeamRoleConfig[]>(normalizedRunRoles);
+  useEffect(() => {
+    setRoleDrafts(normalizedRunRoles);
+  }, [normalizedRunRoles]);
+
+  const workerRoleDrafts = useMemo(
+    () => roleDrafts.filter((r) => r.role !== "planner" && r.enabled !== false),
+    [roleDrafts],
+  );
+
+  const handleSaveRoleDrafts = async (nextDrafts: TeamRoleConfig[]) => {
+    setRoleDrafts(nextDrafts);
+    if (!onUpdateRunRoles) return;
+    setSavingRoles(true);
+    try {
+      await onUpdateRunRoles(run.id, nextDrafts);
+    } finally {
+      setSavingRoles(false);
+    }
+  };
+
+  const handleSaveAsPreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = presetNameDraft.trim();
+    if (!cleanName || !onSaveRunTeamAsPreset) return;
+    setSavingPreset(true);
+    try {
+      await onSaveRunTeamAsPreset(cleanName, roleDrafts);
+      setPresetSaved(true);
+      setShowSavePresetForm(false);
+      setPresetNameDraft("");
+      setTimeout(() => setPresetSaved(false), 3000);
+    } finally {
+      setSavingPreset(false);
+    }
+  };
 
   const availableWorkerRoles = useMemo(() => {
     try {
@@ -377,6 +456,224 @@ export default function TeamworkDrawer({
                     <Play className="h-3 w-3 mr-1" />
                     Approve &amp; Run
                   </Button>
+                </div>
+              )}
+
+              {editable && workerRoleDrafts.length > 0 && (
+                <div
+                  aria-label="Generated team roles"
+                  className="rounded-lg border border-violet-500/25 bg-violet-500/5 p-2.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Sparkles className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                      <span className="text-[11px] font-semibold text-foreground truncate">
+                        {parsedRunConfig.autoRoles
+                          ? "Generated Team"
+                          : "Team Roles"}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground shrink-0">
+                        ({workerRoleDrafts.length})
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onSaveRunTeamAsPreset && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSavePresetForm((v) => !v);
+                            if (!presetNameDraft) {
+                              setPresetNameDraft(
+                                workerRoleDrafts
+                                  .slice(0, 2)
+                                  .map((r) => r.label)
+                                  .join(" + ") + " Team",
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                        >
+                          {presetSaved ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-500" />
+                              <span className="text-emerald-500">Saved</span>
+                            </>
+                          ) : (
+                            <>
+                              <BookmarkPlus className="h-3 w-3" />
+                              <span>Save as Preset</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                      {onUpdateRunRoles && (
+                        <button
+                          type="button"
+                          aria-expanded={rolesExpanded}
+                          onClick={() => setRolesExpanded((v) => !v)}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-violet-400 hover:bg-violet-500/15 transition-colors"
+                        >
+                          <span>{rolesExpanded ? "Hide" : "Edit Roles"}</span>
+                          {rolesExpanded ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {workerRoleDrafts.map((role) => {
+                      const agentName =
+                        agents.find((a) => a.id === role.agentConnectionId)
+                          ?.name ?? "Session Default";
+                      const modelName = role.configOptions?.model;
+                      const meta = getRoleVisualMeta(role.role);
+                      return (
+                        <button
+                          key={role.role}
+                          type="button"
+                          onClick={() => {
+                            if (!onUpdateRunRoles) return;
+                            setRolesExpanded(true);
+                            setEditingRoleKey(
+                              editingRoleKey === role.role ? null : role.role,
+                            );
+                          }}
+                          title={role.instructions || role.label}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] transition-colors",
+                            meta.iconBgClass,
+                            onUpdateRunRoles && "hover:opacity-90 cursor-pointer",
+                          )}
+                        >
+                          <span className="font-medium">{role.label}</span>
+                          <span className="opacity-70">
+                            · {modelName || agentName}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {showSavePresetForm && onSaveRunTeamAsPreset && (
+                    <form
+                      onSubmit={(e) => void handleSaveAsPreset(e)}
+                      className="flex items-center gap-1.5 pt-1 border-t border-border/50"
+                    >
+                      <input
+                        type="text"
+                        value={presetNameDraft}
+                        onChange={(e) => setPresetNameDraft(e.target.value)}
+                        placeholder="Preset name..."
+                        aria-label="Team preset name"
+                        className="flex-1 min-w-0 h-7 px-2 rounded border border-input bg-background text-[11px] focus:outline-none focus:ring-1 focus:ring-violet-500/60"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={savingPreset || !presetNameDraft.trim()}
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        {savingPreset ? "Saving…" : "Save"}
+                      </Button>
+                    </form>
+                  )}
+
+                  {rolesExpanded && onUpdateRunRoles && (
+                    <div className="space-y-2 pt-1.5 border-t border-border/50">
+                      {workerRoleDrafts.map((role) => {
+                        const isFocused =
+                          editingRoleKey === null || editingRoleKey === role.role;
+                        if (!isFocused) return null;
+                        return (
+                          <div
+                            key={role.role}
+                            className="rounded-md border border-border/70 bg-background/70 p-2 space-y-1.5 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">
+                                {role.label}{" "}
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  ({role.role})
+                                </span>
+                              </span>
+                              {agents.length > 0 && (
+                                <select
+                                  aria-label={`Agent for role ${role.label}`}
+                                  value={role.agentConnectionId ?? ""}
+                                  onChange={(e) => {
+                                    const val = e.target.value || null;
+                                    const next = roleDrafts.map((r) =>
+                                      r.role === role.role
+                                        ? { ...r, agentConnectionId: val }
+                                        : r,
+                                    );
+                                    void handleSaveRoleDrafts(next);
+                                  }}
+                                  className="h-6 max-w-[140px] rounded border border-input bg-background px-1.5 text-[10px]"
+                                >
+                                  <option value="">Session Default</option>
+                                  {agents.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+                            <textarea
+                              aria-label={`Instructions for role ${role.label}`}
+                              value={role.instructions}
+                              rows={2}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRoleDrafts((prev) =>
+                                  prev.map((r) =>
+                                    r.role === role.role
+                                      ? { ...r, instructions: val }
+                                      : r,
+                                  ),
+                                );
+                              }}
+                              onBlur={() => void handleSaveRoleDrafts(roleDrafts)}
+                              placeholder="Role instructions..."
+                              className="w-full rounded border border-input bg-background px-2 py-1 text-[11px] resize-y focus:outline-none focus:ring-1 focus:ring-violet-500/60"
+                            />
+                            <div className="flex items-center justify-between gap-2">
+                              <input
+                                type="text"
+                                aria-label={`Model for role ${role.label}`}
+                                value={role.configOptions?.model ?? ""}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setRoleDrafts((prev) =>
+                                    prev.map((r) => {
+                                      if (r.role !== role.role) return r;
+                                      const nextOpts = { ...(r.configOptions ?? {}) };
+                                      if (val.trim()) nextOpts.model = val;
+                                      else delete nextOpts.model;
+                                      return { ...r, configOptions: nextOpts };
+                                    }),
+                                  );
+                                }}
+                                onBlur={() => void handleSaveRoleDrafts(roleDrafts)}
+                                placeholder="Model override (optional)"
+                                className="flex-1 h-6 rounded border border-input bg-background px-1.5 text-[10px] focus:outline-none focus:ring-1 focus:ring-violet-500/60"
+                              />
+                              {savingRoles && (
+                                <span className="text-[10px] text-muted-foreground">
+                                  Saving…
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -683,6 +683,7 @@ async fn teamwork_defaults_unlimited_retries_and_update_run_config() {
         run_id.clone(),
         Some(-1),
         Some(5),
+        None,
     )
     .await
     .unwrap();
@@ -729,6 +730,7 @@ fn build_team_generator_prompt_with_current_includes_roles_and_preserves_binding
         max_retries: 10,
         auto_run_plan: false,
         auto_approve_workers: true,
+        ..Default::default()
     };
 
     let prompt = helix_core::teamwork::build_team_generator_prompt_with_current(
@@ -1295,6 +1297,7 @@ async fn validate_teamwork_agents_rejects_hermes_gateway_and_allows_stdio() {
         max_retries: 2,
         auto_run_plan: false,
         auto_approve_workers: false,
+        ..Default::default()
     };
     let err = helix_core::teamwork::engine::validate_teamwork_agents(&db, &sess.id, &cfg_inherit)
         .await
@@ -1316,8 +1319,177 @@ async fn validate_teamwork_agents_rejects_hermes_gateway_and_allows_stdio() {
         max_retries: 2,
         auto_run_plan: false,
         auto_approve_workers: false,
+        ..Default::default()
     };
     helix_core::teamwork::engine::validate_teamwork_agents(&db, &sess.id, &cfg_stdio)
         .await
         .expect("stdio agent should be allowed");
+}
+
+#[test]
+fn auto_roles_planner_prompt_instructs_single_pass_role_and_dag_generation() {
+    let cfg = TeamworkRunConfig {
+        auto_roles: true,
+        ..Default::default()
+    };
+    let prompt = helix_core::teamwork::engine::build_planner_prompt("implement", &cfg);
+    assert!(prompt.contains("Auto Team"));
+    assert!(prompt.contains("teamwork_upsert_tasks"));
+    assert!(prompt.contains("roles"));
+    assert!(prompt.contains("tasks"));
+    assert!(prompt.contains("implement"));
+}
+
+#[test]
+fn merge_auto_generated_roles_inherits_session_agent_and_config_and_synthesizes_missing_task_roles() {
+    let mut cfg = TeamworkRunConfig {
+        auto_roles: true,
+        inherited_config_options: std::collections::HashMap::from([
+            ("model".into(), "gemini-4-neon".into()),
+            ("thinking".into(), "medium".into()),
+        ]),
+        roles: vec![helix_core::teamwork::TeamRoleConfig {
+            role: "planner".into(),
+            label: "Planner".into(),
+            agent_connection_id: Some("sess-agent".into()),
+            config_options: Default::default(),
+            instructions: "Plan".into(),
+            enabled: true,
+            target_node_id: None,
+        }],
+        ..Default::default()
+    };
+
+    let incoming = vec![
+        serde_json::json!({
+            "role": "backend_engineer",
+            "label": "Backend Engineer",
+            "instructions": "Build Rust APIs"
+        }),
+        serde_json::json!({
+            "role": "frontend_engineer",
+            "label": "Frontend Engineer",
+            "instructions": "Build React UI"
+        }),
+    ];
+    let task_roles = vec![
+        "backend_engineer".to_string(),
+        "frontend_engineer".to_string(),
+        "qa_verifier".to_string(),
+    ];
+
+    let changed = helix_core::teamwork::merge_auto_generated_roles(
+        &mut cfg,
+        &incoming,
+        &task_roles,
+        Some("sess-agent".into()),
+    );
+    assert!(changed);
+    assert_eq!(cfg.roles.len(), 4);
+    assert_eq!(cfg.roles[0].role, "planner");
+    assert_eq!(cfg.roles[1].role, "backend_engineer");
+    assert_eq!(cfg.roles[1].agent_connection_id.as_deref(), Some("sess-agent"));
+    assert_eq!(
+        cfg.roles[1].config_options.get("model").map(String::as_str),
+        Some("gemini-4-neon")
+    );
+    assert_eq!(cfg.roles[2].role, "frontend_engineer");
+    // Synthesized role for task assignedRole not listed in incoming_roles
+    assert_eq!(cfg.roles[3].role, "qa_verifier");
+    assert_eq!(cfg.roles[3].label, "Qa Verifier");
+    assert_eq!(cfg.roles[3].agent_connection_id.as_deref(), Some("sess-agent"));
+    assert_eq!(
+        cfg.roles[3].config_options.get("thinking").map(String::as_str),
+        Some("medium")
+    );
+}
+
+#[test]
+fn parse_json_plan_with_roles_fallback_extracts_roles_and_tasks() {
+    let reply = r#"Here is the plan:
+```json teamwork-plan
+{
+  "roles": [
+    { "role": "api_dev", "label": "API Developer", "instructions": "Implement endpoints" },
+    { "role": "tester", "label": "Tester", "instructions": "Run tests" }
+  ],
+  "tasks": [
+    { "taskKey": "T1", "title": "Build API", "assignedRole": "api_dev", "dependsOn": [] },
+    { "taskKey": "T2", "title": "Verify API", "assignedRole": "tester", "dependsOn": ["T1"] }
+  ]
+}
+```
+"#;
+    let (tasks, roles) =
+        helix_core::teamwork::parse_json_plan_with_roles_fallback(reply).expect("should parse");
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0].assigned_role, "api_dev");
+    assert_eq!(roles.len(), 2);
+    assert_eq!(roles[0].get("role").and_then(|v| v.as_str()), Some("api_dev"));
+}
+
+#[tokio::test]
+async fn update_teamwork_run_config_persists_edited_roles() {
+    let db = init_memory_db().await.unwrap();
+    let sess = create_session(&db, None, "AutoRolesSess".into(), None)
+        .await
+        .unwrap();
+
+    let run_id = "run-edit-roles".to_string();
+    let cfg = TeamworkRunConfig {
+        auto_roles: true,
+        ..Default::default()
+    };
+    let cfg_json = serde_json::to_string(&cfg).unwrap();
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, 'goal', 'awaiting_approval', ?, ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(&sess.id)
+    .bind(&cfg_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let acp = std::sync::Arc::new(helix_core::service::AcpSessionManager::default());
+    let edited_roles = vec![
+        helix_core::teamwork::TeamRoleConfig {
+            role: "planner".into(),
+            label: "Planner".into(),
+            agent_connection_id: None,
+            config_options: Default::default(),
+            instructions: "Plan".into(),
+            enabled: true,
+            target_node_id: None,
+        },
+        helix_core::teamwork::TeamRoleConfig {
+            role: "rust_dev".into(),
+            label: "Rust Dev".into(),
+            agent_connection_id: Some("agent-1".into()),
+            config_options: std::collections::HashMap::from([("model".into(), "claude-sonnet".into())]),
+            instructions: "Write idiomatic Rust".into(),
+            enabled: true,
+            target_node_id: None,
+        },
+    ];
+
+    let updated = helix_core::teamwork::engine::update_teamwork_run_config(
+        None,
+        db.clone(),
+        acp,
+        run_id.clone(),
+        None,
+        None,
+        Some(edited_roles.clone()),
+    )
+    .await
+    .unwrap();
+
+    let parsed: TeamworkRunConfig = serde_json::from_str(&updated.config_json).unwrap();
+    assert_eq!(parsed.roles.len(), 2);
+    assert_eq!(parsed.roles[1].role, "rust_dev");
+    assert_eq!(parsed.roles[1].instructions, "Write idiomatic Rust");
 }

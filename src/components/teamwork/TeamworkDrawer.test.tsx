@@ -809,4 +809,106 @@ describe("TeamworkDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders Generated Team strip during awaiting_approval with role editing and Save as Preset", async () => {
+    const onUpdateRunRoles = vi.fn();
+    const onSaveRunTeamAsPreset = vi.fn();
+    const autoRun: TeamworkRun = {
+      ...run,
+      status: "awaiting_approval",
+      config_json: JSON.stringify({
+        autoRoles: true,
+        maxParallelWorkers: 3,
+        maxRetries: 10,
+        autoRunPlan: false,
+        autoApproveWorkers: true,
+        roles: [
+          {
+            role: "planner",
+            label: "Planner",
+            instructions: "Plan",
+            enabled: true,
+          },
+          {
+            role: "backend_engineer",
+            label: "Backend Engineer",
+            agentConnectionId: "a1",
+            configOptions: { model: "gemini-4-neon" },
+            instructions: "Build APIs",
+            enabled: true,
+          },
+          {
+            role: "qa_tester",
+            label: "QA Tester",
+            agentConnectionId: "a1",
+            configOptions: { model: "gemini-4-neon" },
+            instructions: "Verify everything",
+            enabled: true,
+          },
+        ],
+      }),
+    };
+
+    render(
+      <TeamworkDrawer
+        run={autoRun}
+        tasks={tasks}
+        notes={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Antigravity",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+        onUpdateRunRoles={onUpdateRunRoles}
+        onSaveRunTeamAsPreset={onSaveRunTeamAsPreset}
+      />,
+    );
+
+    expect(screen.getByText("Generated Team")).toBeInTheDocument();
+    expect(screen.getByText("Backend Engineer")).toBeInTheDocument();
+    expect(screen.getByText("QA Tester")).toBeInTheDocument();
+
+    // Expand role editor and update instructions
+    fireEvent.click(screen.getByRole("button", { name: /edit roles/i }));
+    const instrInput = screen.getByLabelText("Instructions for role Backend Engineer");
+    fireEvent.change(instrInput, { target: { value: "Build Rust APIs with tests" } });
+    fireEvent.blur(instrInput);
+    expect(onUpdateRunRoles).toHaveBeenCalledWith(
+      autoRun.id,
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "backend_engineer",
+          instructions: "Build Rust APIs with tests",
+        }),
+      ]),
+    );
+
+    // Save generated team as a preset
+    fireEvent.click(screen.getByRole("button", { name: /save as preset/i }));
+    const nameInput = screen.getByLabelText("Team preset name");
+    fireEvent.change(nameInput, { target: { value: "Fullstack Auto Squad" } });
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    expect(onSaveRunTeamAsPreset).toHaveBeenCalledWith(
+      "Fullstack Auto Squad",
+      expect.arrayContaining([
+        expect.objectContaining({ role: "backend_engineer" }),
+        expect.objectContaining({ role: "qa_tester" }),
+      ]),
+    );
+  });
 });

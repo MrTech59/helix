@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Plus,
   Settings2,
+  Sparkles,
   Users,
 } from "lucide-react";
 import type { TeamPreset, TeamRoleConfig } from "../../types";
@@ -56,6 +57,7 @@ export interface TeamworkDraftConfig {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  autoRoles?: boolean;
 }
 
 interface TeamworkComposerControlProps {
@@ -67,6 +69,7 @@ interface TeamworkComposerControlProps {
   onToggleSetup?: () => void;
   menuOpen?: boolean;
   onMenuOpenChange?: (open: boolean) => void;
+  onSelectAuto?: () => void;
   onSelectPreset?: (preset: TeamPreset) => void;
   onEditTeam?: () => void;
   onCreateNewTeam?: () => void;
@@ -97,6 +100,7 @@ export default function TeamworkComposerControl({
   onToggleSetup,
   menuOpen,
   onMenuOpenChange,
+  onSelectAuto,
   onSelectPreset,
   onEditTeam,
   onCreateNewTeam,
@@ -122,6 +126,7 @@ export default function TeamworkComposerControl({
   }, [enabled, setupOpen]);
 
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
+  const isAutoRoles = Boolean(config.autoRoles) && !activePreset;
   const enabledRolesCount = config.roles.filter(
     (r) => r.enabled !== false,
   ).length;
@@ -193,10 +198,17 @@ export default function TeamworkComposerControl({
               aria-label="Configure team setup"
               className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-violet-500/30 hover:bg-violet-500/20 transition-colors text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
             >
-              <span className="truncate max-w-[110px] whitespace-nowrap">
-                {activePreset
-                  ? activePreset.name
-                  : `${enabledRolesCount} roles`}
+              <span className="truncate max-w-[110px] whitespace-nowrap inline-flex items-center gap-1">
+                {activePreset ? (
+                  activePreset.name
+                ) : isAutoRoles ? (
+                  <>
+                    <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                    <span>Auto</span>
+                  </>
+                ) : (
+                  `${enabledRolesCount} roles`
+                )}
               </span>
               {isMenuOpen ? (
                 <ChevronUp className="h-3 w-3" />
@@ -214,6 +226,38 @@ export default function TeamworkComposerControl({
           aria-label="Team preset menu"
           className="absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 p-1.5 space-y-1 text-xs"
         >
+          {onSelectAuto && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onSelectAuto();
+                  setMenuOpen(false);
+                }}
+                className={cn(
+                  "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left transition-colors",
+                  isAutoRoles
+                    ? "bg-accent text-foreground font-medium"
+                    : "hover:bg-accent/70 text-foreground",
+                )}
+              >
+                <span className="min-w-0 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                  <span className="flex flex-col min-w-0">
+                    <span className="truncate">Auto</span>
+                    <span className="text-[10px] font-normal text-muted-foreground truncate">
+                      Generate roles for prompt
+                    </span>
+                  </span>
+                </span>
+                {isAutoRoles && (
+                  <Check className="h-3 w-3 text-primary shrink-0" />
+                )}
+              </button>
+              <div className="h-px bg-border/60 my-1" />
+            </>
+          )}
           <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Saved Teams
           </div>

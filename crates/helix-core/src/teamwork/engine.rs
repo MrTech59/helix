@@ -25,13 +25,13 @@ pub use super::executor::{
 };
 
 use super::{
-    add_teamwork_note, build_team_generator_prompt_with_current, default_team_roles,
-    emit_run_updated, emit_stats_updated, emit_task_updated, get_team_preset, get_teamwork_run,
-    get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes, list_teamwork_tasks,
-    normalize_max_retries, parse_generated_team_preset, parse_json_plan_fallback,
-    preserve_existing_role_bindings, upsert_teamwork_tasks, validate_task_dag,
-    GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput, TeamRoleConfig,
-    TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
+    add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
+    default_team_roles, emit_run_updated, emit_stats_updated, emit_task_updated, get_team_preset,
+    get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
+    list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
+    parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
+    validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput,
+    TeamRoleConfig, TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
     UpsertTeamworkTaskInput,
 };
 
@@ -370,12 +370,31 @@ async fn set_run_status(
 
 async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<TeamworkRunConfig, String> {
     let session = service::get_session(db, input.session_id.clone()).await?;
-    let preset = match input.preset_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(pid) => get_team_preset(db, pid).await.ok(),
-        None => None,
+    let preset = if input.auto_roles {
+        None
+    } else {
+        match input.preset_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) => get_team_preset(db, pid).await.ok(),
+            None => None,
+        }
     };
 
-    let mut roles: Vec<TeamRoleConfig> = if let Some(ref r) = input.roles {
+    let inherited_config_options = input
+        .inherited_config_options
+        .clone()
+        .unwrap_or_default();
+
+    let mut roles: Vec<TeamRoleConfig> = if input.auto_roles {
+        vec![TeamRoleConfig {
+            role: "planner".to_string(),
+            label: "Planner".to_string(),
+            agent_connection_id: session.agent_connection_id.clone(),
+            config_options: HashMap::new(),
+            instructions: "Design tailored worker roles for this goal and decompose the work into a minimal, clear DAG of tasks.".to_string(),
+            enabled: true,
+            target_node_id: None,
+        }]
+    } else if let Some(ref r) = input.roles {
         r.clone()
     } else if let Some(ref p) = preset {
         serde_json::from_str(&p.roles_json).unwrap_or_default()
@@ -408,10 +427,37 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             .auto_approve_workers
             .or_else(|| preset.as_ref().map(|p| p.auto_approve_workers))
             .unwrap_or(true),
+        auto_roles: input.auto_roles,
+        inherited_config_options,
     })
 }
 
-fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
+pub fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
+    if cfg.auto_roles {
+        return format!(
+            r#"[Helix Agent Teamwork — Planning Phase (Auto Team)]
+You are the **Planner** orchestrating a multi-agent team.
+
+Goal:
+{goal}
+
+Mode: **Auto Team** — Design the best-suited team of worker roles for this specific goal (using the full conversation context above) AND break the goal into a task DAG in this single turn.
+
+Instructions:
+1. Design 2 to 5 tailored worker roles suited to the goal (e.g., `backend_engineer`, `frontend_engineer`, `qa_tester`, `reviewer` — or domain-specific roles). Each role should have:
+   - `role`: lowercase `snake_case` identifier
+   - `label`: short human-readable title
+   - `instructions`: clear, actionable instructions for that role, including verification/rework expectations.
+2. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays.
+3. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
+4. Assign each task's `assignedRole` to one of the worker `role` keys you designed.
+5. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
+6. Call the `teamwork_upsert_tasks` MCP tool passing BOTH `roles` (your designed worker roles) and `tasks` (and optionally `teamwork_post_note` to share context).
+7. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` object in your reply with keys `roles` (array of `{{"role", "label", "instructions"}}`) and `tasks` (array of `{{"taskKey", "title", "description", "acceptanceCriteria", "assignedRole", "dependsOn", "useWorktree"}}`).
+8. Stop after creating the roles and plan — do NOT implement the tasks yourself."#
+        );
+    }
+
     let roles_desc = cfg
         .roles
         .iter()
@@ -669,8 +715,21 @@ pub async fn start_teamwork_run(
                 if let Some(last_assistant) =
                     msgs.into_iter().rev().find(|m| m.role == "assistant")
                 {
-                    if let Some(fallback_tasks) = parse_json_plan_fallback(&last_assistant.content)
+                    if let Some((fallback_tasks, fallback_roles)) =
+                        parse_json_plan_with_roles_fallback(&last_assistant.content)
                     {
+                        let task_roles: Vec<String> = fallback_tasks
+                            .iter()
+                            .map(|t| t.assigned_role.clone())
+                            .collect();
+                        let _ = apply_auto_generated_roles(
+                            &db,
+                            sink.as_ref(),
+                            &run_id_bg,
+                            &fallback_roles,
+                            &task_roles,
+                        )
+                        .await;
                         if let Ok(saved) = upsert_teamwork_tasks(
                             &db,
                             sink.as_ref(),
@@ -684,6 +743,10 @@ pub async fn start_teamwork_run(
                     }
                 }
             }
+        } else if cfg.auto_roles {
+            let task_roles: Vec<String> = tasks.iter().map(|t| t.assigned_role.clone()).collect();
+            let _ = apply_auto_generated_roles(&db, sink.as_ref(), &run_id_bg, &[], &task_roles)
+                .await;
         }
 
         if tasks.is_empty() {
@@ -869,7 +932,21 @@ Instructions:
             if let Some(last_assistant) =
                 msgs.into_iter().rev().find(|m| m.role == "assistant")
             {
-                if let Some(fallback_tasks) = parse_json_plan_fallback(&last_assistant.content) {
+                if let Some((fallback_tasks, fallback_roles)) =
+                    parse_json_plan_with_roles_fallback(&last_assistant.content)
+                {
+                    let task_roles: Vec<String> = fallback_tasks
+                        .iter()
+                        .map(|t| t.assigned_role.clone())
+                        .collect();
+                    let _ = apply_auto_generated_roles(
+                        &db,
+                        sink.as_ref(),
+                        &run_id_bg,
+                        &fallback_roles,
+                        &task_roles,
+                    )
+                    .await;
                     let _ = upsert_teamwork_tasks(
                         &db,
                         sink.as_ref(),
@@ -1462,6 +1539,7 @@ pub async fn update_teamwork_run_config(
     run_id: String,
     max_retries: Option<i64>,
     max_parallel_workers: Option<i64>,
+    roles: Option<Vec<TeamRoleConfig>>,
 ) -> Result<TeamworkRun, String> {
     let run = get_teamwork_run(&db, &run_id).await?;
     let mut cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
@@ -1474,6 +1552,11 @@ pub async fn update_teamwork_run_config(
     }
     if let Some(p) = max_parallel_workers {
         cfg.max_parallel_workers = p.clamp(1, 8);
+    }
+    if let Some(new_roles) = roles {
+        if !new_roles.is_empty() {
+            cfg.roles = new_roles;
+        }
     }
 
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;

@@ -210,4 +210,39 @@ describe("TeamworkComposerControl", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /create new team/i }));
     expect(onCreateNewTeam).toHaveBeenCalled();
   });
+
+  it("displays Auto in the pill when autoRoles is enabled and allows selecting Auto from the menu", () => {
+    const onSelectAuto = vi.fn();
+    const onSelectPreset = vi.fn();
+    render(
+      <TeamworkComposerControl
+        enabled={true}
+        onToggleEnabled={vi.fn()}
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 10,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+          autoRoles: true,
+        }}
+        presets={[]}
+        onSelectAuto={onSelectAuto}
+        onSelectPreset={onSelectPreset}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: /configure team setup/i,
+    });
+    expect(trigger).toHaveTextContent("Auto");
+
+    fireEvent.click(trigger);
+    const autoItem = screen.getByRole("menuitem", {
+      name: /auto.*generate roles for prompt/i,
+    });
+    fireEvent.click(autoItem);
+    expect(onSelectAuto).toHaveBeenCalledTimes(1);
+  });
 });

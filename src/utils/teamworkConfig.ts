@@ -5,6 +5,8 @@ export interface ParsedTeamRoleConfig {
   label?: string;
   agentConnectionId?: string | null;
   configOptions?: Record<string, string>;
+  instructions?: string;
+  enabled?: boolean;
   targetNodeId?: string | null;
 }
 
@@ -14,6 +16,7 @@ export interface ParsedTeamworkRunConfig {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  autoRoles?: boolean;
 }
 
 export function parseTeamworkRunConfig(
@@ -25,6 +28,7 @@ export function parseTeamworkRunConfig(
     maxRetries: 10,
     autoRunPlan: false,
     autoApproveWorkers: true,
+    autoRoles: false,
   };
   if (!configJson) return defaults;
   try {
@@ -42,6 +46,7 @@ export function parseTeamworkRunConfig(
         typeof parsed.autoApproveWorkers === "boolean"
           ? parsed.autoApproveWorkers
           : true,
+      autoRoles: Boolean(parsed.autoRoles),
     };
   } catch {
     return defaults;

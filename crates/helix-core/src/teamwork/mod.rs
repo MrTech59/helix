@@ -64,6 +64,10 @@ pub struct TeamworkRunConfig {
     pub auto_run_plan: bool,
     #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
+    #[serde(default)]
+    pub auto_roles: bool,
+    #[serde(default)]
+    pub inherited_config_options: HashMap<String, String>,
 }
 
 impl Default for TeamworkRunConfig {
@@ -74,6 +78,8 @@ impl Default for TeamworkRunConfig {
             max_retries: default_max_retries(),
             auto_run_plan: false,
             auto_approve_workers: default_auto_approve_workers(),
+            auto_roles: false,
+            inherited_config_options: HashMap::new(),
         }
     }
 }
@@ -279,6 +285,10 @@ pub struct StartTeamworkRunInput {
     pub auto_run_plan: Option<bool>,
     #[serde(default)]
     pub auto_approve_workers: Option<bool>,
+    #[serde(default)]
+    pub auto_roles: bool,
+    #[serde(default)]
+    pub inherited_config_options: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +477,14 @@ pub fn validate_task_dag(tasks: &[UpsertTeamworkTaskInput]) -> Result<(), String
 /// Parses a fenced ```json teamwork-plan ... ``` (or ```json ... ```) block from a Planner
 /// response when the ACP agent did not invoke `teamwork_upsert_tasks` via MCP.
 pub fn parse_json_plan_fallback(text: &str) -> Option<Vec<UpsertTeamworkTaskInput>> {
+    parse_json_plan_with_roles_fallback(text).map(|(tasks, _)| tasks)
+}
+
+/// Parses a fenced ```json teamwork-plan ... ``` (or ```json ... ```) block returning both
+/// tasks and any optional auto-generated `roles` definitions.
+pub fn parse_json_plan_with_roles_fallback(
+    text: &str,
+) -> Option<(Vec<UpsertTeamworkTaskInput>, Vec<Value>)> {
     let mut candidates: Vec<&str> = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("```") {
@@ -490,14 +508,19 @@ pub fn parse_json_plan_fallback(text: &str) -> Option<Vec<UpsertTeamworkTaskInpu
     for body in candidates.into_iter().rev() {
         if let Ok(tasks) = serde_json::from_str::<Vec<UpsertTeamworkTaskInput>>(body) {
             if !tasks.is_empty() {
-                return Some(tasks);
+                return Some((tasks, Vec::new()));
             }
         }
         if let Ok(val) = serde_json::from_str::<Value>(body) {
             if let Some(arr) = val.get("tasks") {
                 if let Ok(tasks) = serde_json::from_value::<Vec<UpsertTeamworkTaskInput>>(arr.clone()) {
                     if !tasks.is_empty() {
-                        return Some(tasks);
+                        let roles = val
+                            .get("roles")
+                            .and_then(|r| r.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        return Some((tasks, roles));
                     }
                 }
             }
@@ -505,6 +528,198 @@ pub fn parse_json_plan_fallback(text: &str) -> Option<Vec<UpsertTeamworkTaskInpu
     }
 
     None
+}
+
+fn humanize_role_key(key: &str) -> String {
+    key.split('_')
+        .filter(|s| !s.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Merges Planner-supplied auto-generated worker roles (and any missing roles referenced by
+/// task `assigned_role` values) into `cfg.roles`, preserving the `planner` role at index 0
+/// and inheriting `default_agent_id` + `cfg.inherited_config_options`.
+/// Returns `true` if `cfg.roles` changed.
+pub fn merge_auto_generated_roles(
+    cfg: &mut TeamworkRunConfig,
+    incoming_roles: &[Value],
+    task_assigned_roles: &[String],
+    default_agent_id: Option<String>,
+) -> bool {
+    let inherited_opts = cfg.inherited_config_options.clone();
+    let existing_planner = cfg
+        .roles
+        .iter()
+        .find(|r| r.role == "planner")
+        .cloned()
+        .unwrap_or_else(|| TeamRoleConfig {
+            role: "planner".to_string(),
+            label: "Planner".to_string(),
+            agent_connection_id: default_agent_id.clone(),
+            config_options: HashMap::new(),
+            instructions: "Decompose the goal into tailored worker roles and a clear DAG of tasks."
+                .to_string(),
+            enabled: true,
+            target_node_id: None,
+        });
+
+    let mut next_roles: Vec<TeamRoleConfig> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert("planner".to_string());
+    next_roles.push(existing_planner);
+
+    if !incoming_roles.is_empty() {
+        for (idx, item) in incoming_roles.iter().enumerate() {
+            let raw_label = value_str(item, &["label", "name"]).unwrap_or("").trim();
+            let raw_role = value_str(item, &["role", "key", "id"]).unwrap_or("").trim();
+            let instructions = value_str(item, &["instructions", "prompt"])
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let mut key = sanitize_role_key(raw_role);
+            if key.is_empty() {
+                key = sanitize_role_key(raw_label);
+            }
+            if key.is_empty() {
+                key = format!("specialist_{}", idx + 1);
+            }
+            if key == "planner" {
+                if !instructions.is_empty() {
+                    next_roles[0].instructions = instructions;
+                }
+                if !raw_label.is_empty() {
+                    next_roles[0].label = raw_label.to_string();
+                }
+                continue;
+            }
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let label = if raw_label.is_empty() {
+                humanize_role_key(&key)
+            } else {
+                raw_label.to_string()
+            };
+            let existing = cfg.roles.iter().find(|r| r.role == key);
+            next_roles.push(TeamRoleConfig {
+                role: key,
+                label,
+                agent_connection_id: existing
+                    .and_then(|r| r.agent_connection_id.clone())
+                    .or_else(|| default_agent_id.clone()),
+                config_options: existing
+                    .filter(|r| !r.config_options.is_empty())
+                    .map(|r| r.config_options.clone())
+                    .unwrap_or_else(|| inherited_opts.clone()),
+                instructions,
+                enabled: true,
+                target_node_id: existing.and_then(|r| r.target_node_id.clone()),
+            });
+        }
+    } else {
+        // Keep any existing non-planner roles when no incoming roles array was supplied
+        for r in &cfg.roles {
+            if r.role != "planner" && seen.insert(r.role.clone()) {
+                next_roles.push(r.clone());
+            }
+        }
+    }
+
+    // Ensure every assignedRole referenced by tasks exists in cfg.roles
+    for raw_assigned in task_assigned_roles {
+        let trimmed = raw_assigned.trim();
+        if trimmed.is_empty() || trimmed == "planner" {
+            continue;
+        }
+        let key = sanitize_role_key(trimmed);
+        let effective_key = if key.is_empty() {
+            trimmed.to_string()
+        } else {
+            key
+        };
+        if seen.contains(trimmed) || seen.contains(&effective_key) {
+            continue;
+        }
+        seen.insert(trimmed.to_string());
+        seen.insert(effective_key.clone());
+        next_roles.push(TeamRoleConfig {
+            role: trimmed.to_string(),
+            label: humanize_role_key(&effective_key),
+            agent_connection_id: default_agent_id.clone(),
+            config_options: inherited_opts.clone(),
+            instructions: format!(
+                "Execute tasks assigned to the {} role cleanly and verify acceptance criteria.",
+                humanize_role_key(&effective_key)
+            ),
+            enabled: true,
+            target_node_id: None,
+        });
+    }
+
+    if next_roles != cfg.roles {
+        cfg.roles = next_roles;
+        true
+    } else {
+        false
+    }
+}
+
+pub async fn apply_auto_generated_roles(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    incoming_roles: &[Value],
+    task_assigned_roles: &[String],
+) -> Result<TeamworkRun, String> {
+    let run = get_teamwork_run(db, run_id).await?;
+    let mut cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+    if incoming_roles.is_empty() && !cfg.auto_roles {
+        return Ok(run);
+    }
+
+    let session_agent_id = crate::service::get_session(db, run.session_id.clone())
+        .await
+        .ok()
+        .and_then(|s| s.agent_connection_id)
+        .or_else(|| {
+            cfg.roles
+                .iter()
+                .find(|r| r.role == "planner")
+                .and_then(|r| r.agent_connection_id.clone())
+        });
+
+    let changed = merge_auto_generated_roles(
+        &mut cfg,
+        incoming_roles,
+        task_assigned_roles,
+        session_agent_id,
+    );
+    if !changed {
+        return Ok(run);
+    }
+
+    let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+    let now = Utc::now();
+    query("UPDATE teamwork_runs SET config_json = ?, updated_at = ? WHERE id = ?")
+        .bind(&cfg_json)
+        .bind(&now)
+        .bind(run_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let updated = get_teamwork_run(db, run_id).await?;
+    emit_run_updated(sink, &updated);
+    Ok(updated)
 }
 
 // ---------------------------------------------------------------------------
