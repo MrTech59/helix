@@ -10,6 +10,7 @@ pub mod mcp_proxy;
 pub mod memory;
 pub mod models;
 pub mod secrets;
+pub mod secrets_mcp;
 pub mod service;
 pub mod skills;
 pub mod source_control;

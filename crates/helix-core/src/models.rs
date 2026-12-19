@@ -11,6 +11,7 @@ pub struct Project {
     pub default_agent_connection_id: Option<String>,
     pub default_config_options: String,
     pub permission_policy: String,
+    pub secrets_access_mode: Option<String>,
     pub memory_provider: Option<String>,
     pub memory_bank_id: Option<String>,
     pub enabled_mcp_server_ids: String,
@@ -165,6 +166,13 @@ pub struct SecretSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretStoreInfo {
     pub backend: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretsAccessConfig {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

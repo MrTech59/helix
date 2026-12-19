@@ -73,6 +73,8 @@ import type {
   SecretMetadata,
   SecretStoreInfo,
   SecretSummary,
+  SecretsAccessConfig,
+  SecretsAccessMode,
   Session,
   SessionConfigOption,
   SessionLiveState,
@@ -849,6 +851,23 @@ export const deleteSecret = (id: string): Promise<void> =>
 
 export const getSecretStoreInfo = (): Promise<SecretStoreInfo> =>
   invoke("get_secret_store_info");
+
+export const getSecretsAccessConfig = (): Promise<SecretsAccessConfig> =>
+  invoke("get_secrets_access_config");
+
+export const saveSecretsAccessConfig = (
+  config: SecretsAccessConfig,
+): Promise<SecretsAccessConfig> =>
+  invoke("save_secrets_access_config", { config });
+
+export const updateProjectSecretsAccess = (
+  projectId: string,
+  secretsAccessMode: SecretsAccessMode | null,
+): Promise<Project> =>
+  invoke("update_project_secrets_access", { projectId, secretsAccessMode });
+
+export const listSecretPermissionRules = (): Promise<PermissionRule[]> =>
+  invoke("list_secret_permission_rules");
 
 export const updateProjectMcpServers = (
   projectId: string,

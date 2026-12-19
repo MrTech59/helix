@@ -1384,6 +1384,10 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::list_permission_rules(db, opt_str_arg(args, "projectId")).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_secret_permission_rules" => {
+            let res = service::list_secret_permission_rules(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "delete_permission_rule" => {
             service::delete_permission_rule(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
@@ -1704,6 +1708,14 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::get_secret_store_info(&state.acp_manager.secret_store);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_secrets_access_config" => {
+            let res = service::get_secrets_access_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_secrets_access_config" => {
+            let res = service::save_secrets_access_config(db, json_arg(args, "config")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "update_project_mcp_servers" => {
             let res = service::update_project_mcp_servers(
                 db,
@@ -1719,6 +1731,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 str_arg(args, "projectId")?,
                 opt_str_arg(args, "memoryProvider"),
                 opt_str_arg(args, "memoryBankId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_secrets_access" => {
+            let res = service::update_project_secrets_access(
+                db,
+                str_arg(args, "projectId")?,
+                opt_str_arg(args, "secretsAccessMode"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

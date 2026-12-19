@@ -823,6 +823,21 @@ pub async fn get_secret_store_info(
 }
 
 #[tauri::command]
+pub async fn get_secrets_access_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::models::SecretsAccessConfig, String> {
+    Ok(service::get_secrets_access_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn save_secrets_access_config(
+    db: State<'_, Db>,
+    config: helix_core::models::SecretsAccessConfig,
+) -> Result<helix_core::models::SecretsAccessConfig, String> {
+    service::save_secrets_access_config(&db, config).await
+}
+
+#[tauri::command]
 pub async fn update_project_mcp_servers(
     db: State<'_, Db>,
     project_id: String,
@@ -839,6 +854,15 @@ pub async fn update_project_memory(
     memory_bank_id: Option<String>,
 ) -> Result<helix_core::models::Project, String> {
     service::update_project_memory(&db, project_id, memory_provider, memory_bank_id).await
+}
+
+#[tauri::command]
+pub async fn update_project_secrets_access(
+    db: State<'_, Db>,
+    project_id: String,
+    secrets_access_mode: Option<String>,
+) -> Result<helix_core::models::Project, String> {
+    service::update_project_secrets_access(&db, project_id, secrets_access_mode).await
 }
 
 #[tauri::command]
@@ -1529,6 +1553,13 @@ pub async fn list_permission_rules(
     project_id: Option<String>,
 ) -> Result<Vec<PermissionRule>, String> {
     service::list_permission_rules(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn list_secret_permission_rules(
+    db: State<'_, Db>,
+) -> Result<Vec<PermissionRule>, String> {
+    service::list_secret_permission_rules(&db).await
 }
 
 #[tauri::command]

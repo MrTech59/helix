@@ -179,6 +179,7 @@ pub struct AcpSessionManager {
     pub teamwork_task_abort_handles:
         Arc<TokioMutex<HashMap<String, tokio::task::AbortHandle>>>,
     pub secret_store: Arc<crate::secrets::SecretStore>,
+    pub secrets_mcp: TokioMutex<Option<Arc<crate::secrets_mcp::SecretsMcpServer>>>,
     pub auth_manager: Arc<crate::acp::auth_flow::AgentAuthManager>,
     pub source_control: Arc<crate::source_control::SourceControlManager>,
     pub source_control_mcp:
@@ -224,6 +225,7 @@ impl Default for AcpSessionManager {
             teamwork_run_notifiers: Arc::new(TokioMutex::new(HashMap::new())),
             teamwork_task_abort_handles: Arc::new(TokioMutex::new(HashMap::new())),
             secret_store: Arc::new(crate::secrets::SecretStore::default()),
+            secrets_mcp: TokioMutex::new(None),
             auth_manager: Arc::new(crate::acp::auth_flow::AgentAuthManager::default()),
             source_control: Arc::new(crate::source_control::SourceControlManager::default()),
             source_control_mcp: TokioMutex::new(None),
@@ -2131,7 +2133,7 @@ fn emit_acp_log(
     emit_event(sink, "acp-log", entry);
 }
 
-fn emit_console(
+pub(crate) fn emit_console(
     sink: Option<&Arc<dyn EventSink>>,
     console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     session_id: &str,
@@ -2871,6 +2873,19 @@ async fn ensure_acp_session(
             acp_manager,
             session.project_id.as_deref(),
             session_id,
+            supports_mcp_http,
+        )
+        .await
+        {
+            mcp_servers.push(descriptor);
+        }
+
+        if let Some(descriptor) = resolve_secrets_mcp_descriptor(
+            db,
+            acp_manager,
+            session.project_id.as_deref(),
+            session_id,
+            sink,
             supports_mcp_http,
         )
         .await
@@ -3632,6 +3647,15 @@ pub async fn list_permission_rules(
     }
 }
 
+pub async fn list_secret_permission_rules(db: &Db) -> Result<Vec<PermissionRule>, String> {
+    query_as::<_, PermissionRule>(
+        "SELECT * FROM permission_rules WHERE tool_name LIKE 'secret:%' ORDER BY created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
 pub async fn delete_permission_rule(db: &Db, id: String) -> Result<(), String> {
     query("DELETE FROM permission_rules WHERE id = ?")
         .bind(&id)
@@ -3698,7 +3722,14 @@ pub async fn respond_permission(
         .await
         .remove(&request_id)
     {
-        if option_id.is_some() {
+        let is_allow = option_id
+            .as_deref()
+            .map(|opt| {
+                let lower = opt.trim().to_ascii_lowercase();
+                !lower.is_empty() && !lower.contains("deny") && !lower.contains("reject")
+            })
+            .unwrap_or(false);
+        if is_allow {
             match scope.as_deref() {
                 Some("session_tool") => {
                     acp_manager
@@ -4848,6 +4879,9 @@ pub async fn send_prompt(
     let session = fetch_session(db, &session_id).await?;
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
+            srv.set_event_sink(Some(Arc::clone(s))).await;
+        }
+        if let Some(ref srv) = *acp_manager.secrets_mcp.lock().await {
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
     }
@@ -9753,6 +9787,37 @@ pub async fn update_project_memory(
     get_project(db, project_id).await
 }
 
+pub async fn update_project_secrets_access(
+    db: &Db,
+    project_id: String,
+    secrets_access_mode: Option<String>,
+) -> Result<crate::models::Project, String> {
+    let normalized = match secrets_access_mode
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .as_deref()
+    {
+        None => None,
+        Some("enabled") => Some("enabled".to_string()),
+        Some("disabled") => Some("disabled".to_string()),
+        Some(other) => {
+            return Err(format!(
+                "Invalid secrets_access_mode '{}': expected 'enabled', 'disabled', or null",
+                other
+            ));
+        }
+    };
+    let now = chrono::Utc::now();
+    sqlx::query("UPDATE projects SET secrets_access_mode = ?, updated_at = ? WHERE id = ?")
+        .bind(normalized)
+        .bind(now)
+        .bind(&project_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_project(db, project_id).await
+}
+
 pub async fn update_session_mcp_servers(
     db: &Db,
     session_id: String,
@@ -9944,6 +10009,76 @@ pub async fn update_app_control_config(
     config: crate::app_control::AppControlConfig,
 ) -> Result<crate::app_control::AppControlConfig, String> {
     crate::app_control::save_app_control_config(db, config).await
+}
+
+// ---------------------------------------------------------------------------
+// Agent Runtime Secrets Access (Opt-in, Permission-Gated MCP Server)
+// ---------------------------------------------------------------------------
+
+pub async fn resolve_secrets_mcp_descriptor(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: Option<&str>,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let global_cfg = crate::secrets::load_secrets_access_config(db).await;
+    let project_mode: Option<String> = match project_id {
+        Some(pid) => {
+            let row: Option<(Option<String>,)> =
+                query_as("SELECT secrets_access_mode FROM projects WHERE id = ?")
+                    .bind(pid)
+                    .fetch_optional(db)
+                    .await
+                    .ok()
+                    .flatten();
+            row.and_then(|(m,)| m)
+        }
+        None => None,
+    };
+
+    if !crate::secrets::resolve_secrets_access_enabled(&global_cfg, project_mode.as_deref()) {
+        return None;
+    }
+
+    let mut smcp_guard = acp_manager.secrets_mcp.lock().await;
+    if smcp_guard.is_none() {
+        let ctx = crate::secrets_mcp::SecretsMcpContext {
+            db: db.clone(),
+            secret_store: Arc::clone(&acp_manager.secret_store),
+            pending_permissions: Arc::clone(&acp_manager.pending_permissions),
+            session_allowed_tools: Arc::clone(&acp_manager.session_allowed_tools),
+            teamwork_session_bindings: Arc::clone(&acp_manager.teamwork_session_bindings),
+            session_console_logs: Arc::clone(&acp_manager.session_console_logs),
+        };
+        if let Ok(srv) =
+            crate::secrets_mcp::SecretsMcpServer::start(ctx, sink.cloned()).await
+        {
+            *smcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *smcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor(
+            "helix-secrets",
+            &srv.url_for_context(project_id, Some(session_id)),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
+pub async fn get_secrets_access_config(db: &Db) -> crate::models::SecretsAccessConfig {
+    crate::secrets::load_secrets_access_config(db).await
+}
+
+pub async fn save_secrets_access_config(
+    db: &Db,
+    config: crate::models::SecretsAccessConfig,
+) -> Result<crate::models::SecretsAccessConfig, String> {
+    crate::secrets::save_secrets_access_config(db, config).await
 }
 
 pub async fn respond_app_control(

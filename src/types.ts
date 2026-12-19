@@ -1,5 +1,7 @@
 export type PermissionPolicy = "ask" | "allow_all";
 
+export type SecretsAccessMode = "enabled" | "disabled";
+
 export type PermissionScope =
   | "once"
   | "session_tool"
@@ -25,6 +27,7 @@ export interface Project {
   default_agent_connection_id: string | null;
   default_config_options: string;
   permission_policy: PermissionPolicy;
+  secrets_access_mode?: SecretsAccessMode | null;
   memory_provider?: string | null;
   memory_bank_id?: string | null;
   enabled_mcp_server_ids?: string;
@@ -778,6 +781,10 @@ export interface SecretSummary {
 
 export interface SecretStoreInfo {
   backend: string;
+}
+
+export interface SecretsAccessConfig {
+  enabled: boolean;
 }
 
 export interface CompactionItem {

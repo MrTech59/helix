@@ -16,15 +16,20 @@ import {
 } from "lucide-react";
 import {
   createSecret,
+  deletePermissionRule,
   deleteSecret,
+  getSecretsAccessConfig,
   getSecretStoreInfo,
+  listSecretPermissionRules,
   listSecrets,
+  saveSecretsAccessConfig,
   updateSecret,
 } from "../api";
-import type { SecretStoreInfo, SecretSummary } from "../types";
+import type { PermissionRule, SecretStoreInfo, SecretSummary } from "../types";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { cn } from "../lib/utils";
 
 function formatBackendLabel(backend: string): string {
   switch (backend) {
@@ -67,6 +72,10 @@ function formatSecretTimestamp(secret: SecretSummary): string {
 export default function SecretsPanel() {
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [storeInfo, setStoreInfo] = useState<SecretStoreInfo | null>(null);
+  const [secretsAccessEnabled, setSecretsAccessEnabled] = useState(false);
+  const [isTogglingAccess, setIsTogglingAccess] = useState(false);
+  const [secretRules, setSecretRules] = useState<PermissionRule[]>([]);
+  const [revokingRuleId, setRevokingRuleId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [description, setDescription] = useState("");
@@ -109,14 +118,47 @@ export default function SecretsPanel() {
 
   const load = async () => {
     try {
-      const [list, info] = await Promise.all([
+      const [list, info, accessCfg, rules] = await Promise.all([
         listSecrets(),
         getSecretStoreInfo().catch(() => null),
+        getSecretsAccessConfig().catch(() => ({ enabled: false })),
+        listSecretPermissionRules().catch(() => []),
       ]);
       setSecrets(list);
       if (info) setStoreInfo(info);
+      setSecretsAccessEnabled(Boolean(accessCfg?.enabled));
+      setSecretRules(Array.isArray(rules) ? rules : []);
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const handleToggleSecretsAccess = async () => {
+    const nextEnabled = !secretsAccessEnabled;
+    setError(null);
+    setIsTogglingAccess(true);
+    setSecretsAccessEnabled(nextEnabled);
+    try {
+      const saved = await saveSecretsAccessConfig({ enabled: nextEnabled });
+      setSecretsAccessEnabled(Boolean(saved?.enabled));
+    } catch (err) {
+      setSecretsAccessEnabled(!nextEnabled);
+      setError(String(err));
+    } finally {
+      setIsTogglingAccess(false);
+    }
+  };
+
+  const handleRevokeRule = async (ruleId: string) => {
+    setError(null);
+    setRevokingRuleId(ruleId);
+    try {
+      await deletePermissionRule(ruleId);
+      setSecretRules((prev) => prev.filter((r) => r.id !== ruleId));
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setRevokingRuleId(null);
     }
   };
 
@@ -234,6 +276,47 @@ export default function SecretsPanel() {
           {error}
         </div>
       )}
+
+      <div className="rounded-lg border border-border/70 bg-background/60 p-3.5 flex items-start justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-3.5 w-3.5 text-primary shrink-0" />
+            <h4 className="text-xs font-semibold text-foreground">
+              Agent Secret Access
+            </h4>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Allow ACP agents to discover secret names and request access to
+            specific vault secrets via the built-in{" "}
+            <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">
+              helix-secrets
+            </code>{" "}
+            MCP tool. Every request still requires your explicit approval, and
+            can be overridden per project in Project Configuration.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={secretsAccessEnabled}
+          aria-label="Enable agent secret access"
+          disabled={isTogglingAccess}
+          onClick={() => void handleToggleSecretsAccess()}
+          className={cn(
+            "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed mt-0.5",
+            secretsAccessEnabled
+              ? "bg-primary border-primary"
+              : "bg-muted border-border",
+          )}
+        >
+          <span
+            className={cn(
+              "inline-block h-3.5 w-3.5 rounded-full bg-background shadow-sm transition-transform",
+              secretsAccessEnabled ? "translate-x-4" : "translate-x-0.5",
+            )}
+          />
+        </button>
+      </div>
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
@@ -455,6 +538,53 @@ export default function SecretsPanel() {
           </div>
         )}
       </div>
+
+      {secretRules.length > 0 && (
+        <div className="space-y-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Saved Secret Permissions ({secretRules.length})
+          </h4>
+          <div className="space-y-1.5">
+            {secretRules.map((rule) => {
+              const displayName = rule.tool_name.startsWith("secret:")
+                ? rule.tool_name.slice("secret:".length)
+                : rule.tool_name;
+              const scopeLabel =
+                rule.scope === "global_tool" || !rule.project_id
+                  ? "Global"
+                  : "Project";
+
+              return (
+                <div
+                  key={rule.id}
+                  className="rounded-lg border border-border/70 bg-background/60 px-3 py-2 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <KeyRound className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span className="font-mono text-xs font-medium text-foreground truncate">
+                      {displayName}
+                    </span>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {scopeLabel}
+                    </Badge>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 shrink-0"
+                    disabled={revokingRuleId === rule.id}
+                    aria-label={`Revoke permission for ${displayName}`}
+                    onClick={() => void handleRevokeRule(rule.id)}
+                  >
+                    Revoke
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isAddModalOpen &&
         createPortal(

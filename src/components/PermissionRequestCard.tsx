@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, KeyRound } from "lucide-react";
 import type { PermissionRequestEvent, PermissionScope } from "../types";
 
 interface PermissionRequestCardProps {
@@ -58,7 +58,43 @@ export default function PermissionRequestCard({
       o.name.toLowerCase().includes("reject"),
   );
 
-  const toolLabel = perm.toolName ?? "this tool";
+  const isSecretRequest =
+    perm.kind === "secret" || Boolean(perm.toolName?.startsWith("secret:"));
+
+  const rawInputObj =
+    perm.rawInput &&
+    typeof perm.rawInput === "object" &&
+    !Array.isArray(perm.rawInput)
+      ? (perm.rawInput as Record<string, unknown>)
+      : null;
+
+  const secretName = isSecretRequest
+    ? typeof rawInputObj?.secretName === "string" &&
+      rawInputObj.secretName.trim()
+      ? rawInputObj.secretName.trim()
+      : perm.toolName?.startsWith("secret:")
+        ? perm.toolName.slice("secret:".length)
+        : undefined
+    : undefined;
+
+  const secretDescription =
+    isSecretRequest &&
+    typeof rawInputObj?.description === "string" &&
+    rawInputObj.description.trim()
+      ? rawInputObj.description.trim()
+      : undefined;
+
+  const secretReason =
+    isSecretRequest &&
+    typeof rawInputObj?.reason === "string" &&
+    rawInputObj.reason.trim()
+      ? rawInputObj.reason.trim()
+      : undefined;
+
+  const toolLabel =
+    isSecretRequest && secretName
+      ? secretName
+      : (perm.toolName ?? "this tool");
 
   const chooseAllowScope = (scope: PermissionScope) => {
     if (!allowOpt) return;
@@ -70,9 +106,23 @@ export default function PermissionRequestCard({
     <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-            Permission requested{perm.toolName ? ` (${perm.toolName})` : ""}
-          </span>
+          {isSecretRequest ? (
+            <>
+              <KeyRound className="h-4 w-4 text-amber-700 dark:text-amber-300 shrink-0" />
+              <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                Secret access requested
+              </span>
+              {secretName && (
+                <code className="text-xs font-mono px-1.5 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900/80 text-amber-950 dark:text-amber-100">
+                  {secretName}
+                </code>
+              )}
+            </>
+          ) : (
+            <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+              Permission requested{perm.toolName ? ` (${perm.toolName})` : ""}
+            </span>
+          )}
           {perm.workerRole && (
             <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/15 text-primary font-medium">
               {perm.workerRole}
@@ -80,21 +130,47 @@ export default function PermissionRequestCard({
             </span>
           )}
         </div>
-        {perm.kind && (
-          <span className="text-xs px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100 shrink-0">
-            {perm.kind}
+        {isSecretRequest ? (
+          <span className="text-xs px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100 font-medium shrink-0">
+            Secret Access
           </span>
+        ) : (
+          perm.kind && (
+            <span className="text-xs px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100 shrink-0">
+              {perm.kind}
+            </span>
+          )
         )}
       </div>
 
-      <p className="text-xs font-mono break-all text-foreground">
-        {perm.title}
-      </p>
+      {isSecretRequest ? (
+        <div className="space-y-1 text-xs">
+          {secretReason ? (
+            <p className="text-foreground">
+              <span className="font-medium text-muted-foreground">
+                Reason:{" "}
+              </span>
+              {secretReason}
+            </p>
+          ) : (
+            <p className="font-mono break-all text-foreground">{perm.title}</p>
+          )}
+          {secretDescription && (
+            <p className="text-muted-foreground">{secretDescription}</p>
+          )}
+        </div>
+      ) : (
+        <>
+          <p className="text-xs font-mono break-all text-foreground">
+            {perm.title}
+          </p>
 
-      {perm.rawInput !== undefined && perm.rawInput !== null && (
-        <pre className="text-xs p-2 rounded bg-muted/60 overflow-auto max-h-32">
-          {JSON.stringify(perm.rawInput, null, 2)}
-        </pre>
+          {perm.rawInput !== undefined && perm.rawInput !== null && (
+            <pre className="text-xs p-2 rounded bg-muted/60 overflow-auto max-h-32">
+              {JSON.stringify(perm.rawInput, null, 2)}
+            </pre>
+          )}
+        </>
       )}
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -134,14 +210,16 @@ export default function PermissionRequestCard({
                 >
                   Allow {toolLabel} (session)
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => chooseAllowScope("session_all")}
-                  className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
-                >
-                  Allow all (session)
-                </button>
+                {!isSecretRequest && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => chooseAllowScope("session_all")}
+                    className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                  >
+                    Allow all (session)
+                  </button>
+                )}
 
                 {hasProject && (
                   <div className="border-t border-border/60 mt-1 pt-1">
@@ -156,14 +234,16 @@ export default function PermissionRequestCard({
                     >
                       Allow {toolLabel} (project)
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => chooseAllowScope("project_all")}
-                      className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
-                    >
-                      Allow all (project)
-                    </button>
+                    {!isSecretRequest && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => chooseAllowScope("project_all")}
+                        className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                      >
+                        Allow all (project)
+                      </button>
+                    )}
                   </div>
                 )}
 

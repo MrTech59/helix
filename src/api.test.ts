@@ -595,6 +595,29 @@ describe("api Tauri invoke wrappers", () => {
 
     await api.getSecretStoreInfo();
     expect(mockedInvoke).toHaveBeenCalledWith("get_secret_store_info");
+
+    await api.getSecretsAccessConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_secrets_access_config");
+
+    await api.saveSecretsAccessConfig({ enabled: true });
+    expect(mockedInvoke).toHaveBeenCalledWith("save_secrets_access_config", {
+      config: { enabled: true },
+    });
+
+    await api.updateProjectSecretsAccess("p1", "enabled");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_secrets_access", {
+      projectId: "p1",
+      secretsAccessMode: "enabled",
+    });
+
+    await api.updateProjectSecretsAccess("p1", null);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_secrets_access", {
+      projectId: "p1",
+      secretsAccessMode: null,
+    });
+
+    await api.listSecretPermissionRules();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_secret_permission_rules");
   });
 
   it("uses camelCase keys for app control config and response commands", async () => {

@@ -19,6 +19,7 @@ import type {
   PermissionRule,
   Project,
   ProjectSourceControl,
+  SecretsAccessMode,
   Session,
   SessionConfigOption,
   Skill,
@@ -48,6 +49,7 @@ import {
   updateProject,
   updateProjectMcpServers,
   updateProjectMemory,
+  updateProjectSecretsAccess,
   updateProjectSourceControl,
   updateSkill,
 } from "../api";
@@ -235,6 +237,9 @@ export default function ProjectDetail({
   const [memoryBankId, setMemoryBankId] = useState<string>(
     project.memory_bank_id ?? "",
   );
+  const [secretsAccessMode, setSecretsAccessMode] = useState<string>(
+    project.secrets_access_mode ?? "",
+  );
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
@@ -268,6 +273,7 @@ export default function ProjectDetail({
     setEnabledMcpIds(parseMcpServerIds(project.enabled_mcp_server_ids));
     setMemoryProvider(project.memory_provider ?? "");
     setMemoryBankId(project.memory_bank_id ?? "");
+    setSecretsAccessMode(project.secrets_access_mode ?? "");
     setProjectError(null);
     setShowSkillForm(false);
     setEditingSkill(null);
@@ -453,6 +459,18 @@ export default function ProjectDetail({
         memoryProvider.trim() || null,
         memoryBankId.trim() || null,
       );
+      onProjectUpdated(updated);
+    } catch (err) {
+      setProjectError(String(err));
+    }
+  };
+
+  const handleSecretsAccessModeChange = async (nextValue: string) => {
+    const mode: SecretsAccessMode | null =
+      nextValue === "enabled" || nextValue === "disabled" ? nextValue : null;
+    setSecretsAccessMode(nextValue);
+    try {
+      const updated = await updateProjectSecretsAccess(project.id, mode);
       onProjectUpdated(updated);
     } catch (err) {
       setProjectError(String(err));
@@ -1407,6 +1425,31 @@ export default function ProjectDetail({
                     Save memory
                   </Button>
                 </div>
+              </div>
+
+              <div className="space-y-1.5 py-4">
+                <label
+                  htmlFor="project-secrets-access-mode"
+                  className="block text-xs font-medium text-muted-foreground select-none"
+                >
+                  Project Secrets Access Override
+                </label>
+                <p className="text-[11px] text-muted-foreground/80">
+                  Override the global Agent Secret Access setting for sessions in this project.
+                </p>
+                <select
+                  id="project-secrets-access-mode"
+                  aria-label="Project secrets access override"
+                  value={secretsAccessMode}
+                  onChange={(e) =>
+                    void handleSecretsAccessModeChange(e.target.value)
+                  }
+                  className="h-8 w-full sm:w-auto sm:min-w-[240px] rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                >
+                  <option value="">Use global setting</option>
+                  <option value="enabled">Enabled for this project</option>
+                  <option value="disabled">Disabled for this project</option>
+                </select>
               </div>
 
             {permissionRules.length > 0 && (

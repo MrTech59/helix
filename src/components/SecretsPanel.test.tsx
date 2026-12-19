@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const apiMocks = vi.hoisted(() => ({
   listSecrets: vi.fn(),
   getSecretStoreInfo: vi.fn(),
+  getSecretsAccessConfig: vi.fn(),
+  saveSecretsAccessConfig: vi.fn(),
+  listSecretPermissionRules: vi.fn(),
+  deletePermissionRule: vi.fn(),
   createSecret: vi.fn(),
   updateSecret: vi.fn(),
   deleteSecret: vi.fn(),
@@ -12,6 +16,10 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock("../api", () => ({
   listSecrets: apiMocks.listSecrets,
   getSecretStoreInfo: apiMocks.getSecretStoreInfo,
+  getSecretsAccessConfig: apiMocks.getSecretsAccessConfig,
+  saveSecretsAccessConfig: apiMocks.saveSecretsAccessConfig,
+  listSecretPermissionRules: apiMocks.listSecretPermissionRules,
+  deletePermissionRule: apiMocks.deletePermissionRule,
   createSecret: apiMocks.createSecret,
   updateSecret: apiMocks.updateSecret,
   deleteSecret: apiMocks.deleteSecret,
@@ -23,6 +31,10 @@ describe("SecretsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMocks.getSecretStoreInfo.mockResolvedValue({ backend: "os_keychain" });
+    apiMocks.getSecretsAccessConfig.mockResolvedValue({ enabled: false });
+    apiMocks.saveSecretsAccessConfig.mockImplementation(async (cfg) => cfg);
+    apiMocks.listSecretPermissionRules.mockResolvedValue([]);
+    apiMocks.deletePermissionRule.mockResolvedValue(undefined);
     apiMocks.listSecrets.mockResolvedValue([
       {
         id: "sec-1",
@@ -184,5 +196,72 @@ describe("SecretsPanel", () => {
     expect(
       screen.getByRole("dialog", { name: "Add secret" }),
     ).toBeInTheDocument();
+  });
+
+  it("toggles global Agent Secret Access and persists via saveSecretsAccessConfig", async () => {
+    render(<SecretsPanel />);
+    await screen.findByText("hermes-token");
+
+    expect(screen.getByText("Agent Secret Access")).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", {
+      name: "Enable agent secret access",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(apiMocks.saveSecretsAccessConfig).toHaveBeenCalledWith({
+        enabled: true,
+      });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(apiMocks.saveSecretsAccessConfig).toHaveBeenCalledWith({
+        enabled: false,
+      });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+    });
+  });
+
+  it("renders Saved Secret Permissions when rules exist and revokes them on click", async () => {
+    apiMocks.listSecretPermissionRules.mockResolvedValue([
+      {
+        id: "rule-1",
+        scope: "global_tool",
+        project_id: null,
+        tool_name: "secret:github-pat",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "rule-2",
+        scope: "project_tool",
+        project_id: "proj-1",
+        tool_name: "secret:stripe-key",
+        created_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+
+    render(<SecretsPanel />);
+
+    expect(
+      await screen.findByText("Saved Secret Permissions (2)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("github-pat")).toBeInTheDocument();
+    expect(screen.getByText("Global")).toBeInTheDocument();
+    expect(screen.getByText("stripe-key")).toBeInTheDocument();
+    expect(screen.getByText("Project")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Revoke permission for github-pat" }),
+    );
+    await waitFor(() => {
+      expect(apiMocks.deletePermissionRule).toHaveBeenCalledWith("rule-1");
+      expect(screen.queryByText("github-pat")).not.toBeInTheDocument();
+      expect(
+        screen.getByText("Saved Secret Permissions (1)"),
+      ).toBeInTheDocument();
+    });
   });
 });
