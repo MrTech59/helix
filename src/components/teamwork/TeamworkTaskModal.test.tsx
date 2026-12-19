@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import TeamworkTaskModal, {
   isTaskRunning,
   taskStatusPillClass,
@@ -78,5 +78,53 @@ describe("TeamworkTaskModal", () => {
     ).toBeNull();
     expect(screen.getByText("Task Brief")).toBeInTheDocument();
     expect(screen.getByText("Output Summary")).toBeInTheDocument();
+  });
+
+  it("renders OS/Node badge and allows switching Execution Target", () => {
+    const onUpdateTask = vi.fn();
+    render(
+      <TeamworkTaskModal
+        task={{
+          ...task,
+          status: "pending",
+          target_node_id: "node-linux",
+          resolved_os: "linux",
+        }}
+        allTasks={[task]}
+        notes={[]}
+        taskStats={null}
+        runConfigJson="{}"
+        agents={[]}
+        workerNodes={[
+          {
+            id: "node-linux",
+            name: "Ubuntu Runner",
+            kind: "remote_helix",
+            url: "http://192.168.1.189:7878",
+            hasToken: true,
+            os: "linux",
+            arch: "x86_64",
+            version: "0.1.60",
+            labels: ["linux"],
+            defaultAgentConnectionId: null,
+            configJson: "{}",
+            enabled: true,
+            createdAt: "",
+            updatedAt: "",
+          },
+        ]}
+        onUpdateTask={onUpdateTask}
+        onClose={vi.fn()}
+        onViewOutput={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("task-target-badge")).toHaveTextContent(
+      /Ubuntu Runner · Linux/i,
+    );
+
+    fireEvent.click(screen.getByLabelText("Execution target for T1"));
+    fireEvent.click(screen.getByRole("option", { name: "Target: Local" }));
+    expect(onUpdateTask).toHaveBeenCalledWith("t1", { targetNodeId: null });
   });
 });

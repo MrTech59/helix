@@ -87,6 +87,24 @@ impl TeamworkMcpServer {
     }
 }
 
+/// Handle a network-routed Teamwork MCP JSON-RPC request for a specific worker `(run_id, task_id)`.
+/// Called by `helix-server`'s `POST /api/teamwork/mcp/run/{run_id}/task/{task_id}` after verifying
+/// the task-scoped bearer token.
+pub async fn handle_worker_mcp_jsonrpc(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<Arc<AcpSessionManager>>,
+    run_id: &str,
+    task_id: &str,
+    body: &[u8],
+) -> String {
+    let caller = Some(McpCaller::Worker {
+        run_id: run_id.to_string(),
+        task_id: task_id.to_string(),
+    });
+    handle_jsonrpc(db, sink, acp_manager, caller, body).await
+}
+
 fn parse_caller_from_path(path: &str) -> Option<McpCaller> {
     let clean = path.split('?').next().unwrap_or(path);
     let rest = clean.strip_prefix("/mcp/run/")?;

@@ -40,6 +40,7 @@ vi.mock("../api", () => ({
   getTeamworkRunSnapshot: vi.fn(),
   listTeamPresets: vi.fn().mockResolvedValue([]),
   listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
+  listWorkerNodes: vi.fn().mockResolvedValue([]),
   mergeTeamworkTaskWorktree: vi.fn(),
   refineTeamworkPlan: vi.fn(),
   retryTeamworkTask: vi.fn(),

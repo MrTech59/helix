@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Server,
   SkipForward,
   Trash2,
   Users,
@@ -27,9 +28,11 @@ import type {
   TeamworkTask,
   UpdateTeamworkTaskPatch,
   UpsertTeamworkTaskInput,
+  WorkerNode,
 } from "../../types";
 import { cn } from "../../lib/utils";
 import { resolveRoleLabel } from "../../utils/roleLabels";
+import { resolveTaskExecutionTarget } from "../../utils/teamworkConfig";
 import {
   formatCompactTokens,
   formatStatDuration,
@@ -56,6 +59,7 @@ interface TeamworkDrawerProps {
   notes: TeamworkNote[];
   stats?: TeamworkRunStats | null;
   agents: AgentConnection[];
+  workerNodes?: WorkerNode[];
   embedded?: boolean;
   hideNoteInput?: boolean;
   initialTab?: DrawerTab;
@@ -89,6 +93,7 @@ export default function TeamworkDrawer({
   notes,
   stats,
   agents,
+  workerNodes = [],
   embedded = false,
   hideNoteInput = false,
   initialTab = "board",
@@ -386,6 +391,11 @@ export default function TeamworkDrawer({
                 const isBlockedOrFailed =
                   task.status === "blocked" || task.status === "failed";
                 const roleMeta = getRoleVisualMeta(task.assigned_role);
+                const targetMeta = resolveTaskExecutionTarget(
+                  task,
+                  run.config_json,
+                  workerNodes,
+                );
 
                 return (
                   <div
@@ -482,6 +492,30 @@ export default function TeamworkDrawer({
                             />
                             <span>Worktree</span>
                           </label>
+                          {workerNodes.length > 0 && (
+                            <SearchableConfigSelect
+                              ariaLabel={`Execution target for ${task.task_key}`}
+                              optionName="Execution Target"
+                              choices={workerNodes
+                                .filter((n) => n.enabled)
+                                .map((n) => ({
+                                  value: n.id,
+                                  name: n.os
+                                    ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
+                                    : n.name,
+                                }))}
+                              value={targetMeta.targetNodeId ?? ""}
+                              emptyOptionLabel="Target: Local"
+                              variant="compact"
+                              triggerClassName="w-auto h-6 px-1.5 text-[11px]"
+                              stopPropagation
+                              onChange={(val) =>
+                                onUpdateTask(task.id, {
+                                  targetNodeId: val || null,
+                                })
+                              }
+                            />
+                          )}
                           <button
                             type="button"
                             aria-label={`Delete ${task.task_key}`}
@@ -508,6 +542,22 @@ export default function TeamworkDrawer({
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
                               retry {task.retry_count}/
                               {task.max_retries < 0 ? "∞" : task.max_retries}
+                            </span>
+                          )}
+                          {(targetMeta.isRemote || targetMeta.osLabel) && (
+                            <span
+                              data-testid="task-target-badge"
+                              className={cn(
+                                "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border font-medium",
+                                targetMeta.isRemote
+                                  ? "border-sky-500/35 bg-sky-500/10 text-sky-400"
+                                  : "border-border/80 bg-muted/40 text-muted-foreground",
+                              )}
+                            >
+                              <Server className="h-2.5 w-2.5 shrink-0" />
+                              {targetMeta.nodeName
+                                ? `${targetMeta.nodeName}${targetMeta.osLabel ? ` · ${targetMeta.osLabel}` : ""}`
+                                : targetMeta.osLabel ?? "Remote"}
                             </span>
                           )}
                         </>
@@ -838,6 +888,10 @@ export default function TeamworkDrawer({
           allTasks={tasks}
           notes={notes}
           taskStats={stats?.byTask?.[inspectedTask.id] ?? null}
+          runConfigJson={run.config_json}
+          agents={agents}
+          workerNodes={workerNodes}
+          onUpdateTask={onUpdateTask}
           onClose={() => setInspectedTaskId(null)}
           onOpenWorkerSession={onOpenWorkerSession}
           onOpenWorkspaceFile={onOpenWorkspaceFile}

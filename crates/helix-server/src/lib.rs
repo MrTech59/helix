@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Multipart, Path, Query, State, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -22,6 +24,7 @@ use helix_core::auth::{
 use helix_core::db::Db;
 use helix_core::events::EventSink;
 use helix_core::service::{self, list_pending_permission_events, AcpSessionManager};
+use helix_core::worker::{PeerWorkerManager, RemoteTaskSpec};
 
 pub struct WsEventSink {
     tx: broadcast::Sender<String>,
@@ -50,6 +53,8 @@ pub struct ServerState {
     pub auth: Arc<AuthManager>,
     pub events_tx: broadcast::Sender<String>,
     pub event_sink: Arc<dyn EventSink>,
+    pub peer_workers: Arc<PeerWorkerManager>,
+    pub bundle_cache: Arc<tokio::sync::Mutex<HashMap<(String, String), Vec<u8>>>>,
 }
 
 impl ServerState {
@@ -66,6 +71,8 @@ impl ServerState {
             auth: Arc::new(AuthManager::default()),
             events_tx,
             event_sink,
+            peer_workers: Arc::new(PeerWorkerManager::new()),
+            bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         })
     }
 }
@@ -83,6 +90,20 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/attachments", post(upload_attachment_http))
         .route("/api/attachments/{id}", get(get_attachment_http))
         .route("/api/events", get(ws_events))
+        .route("/api/worker/capabilities", get(worker_capabilities))
+        .route("/api/worker/tasks", post(worker_start_task))
+        .route(
+            "/api/worker/tasks/{remote_task_id}/cancel",
+            post(worker_cancel_task),
+        )
+        .route(
+            "/api/teamwork/mcp/run/{run_id}/task/{task_id}",
+            post(teamwork_mcp_worker),
+        )
+        .route(
+            "/api/teamwork/runs/{run_id}/bundle",
+            get(teamwork_run_bundle),
+        )
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CorsLayer::permissive())
@@ -301,6 +322,225 @@ async fn remove_device(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn worker_capabilities(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&headers, &state).await?;
+    let caps = service::get_local_worker_capabilities(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+    Ok(Json(serde_json::to_value(caps).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?))
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> &str {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+async fn teamwork_mcp_worker(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path((run_id, task_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let token = extract_bearer_token(&headers);
+    if !state
+        .acp_manager
+        .task_tokens
+        .verify_for_task(token, &run_id, &task_id)
+        .await
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: invalid or expired task token" })),
+        )
+            .into_response();
+    }
+
+    let resp_json = helix_core::teamwork::mcp::handle_worker_mcp_jsonrpc(
+        &state.db,
+        Some(&state.event_sink),
+        Some(state.acp_manager.clone()),
+        &run_id,
+        &task_id,
+        &body,
+    )
+    .await;
+
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        resp_json,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct BundleQuery {
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
+}
+
+async fn teamwork_run_bundle(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(run_id): Path<String>,
+    Query(query): Query<BundleQuery>,
+) -> Response {
+    let token = extract_bearer_token(&headers);
+    if !state
+        .acp_manager
+        .task_tokens
+        .verify_for_run(token, &run_id)
+        .await
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: invalid or expired run token" })),
+        )
+            .into_response();
+    }
+
+    let repo_dir = match helix_core::worker::resolve_run_working_dir(&state.db, &run_id).await {
+        Ok(dir) => dir,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+        }
+    };
+    let repo_dir_str = repo_dir.to_string_lossy().to_string();
+    let target_ref = query
+        .git_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD")
+        .to_string();
+
+    let resolve_dir = repo_dir_str.clone();
+    let resolve_ref = target_ref.clone();
+    let (repo_root_str, commit_sha) = match tokio::task::spawn_blocking(move || {
+        let root = helix_core::worker::resolve_repo_root(&resolve_dir)?;
+        let sha = helix_core::worker::resolve_commit_sha(&resolve_dir, &resolve_ref)?;
+        Ok::<(String, String), String>((root.to_string_lossy().to_string(), sha))
+    })
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Bundle resolution failed: {}", e) })),
+            )
+                .into_response();
+        }
+    };
+
+    let cache_key = (repo_root_str.clone(), commit_sha.clone());
+    let cached_bytes = state.bundle_cache.lock().await.get(&cache_key).cloned();
+
+    let bundle_bytes = match cached_bytes {
+        Some(bytes) => bytes,
+        None => {
+            let gen_dir = repo_root_str.clone();
+            let gen_sha = commit_sha.clone();
+            match tokio::task::spawn_blocking(move || {
+                helix_core::worker::create_git_bundle_bytes(&gen_dir, &gen_sha)
+            })
+            .await
+            {
+                Ok(Ok((_sha, bytes))) => {
+                    let mut cache = state.bundle_cache.lock().await;
+                    if cache.len() >= 16 {
+                        cache.clear();
+                    }
+                    cache.insert(cache_key, bytes.clone());
+                    bytes
+                }
+                Ok(Err(e)) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e })),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("Bundle creation failed: {}", e) })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    };
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&commit_sha) {
+        resp_headers.insert("x-helix-commit-sha", val);
+    }
+    (StatusCode::OK, resp_headers, bundle_bytes).into_response()
+}
+
+async fn worker_start_task(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Json(spec): Json<RemoteTaskSpec>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    require_auth(&headers, &state).await?;
+    let accepted = state
+        .peer_workers
+        .start_task(
+            state.db.clone(),
+            state.acp_manager.clone(),
+            state.event_sink.clone(),
+            spec,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let body = serde_json::to_value(accepted).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(body)))
+}
+
+async fn worker_cancel_task(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(remote_task_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&headers, &state).await?;
+    state
+        .peer_workers
+        .cancel_task(&state.acp_manager, &state.event_sink, &remote_task_id)
+        .await
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "error": e }))))?;
+    Ok(Json(json!({
+        "ok": true,
+        "remoteTaskId": remote_task_id,
+        "status": "cancelling",
+    })))
 }
 
 #[derive(Deserialize)]
@@ -2220,6 +2460,79 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 args.get("force").and_then(|v| v.as_bool()),
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_worker_nodes" => {
+            let res = service::list_worker_nodes(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_worker_node" => {
+            let res = service::get_worker_node(db, str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_worker_node" => {
+            let input: helix_core::worker_nodes::UpsertWorkerNodeInput = serde_json::from_value(
+                args.get("input")
+                    .cloned()
+                    .ok_or_else(|| "Missing input".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::create_worker_node(db, acp, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_worker_node" => {
+            let input: helix_core::worker_nodes::UpsertWorkerNodeInput = serde_json::from_value(
+                args.get("input")
+                    .cloned()
+                    .ok_or_else(|| "Missing input".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::update_worker_node(db, acp, str_arg(args, "id")?, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_worker_node" => {
+            service::delete_worker_node(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "probe_worker_node" => {
+            let res = service::probe_worker_node(db, acp, str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_project_node_mappings" => {
+            let res = service::list_project_node_mappings(
+                db,
+                opt_str_arg(args, "projectId"),
+                opt_str_arg(args, "nodeId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "upsert_project_node_mapping" => {
+            let input: helix_core::worker_nodes::UpsertProjectNodeMappingInput =
+                serde_json::from_value(
+                    args.get("input")
+                        .cloned()
+                        .ok_or_else(|| "Missing input".to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+            let res = service::upsert_project_node_mapping(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_project_node_mapping" => {
+            service::delete_project_node_mapping(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "get_local_worker_capabilities" => {
+            let res = service::get_local_worker_capabilities(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_coordinator_advertise_url" => {
+            let res = service::get_coordinator_advertise_url(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_coordinator_advertise_url" => {
+            let res =
+                service::set_coordinator_advertise_url(db, opt_str_arg(args, "url")).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         other => Err(format!("Unknown RPC command: {}", other)),

@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod executor;
 pub mod mcp;
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,8 @@ pub struct TeamRoleConfig {
     pub instructions: String,
     #[serde(default = "default_role_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
 }
 
 fn default_role_enabled() -> bool {
@@ -131,6 +134,12 @@ pub struct TeamworkTask {
     pub result_summary: Option<String>,
     pub rework_feedback: Option<String>,
     pub position: i64,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
+    #[serde(default)]
+    pub remote_task_id: Option<String>,
+    #[serde(default)]
+    pub resolved_os: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -306,6 +315,8 @@ pub struct UpdateTeamworkTaskPatch {
     pub config_options: Option<std::collections::HashMap<String, String>>,
     pub depends_on: Option<Vec<String>>,
     pub use_worktree: Option<bool>,
+    #[serde(default)]
+    pub target_node_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -320,6 +331,14 @@ pub enum TeamworkSessionBinding {
         role: String,
         parent_session_id: String,
     },
+    RemoteWorker {
+        run_id: String,
+        task_id: String,
+        task_key: String,
+        remote_task_id: String,
+        coordinator_mcp_url: String,
+        coordinator_mcp_token: String,
+    },
 }
 
 pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfig> {
@@ -331,6 +350,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             config_options: HashMap::new(),
             instructions: "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments. Set use_worktree=true only for parallel tasks that would otherwise edit overlapping files.".to_string(),
             enabled: true,
+            target_node_id: None,
         },
         TeamRoleConfig {
             role: "implementer".to_string(),
@@ -339,6 +359,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             config_options: HashMap::new(),
             instructions: "Implement the assigned task cleanly, following existing codebase patterns and adding tests for new behavior.".to_string(),
             enabled: true,
+            target_node_id: None,
         },
         TeamRoleConfig {
             role: "tester".to_string(),
@@ -347,6 +368,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             config_options: HashMap::new(),
             instructions: "Run tests, typechecks, and verification commands against the implementation. Report needs_rework with concrete failure details if anything fails.".to_string(),
             enabled: true,
+            target_node_id: None,
         },
         TeamRoleConfig {
             role: "reviewer".to_string(),
@@ -355,6 +377,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             config_options: HashMap::new(),
             instructions: "Review the code changes for correctness, edge cases, and adherence to acceptance criteria. Report needs_rework if fixes are needed.".to_string(),
             enabled: true,
+            target_node_id: None,
         },
     ]
 }
@@ -616,6 +639,9 @@ pub fn preserve_existing_role_bindings(
             if !existing.config_options.is_empty() {
                 role.config_options = existing.config_options.clone();
             }
+            if existing.target_node_id.is_some() {
+                role.target_node_id = existing.target_node_id.clone();
+            }
         }
     }
 }
@@ -773,6 +799,7 @@ pub fn parse_generated_team_preset(
             config_options: HashMap::new(),
             instructions,
             enabled: true,
+            target_node_id: None,
         });
     }
 
@@ -800,6 +827,7 @@ pub fn parse_generated_team_preset(
                     worker_list
                 ),
                 enabled: true,
+                target_node_id: None,
             },
         );
     }
@@ -873,7 +901,15 @@ pub fn emit_note_added(sink: Option<&Arc<dyn EventSink>>, note: &TeamworkNote) {
 
 pub fn emit_stats_updated(sink: Option<&Arc<dyn EventSink>>, stats: &TeamworkRunStats) {
     if let Some(s) = sink {
-        s.emit("teamwork:stats_updated", json!(stats));
+        let payload = json!(stats);
+        s.emit("teamwork:stats_updated", payload.clone());
+        s.emit("teamwork:stats-updated", payload);
+    }
+}
+
+pub fn emit_worker_stream(sink: Option<&Arc<dyn EventSink>>, payload: Value) {
+    if let Some(s) = sink {
+        s.emit("teamwork:worker-stream", payload);
     }
 }
 
@@ -1365,6 +1401,10 @@ pub async fn update_teamwork_task(
         None => existing.config_options_json,
     };
     let use_worktree = patch.use_worktree.unwrap_or(existing.use_worktree);
+    let target_node_id = match patch.target_node_id {
+        Some(opt) => opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        None => existing.target_node_id,
+    };
 
     let deps_json = match patch.depends_on {
         Some(deps) => {
@@ -1396,7 +1436,7 @@ pub async fn update_teamwork_task(
 
     let now = Utc::now();
     query(
-        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, target_node_id = ?, updated_at = ? WHERE id = ?",
     )
     .bind(title.trim())
     .bind(&description)
@@ -1406,6 +1446,7 @@ pub async fn update_teamwork_task(
     .bind(&config_options_json)
     .bind(&deps_json)
     .bind(use_worktree)
+    .bind(&target_node_id)
     .bind(&now)
     .bind(&task_id)
     .execute(db)

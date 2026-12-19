@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 pub const STDIO_PROXY_FLAG: &str = "--mcp-stdio-proxy";
+pub const STDIO_PROXY_BEARER_ENV: &str = "HELIX_MCP_BEARER_TOKEN";
 
 /// Scans process arguments for `--mcp-stdio-proxy <url>`.
 pub fn parse_stdio_proxy_arg() -> Option<String> {
@@ -23,14 +24,36 @@ pub fn parse_stdio_proxy_arg() -> Option<String> {
 /// When the connected ACP agent advertises `mcpCapabilities.http`, uses native HTTP;
 /// otherwise bridges via `stdio` using `<current_exe> --mcp-stdio-proxy <url>`.
 pub fn build_internal_mcp_descriptor(name: &str, url: &str, supports_http: bool) -> Value {
+    build_internal_mcp_descriptor_with_bearer(name, url, None, supports_http)
+}
+
+/// Builds an ACP `mcpServers` descriptor with an optional `Authorization: Bearer <token>`
+/// header (for HTTP) or `HELIX_MCP_BEARER_TOKEN` environment variable (for stdio proxy).
+pub fn build_internal_mcp_descriptor_with_bearer(
+    name: &str,
+    url: &str,
+    bearer_token: Option<&str>,
+    supports_http: bool,
+) -> Value {
+    let token_opt = bearer_token.map(str::trim).filter(|s| !s.is_empty());
+    let headers = match token_opt {
+        Some(tok) => json!([{ "name": "Authorization", "value": format!("Bearer {}", tok) }]),
+        None => json!([]),
+    };
+
     if supports_http {
         return json!({
             "type": "http",
             "name": name,
             "url": url,
-            "headers": []
+            "headers": headers
         });
     }
+
+    let env = match token_opt {
+        Some(tok) => json!([{ "name": STDIO_PROXY_BEARER_ENV, "value": tok }]),
+        None => json!([]),
+    };
 
     if let Ok(exe) = std::env::current_exe() {
         return json!({
@@ -38,7 +61,7 @@ pub fn build_internal_mcp_descriptor(name: &str, url: &str, supports_http: bool)
             "name": name,
             "command": exe.to_string_lossy().to_string(),
             "args": [STDIO_PROXY_FLAG, url],
-            "env": []
+            "env": env
         });
     }
 
@@ -46,7 +69,7 @@ pub fn build_internal_mcp_descriptor(name: &str, url: &str, supports_http: bool)
         "type": "http",
         "name": name,
         "url": url,
-        "headers": []
+        "headers": headers
     })
 }
 
@@ -94,13 +117,18 @@ where
             .and_then(|v| v.get("id").cloned())
             .filter(|id| !id.is_null());
 
-        let resp = client
+        let mut req_builder = client
             .post(url)
             .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .body(trimmed.to_string())
-            .send()
-            .await;
+            .header("Accept", "application/json, text/event-stream");
+        if let Ok(tok) = std::env::var(STDIO_PROXY_BEARER_ENV) {
+            let trimmed_tok = tok.trim();
+            if !trimmed_tok.is_empty() {
+                req_builder =
+                    req_builder.header("Authorization", format!("Bearer {}", trimmed_tok));
+            }
+        }
+        let resp = req_builder.body(trimmed.to_string()).send().await;
 
         match resp {
             Ok(r) => {

@@ -17,3 +17,5 @@ pub mod teamwork;
 pub mod terminal;
 pub mod theme_ai;
 pub mod voice;
+pub mod worker;
+pub mod worker_nodes;

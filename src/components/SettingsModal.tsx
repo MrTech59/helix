@@ -14,6 +14,7 @@ import {
   Mic,
   Palette,
   RotateCcw,
+  Server,
   Settings,
   Sparkles,
   X,
@@ -80,6 +81,7 @@ import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
 import VoiceSettingsPanel from "./VoiceSettingsPanel";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
+import WorkerNodesPanel from "./WorkerNodesPanel";
 
 export type SettingsTab =
   | "chat"
@@ -87,6 +89,7 @@ export type SettingsTab =
   | "skills"
   | "voice"
   | "agents"
+  | "worker_nodes"
   | "secrets"
   | "source_control"
   | "memory"
@@ -267,8 +270,10 @@ export default function SettingsModal({
       ? "Agent connections are saved automatically"
       : activeTab === "skills"
         ? "Skills are stored as SKILL.md files on disk"
-        : activeTab === "secrets"
-          ? "Vault secrets are managed independently"
+        : activeTab === "worker_nodes"
+          ? "Worker nodes are saved automatically"
+          : activeTab === "secrets"
+            ? "Vault secrets are managed independently"
           : activeTab === "memory" || activeTab === "browser"
             ? "Changes apply immediately"
             : null;
@@ -449,6 +454,7 @@ export default function SettingsModal({
     { id: "skills", label: "Skills", icon: Sparkles },
     { id: "voice", label: "Voice", icon: Mic },
     { id: "agents", label: "ACP Agents", icon: Bot },
+    { id: "worker_nodes", label: "Worker Nodes", icon: Server },
     { id: "secrets", label: "Secrets", icon: KeyRound },
     { id: "source_control", label: "Source Control", icon: GitBranch },
     { id: "memory", label: "Memory", icon: Brain },
@@ -520,6 +526,7 @@ export default function SettingsModal({
                 onAgentsChanged={onAgentsChanged}
               />
             )}
+            {activeTab === "worker_nodes" && <WorkerNodesPanel />}
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}

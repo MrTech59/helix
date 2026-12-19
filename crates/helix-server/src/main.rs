@@ -99,6 +99,25 @@ async fn main() {
     let db = init_db_at(&db_path)
         .await
         .expect("failed to initialize helix-server SQLite database");
+
+    if let Ok(worker_token) = std::env::var("HELIX_WORKER_TOKEN") {
+        let trimmed = worker_token.trim();
+        if !trimmed.is_empty() {
+            let worker_device_id = std::env::var("HELIX_WORKER_DEVICE_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "helix-ephemeral-coordinator".to_string());
+            helix_core::auth::seed_preauthorized_device(
+                &db,
+                &worker_device_id,
+                "Helix Ephemeral Coordinator",
+                trimmed,
+            )
+            .await
+            .expect("failed to seed ephemeral worker auth token");
+        }
+    }
     let secret_store = SecretStore::init(db_path.parent())
         .expect("failed to initialize helix-server secret store");
     let secret_backend = secret_store.info().backend;

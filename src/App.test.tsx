@@ -31,6 +31,7 @@ vi.mock("./updater", () => ({
 vi.mock("./api", () => ({
   createMessage: vi.fn(),
   listTeamPresets: vi.fn().mockResolvedValue([]),
+  listWorkerNodes: vi.fn().mockResolvedValue([]),
   createTeamPreset: vi.fn(),
   updateTeamPreset: vi.fn(),
   deleteTeamPreset: vi.fn(),

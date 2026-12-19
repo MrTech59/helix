@@ -1,0 +1,83 @@
+# syntax=docker/dockerfile:1
+#
+# Base image for ephemeral Helix ACP Teamwork container workers.
+#
+# Build:
+#   docker build -f Dockerfile.worker -t helix-worker:latest .
+#
+# Extend with your preferred ACP agent CLI(s), e.g.:
+#   FROM helix-worker:latest
+#   RUN npm install -g @anthropic-ai/claude-code @openai/codex
+#
+# Runtime environment variables injected by EphemeralContainerExecutor:
+#   HELIX_HOST              - Bind address inside the container (default: 0.0.0.0)
+#   HELIX_PORT              - HTTP/WS port inside the container (default: 7878)
+#   HELIX_DB                - SQLite DB path (default: /data/helix-server.db)
+#   HELIX_WORKER_TOKEN      - Ephemeral bearer token pre-authorized on startup
+#   HELIX_WORKER_DEVICE_ID  - Ephemeral device ID paired with HELIX_WORKER_TOKEN
+
+# ---------------------------------------------------------------------------
+# Stage 1: Build helix-server
+# ---------------------------------------------------------------------------
+FROM rust:1.85-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    cmake \
+    g++ \
+    git \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# Copy workspace manifests and crates required to build helix-server.
+# Note: src-tauri/Cargo.toml is included so Cargo workspace resolution succeeds.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/helix-core ./crates/helix-core
+COPY crates/helix-server ./crates/helix-server
+COPY src-tauri/Cargo.toml ./src-tauri/Cargo.toml
+RUN mkdir -p ./src-tauri/src && printf 'pub fn _placeholder() {}\n' > ./src-tauri/src/lib.rs
+
+RUN cargo build --release --locked -p helix-server
+
+# ---------------------------------------------------------------------------
+# Stage 2: Lightweight Linux worker runtime
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    openssh-client \
+    bash \
+    procps \
+    libssl3 \
+    ripgrep \
+    jq \
+    python3 \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/target/release/helix-server /usr/local/bin/helix-server
+
+RUN mkdir -p /workspace /data \
+    && git config --system user.name "Helix Worker" \
+    && git config --system user.email "helix-worker@local" \
+    && git config --system --add safe.directory '*'
+
+ENV HELIX_HOST=0.0.0.0 \
+    HELIX_PORT=7878 \
+    HELIX_DB=/data/helix-server.db
+
+WORKDIR /workspace
+
+EXPOSE 7878
+
+HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 \
+    CMD curl -fsS "http://127.0.0.1:${HELIX_PORT}/api/health" || exit 1
+
+CMD ["helix-server", "--host", "0.0.0.0", "--port", "7878"]

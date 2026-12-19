@@ -57,6 +57,7 @@ import type {
   Project,
   ProjectDevinConfig,
   ProjectGitBranches,
+  ProjectNodeMapping,
   ProjectSourceControl,
   AttachmentCleanupStats,
   AttachmentDataResponse,
@@ -88,6 +89,11 @@ import type {
   TeamworkRunSnapshot,
   TeamworkTask,
   TerminalConfig,
+  UpsertProjectNodeMappingInput,
+  UpsertWorkerNodeInput,
+  WorkerCapabilities,
+  WorkerNode,
+  WorkerNodeProbeResult,
   Transport,
   UpdateTeamworkTaskPatch,
   UpsertTeamworkTaskInput,
@@ -1566,3 +1572,53 @@ export const saveCustomThemes = (
 export const generateCustomTheme = (
   input: GenerateCustomThemeInput,
 ): Promise<GeneratedCustomTheme> => invoke("generate_custom_theme", { input });
+
+// Worker Nodes (Distributed / Multi-OS / Container Workers)
+export const listWorkerNodes = (): Promise<WorkerNode[]> =>
+  invoke("list_worker_nodes");
+
+export const getWorkerNode = (id: string): Promise<WorkerNode> =>
+  invoke("get_worker_node", { id });
+
+export const createWorkerNode = (
+  input: UpsertWorkerNodeInput,
+): Promise<WorkerNode> => invoke("create_worker_node", { input });
+
+export const updateWorkerNode = (
+  id: string,
+  input: UpsertWorkerNodeInput,
+): Promise<WorkerNode> => invoke("update_worker_node", { id, input });
+
+export const deleteWorkerNode = (id: string): Promise<void> =>
+  invoke("delete_worker_node", { id });
+
+export const probeWorkerNode = (id: string): Promise<WorkerNodeProbeResult> =>
+  invoke("probe_worker_node", { id });
+
+export const listProjectNodeMappings = (
+  projectId?: string | null,
+  nodeId?: string | null,
+): Promise<ProjectNodeMapping[]> =>
+  invoke("list_project_node_mappings", {
+    projectId: projectId ?? null,
+    nodeId: nodeId ?? null,
+  });
+
+export const upsertProjectNodeMapping = (
+  input: UpsertProjectNodeMappingInput,
+): Promise<ProjectNodeMapping> =>
+  invoke("upsert_project_node_mapping", { input });
+
+export const deleteProjectNodeMapping = (id: string): Promise<void> =>
+  invoke("delete_project_node_mapping", { id });
+
+export const getLocalWorkerCapabilities = (): Promise<WorkerCapabilities> =>
+  invoke("get_local_worker_capabilities");
+
+export const getCoordinatorAdvertiseUrl = (): Promise<string | null> =>
+  invoke("get_coordinator_advertise_url");
+
+export const setCoordinatorAdvertiseUrl = (
+  url: string | null,
+): Promise<string | null> =>
+  invoke("set_coordinator_advertise_url", { url: url ?? null });

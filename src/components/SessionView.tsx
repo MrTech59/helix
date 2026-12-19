@@ -280,6 +280,7 @@ import {
   readSessionWorkspaceFile,
   listTeamPresets,
   listTeamworkRunsForSession,
+  listWorkerNodes,
   mergeTeamworkTaskWorktree,
   refineTeamworkPlan,
   respondPermission,
@@ -802,6 +803,9 @@ export default function SessionView({
   );
   const [teamworkEnabled, setTeamworkEnabled] = useState(false);
   const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
+  const [workerNodes, setWorkerNodes] = useState<
+    import("../types").WorkerNode[]
+  >([]);
   const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
     presetId: null,
     roles: buildDefaultTeamRoles(session.agent_connection_id),
@@ -1812,6 +1816,12 @@ export default function SessionView({
     listTeamPresets?.(session.project_id ?? null)
       ?.then((list) => {
         if (active && Array.isArray(list)) setTeamPresets(list);
+      })
+      .catch(() => {});
+
+    listWorkerNodes?.()
+      ?.then((list) => {
+        if (active && Array.isArray(list)) setWorkerNodes(list);
       })
       .catch(() => {});
 
@@ -4732,6 +4742,7 @@ export default function SessionView({
             onChangeConfig={setTeamworkConfig}
             presets={teamPresets}
             agents={agentConnections}
+            workerNodes={workerNodes}
             projectId={session.project_id ?? null}
             defaultAgentId={selectedAgentId}
             defaultAgentConfigOptions={configOptions}
@@ -4836,6 +4847,7 @@ export default function SessionView({
                 notes={teamworkNotes}
                 stats={teamworkStats}
                 agents={agentConnections}
+                workerNodes={workerNodes}
                 onApprove={(runId) => {
                   void approveTeamworkRun(runId).catch((e) =>
                     setError(String(e)),
@@ -8273,6 +8285,7 @@ export default function SessionView({
             notes={teamworkNotes}
             stats={teamworkStats}
             agents={agentConnections}
+            workerNodes={workerNodes}
             onClose={() => setShowTeamworkDrawer(false)}
             onApprove={(runId) => {
               void approveTeamworkRun(runId).catch((e) => setError(String(e)));

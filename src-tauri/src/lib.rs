@@ -540,6 +540,18 @@ pub fn run() {
             commands::open_session_window,
             commands::focus_session_window,
             commands::reattach_session_window,
+            commands::list_worker_nodes,
+            commands::get_worker_node,
+            commands::create_worker_node,
+            commands::update_worker_node,
+            commands::delete_worker_node,
+            commands::probe_worker_node,
+            commands::list_project_node_mappings,
+            commands::upsert_project_node_mapping,
+            commands::delete_project_node_mapping,
+            commands::get_local_worker_capabilities,
+            commands::get_coordinator_advertise_url,
+            commands::set_coordinator_advertise_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

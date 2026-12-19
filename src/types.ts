@@ -498,6 +498,7 @@ export interface TeamRoleConfig {
   configOptions: Record<string, string>;
   instructions: string;
   enabled?: boolean;
+  targetNodeId?: string | null;
 }
 
 export interface TeamPreset {
@@ -636,6 +637,9 @@ export interface TeamworkTask {
   result_summary?: string | null;
   rework_feedback?: string | null;
   position: number;
+  target_node_id?: string | null;
+  remote_task_id?: string | null;
+  resolved_os?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -711,6 +715,7 @@ export interface UpsertTeamworkTaskInput {
   agentConnectionId?: string | null;
   dependsOn?: string[];
   useWorktree?: boolean;
+  targetNodeId?: string | null;
 }
 
 export interface UpdateTeamworkTaskPatch {
@@ -722,6 +727,7 @@ export interface UpdateTeamworkTaskPatch {
   configOptions?: Record<string, string>;
   dependsOn?: string[];
   useWorktree?: boolean;
+  targetNodeId?: string | null;
 }
 
 export interface SecretMetadata {
@@ -1223,4 +1229,90 @@ export interface GeneratedCustomTheme {
   glass?: import("./themes").ThemeGlassSettings | null;
   warnings: string[];
   agentId?: string | null;
+}
+
+export type WorkerNodeKind = "remote_helix" | "container_profile";
+export type WorkerSyncStrategy = "git_remote" | "git_bundle" | "none";
+export type ContainerRuntimeKind = "docker" | "podman";
+
+export interface ContainerProfileConfig {
+  runtime: ContainerRuntimeKind;
+  image: string;
+  env?: Record<string, string>;
+  volumes?: string[];
+  network?: string | null;
+  port?: number;
+  extraArgs?: string[];
+  workingDir?: string | null;
+}
+
+export interface WorkerNode {
+  id: string;
+  name: string;
+  kind: WorkerNodeKind | string;
+  url: string;
+  hasToken: boolean;
+  os?: string | null;
+  arch?: string | null;
+  version?: string | null;
+  labels: string[];
+  defaultAgentConnectionId?: string | null;
+  configJson: string;
+  enabled: boolean;
+  lastSeenAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertWorkerNodeInput {
+  name: string;
+  kind?: WorkerNodeKind | string;
+  url?: string;
+  authToken?: string | null;
+  pairingCode?: string | null;
+  labels?: string[];
+  defaultAgentConnectionId?: string | null;
+  configJson?: string;
+  enabled?: boolean;
+}
+
+export interface ProjectNodeMapping {
+  id: string;
+  projectId: string;
+  nodeId: string;
+  remoteWorkingDir: string;
+  syncStrategy: WorkerSyncStrategy | string;
+  remoteAgentConnectionId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertProjectNodeMappingInput {
+  projectId: string;
+  nodeId: string;
+  remoteWorkingDir: string;
+  syncStrategy?: WorkerSyncStrategy | string;
+  remoteAgentConnectionId?: string | null;
+}
+
+export interface RemoteAgentSummary {
+  id: string;
+  name: string;
+  transport: string;
+  isDefault: boolean;
+}
+
+export interface WorkerCapabilities {
+  os: string;
+  arch: string;
+  version: string;
+  gitAvailable: boolean;
+  agents: RemoteAgentSummary[];
+}
+
+export interface WorkerNodeProbeResult {
+  node: WorkerNode;
+  online: boolean;
+  capabilities?: WorkerCapabilities | null;
+  error?: string | null;
 }

@@ -16,6 +16,14 @@ use crate::service::{
     self, AcpSessionManager,
 };
 
+pub use super::executor::{
+    bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task, poll_container_health,
+    resolve_effective_target_node_id, select_worker_executor, select_worker_executor_for_task,
+    EphemeralContainerExecutor, LocalWorkerExecutor, PeerStreamBridgeState,
+    RemoteHelixWorkerExecutor, RemotePeerOverride, WorkerExecContext, WorkerExecOutcome,
+    WorkerExecutor,
+};
+
 use super::{
     add_teamwork_note, build_team_generator_prompt_with_current, default_team_roles,
     emit_run_updated, emit_stats_updated, emit_task_updated, get_team_preset, get_teamwork_run,
@@ -888,233 +896,21 @@ async fn run_single_worker_task(
     cfg: TeamworkRunConfig,
     task: TeamworkTask,
 ) -> String {
-    let parent_session = match service::get_session(&db, run.session_id.clone()).await {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = mark_task_failed(&db, sink.as_ref(), &task.id, e).await;
-            return task.id;
-        }
-    };
-
-    let role_cfg = cfg.roles.iter().find(|r| r.role == task.assigned_role);
-    let agent_id = task
-        .agent_connection_id
-        .clone()
-        .or_else(|| role_cfg.and_then(|r| r.agent_connection_id.clone()))
-        .or_else(|| parent_session.agent_connection_id.clone());
-
-    let child_title = format!("[{}] {}", task.task_key, task.title);
-    let child_session = match service::create_session(
-        &db,
-        parent_session.project_id.clone(),
-        child_title,
-        agent_id,
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = mark_task_failed(&db, sink.as_ref(), &task.id, e).await;
-            return task.id;
-        }
-    };
-
-    let now = Utc::now();
-    let _ = query("UPDATE sessions SET parent_session_id = ?, updated_at = ? WHERE id = ?")
-        .bind(&run.session_id)
-        .bind(&now)
-        .bind(&child_session.id)
-        .execute(&db)
+    let executor = select_worker_executor_for_task(&db, &task, &cfg).await;
+    let outcome = executor
+        .execute(WorkerExecContext {
+            sink,
+            db,
+            acp_manager,
+            run,
+            cfg,
+            task,
+        })
         .await;
-
-    let _ = query("UPDATE teamwork_tasks SET worker_session_id = ?, updated_at = ? WHERE id = ?")
-        .bind(&child_session.id)
-        .bind(&now)
-        .bind(&task.id)
-        .execute(&db)
-        .await;
-
-    if task.use_worktree {
-        let short_run = &run.id[..6.min(run.id.len())];
-        let branch = format!("helix-tw-{}-{}", short_run, task.task_key.to_lowercase());
-        match service::create_session_worktree(
-            &db,
-            &acp_manager,
-            child_session.id.clone(),
-            Some(branch),
-        )
-        .await
-        {
-            Ok(wt_sess) => {
-                let _ = query(
-                    "UPDATE teamwork_tasks SET worktree_branch = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(&wt_sess.worktree_branch)
-                .bind(&Utc::now())
-                .bind(&task.id)
-                .execute(&db)
-                .await;
-            }
-            Err(e) => {
-                let _ = add_teamwork_note(
-                    &db,
-                    sink.as_ref(),
-                    run.id.clone(),
-                    Some(task.id.clone()),
-                    "system".to_string(),
-                    "Orchestrator".to_string(),
-                    "status".to_string(),
-                    format!(
-                        "Worktree requested for {} but fell back to shared workspace: {}",
-                        task.task_key, e
-                    ),
-                )
-                .await;
-            }
-        }
-    }
-
-    if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
-        emit_task_updated(sink.as_ref(), &updated);
-    }
-
-    if cfg.auto_approve_workers {
-        acp_manager
-            .session_allow_all
-            .lock()
-            .await
-            .insert(child_session.id.clone());
-    }
-
-    acp_manager
-        .browser_pool
-        .mark_headless_only(&child_session.id)
-        .await;
-
-    acp_manager.teamwork_session_bindings.lock().await.insert(
-        child_session.id.clone(),
-        TeamworkSessionBinding::Worker {
-            run_id: run.id.clone(),
-            task_id: task.id.clone(),
-            task_key: task.task_key.clone(),
-            role: task.assigned_role.clone(),
-            parent_session_id: run.session_id.clone(),
-        },
-    );
-
-    let mut effective_config_options: HashMap<String, String> = role_cfg
-        .map(|rc| rc.config_options.clone())
-        .unwrap_or_default();
-    if let Ok(task_opts) =
-        serde_json::from_str::<HashMap<String, String>>(&task.config_options_json)
-    {
-        for (k, v) in task_opts {
-            if !v.trim().is_empty() {
-                effective_config_options.insert(k, v);
-            }
-        }
-    }
-
-    if !effective_config_options.is_empty()
-        && service::connect_acp_session(
-            sink.clone(),
-            &db,
-            &acp_manager,
-            child_session.id.clone(),
-        )
-        .await
-        .is_ok()
-    {
-        for (k, v) in &effective_config_options {
-            let _ = service::set_session_config_option(
-                sink.clone(),
-                &db,
-                &acp_manager,
-                child_session.id.clone(),
-                k.clone(),
-                v.clone(),
-            )
-            .await;
-        }
-    }
-
-    let prompt = build_worker_prompt(&db, &run, &task, role_cfg).await;
-    let mut prompt_res = service::send_prompt(
-        sink.clone(),
-        &db,
-        &acp_manager,
-        child_session.id.clone(),
-        prompt,
-        None,
-    )
-    .await;
-
-    if prompt_res.is_ok() {
-        let max_continuations = if task.max_retries < 0 {
-            10
-        } else {
-            task.max_retries.clamp(0, 10)
-        } as usize;
-        for _ in 0..max_continuations {
-            let Ok(current) = get_teamwork_task(&db, &task.id).await else {
-                break;
-            };
-            if current.status != "in_progress" {
-                break;
-            }
-            let nudge = "[Helix Orchestrator] You ended your turn without calling `teamwork_report_task_result`. Continue working (or wait for any running command/build/test to finish), verify your acceptance criteria, and call `teamwork_report_task_result` with outcome `completed`, `needs_rework`, or `failed`.".to_string();
-            prompt_res = service::send_prompt(
-                sink.clone(),
-                &db,
-                &acp_manager,
-                child_session.id.clone(),
-                nudge,
-                None,
-            )
-            .await;
-            if prompt_res.is_err() {
-                break;
-            }
-        }
-    }
-
-    acp_manager
-        .teamwork_session_bindings
-        .lock()
-        .await
-        .remove(&child_session.id);
-
-    acp_manager
-        .browser_pool
-        .close_session(&child_session.id)
-        .await;
-
-    // Check if worker reported outcome via MCP
-    if let Ok(current) = get_teamwork_task(&db, &task.id).await {
-        if current.status == "in_progress" {
-            match prompt_res {
-                Ok(()) => {
-                    let _ = mark_task_failed(
-                        &db,
-                        sink.as_ref(),
-                        &task.id,
-                        "Worker finished without calling teamwork_report_task_result.".to_string(),
-                    )
-                    .await;
-                }
-                Err(err) => {
-                    let _ = mark_task_failed(&db, sink.as_ref(), &task.id, err).await;
-                }
-            }
-        } else {
-            emit_task_updated(sink.as_ref(), &current);
-        }
-    }
-
-    task.id
+    outcome.task_id
 }
 
-async fn mark_task_failed(
+pub(super) async fn mark_task_failed(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
     task_id: &str,
@@ -1136,7 +932,7 @@ async fn mark_task_failed(
     Ok(())
 }
 
-async fn build_worker_prompt(
+pub(super) async fn build_worker_prompt(
     db: &Db,
     run: &TeamworkRun,
     task: &TeamworkTask,
@@ -1533,9 +1329,7 @@ pub async fn cancel_teamwork_run(
     let tasks = list_teamwork_tasks(&db, &run_id).await?;
     for t in &tasks {
         if t.status == "in_progress" {
-            if let Some(ref wsid) = t.worker_session_id {
-                let _ = service::cancel_prompt(sink.clone(), &acp_manager, wsid.clone()).await;
-            }
+            let _ = cancel_worker_task(&db, &acp_manager, &t.id).await;
             let _ = query("UPDATE teamwork_tasks SET status = 'failed', updated_at = ? WHERE id = ?")
                 .bind(&Utc::now())
                 .bind(&t.id)
@@ -1546,6 +1340,7 @@ pub async fn cancel_teamwork_run(
             }
         }
     }
+    acp_manager.task_tokens.revoke_for_run(&run_id).await;
 
     let run = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await?;
     acp_manager
@@ -1620,14 +1415,17 @@ pub async fn retry_teamwork_task(
         {
             handle.abort();
         }
-        if let Some(wsid) = old_worker_session_id {
-            let cancel_sink = sink.clone();
-            let cancel_mgr = acp_manager.clone();
-            tokio::spawn(async move {
-                let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+        let cancel_db = db.clone();
+        let cancel_mgr = acp_manager.clone();
+        let cancel_tid = task_id.clone();
+        let cancel_wsid = old_worker_session_id.clone();
+        tokio::spawn(async move {
+            let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
+            if let Some(wsid) = cancel_wsid {
+                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
-            });
-        }
+            }
+        });
     }
 
     let run = get_teamwork_run(&db, &updated.run_id).await?;
@@ -1864,14 +1662,17 @@ pub async fn skip_teamwork_task(
         {
             handle.abort();
         }
-        if let Some(wsid) = old_worker_session_id {
-            let cancel_sink = sink.clone();
-            let cancel_mgr = acp_manager.clone();
-            tokio::spawn(async move {
-                let _ = service::cancel_prompt(cancel_sink, &cancel_mgr, wsid.clone()).await;
+        let cancel_db = db.clone();
+        let cancel_mgr = acp_manager.clone();
+        let cancel_tid = task_id.clone();
+        let cancel_wsid = old_worker_session_id.clone();
+        tokio::spawn(async move {
+            let _ = cancel_worker_task(&cancel_db, &cancel_mgr, &cancel_tid).await;
+            if let Some(wsid) = cancel_wsid {
+                let _ = service::cancel_prompt(None, &cancel_mgr, wsid.clone()).await;
                 cancel_mgr.browser_pool.close_session(&wsid).await;
-            });
-        }
+            }
+        });
     }
 
     let run = get_teamwork_run(&db, &updated.run_id).await?;

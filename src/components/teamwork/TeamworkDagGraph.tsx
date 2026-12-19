@@ -13,6 +13,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Server,
   SkipForward,
   SlidersHorizontal,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import type {
   TeamworkRunStats,
   TeamworkTask,
   UpdateTeamworkTaskPatch,
+  WorkerNode,
 } from "../../types";
 import { probeAgentConfigOptions } from "../../api";
 import { cn } from "../../lib/utils";
@@ -37,6 +39,7 @@ import {
   formatRetryDisplay,
   parseTeamworkRunConfig,
   resolveTaskExecutionMeta,
+  resolveTaskExecutionTarget,
 } from "../../utils/teamworkConfig";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
@@ -52,6 +55,7 @@ interface TeamworkDagGraphProps {
   notes?: TeamworkNote[];
   stats?: TeamworkRunStats | null;
   agents: AgentConnection[];
+  workerNodes?: WorkerNode[];
   onApprove: (runId: string) => void;
   onInspectWorker: (taskId: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
@@ -124,6 +128,7 @@ export default function TeamworkDagGraph({
   notes = [],
   stats,
   agents,
+  workerNodes = [],
   onApprove,
   onInspectWorker,
   onOpenWorkerSession,
@@ -140,6 +145,7 @@ export default function TeamworkDagGraph({
   );
   const [draftAgentId, setDraftAgentId] = useState<string>("");
   const [draftModel, setDraftModel] = useState<string>("");
+  const [draftTargetNodeId, setDraftTargetNodeId] = useState<string>("");
   const [probedByAgent, setProbedByAgent] = useState<
     Record<string, SessionConfigOption[]>
   >({});
@@ -177,9 +183,15 @@ export default function TeamworkDagGraph({
       return;
     }
     const meta = resolveTaskExecutionMeta(task, run.config_json, agents);
+    const targetMeta = resolveTaskExecutionTarget(
+      task,
+      run.config_json,
+      workerNodes,
+    );
     const initialAgent = meta.agentId ?? agents[0]?.id ?? "";
     setDraftAgentId(initialAgent);
     setDraftModel(meta.model ?? "");
+    setDraftTargetNodeId(targetMeta.targetNodeId ?? "");
     setConfiguringTaskId(task.id);
     if (initialAgent) {
       ensureAgentProbed(initialAgent);
@@ -436,6 +448,11 @@ export default function TeamworkDagGraph({
                   run.config_json,
                   agents,
                 );
+                const targetMeta = resolveTaskExecutionTarget(
+                  task,
+                  run.config_json,
+                  workerNodes,
+                );
                 const isConfiguring = configuringTaskId === task.id;
                 const isPending = task.status === "pending";
                 const isDoneOrSkipped =
@@ -555,6 +572,22 @@ export default function TeamworkDagGraph({
                           task.status === "skipped"
                             ? `Reworked ×${task.retry_count}`
                             : `Retry ${formatRetryDisplay(task.retry_count, task.max_retries)}`}
+                        </span>
+                      )}
+                      {(targetMeta.isRemote || targetMeta.osLabel) && (
+                        <span
+                          data-testid="task-target-badge"
+                          className={cn(
+                            "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border font-medium",
+                            targetMeta.isRemote
+                              ? "border-sky-500/35 bg-sky-500/10 text-sky-400"
+                              : "border-border/80 bg-muted/40 text-muted-foreground",
+                          )}
+                        >
+                          <Server className="h-2.5 w-2.5 shrink-0" />
+                          {targetMeta.nodeName
+                            ? `${targetMeta.nodeName}${targetMeta.osLabel ? ` · ${targetMeta.osLabel}` : ""}`
+                            : targetMeta.osLabel ?? "Remote"}
                         </span>
                       )}
                       {deps.map((d) => (
@@ -728,6 +761,25 @@ export default function TeamworkDagGraph({
                             className="w-full h-7 rounded-md border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                           />
                         )}
+                        {workerNodes.length > 0 && (
+                          <SearchableConfigSelect
+                            ariaLabel={`Select execution target for ${task.task_key}`}
+                            optionName="Execution Target"
+                            choices={workerNodes
+                              .filter((n) => n.enabled)
+                              .map((n) => ({
+                                value: n.id,
+                                name: n.os
+                                  ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
+                                  : n.name,
+                              }))}
+                            value={draftTargetNodeId}
+                            emptyOptionLabel="Execution Target: Local"
+                            variant="compact"
+                            stopPropagation
+                            onChange={(val) => setDraftTargetNodeId(val)}
+                          />
+                        )}
                         <div className="flex items-center justify-end gap-1.5">
                           <Button
                             type="button"
@@ -758,6 +810,13 @@ export default function TeamworkDagGraph({
                                     onUpdateTask?.(task.id, {
                                       agentConnectionId: draftAgentId || null,
                                       configOptions: buildNextOpts(),
+                                      ...(draftTargetNodeId !==
+                                      (targetMeta.targetNodeId ?? "")
+                                        ? {
+                                            targetNodeId:
+                                              draftTargetNodeId || null,
+                                          }
+                                        : {}),
                                     });
                                     setConfiguringTaskId(null);
                                   }}
@@ -780,6 +839,13 @@ export default function TeamworkDagGraph({
                                           agentConnectionId:
                                             draftAgentId || null,
                                           configOptions: buildNextOpts(),
+                                          ...(draftTargetNodeId !==
+                                          (targetMeta.targetNodeId ?? "")
+                                            ? {
+                                                targetNodeId:
+                                                  draftTargetNodeId || null,
+                                              }
+                                            : {}),
                                         });
                                         setConfiguringTaskId(null);
                                       }}
@@ -792,6 +858,16 @@ export default function TeamworkDagGraph({
                                     size="sm"
                                     className="h-6 px-2.5 text-[11px]"
                                     onClick={() => {
+                                      if (
+                                        onUpdateTask &&
+                                        draftTargetNodeId !==
+                                          (targetMeta.targetNodeId ?? "")
+                                      ) {
+                                        onUpdateTask(task.id, {
+                                          targetNodeId:
+                                            draftTargetNodeId || null,
+                                        });
+                                      }
                                       onRetryTask(
                                         task.id,
                                         null,
@@ -813,6 +889,15 @@ export default function TeamworkDagGraph({
                                 size="sm"
                                 className="h-6 px-2.5 text-[11px]"
                                 onClick={() => {
+                                  if (
+                                    onUpdateTask &&
+                                    draftTargetNodeId !==
+                                      (targetMeta.targetNodeId ?? "")
+                                  ) {
+                                    onUpdateTask(task.id, {
+                                      targetNodeId: draftTargetNodeId || null,
+                                    });
+                                  }
                                   onRetryTask(
                                     task.id,
                                     null,
@@ -901,7 +986,9 @@ export default function TeamworkDagGraph({
           taskStats={stats?.byTask?.[inspectedTask.id] ?? null}
           runConfigJson={run.config_json}
           agents={agents}
+          workerNodes={workerNodes}
           onClose={() => setInspectedTaskId(null)}
+          onUpdateTask={onUpdateTask}
           onOpenWorkerSession={onOpenWorkerSession}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
           onViewOutput={(taskId) => {

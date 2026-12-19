@@ -2,6 +2,9 @@
 members = ["crates/helix-core", "crates/helix-server", "src-tauri"]
 resolver = "2"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = true

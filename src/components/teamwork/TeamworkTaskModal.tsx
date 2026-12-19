@@ -11,6 +11,7 @@ import {
   GitBranch,
   Loader2,
   RotateCcw,
+  Server,
   X,
 } from "lucide-react";
 import type {
@@ -18,6 +19,8 @@ import type {
   TeamworkNote,
   TeamworkTask,
   TeamworkTaskStats,
+  UpdateTeamworkTaskPatch,
+  WorkerNode,
 } from "../../types";
 import { cn } from "../../lib/utils";
 import {
@@ -27,8 +30,10 @@ import {
 import {
   formatRetryDisplay,
   resolveTaskExecutionMeta,
+  resolveTaskExecutionTarget,
 } from "../../utils/teamworkConfig";
 import MarkdownMessage from "../MarkdownMessage";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import { formatRoleLabel } from "../../utils/roleLabels";
@@ -40,8 +45,10 @@ interface TeamworkTaskModalProps {
   taskStats?: TeamworkTaskStats | null;
   runConfigJson?: string | null;
   agents?: AgentConnection[];
+  workerNodes?: WorkerNode[];
   onClose: () => void;
   onViewOutput: (taskId: string) => void;
+  onUpdateTask?: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
 }
@@ -156,14 +163,20 @@ export default function TeamworkTaskModal({
   taskStats,
   runConfigJson,
   agents = [],
+  workerNodes = [],
   onClose,
   onViewOutput,
+  onUpdateTask,
   onOpenWorkerSession,
   onOpenWorkspaceFile,
 }: TeamworkTaskModalProps) {
   const execMeta = useMemo(
     () => resolveTaskExecutionMeta(task, runConfigJson, agents),
     [task, runConfigJson, agents],
+  );
+  const targetMeta = useMemo(
+    () => resolveTaskExecutionTarget(task, runConfigJson, workerNodes),
+    [task, runConfigJson, workerNodes],
   );
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -283,6 +296,48 @@ export default function TeamworkTaskModal({
                 {execMeta.model ? ` · ${execMeta.model}` : ""}
               </span>
             )}
+
+            {(targetMeta.isRemote || targetMeta.osLabel) && (
+              <span
+                data-testid="task-target-badge"
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium text-[10px]",
+                  targetMeta.isRemote
+                    ? "border-sky-500/35 bg-sky-500/10 text-sky-400"
+                    : "border-border/80 bg-muted/40 text-muted-foreground",
+                )}
+              >
+                <Server className="h-2.5 w-2.5 shrink-0" />
+                {targetMeta.nodeName
+                  ? `${targetMeta.nodeName}${targetMeta.osLabel ? ` · ${targetMeta.osLabel}` : ""}`
+                  : targetMeta.osLabel ?? "Remote"}
+              </span>
+            )}
+
+            {onUpdateTask &&
+              workerNodes.length > 0 &&
+              task.status !== "completed" &&
+              task.status !== "skipped" && (
+                <SearchableConfigSelect
+                  ariaLabel={`Execution target for ${task.task_key}`}
+                  optionName="Execution Target"
+                  choices={workerNodes
+                    .filter((n) => n.enabled)
+                    .map((n) => ({
+                      value: n.id,
+                      name: n.os
+                        ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
+                        : n.name,
+                    }))}
+                  value={targetMeta.targetNodeId ?? ""}
+                  emptyOptionLabel="Target: Local"
+                  variant="compact"
+                  triggerClassName="w-auto h-6 px-2 text-[10px]"
+                  onChange={(val) =>
+                    onUpdateTask(task.id, { targetNodeId: val || null })
+                  }
+                />
+              )}
 
             <span className="px-2 py-0.5 rounded-full border border-border text-muted-foreground">
               {dependencyParts.join(" · ")}

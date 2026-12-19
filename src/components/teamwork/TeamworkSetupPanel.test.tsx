@@ -580,4 +580,79 @@ describe("TeamworkSetupPanel", () => {
       screen.queryByRole("option", { name: "Hermes Remote HTTP" }),
     ).not.toBeInTheDocument();
   });
+
+  it("allows selecting a remote Worker Node execution target for worker roles and shows target badge", () => {
+    const onChangeConfig = vi.fn();
+    const roles = buildDefaultTeamRoles("a1");
+    roles[2] = { ...roles[2], targetNodeId: "node-linux" };
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles,
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={onChangeConfig}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Claude Local",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        workerNodes={[
+          {
+            id: "node-linux",
+            name: "Ubuntu Runner",
+            kind: "remote_helix",
+            url: "http://192.168.1.189:7878",
+            hasToken: true,
+            os: "linux",
+            arch: "x86_64",
+            version: "0.1.60",
+            labels: ["linux"],
+            defaultAgentConnectionId: null,
+            configJson: "{}",
+            enabled: true,
+            createdAt: "",
+            updatedAt: "",
+          },
+        ]}
+        defaultAgentId="a1"
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Collapsed Tester role displays the remote node badge
+    expect(screen.getByTestId("role-target-badge")).toHaveTextContent(
+      /Ubuntu Runner · linux/i,
+    );
+
+    // Expand Implementer role and assign it to Ubuntu Runner
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+    fireEvent.click(screen.getByLabelText("Execution target for Implementer"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Ubuntu Runner (linux/x86_64)" }),
+    );
+
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roles: expect.arrayContaining([
+          expect.objectContaining({
+            role: "implementer",
+            targetNodeId: "node-linux",
+          }),
+        ]),
+      }),
+    );
+  });
 });

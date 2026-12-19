@@ -180,3 +180,56 @@ pub async fn revoke_paired_device(db: &Db, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// Pre-authorize a device token in `paired_devices` (used by ephemeral container workers
+/// booted with `HELIX_WORKER_TOKEN` so the coordinator can authenticate immediately without pairing).
+pub async fn seed_preauthorized_device(
+    db: &Db,
+    device_id: &str,
+    device_name: &str,
+    token: &str,
+) -> Result<(), String> {
+    let device_id = device_id.trim();
+    let device_name = device_name.trim();
+    let token = token.trim();
+    if device_id.is_empty() || token.is_empty() {
+        return Err("device_id and token are required".to_string());
+    }
+    let token_hash = hash_token(token);
+    let now = Utc::now();
+
+    let existing: Option<(String,)> =
+        query_as("SELECT id FROM paired_devices WHERE device_id = ?")
+            .bind(device_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    if let Some((existing_id,)) = existing {
+        query(
+            "UPDATE paired_devices SET device_name = ?, token_hash = ?, last_seen_at = ? WHERE id = ?",
+        )
+        .bind(device_name)
+        .bind(&token_hash)
+        .bind(&now)
+        .bind(&existing_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    } else {
+        let id = Uuid::new_v4().to_string();
+        query(
+            "INSERT INTO paired_devices (id, device_id, device_name, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(device_id)
+        .bind(device_name)
+        .bind(&token_hash)
+        .bind(&now)
+        .bind(&now)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

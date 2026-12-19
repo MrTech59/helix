@@ -14,6 +14,7 @@ import {
   Plus,
   Save,
   ScanSearch,
+  Server,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -27,6 +28,7 @@ import type {
   TeamPreset,
   TeamPresetInput,
   TeamRoleConfig,
+  WorkerNode,
 } from "../../types";
 import {
   generateTeamPreset,
@@ -39,6 +41,7 @@ import { Button } from "../ui/button";
 import type { TeamworkDraftConfig } from "./TeamworkComposerControl";
 
 const EMPTY_CONFIG_OPTIONS: SessionConfigOption[] = [];
+const EMPTY_WORKER_NODES: WorkerNode[] = [];
 
 const FALLBACK_THINKING_LEVELS: ConfigOptionChoice[] = [
   { value: "low", name: "Low" },
@@ -122,6 +125,7 @@ interface TeamworkSetupPanelProps {
   onChangeConfig: (next: TeamworkDraftConfig) => void;
   presets: TeamPreset[];
   agents: AgentConnection[];
+  workerNodes?: WorkerNode[];
   projectId?: string | null;
   defaultAgentId?: string | null;
   defaultAgentConfigOptions?: SessionConfigOption[];
@@ -142,6 +146,7 @@ export default function TeamworkSetupPanel({
   onChangeConfig,
   presets,
   agents,
+  workerNodes = EMPTY_WORKER_NODES,
   projectId,
   defaultAgentId = null,
   defaultAgentConfigOptions = EMPTY_CONFIG_OPTIONS,
@@ -1077,6 +1082,22 @@ export default function TeamworkSetupPanel({
                           <span className="px-1.5 py-0.5 rounded-full bg-muted/50 text-[10px] text-muted-foreground">
                             {agentName}
                           </span>
+                          {role.targetNodeId && (() => {
+                            const targetNode = workerNodes.find(
+                              (n) => n.id === role.targetNodeId,
+                            );
+                            return (
+                              <span
+                                data-testid="role-target-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-[10px] text-sky-400 font-medium"
+                              >
+                                <Server className="h-2.5 w-2.5 shrink-0" />
+                                {targetNode
+                                  ? `${targetNode.name}${targetNode.os ? ` · ${targetNode.os}` : ""}`
+                                  : "Remote Node"}
+                              </span>
+                            );
+                          })()}
                           {(modelValue || thoughtValue) && (
                             <span className="px-1.5 py-0.5 rounded-full bg-muted/50 text-[10px] text-muted-foreground">
                               Custom
@@ -1179,6 +1200,30 @@ export default function TeamworkSetupPanel({
                           onChange={(val) => setConfigOpt(thoughtKey, val)}
                         />
                       </div>
+
+                      {role.role !== "planner" && workerNodes.length > 0 && (
+                        <SearchableConfigSelect
+                          ariaLabel={`Execution target for ${role.label}`}
+                          optionName="Execution Target"
+                          choices={workerNodes
+                            .filter((n) => n.enabled)
+                            .map((n) => ({
+                              value: n.id,
+                              name: n.os
+                                ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
+                                : n.name,
+                            }))}
+                          value={role.targetNodeId ?? ""}
+                          emptyOptionLabel="Execution Target: Local"
+                          variant="compact"
+                          triggerClassName="w-full h-7 px-2 text-[11px]"
+                          onChange={(val) =>
+                            updateRole(idx, {
+                              targetNodeId: val || null,
+                            })
+                          }
+                        />
+                      )}
 
                       <textarea
                         rows={2}

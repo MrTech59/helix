@@ -177,6 +177,9 @@ pub struct AcpSessionManager {
         TokioMutex<Option<Arc<crate::source_control::mcp::SourceControlMcpServer>>>,
     pub voice_manager: Arc<crate::voice::VoiceManager>,
     pub attachment_store: Arc<crate::attachments::AttachmentStore>,
+    pub task_tokens: Arc<crate::worker::tokens::TaskTokenRegistry>,
+    pub active_worker_containers:
+        Arc<TokioMutex<HashMap<String, crate::worker::ActiveWorkerContainer>>>,
 }
 
 impl Default for AcpSessionManager {
@@ -216,6 +219,8 @@ impl Default for AcpSessionManager {
             source_control_mcp: TokioMutex::new(None),
             voice_manager: Arc::new(crate::voice::VoiceManager::default()),
             attachment_store: Arc::new(crate::attachments::AttachmentStore::default()),
+            task_tokens: Arc::new(crate::worker::tokens::TaskTokenRegistry::default()),
+            active_worker_containers: Arc::new(TokioMutex::new(HashMap::new())),
         }
     }
 }
@@ -298,14 +303,16 @@ impl AcpSessionManager {
                 .keys()
                 .cloned()
                 .collect();
-            if !active_runs.is_empty() {
-                let bindings = self.teamwork_session_bindings.lock().await;
-                for (session_id, binding) in bindings.iter() {
-                    let run_id = match binding {
-                        crate::teamwork::TeamworkSessionBinding::Planner { run_id } => run_id,
-                        crate::teamwork::TeamworkSessionBinding::Worker { run_id, .. } => run_id,
-                    };
-                    if active_runs.contains(run_id) {
+            let bindings = self.teamwork_session_bindings.lock().await;
+            for (session_id, binding) in bindings.iter() {
+                match binding {
+                    crate::teamwork::TeamworkSessionBinding::Planner { run_id }
+                    | crate::teamwork::TeamworkSessionBinding::Worker { run_id, .. } => {
+                        if active_runs.contains(run_id) {
+                            protected_sessions.insert(session_id.clone());
+                        }
+                    }
+                    crate::teamwork::TeamworkSessionBinding::RemoteWorker { .. } => {
                         protected_sessions.insert(session_id.clone());
                     }
                 }
@@ -2721,27 +2728,51 @@ async fn ensure_acp_session(
         }
     };
     if let Some(binding) = teamwork_binding {
-        let mut tmcp_guard = acp_manager.teamwork_mcp.lock().await;
-        if tmcp_guard.is_none() {
-            if let Ok(srv) = crate::teamwork::mcp::TeamworkMcpServer::start(db.clone()).await {
-                *tmcp_guard = Some(srv);
-            }
-        }
-        if let Some(ref srv) = *tmcp_guard {
-            srv.set_event_sink(sink.cloned()).await;
-            let url = match &binding {
-                crate::teamwork::TeamworkSessionBinding::Planner { run_id } => {
-                    srv.url_for_planner(run_id)
+        match &binding {
+            crate::teamwork::TeamworkSessionBinding::RemoteWorker {
+                coordinator_mcp_url,
+                coordinator_mcp_token,
+                ..
+            } => {
+                if !coordinator_mcp_url.trim().is_empty() {
+                    mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
+                        "helix-teamwork",
+                        coordinator_mcp_url,
+                        Some(coordinator_mcp_token),
+                        supports_mcp_http,
+                    ));
                 }
-                crate::teamwork::TeamworkSessionBinding::Worker {
-                    run_id, task_id, ..
-                } => srv.url_for_worker(run_id, task_id),
-            };
-            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
-                "helix-teamwork",
-                &url,
-                supports_mcp_http,
-            ));
+            }
+            crate::teamwork::TeamworkSessionBinding::Planner { .. }
+            | crate::teamwork::TeamworkSessionBinding::Worker { .. } => {
+                let mut tmcp_guard = acp_manager.teamwork_mcp.lock().await;
+                if tmcp_guard.is_none() {
+                    if let Ok(srv) =
+                        crate::teamwork::mcp::TeamworkMcpServer::start(db.clone()).await
+                    {
+                        *tmcp_guard = Some(srv);
+                    }
+                }
+                if let Some(ref srv) = *tmcp_guard {
+                    srv.set_event_sink(sink.cloned()).await;
+                    let url = match &binding {
+                        crate::teamwork::TeamworkSessionBinding::Planner { run_id } => {
+                            srv.url_for_planner(run_id)
+                        }
+                        crate::teamwork::TeamworkSessionBinding::Worker {
+                            run_id, task_id, ..
+                        } => srv.url_for_worker(run_id, task_id),
+                        crate::teamwork::TeamworkSessionBinding::RemoteWorker { .. } => {
+                            unreachable!()
+                        }
+                    };
+                    mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+                        "helix-teamwork",
+                        &url,
+                        supports_mcp_http,
+                    ));
+                }
+            }
         }
     }
 
@@ -11263,4 +11294,82 @@ pub async fn sync_devin_session_messages(
     }
 
     Ok(inserted)
+}
+
+// ---------------------------------------------------------------------------
+// Worker Nodes (Distributed / Multi-OS / Container Workers)
+// ---------------------------------------------------------------------------
+
+pub async fn list_worker_nodes(db: &Db) -> Result<Vec<crate::worker_nodes::WorkerNode>, String> {
+    crate::worker_nodes::list_worker_nodes(db).await
+}
+
+pub async fn get_worker_node(db: &Db, id: String) -> Result<crate::worker_nodes::WorkerNode, String> {
+    crate::worker_nodes::get_worker_node(db, &id).await
+}
+
+pub async fn create_worker_node(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    input: crate::worker_nodes::UpsertWorkerNodeInput,
+) -> Result<crate::worker_nodes::WorkerNode, String> {
+    crate::worker_nodes::create_worker_node(db, &acp_manager.secret_store, input).await
+}
+
+pub async fn update_worker_node(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    id: String,
+    input: crate::worker_nodes::UpsertWorkerNodeInput,
+) -> Result<crate::worker_nodes::WorkerNode, String> {
+    crate::worker_nodes::update_worker_node(db, &acp_manager.secret_store, &id, input).await
+}
+
+pub async fn delete_worker_node(db: &Db, id: String) -> Result<(), String> {
+    crate::worker_nodes::delete_worker_node(db, &id).await
+}
+
+pub async fn probe_worker_node(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    id: String,
+) -> Result<crate::worker_nodes::WorkerNodeProbeResult, String> {
+    crate::worker_nodes::probe_worker_node(db, &acp_manager.secret_store, &id).await
+}
+
+pub async fn list_project_node_mappings(
+    db: &Db,
+    project_id: Option<String>,
+    node_id: Option<String>,
+) -> Result<Vec<crate::worker_nodes::ProjectNodeMapping>, String> {
+    crate::worker_nodes::list_project_node_mappings(db, project_id.as_deref(), node_id.as_deref())
+        .await
+}
+
+pub async fn upsert_project_node_mapping(
+    db: &Db,
+    input: crate::worker_nodes::UpsertProjectNodeMappingInput,
+) -> Result<crate::worker_nodes::ProjectNodeMapping, String> {
+    crate::worker_nodes::upsert_project_node_mapping(db, input).await
+}
+
+pub async fn delete_project_node_mapping(db: &Db, id: String) -> Result<(), String> {
+    crate::worker_nodes::delete_project_node_mapping(db, &id).await
+}
+
+pub async fn get_local_worker_capabilities(
+    db: &Db,
+) -> Result<crate::worker_nodes::WorkerCapabilities, String> {
+    crate::worker_nodes::get_local_worker_capabilities(db).await
+}
+
+pub async fn get_coordinator_advertise_url(db: &Db) -> Option<String> {
+    crate::worker_nodes::get_coordinator_advertise_url(db).await
+}
+
+pub async fn set_coordinator_advertise_url(
+    db: &Db,
+    url: Option<String>,
+) -> Result<Option<String>, String> {
+    crate::worker_nodes::set_coordinator_advertise_url(db, url).await
 }

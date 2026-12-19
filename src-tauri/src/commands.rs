@@ -2642,3 +2642,94 @@ pub async fn reattach_session_window(
     );
     Ok(())
 }
+
+// Worker Nodes (Distributed / Multi-OS / Container Workers)
+#[tauri::command]
+pub async fn list_worker_nodes(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::worker_nodes::WorkerNode>, String> {
+    service::list_worker_nodes(&db).await
+}
+
+#[tauri::command]
+pub async fn get_worker_node(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::worker_nodes::WorkerNode, String> {
+    service::get_worker_node(&db, id).await
+}
+
+#[tauri::command]
+pub async fn create_worker_node(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::worker_nodes::UpsertWorkerNodeInput,
+) -> Result<helix_core::worker_nodes::WorkerNode, String> {
+    service::create_worker_node(&db, &acp_manager, input).await
+}
+
+#[tauri::command]
+pub async fn update_worker_node(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    input: helix_core::worker_nodes::UpsertWorkerNodeInput,
+) -> Result<helix_core::worker_nodes::WorkerNode, String> {
+    service::update_worker_node(&db, &acp_manager, id, input).await
+}
+
+#[tauri::command]
+pub async fn delete_worker_node(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_worker_node(&db, id).await
+}
+
+#[tauri::command]
+pub async fn probe_worker_node(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+) -> Result<helix_core::worker_nodes::WorkerNodeProbeResult, String> {
+    service::probe_worker_node(&db, &acp_manager, id).await
+}
+
+#[tauri::command]
+pub async fn list_project_node_mappings(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+    node_id: Option<String>,
+) -> Result<Vec<helix_core::worker_nodes::ProjectNodeMapping>, String> {
+    service::list_project_node_mappings(&db, project_id, node_id).await
+}
+
+#[tauri::command]
+pub async fn upsert_project_node_mapping(
+    db: State<'_, Db>,
+    input: helix_core::worker_nodes::UpsertProjectNodeMappingInput,
+) -> Result<helix_core::worker_nodes::ProjectNodeMapping, String> {
+    service::upsert_project_node_mapping(&db, input).await
+}
+
+#[tauri::command]
+pub async fn delete_project_node_mapping(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_project_node_mapping(&db, id).await
+}
+
+#[tauri::command]
+pub async fn get_local_worker_capabilities(
+    db: State<'_, Db>,
+) -> Result<helix_core::worker_nodes::WorkerCapabilities, String> {
+    service::get_local_worker_capabilities(&db).await
+}
+
+#[tauri::command]
+pub async fn get_coordinator_advertise_url(db: State<'_, Db>) -> Result<Option<String>, String> {
+    Ok(service::get_coordinator_advertise_url(&db).await)
+}
+
+#[tauri::command]
+pub async fn set_coordinator_advertise_url(
+    db: State<'_, Db>,
+    url: Option<String>,
+) -> Result<Option<String>, String> {
+    service::set_coordinator_advertise_url(&db, url).await
+}

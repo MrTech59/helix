@@ -1,10 +1,11 @@
-import type { AgentConnection, TeamworkTask } from "../types";
+import type { AgentConnection, TeamworkTask, WorkerNode } from "../types";
 
 export interface ParsedTeamRoleConfig {
   role: string;
   label?: string;
   agentConnectionId?: string | null;
   configOptions?: Record<string, string>;
+  targetNodeId?: string | null;
 }
 
 export interface ParsedTeamworkRunConfig {
@@ -125,4 +126,52 @@ export function formatRetryDisplay(
   maxRetries: number,
 ): string {
   return maxRetries < 0 ? `${retryCount}/∞` : `${retryCount}/${maxRetries}`;
+}
+
+export function formatWorkerOsLabel(os?: string | null): string | null {
+  if (!os) return null;
+  const clean = os.trim().toLowerCase();
+  if (!clean) return null;
+  switch (clean) {
+    case "macos":
+    case "darwin":
+      return "macOS";
+    case "windows":
+    case "win32":
+      return "Windows";
+    case "linux":
+      return "Linux";
+    default:
+      return os.trim();
+  }
+}
+
+export interface ResolvedTaskExecutionTarget {
+  targetNodeId: string | null;
+  nodeName: string | null;
+  osLabel: string | null;
+  isRemote: boolean;
+}
+
+export function resolveTaskExecutionTarget(
+  task: TeamworkTask,
+  runConfigJson: string | null | undefined,
+  workerNodes: WorkerNode[] = [],
+): ResolvedTaskExecutionTarget {
+  const runCfg = parseTeamworkRunConfig(runConfigJson);
+  const roleCfg = runCfg.roles.find((r) => r.role === task.assigned_role);
+  const targetNodeId =
+    (task.target_node_id && task.target_node_id.trim()) ||
+    (roleCfg?.targetNodeId && roleCfg.targetNodeId.trim()) ||
+    null;
+  const node = targetNodeId
+    ? workerNodes.find((n) => n.id === targetNodeId)
+    : undefined;
+  const osLabel = formatWorkerOsLabel(task.resolved_os ?? node?.os ?? null);
+  return {
+    targetNodeId,
+    nodeName: node?.name ?? null,
+    osLabel,
+    isRemote: Boolean(targetNodeId),
+  };
 }

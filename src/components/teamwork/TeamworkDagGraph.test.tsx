@@ -501,4 +501,79 @@ describe("TeamworkDagGraph", () => {
       model: "gemini-4-pro",
     });
   });
+
+  it("renders OS/Node badges on remote tasks and updates targetNodeId from task configurator", () => {
+    const onUpdateTask = vi.fn();
+    const remoteTask: TeamworkTask = {
+      ...makeTask("1", "T1", "tester", [], "pending"),
+      target_node_id: "node-linux",
+      resolved_os: "linux",
+    };
+
+    render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[remoteTask]}
+        agents={[]}
+        workerNodes={[
+          {
+            id: "node-linux",
+            name: "Ubuntu Runner",
+            kind: "remote_helix",
+            url: "http://192.168.1.189:7878",
+            hasToken: true,
+            os: "linux",
+            arch: "x86_64",
+            version: "0.1.60",
+            labels: ["linux"],
+            defaultAgentConnectionId: null,
+            configJson: "{}",
+            enabled: true,
+            createdAt: "",
+            updatedAt: "",
+          },
+          {
+            id: "node-mac",
+            name: "Mac Mini",
+            kind: "remote_helix",
+            url: "http://192.168.1.200:7420",
+            hasToken: true,
+            os: "macos",
+            arch: "aarch64",
+            version: "0.1.60",
+            labels: ["macos"],
+            defaultAgentConnectionId: null,
+            configJson: "{}",
+            enabled: true,
+            createdAt: "",
+            updatedAt: "",
+          },
+        ]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onUpdateTask={onUpdateTask}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("task-target-badge")).toHaveTextContent(
+      /Ubuntu Runner · Linux/i,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure T1" }));
+    fireEvent.click(screen.getByLabelText("Select execution target for T1"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Mac Mini (macos/aarch64)" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(onUpdateTask).toHaveBeenCalledWith(
+      "1",
+      expect.objectContaining({
+        targetNodeId: "node-mac",
+      }),
+    );
+  });
 });

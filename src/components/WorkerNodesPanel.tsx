@@ -1,0 +1,1152 @@
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  Container,
+  FolderGit2,
+  Pencil,
+  Plus,
+  Server,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  createWorkerNode,
+  deleteProjectNodeMapping,
+  deleteWorkerNode,
+  getCoordinatorAdvertiseUrl,
+  listProjectNodeMappings,
+  listProjects,
+  listWorkerNodes,
+  probeWorkerNode,
+  setCoordinatorAdvertiseUrl,
+  updateWorkerNode,
+  upsertProjectNodeMapping,
+} from "../api";
+import type {
+  ContainerProfileConfig,
+  ContainerRuntimeKind,
+  Project,
+  ProjectNodeMapping,
+  WorkerNode,
+  WorkerNodeProbeResult,
+} from "../types";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+
+function formatOsBadge(node: WorkerNode): string | null {
+  if (!node.os) return null;
+  return node.arch ? `${node.os} / ${node.arch}` : node.os;
+}
+
+function parseContainerProfileConfig(
+  configJson?: string | null,
+): ContainerProfileConfig {
+  if (!configJson) {
+    return { runtime: "docker", image: "", port: 7878 };
+  }
+  try {
+    const parsed = JSON.parse(configJson) as Partial<ContainerProfileConfig>;
+    return {
+      runtime: parsed.runtime === "podman" ? "podman" : "docker",
+      image: typeof parsed.image === "string" ? parsed.image : "",
+      env:
+        parsed.env && typeof parsed.env === "object"
+          ? (parsed.env as Record<string, string>)
+          : undefined,
+      volumes: Array.isArray(parsed.volumes)
+        ? parsed.volumes.filter((v): v is string => typeof v === "string")
+        : undefined,
+      network: typeof parsed.network === "string" ? parsed.network : undefined,
+      port:
+        typeof parsed.port === "number" && parsed.port > 0 ? parsed.port : 7878,
+      extraArgs: Array.isArray(parsed.extraArgs)
+        ? parsed.extraArgs.filter((v): v is string => typeof v === "string")
+        : undefined,
+      workingDir:
+        typeof parsed.workingDir === "string" ? parsed.workingDir : undefined,
+    };
+  } catch {
+    return { runtime: "docker", image: "", port: 7878 };
+  }
+}
+
+function formatEnvLines(env?: Record<string, string>): string {
+  if (!env) return "";
+  return Object.entries(env)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+function parseEnvLines(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1);
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function parseMultilineList(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export default function WorkerNodesPanel() {
+  const [nodes, setNodes] = useState<WorkerNode[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [mappingsByNode, setMappingsByNode] = useState<
+    Record<string, ProjectNodeMapping[]>
+  >({});
+  const [probeResults, setProbeResults] = useState<
+    Record<string, WorkerNodeProbeResult>
+  >({});
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [coordinatorUrl, setCoordinatorUrl] = useState("");
+  const [savedCoordinatorUrl, setSavedCoordinatorUrl] = useState<string | null>(
+    null,
+  );
+  const [isSavingCoordinatorUrl, setIsSavingCoordinatorUrl] = useState(false);
+  const [coordinatorUrlSavedNotice, setCoordinatorUrlSavedNotice] =
+    useState(false);
+
+  // Add / Edit Node modal state
+  const [isNodeModalOpen, setIsNodeModalOpen] = useState(false);
+  const [editingNode, setEditingNode] = useState<WorkerNode | null>(null);
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<"remote_helix" | "container_profile">(
+    "remote_helix",
+  );
+  const [url, setUrl] = useState("");
+  const [authMode, setAuthMode] = useState<"pairing" | "token">("pairing");
+  const [pairingCode, setPairingCode] = useState("");
+  const [authToken, setAuthToken] = useState("");
+  const [containerRuntime, setContainerRuntime] =
+    useState<ContainerRuntimeKind>("docker");
+  const [containerImage, setContainerImage] = useState("");
+  const [containerNetwork, setContainerNetwork] = useState("");
+  const [containerPort, setContainerPort] = useState("7878");
+  const [containerEnvInput, setContainerEnvInput] = useState("");
+  const [containerVolumesInput, setContainerVolumesInput] = useState("");
+  const [containerExtraArgsInput, setContainerExtraArgsInput] = useState("");
+  const [labelsInput, setLabelsInput] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Project Mappings modal state
+  const [mappingNode, setMappingNode] = useState<WorkerNode | null>(null);
+  const [mapProjectId, setMapProjectId] = useState("");
+  const [mapWorkingDir, setMapWorkingDir] = useState("");
+  const [mapSyncStrategy, setMapSyncStrategy] = useState<
+    "git_remote" | "git_bundle" | "none"
+  >("git_remote");
+  const [isSavingMapping, setIsSavingMapping] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [nodeList, projectList, mappingList, advUrl] = await Promise.all([
+        listWorkerNodes(),
+        listProjects().catch(() => [] as Project[]),
+        listProjectNodeMappings().catch(() => [] as ProjectNodeMapping[]),
+        Promise.resolve(getCoordinatorAdvertiseUrl?.()).catch(() => null),
+      ]);
+      setNodes(nodeList);
+      setProjects(projectList);
+      setCoordinatorUrl(advUrl ?? "");
+      setSavedCoordinatorUrl(advUrl ?? null);
+      const grouped: Record<string, ProjectNodeMapping[]> = {};
+      for (const m of mappingList) {
+        if (!grouped[m.nodeId]) grouped[m.nodeId] = [];
+        grouped[m.nodeId].push(m);
+      }
+      setMappingsByNode(grouped);
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const closeNodeModal = useCallback(() => {
+    setIsNodeModalOpen(false);
+    setEditingNode(null);
+    setName("");
+    setKind("remote_helix");
+    setUrl("");
+    setAuthMode("pairing");
+    setPairingCode("");
+    setAuthToken("");
+    setContainerRuntime("docker");
+    setContainerImage("");
+    setContainerNetwork("");
+    setContainerPort("7878");
+    setContainerEnvInput("");
+    setContainerVolumesInput("");
+    setContainerExtraArgsInput("");
+    setLabelsInput("");
+    setEnabled(true);
+    setError(null);
+  }, []);
+
+  const openAddModal = () => {
+    closeNodeModal();
+    setIsNodeModalOpen(true);
+  };
+
+  const openEditModal = (node: WorkerNode) => {
+    setEditingNode(node);
+    setName(node.name);
+    const resolvedKind =
+      node.kind === "container_profile" ? "container_profile" : "remote_helix";
+    setKind(resolvedKind);
+    setUrl(node.url);
+    setAuthMode("pairing");
+    setPairingCode("");
+    setAuthToken("");
+    if (resolvedKind === "container_profile") {
+      const cfg = parseContainerProfileConfig(node.configJson);
+      setContainerRuntime(cfg.runtime);
+      setContainerImage(cfg.image);
+      setContainerNetwork(cfg.network ?? "");
+      setContainerPort(String(cfg.port ?? 7878));
+      setContainerEnvInput(formatEnvLines(cfg.env));
+      setContainerVolumesInput((cfg.volumes ?? []).join("\n"));
+      setContainerExtraArgsInput((cfg.extraArgs ?? []).join(" "));
+    } else {
+      setContainerRuntime("docker");
+      setContainerImage("");
+      setContainerNetwork("");
+      setContainerPort("7878");
+      setContainerEnvInput("");
+      setContainerVolumesInput("");
+      setContainerExtraArgsInput("");
+    }
+    setLabelsInput(node.labels.join(", "));
+    setEnabled(node.enabled);
+    setError(null);
+    setIsNodeModalOpen(true);
+  };
+
+  const openMappingsModal = (node: WorkerNode) => {
+    setMappingNode(node);
+    setMapProjectId(projects[0]?.id ?? "");
+    setMapWorkingDir("");
+    setMapSyncStrategy("git_remote");
+    setError(null);
+  };
+
+  useEffect(() => {
+    if (!isNodeModalOpen && !mappingNode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (mappingNode) setMappingNode(null);
+        else closeNodeModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isNodeModalOpen, mappingNode, closeNodeModal]);
+
+  const handleSaveNode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError("Worker node name is required.");
+      return;
+    }
+    if (kind === "remote_helix" && !url.trim()) {
+      setError("Server URL is required for Remote Helix nodes.");
+      return;
+    }
+    if (kind === "container_profile" && !containerImage.trim()) {
+      setError("Container image is required for container profiles.");
+      return;
+    }
+    setIsSaving(true);
+    setError(null);
+    try {
+      const labels = labelsInput
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      let configJson: string | undefined;
+      if (kind === "container_profile") {
+        const parsedPort = Number.parseInt(containerPort.trim(), 10);
+        const env = parseEnvLines(containerEnvInput);
+        const volumes = parseMultilineList(containerVolumesInput);
+        const extraArgs = containerExtraArgsInput
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+        const profileConfig: ContainerProfileConfig = {
+          runtime: containerRuntime,
+          image: containerImage.trim(),
+          port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 7878,
+          ...(Object.keys(env).length > 0 ? { env } : {}),
+          ...(volumes.length > 0 ? { volumes } : {}),
+          ...(containerNetwork.trim()
+            ? { network: containerNetwork.trim() }
+            : {}),
+          ...(extraArgs.length > 0 ? { extraArgs } : {}),
+        };
+        configJson = JSON.stringify(profileConfig);
+      }
+
+      const input = {
+        name: trimmedName,
+        kind,
+        url: kind === "remote_helix" ? url.trim() : "",
+        pairingCode:
+          kind === "remote_helix" &&
+          authMode === "pairing" &&
+          pairingCode.trim()
+            ? pairingCode.trim()
+            : null,
+        authToken:
+          kind === "remote_helix" && authMode === "token" && authToken.trim()
+            ? authToken.trim()
+            : null,
+        labels,
+        ...(configJson !== undefined ? { configJson } : {}),
+        enabled,
+      };
+      if (editingNode) {
+        await updateWorkerNode(editingNode.id, input);
+      } else {
+        await createWorkerNode(input);
+      }
+      closeNodeModal();
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleProbe = async (node: WorkerNode) => {
+    setProbingId(node.id);
+    setError(null);
+    try {
+      const result = await probeWorkerNode(node.id);
+      setProbeResults((prev) => ({ ...prev, [node.id]: result }));
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const handleDeleteNode = async (id: string) => {
+    setError(null);
+    try {
+      await deleteWorkerNode(id);
+      setConfirmDeleteId(null);
+      await load();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleSaveCoordinatorUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingCoordinatorUrl(true);
+    setCoordinatorUrlSavedNotice(false);
+    setError(null);
+    try {
+      const trimmed = coordinatorUrl.trim();
+      const updated = await setCoordinatorAdvertiseUrl(trimmed || null);
+      setCoordinatorUrl(updated ?? "");
+      setSavedCoordinatorUrl(updated ?? null);
+      setCoordinatorUrlSavedNotice(true);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setIsSavingCoordinatorUrl(false);
+    }
+  };
+
+  const handleSaveMapping = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mappingNode || !mapProjectId || !mapWorkingDir.trim()) {
+      setError("Select a project and enter its remote working directory.");
+      return;
+    }
+    setIsSavingMapping(true);
+    setError(null);
+    try {
+      await upsertProjectNodeMapping({
+        projectId: mapProjectId,
+        nodeId: mappingNode.id,
+        remoteWorkingDir: mapWorkingDir.trim(),
+        syncStrategy: mapSyncStrategy,
+      });
+      setMapWorkingDir("");
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setIsSavingMapping(false);
+    }
+  };
+
+  const handleDeleteMapping = async (mappingId: string) => {
+    try {
+      await deleteProjectNodeMapping(mappingId);
+      await load();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">
+            Worker Nodes
+          </h3>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Connect peer <span className="font-mono">helix-server</span>{" "}
+            machines (Windows, macOS, Linux) so Teamwork can dispatch parallel
+            cross-platform verification and build tasks.
+          </p>
+        </div>
+        <Button type="button" size="xs" onClick={openAddModal}>
+          <Plus className="w-3.5 h-3.5 mr-1" />
+          Add Node
+        </Button>
+      </div>
+
+      {error && !isNodeModalOpen && !mappingNode && (
+        <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span className="break-all">{error}</span>
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSaveCoordinatorUrl}
+        className="rounded-lg border border-border bg-card/40 p-3 space-y-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <label
+              htmlFor="coordinator-advertise-url"
+              className="text-xs font-medium text-foreground"
+            >
+              Coordinator Advertise URL
+            </label>
+            <p className="text-[11px] text-muted-foreground">
+              Reachable HTTP(S) URL of this machine&apos;s{" "}
+              <span className="font-mono">helix-server</span> so remote worker
+              nodes can reach Teamwork MCP and Git Bundle endpoints.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            id="coordinator-advertise-url"
+            aria-label="Coordinator Advertise URL"
+            type="text"
+            value={coordinatorUrl}
+            onChange={(e) => {
+              setCoordinatorUrl(e.target.value);
+              setCoordinatorUrlSavedNotice(false);
+            }}
+            placeholder="http://192.168.1.50:7420"
+            className="h-7 text-xs font-mono flex-1"
+          />
+          <Button
+            type="submit"
+            size="xs"
+            variant="outline"
+            disabled={
+              isSavingCoordinatorUrl ||
+              coordinatorUrl.trim() === (savedCoordinatorUrl ?? "")
+            }
+          >
+            {isSavingCoordinatorUrl ? "Saving…" : "Save"}
+          </Button>
+          {coordinatorUrlSavedNotice && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
+              <Check className="w-3 h-3" />
+              Saved
+            </span>
+          )}
+        </div>
+      </form>
+
+      {nodes.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border p-6 text-center space-y-2">
+          <Server className="w-6 h-6 mx-auto text-muted-foreground/70" />
+          <p className="text-xs font-medium text-foreground">
+            No worker nodes configured
+          </p>
+          <p className="text-[11px] text-muted-foreground max-w-sm mx-auto">
+            Add a peer machine running{" "}
+            <span className="font-mono">helix-server</span> using its URL and
+            pairing code to run Teamwork tasks across multiple operating
+            systems.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {nodes.map((node) => {
+            const probe = probeResults[node.id];
+            const osLabel = formatOsBadge(node);
+            const nodeMappings = mappingsByNode[node.id] ?? [];
+            const isContainer = node.kind === "container_profile";
+            const containerCfg = isContainer
+              ? parseContainerProfileConfig(node.configJson)
+              : null;
+            return (
+              <div
+                key={node.id}
+                className="rounded-lg border border-border bg-card/50 p-3 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {isContainer ? (
+                        <Container className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      ) : (
+                        <Server className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      )}
+                      <span className="text-xs font-semibold text-foreground truncate">
+                        {node.name}
+                      </span>
+                      {osLabel && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          {osLabel}
+                        </Badge>
+                      )}
+                      {isContainer ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          {containerCfg?.runtime ?? "docker"}
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant={node.hasToken ? "outline" : "destructive"}
+                          className="text-[10px]"
+                        >
+                          {node.hasToken ? "Paired" : "No token"}
+                        </Badge>
+                      )}
+                      {!node.enabled && (
+                        <Badge variant="outline" className="text-[10px]">
+                          Disabled
+                        </Badge>
+                      )}
+                    </div>
+                    {isContainer && containerCfg?.image ? (
+                      <p className="text-[11px] font-mono text-muted-foreground truncate">
+                        {containerCfg.image}
+                        {containerCfg.network
+                          ? ` • net:${containerCfg.network}`
+                          : ""}
+                      </p>
+                    ) : (
+                      node.url && (
+                        <p className="text-[11px] font-mono text-muted-foreground truncate">
+                          {node.url}
+                        </p>
+                      )
+                    )}
+                    {(node.labels.length > 0 || nodeMappings.length > 0) && (
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                        {node.labels.map((lbl) => (
+                          <span
+                            key={lbl}
+                            className="px-1.5 py-0.5 rounded bg-muted text-[10px] text-muted-foreground font-mono"
+                          >
+                            {lbl}
+                          </span>
+                        ))}
+                        {nodeMappings.length > 0 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            • {nodeMappings.length} project{" "}
+                            {nodeMappings.length === 1 ? "mapping" : "mappings"}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!isContainer && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={probingId === node.id}
+                        onClick={() => void handleProbe(node)}
+                        title="Test connection & discover capabilities"
+                      >
+                        <Activity className="w-3 h-3 mr-1" />
+                        {probingId === node.id ? "Testing…" : "Test"}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => openMappingsModal(node)}
+                      title="Configure remote project paths"
+                    >
+                      <FolderGit2 className="w-3 h-3 mr-1" />
+                      Paths
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => openEditModal(node)}
+                      aria-label={`Edit ${node.name}`}
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </Button>
+                    {confirmDeleteId === node.id ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="destructive"
+                        onClick={() => void handleDeleteNode(node.id)}
+                      >
+                        Confirm
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setConfirmDeleteId(node.id)}
+                        aria-label={`Delete ${node.name}`}
+                      >
+                        <Trash2 className="w-3 h-3 text-destructive" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {probe && (
+                  <div
+                    className={`rounded-md px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
+                      probe.online
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                        : "bg-destructive/10 text-destructive border border-destructive/20"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {probe.online ? (
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {probe.online
+                          ? `Online${
+                              probe.capabilities
+                                ? ` • ${probe.capabilities.agents.length} agent(s) • git ${
+                                    probe.capabilities.gitAvailable
+                                      ? "ready"
+                                      : "missing"
+                                  }`
+                                : ""
+                            }`
+                          : probe.error || "Unreachable"}
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {isNodeModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingNode ? "Edit Worker Node" : "Add Worker Node"}
+          >
+            <div className="w-full max-w-md max-h-[85vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border shrink-0">
+                <h4 className="text-sm font-semibold">
+                  {editingNode ? "Edit Worker Node" : "Add Worker Node"}
+                </h4>
+                <button
+                  type="button"
+                  onClick={closeNodeModal}
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form
+                onSubmit={handleSaveNode}
+                className="p-4 space-y-3 overflow-y-auto"
+              >
+                {error && (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+                    {error}
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium" htmlFor="wn-name">
+                    Name
+                  </label>
+                  <Input
+                    id="wn-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Mac Mini, Ubuntu Runner"
+                    autoFocus
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium" htmlFor="wn-kind">
+                    Node Type
+                  </label>
+                  <select
+                    id="wn-kind"
+                    value={kind}
+                    onChange={(e) =>
+                      setKind(
+                        e.target.value as "remote_helix" | "container_profile",
+                      )
+                    }
+                    className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                  >
+                    <option value="remote_helix">
+                      Remote Helix Server (Windows / macOS / Linux)
+                    </option>
+                    <option value="container_profile">
+                      Ephemeral Container Profile (Docker / Podman)
+                    </option>
+                  </select>
+                </div>
+
+                {kind === "container_profile" && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label
+                          className="text-xs font-medium"
+                          htmlFor="wn-container-runtime"
+                        >
+                          Container Runtime
+                        </label>
+                        <select
+                          id="wn-container-runtime"
+                          value={containerRuntime}
+                          onChange={(e) =>
+                            setContainerRuntime(
+                              e.target.value as ContainerRuntimeKind,
+                            )
+                          }
+                          className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                        >
+                          <option value="docker">Docker</option>
+                          <option value="podman">Podman</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          className="text-xs font-medium"
+                          htmlFor="wn-container-port"
+                        >
+                          Container Port
+                        </label>
+                        <Input
+                          id="wn-container-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={containerPort}
+                          onChange={(e) => setContainerPort(e.target.value)}
+                          placeholder="7878"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-container-image"
+                      >
+                        Container Image
+                      </label>
+                      <Input
+                        id="wn-container-image"
+                        value={containerImage}
+                        onChange={(e) => setContainerImage(e.target.value)}
+                        placeholder="helix-worker:latest"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-container-network"
+                      >
+                        Network (optional)
+                      </label>
+                      <Input
+                        id="wn-container-network"
+                        value={containerNetwork}
+                        onChange={(e) => setContainerNetwork(e.target.value)}
+                        placeholder="e.g. bridge, host, or custom network"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-container-env"
+                      >
+                        Environment Variables (KEY=VALUE, one per line)
+                      </label>
+                      <textarea
+                        id="wn-container-env"
+                        rows={2}
+                        value={containerEnvInput}
+                        onChange={(e) => setContainerEnvInput(e.target.value)}
+                        placeholder={"RUST_LOG=info\nANTHROPIC_API_KEY=..."}
+                        className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-container-volumes"
+                      >
+                        Volumes (one per line)
+                      </label>
+                      <textarea
+                        id="wn-container-volumes"
+                        rows={2}
+                        value={containerVolumesInput}
+                        onChange={(e) =>
+                          setContainerVolumesInput(e.target.value)
+                        }
+                        placeholder="/host/cache:/root/.cargo"
+                        className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="wn-container-extra-args"
+                      >
+                        Extra Args (optional)
+                      </label>
+                      <Input
+                        id="wn-container-extra-args"
+                        value={containerExtraArgsInput}
+                        onChange={(e) =>
+                          setContainerExtraArgsInput(e.target.value)
+                        }
+                        placeholder="e.g. --cpus=4 --memory=8g"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {kind === "remote_helix" && (
+                  <>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium" htmlFor="wn-url">
+                        Server URL
+                      </label>
+                      <Input
+                        id="wn-url"
+                        value={url}
+                        onChange={(e) => setUrl(e.target.value)}
+                        placeholder="http://100.x.y.z:7420"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium">
+                          Authentication
+                          {editingNode?.hasToken && (
+                            <span className="text-[11px] font-normal text-muted-foreground ml-1.5">
+                              (leave blank to keep existing token)
+                            </span>
+                          )}
+                        </label>
+                        <div className="flex items-center gap-1 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setAuthMode("pairing")}
+                            className={`px-2 py-0.5 rounded ${
+                              authMode === "pairing"
+                                ? "bg-primary/15 text-primary font-medium"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            Pairing Code
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAuthMode("token")}
+                            className={`px-2 py-0.5 rounded ${
+                              authMode === "token"
+                                ? "bg-primary/15 text-primary font-medium"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            Bearer Token
+                          </button>
+                        </div>
+                      </div>
+                      {authMode === "pairing" ? (
+                        <Input
+                          value={pairingCode}
+                          onChange={(e) => setPairingCode(e.target.value)}
+                          placeholder="6-digit pairing code from peer helix-server"
+                        />
+                      ) : (
+                        <Input
+                          type="password"
+                          value={authToken}
+                          onChange={(e) => setAuthToken(e.target.value)}
+                          placeholder="Existing paired device token"
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium" htmlFor="wn-labels">
+                    Labels (comma-separated)
+                  </label>
+                  <Input
+                    id="wn-labels"
+                    value={labelsInput}
+                    onChange={(e) => setLabelsInput(e.target.value)}
+                    placeholder="e.g. macos, arm64, xcode"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    onChange={(e) => setEnabled(e.target.checked)}
+                  />
+                  Enabled for Teamwork dispatch
+                </label>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={closeNodeModal}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="xs" disabled={isSaving}>
+                    {isSaving
+                      ? "Saving…"
+                      : editingNode
+                        ? "Save Changes"
+                        : "Add Worker Node"}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {mappingNode &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Project Paths for ${mappingNode.name}`}
+          >
+            <div className="w-full max-w-lg rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                <div>
+                  <h4 className="text-sm font-semibold">
+                    Project Paths — {mappingNode.name}
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Map local projects to their repository checkout path on this
+                    node.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMappingNode(null)}
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 space-y-4">
+                {error && (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+                    {error}
+                  </div>
+                )}
+
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {(mappingsByNode[mappingNode.id] ?? []).length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No project paths mapped for this node yet.
+                    </p>
+                  ) : (
+                    (mappingsByNode[mappingNode.id] ?? []).map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">
+                            {projectNameById.get(m.projectId) ?? m.projectId}
+                          </div>
+                          <div className="text-[11px] font-mono text-muted-foreground truncate">
+                            {m.remoteWorkingDir}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Badge variant="outline" className="text-[10px]">
+                            {m.syncStrategy}
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => void handleDeleteMapping(m.id)}
+                            aria-label="Remove mapping"
+                          >
+                            <Trash2 className="w-3 h-3 text-destructive" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleSaveMapping}
+                  className="border-t border-border pt-3 space-y-2.5"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium"
+                        htmlFor="pm-project"
+                      >
+                        Project
+                      </label>
+                      <select
+                        id="pm-project"
+                        value={mapProjectId}
+                        onChange={(e) => setMapProjectId(e.target.value)}
+                        className="w-full h-9 rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium" htmlFor="pm-sync">
+                        Sync Strategy
+                      </label>
+                      <select
+                        id="pm-sync"
+                        value={mapSyncStrategy}
+                        onChange={(e) =>
+                          setMapSyncStrategy(
+                            e.target.value as
+                              | "git_remote"
+                              | "git_bundle"
+                              | "none",
+                          )
+                        }
+                        className="w-full h-9 rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        <option value="git_remote">Git Remote Branch</option>
+                        <option value="git_bundle">Coordinator Git Bundle</option>
+                        <option value="none">None (Shared FS)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium" htmlFor="pm-dir">
+                      Remote Repository Path
+                    </label>
+                    <Input
+                      id="pm-dir"
+                      value={mapWorkingDir}
+                      onChange={(e) => setMapWorkingDir(e.target.value)}
+                      placeholder="/Users/you/dev/my-repo or C:\dev\my-repo"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setMappingNode(null)}
+                    >
+                      Close
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="xs"
+                      disabled={isSavingMapping || projects.length === 0}
+                    >
+                      {isSavingMapping ? "Saving…" : "Save Mapping"}
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
