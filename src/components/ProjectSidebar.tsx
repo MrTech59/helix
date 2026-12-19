@@ -115,6 +115,7 @@ interface ProjectSidebarProps {
   onOpenCreateProject?: () => void;
   onCreateSession: (projectId: string) => void;
   onCreateStandaloneSession: () => void;
+  onCreateQuickChat?: () => void;
   isCreatingSession?: boolean;
   onDeleteSession: (session: Session) => void;
   onOpenSession: (session: Session, mode: "focus" | "tile") => void;
@@ -145,6 +146,7 @@ export default function ProjectSidebar({
   onOpenCreateProject,
   onCreateSession,
   onCreateStandaloneSession,
+  onCreateQuickChat,
   isCreatingSession = false,
   onDeleteSession,
   onOpenSession,
@@ -1243,7 +1245,7 @@ export default function ProjectSidebar({
                       <button
                         type="button"
                         disabled={isCreatingSession}
-                        onClick={onCreateStandaloneSession}
+                        onClick={onCreateQuickChat ?? onCreateStandaloneSession}
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
                       >
                         <Plus className="h-3 w-3" />

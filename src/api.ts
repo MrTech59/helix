@@ -259,6 +259,17 @@ export const updateSessionAgent = (
     agentConnectionId,
   });
 
+export const updateSessionProject = (
+  id: string,
+  projectId: string | null,
+  applyProjectDefaultAgent = true,
+): Promise<Session> =>
+  invoke("update_session_project", {
+    id,
+    projectId,
+    applyProjectDefaultAgent,
+  });
+
 export const deleteSession = (id: string): Promise<void> =>
   invoke("delete_session", { id });
 
@@ -1269,6 +1280,12 @@ export const getProjectGitBranches = (
   projectId: string,
 ): Promise<ProjectGitBranches> =>
   invoke("get_project_git_branches", { projectId });
+
+export const checkoutProjectGitBranch = (
+  projectId: string,
+  branch: string,
+): Promise<ProjectGitBranches> =>
+  invoke("checkout_project_git_branch", { projectId, branch });
 
 export const getProjectSourceControl = (
   projectId: string,

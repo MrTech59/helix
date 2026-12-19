@@ -34,6 +34,7 @@ import {
   updateProject,
   updateProjectMcpServers,
   updateProjectMemory,
+  updateSessionProject,
   updateSessionTitle,
 } from "./api";
 import {
@@ -117,6 +118,30 @@ import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { Input } from "./components/ui/input";
 
+const LAST_NEW_CHAT_PROJECT_STORAGE_KEY = "helix_last_new_chat_project_id";
+const LAST_NEW_CHAT_NO_PROJECT_SENTINEL = "__none__";
+
+function readLastNewChatProjectId(): string | null {
+  try {
+    const raw = localStorage.getItem(LAST_NEW_CHAT_PROJECT_STORAGE_KEY);
+    if (!raw || raw === LAST_NEW_CHAT_NO_PROJECT_SENTINEL) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastNewChatProjectId(projectId: string | null) {
+  try {
+    localStorage.setItem(
+      LAST_NEW_CHAT_PROJECT_STORAGE_KEY,
+      projectId ?? LAST_NEW_CHAT_NO_PROJECT_SENTINEL,
+    );
+  } catch {
+    // Ignore storage failures
+  }
+}
+
 function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessionsByProject, setSessionsByProject] = useState<
@@ -169,6 +194,8 @@ function App() {
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
+  const [pendingNewProjectForSessionId, setPendingNewProjectForSessionId] =
+    useState<string | null>(null);
   const [showMcpServers, setShowMcpServers] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const [showUsageReport, setShowUsageReport] = useState(false);
@@ -631,6 +658,16 @@ function App() {
       prev.filter((id) => !doomedSet.has(id)),
     );
     setStandaloneSessions((prev) => prev.filter((s) => !doomedSet.has(s.id)));
+    setSessionsByProject((prev) => {
+      let changed = false;
+      const next: Record<string, Session[]> = {};
+      for (const [pid, list] of Object.entries(prev)) {
+        const filtered = list.filter((s) => !doomedSet.has(s.id));
+        if (filtered.length !== list.length) changed = true;
+        next[pid] = filtered;
+      }
+      return changed ? next : prev;
+    });
     for (const id of doomed) {
       void deleteSession(id).catch(() => {});
     }
@@ -640,24 +677,44 @@ function App() {
     setOpenSessions((prev) =>
       prev.map((item) => (item.id === updated.id ? updated : item)),
     );
+    const lowerTitle = updated.title.trim().toLowerCase();
     if (
-      !updated.project_id &&
-      updated.title.trim().toLowerCase() !== "quick chat" &&
-      updated.title.trim().toLowerCase() !== "team session"
+      lowerTitle !== "quick chat" &&
+      lowerTitle !== "new chat" &&
+      lowerTitle !== "team session"
     ) {
       markQuickChatActive(updated.id);
     }
     if (updated.project_id) {
       const pid = updated.project_id;
-      setSessionsByProject((prev) => ({
-        ...prev,
-        [pid]: (prev[pid] ?? []).map((item) =>
-          item.id === updated.id ? updated : item,
-        ),
-      }));
+      setStandaloneSessions((prev) => prev.filter((item) => item.id !== updated.id));
+      setSessionsByProject((prev) => {
+        const next: Record<string, Session[]> = {};
+        for (const [existingPid, list] of Object.entries(prev)) {
+          if (existingPid === pid) continue;
+          next[existingPid] = list.filter((item) => item.id !== updated.id);
+        }
+        const current = prev[pid] ?? [];
+        next[pid] = current.some((item) => item.id === updated.id)
+          ? current.map((item) => (item.id === updated.id ? updated : item))
+          : [updated, ...current];
+        return next;
+      });
     } else {
+      setSessionsByProject((prev) => {
+        let changed = false;
+        const next: Record<string, Session[]> = {};
+        for (const [existingPid, list] of Object.entries(prev)) {
+          const filtered = list.filter((item) => item.id !== updated.id);
+          if (filtered.length !== list.length) changed = true;
+          next[existingPid] = filtered;
+        }
+        return changed ? next : prev;
+      });
       setStandaloneSessions((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item)),
+        prev.some((item) => item.id === updated.id)
+          ? prev.map((item) => (item.id === updated.id ? updated : item))
+          : [updated, ...prev],
       );
     }
   };
@@ -1049,9 +1106,17 @@ function App() {
       );
     }
     await loadProjects();
+    const targetSessionId = pendingNewProjectForSessionId;
+    setPendingNewProjectForSessionId(null);
+    setShowCreateProject(false);
+    if (targetSessionId) {
+      await handleChangeSessionProject(targetSessionId, created.id, {
+        applyDefaultAgent: true,
+      });
+      return;
+    }
     setSelectedProjectId(created.id);
     setFocusedSessionId(null);
-    setShowCreateProject(false);
   };
 
   const SESSION_CREATE_COOLDOWN_MS = 400;
@@ -1437,7 +1502,26 @@ function App() {
     };
   }, []);
 
+  const handleChangeSessionProject = async (
+    sessionId: string,
+    projectId: string | null,
+    opts?: { applyDefaultAgent?: boolean },
+  ): Promise<Session> => {
+    const updated = await updateSessionProject(
+      sessionId,
+      projectId,
+      opts?.applyDefaultAgent ?? true,
+    );
+    writeLastNewChatProjectId(projectId);
+    handleSessionUpdated(updated);
+    if (focusedSessionId === sessionId) {
+      setSelectedProjectId(projectId);
+    }
+    return updated;
+  };
+
   const handleQuickCreateSession = async (projectId: string) => {
+    writeLastNewChatProjectId(projectId);
     await runGuardedSessionCreate(async () => {
       try {
         const proj = projects.find((p) => p.id === projectId);
@@ -1445,6 +1529,9 @@ function App() {
           projectId,
           "New chat",
           proj?.default_agent_connection_id ?? undefined,
+        );
+        setEphemeralQuickChatIds((prev) =>
+          prev.includes(created.id) ? prev : [...prev, created.id],
         );
         await refreshProjectSessions(projectId);
         openSession(created, "focus");
@@ -1454,7 +1541,8 @@ function App() {
     });
   };
 
-  const handleCreateStandaloneSession = async () => {
+  const handleCreateQuickChat = async () => {
+    writeLastNewChatProjectId(null);
     const existingEmptyQuickChat = openSessions.find(
       (s) =>
         s.project_id === null &&
@@ -1465,6 +1553,64 @@ function App() {
       openSession(existingEmptyQuickChat, "focus");
       return;
     }
+    await runGuardedSessionCreate(async () => {
+      try {
+        const created = await createSession(null, "Quick chat");
+        setEphemeralQuickChatIds((prev) =>
+          prev.includes(created.id) ? prev : [...prev, created.id],
+        );
+        try {
+          const standalone = await listStandaloneSessions();
+          setStandaloneSessions(standalone);
+        } catch {
+          setStandaloneSessions((prev) => [created, ...prev]);
+        }
+        openSession(created, "focus");
+      } catch (err) {
+        console.error("Failed to create quick chat:", err);
+      }
+    });
+  };
+
+  const handleCreateStandaloneSession = async () => {
+    const rememberedProjectId = readLastNewChatProjectId();
+    const rememberedProject = rememberedProjectId
+      ? projects.find((p) => p.id === rememberedProjectId) ?? null
+      : null;
+    const targetProjectId = rememberedProject?.id ?? null;
+
+    const existingEmptyChat = openSessions.find(
+      (s) =>
+        s.project_id === targetProjectId &&
+        ephemeralQuickChatIds.includes(s.id) &&
+        (s.title.trim().toLowerCase() === "quick chat" ||
+          s.title.trim().toLowerCase() === "new chat"),
+    );
+    if (existingEmptyChat) {
+      openSession(existingEmptyChat, "focus");
+      return;
+    }
+
+    if (rememberedProject) {
+      await runGuardedSessionCreate(async () => {
+        try {
+          const created = await createSession(
+            rememberedProject.id,
+            "New chat",
+            rememberedProject.default_agent_connection_id ?? undefined,
+          );
+          setEphemeralQuickChatIds((prev) =>
+            prev.includes(created.id) ? prev : [...prev, created.id],
+          );
+          await refreshProjectSessions(rememberedProject.id);
+          openSession(created, "focus");
+        } catch (err) {
+          console.error("Failed to create project chat:", err);
+        }
+      });
+      return;
+    }
+
     await runGuardedSessionCreate(async () => {
       try {
         const created = await createSession(null, "Quick chat");
@@ -1608,8 +1754,14 @@ function App() {
   const visibleStandaloneSessions = standaloneSessions.filter(
     (s) => !ephemeralQuickChatIds.includes(s.id),
   );
+  const visibleSessionsByProject: Record<string, Session[]> = Object.fromEntries(
+    Object.entries(sessionsByProject).map(([pid, list]) => [
+      pid,
+      list.filter((s) => !ephemeralQuickChatIds.includes(s.id)),
+    ]),
+  );
   const allSessions = [
-    ...Object.values(sessionsByProject).flat(),
+    ...Object.values(visibleSessionsByProject).flat(),
     ...visibleStandaloneSessions,
   ];
   const activeRemote = getActiveRemoteBackend();
@@ -1843,7 +1995,7 @@ function App() {
     <ProjectSidebar
       width={isMobile ? 288 : sidebarWidth}
       projects={projects}
-      sessionsByProject={sessionsByProject}
+      sessionsByProject={visibleSessionsByProject}
       standaloneSessions={visibleStandaloneSessions}
       agentConnections={agentConnections}
       selectedProjectId={selectedProjectId}
@@ -1863,6 +2015,7 @@ function App() {
       }}
       onCreateSession={handleQuickCreateSession}
       onCreateStandaloneSession={handleCreateStandaloneSession}
+      onCreateQuickChat={handleCreateQuickChat}
       isCreatingSession={isCreatingSession}
       onDeleteSession={handleDeleteSession}
       onOpenSession={openSession}
@@ -2142,6 +2295,14 @@ function App() {
                   )}
                   <SessionView
                     session={sess}
+                    projects={projects}
+                    onChangeSessionProject={(projectId, opts) =>
+                      handleChangeSessionProject(sess.id, projectId, opts)
+                    }
+                    onRequestCreateProject={() => {
+                      setPendingNewProjectForSessionId(sess.id);
+                      setShowCreateProject(true);
+                    }}
                     projectName={
                       sess.project_id
                         ? projects.find((p) => p.id === sess.project_id)?.name
@@ -2595,7 +2756,10 @@ function App() {
       {showCreateProject && (
         <ProjectCreateModal
           onCreate={handleCreateProjectFromModal}
-          onClose={() => setShowCreateProject(false)}
+          onClose={() => {
+            setPendingNewProjectForSessionId(null);
+            setShowCreateProject(false);
+          }}
         />
       )}
 

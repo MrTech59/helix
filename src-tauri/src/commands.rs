@@ -267,6 +267,24 @@ pub async fn update_session_agent(
 }
 
 #[tauri::command]
+pub async fn update_session_project(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    project_id: Option<String>,
+    apply_project_default_agent: Option<bool>,
+) -> Result<Session, String> {
+    service::update_session_project(
+        &db,
+        &acp_manager,
+        id,
+        project_id,
+        apply_project_default_agent.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn delete_session(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
@@ -2065,6 +2083,15 @@ pub async fn get_project_git_branches(
     project_id: String,
 ) -> Result<helix_core::source_control::ProjectGitBranches, String> {
     service::get_project_git_branches(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn checkout_project_git_branch(
+    db: State<'_, Db>,
+    project_id: String,
+    branch: String,
+) -> Result<helix_core::source_control::ProjectGitBranches, String> {
+    service::checkout_project_git_branch(&db, project_id, branch).await
 }
 
 #[tauri::command]

@@ -92,6 +92,12 @@ vi.mock("./api", () => ({
   linkSessionSourceControlItem: vi.fn(),
   listSessionSourceControlLinks: vi.fn().mockResolvedValue([]),
   getProject: vi.fn().mockResolvedValue(null),
+  getProjectGitBranches: vi.fn().mockResolvedValue({
+    currentBranch: null,
+    defaultBranch: null,
+    branches: [],
+  }),
+  checkoutProjectGitBranch: vi.fn(),
   getProjectSourceControl: vi.fn().mockResolvedValue(null),
   detectProjectSourceControl: vi.fn().mockResolvedValue(null),
   updateProjectSourceControl: vi.fn(),
@@ -148,6 +154,7 @@ vi.mock("./api", () => ({
   getSessionStats: vi.fn(),
   getAutostartEnabled: vi.fn(),
   setAutostartEnabled: vi.fn(),
+  updateSessionProject: vi.fn(),
   updateSessionTitle: vi.fn(),
   connectAcpSession: vi.fn(),
 }));
@@ -157,6 +164,7 @@ describe("App", () => {
     vi.clearAllMocks();
     localStorage.removeItem("helix_open_workspace_local");
     localStorage.removeItem("helix_settings");
+    localStorage.removeItem("helix_last_new_chat_project_id");
     localStorage.setItem("helix_sidebar_expanded_projects", JSON.stringify(["p1"]));
     localStorage.setItem("helix_sidebar_quick_chats_expanded", "true");
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
@@ -2068,5 +2076,98 @@ describe("App", () => {
     expect(
       await screen.findByPlaceholderText("Type a message..."),
     ).toBeInTheDocument();
+  });
+
+  it("remembers the last-used project on New chat and switches projects from the context bar", async () => {
+    const user = userEvent.setup();
+    const project = {
+      id: "p1",
+      name: "helix-acp",
+      description: "",
+      instructions: "",
+      working_dir: "/dev/helix-acp",
+      default_agent_connection_id: "agent-1",
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const quickSession = {
+      id: "qs-1",
+      project_id: null,
+      title: "Quick chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const movedSession = {
+      ...quickSession,
+      project_id: "p1",
+      title: "New chat",
+      agent_connection_id: "agent-1",
+    };
+    const secondProjectSession = {
+      id: "ps-2",
+      project_id: "p1",
+      title: "New chat",
+      agent_connection_id: "agent-1",
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.getProject).mockResolvedValue(project);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([]);
+    vi.mocked(api.createSession)
+      .mockResolvedValueOnce(quickSession)
+      .mockResolvedValueOnce(secondProjectSession);
+    vi.mocked(api.updateSessionProject).mockResolvedValue(movedSession);
+    vi.mocked(api.getProjectGitBranches).mockResolvedValue({
+      currentBranch: "main",
+      defaultBranch: "main",
+      branches: ["main", "feature/ux"],
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    // Click New chat -> defaults to Quick chat when no previous choice is stored
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    const projectSelector = await screen.findByRole("button", {
+      name: "Select project",
+    });
+    expect(projectSelector).toHaveTextContent("No Project");
+
+    // Switch project to helix-acp from the new chat context bar
+    await user.click(projectSelector);
+    await user.click(screen.getByRole("menuitemradio", { name: "helix-acp" }));
+
+    await waitFor(() => {
+      expect(api.updateSessionProject).toHaveBeenCalledWith("qs-1", "p1", true);
+    });
+    expect(
+      screen.getByRole("button", { name: "Select project" }),
+    ).toHaveTextContent("helix-acp");
+
+    // Closing the untouched ephemeral project chat deletes it
+    await user.click(screen.getByRole("button", { name: "Close tab New chat" }));
+    await waitFor(() => {
+      expect(api.deleteSession).toHaveBeenCalledWith("qs-1");
+    });
+
+    // Clicking New chat in the sidebar again remembers helix-acp!
+    const sidebar = screen.getByRole("complementary");
+    await user.click(within(sidebar).getByRole("button", { name: "New chat" }));
+    await waitFor(() => {
+      expect(api.createSession).toHaveBeenLastCalledWith(
+        "p1",
+        "New chat",
+        "agent-1",
+      );
+    });
   });
 });

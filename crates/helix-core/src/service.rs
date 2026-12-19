@@ -1054,6 +1054,71 @@ pub async fn update_session_agent(
         .map_err(|e| e.to_string())
 }
 
+pub async fn update_session_project(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    id: String,
+    project_id: Option<String>,
+    apply_project_default_agent: bool,
+) -> Result<Session, String> {
+    let existing = fetch_session(db, &id).await?;
+    let project = match project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+
+    if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
+        let _ = cached.client.close().await;
+    }
+    if apply_project_default_agent {
+        acp_manager.session_config_overrides.lock().await.remove(&id);
+    }
+    acp_manager.session_agent_ids.lock().await.remove(&id);
+    acp_manager.session_connect_locks.lock().await.remove(&id);
+    acp_manager.clear_session_logs(&id);
+
+    let resolved_agent_id = if apply_project_default_agent {
+        match project.as_ref() {
+            Some(proj) => match proj.default_agent_connection_id.clone() {
+                Some(agent_id) => Some(agent_id),
+                None => fetch_default_agent_id(db)
+                    .await
+                    .or(existing.agent_connection_id.clone()),
+            },
+            None => fetch_default_agent_id(db)
+                .await
+                .or(existing.agent_connection_id.clone()),
+        }
+    } else {
+        existing.agent_connection_id.clone()
+    };
+
+    let next_title = match (existing.title.trim(), project_id.is_some()) {
+        (t, true) if t.eq_ignore_ascii_case("quick chat") => "New chat".to_string(),
+        (t, false) if t.eq_ignore_ascii_case("new chat") => "Quick chat".to_string(),
+        _ => existing.title.clone(),
+    };
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET project_id = ?, title = ?, agent_connection_id = ?, acp_session_id = NULL, worktree_path = NULL, worktree_branch = NULL, pending_context_mode = NULL, pending_context_payload = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(&project_id)
+    .bind(&next_title)
+    .bind(&resolved_agent_id)
+    .bind(&now)
+    .bind(&id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn delete_session(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -10857,6 +10922,44 @@ pub async fn get_project_git_branches(
     Ok(crate::source_control::remote::list_git_branches(
         &project.working_dir,
     ))
+}
+
+pub async fn checkout_project_git_branch(
+    db: &Db,
+    project_id: String,
+    branch: String,
+) -> Result<crate::source_control::ProjectGitBranches, String> {
+    let project = get_project(db, project_id).await?;
+    let working_dir = project.working_dir.trim();
+    if working_dir.is_empty() {
+        return Err("Project working directory is not configured".to_string());
+    }
+    let trimmed_branch = branch.trim();
+    if trimmed_branch.is_empty() {
+        return Err("Branch name cannot be empty".to_string());
+    }
+    if trimmed_branch.starts_with('-') {
+        return Err("Invalid branch name".to_string());
+    }
+
+    let out = git_command(working_dir)
+        .args(["checkout", trimmed_branch])
+        .output()
+        .map_err(|e| format!("Failed to run git checkout: {}", e))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("Failed to switch to branch '{}'", trimmed_branch)
+        });
+    }
+
+    Ok(crate::source_control::remote::list_git_branches(working_dir))
 }
 
 pub async fn get_project_source_control(

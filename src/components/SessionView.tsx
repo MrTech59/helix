@@ -128,11 +128,13 @@ import DevinSessionControls from "./DevinSessionControls";
 import { AGENT_SKILLS_CHANGED_EVENT } from "./AgentSkillsPanel";
 import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
+  checkoutProjectGitBranch,
   createPullRequest,
   fetchRemoteAttachmentBlob,
   getAttachmentData,
   getAttachmentRemoteUrl,
   getIssue,
+  getProjectGitBranches,
   getProjectSourceControl,
   getPullRequest,
   linkSessionSourceControlItem,
@@ -144,7 +146,13 @@ import {
   pushSessionGitBranch,
   uploadAttachmentFile,
 } from "../api";
-import type { AgentSkill, ProjectSourceControl } from "../types";
+import type {
+  AgentSkill,
+  Project,
+  ProjectGitBranches,
+  ProjectSourceControl,
+} from "../types";
+import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -370,6 +378,12 @@ type PendingContextTransferRequest =
 
 interface SessionViewProps {
   session: Session;
+  projects?: Project[];
+  onChangeSessionProject?: (
+    projectId: string | null,
+    opts: { applyDefaultAgent: boolean },
+  ) => Promise<Session | void>;
+  onRequestCreateProject?: () => void;
   projectName?: string;
   onOpenProject?: () => void;
   onSessionUpdated?: (session: Session) => void;
@@ -641,6 +655,9 @@ function parsePersistedToolCall(raw: string): ToolCallState | null {
 
 export default function SessionView({
   session,
+  projects,
+  onChangeSessionProject,
+  onRequestCreateProject,
   projectName,
   onOpenProject,
   onSessionUpdated,
@@ -836,6 +853,14 @@ export default function SessionView({
   );
   const [showDelegateModal, setShowDelegateModal] = useState(false);
   const [isCreatingWorktree, setIsCreatingWorktree] = useState(false);
+  const [hasManuallyChangedAgent, setHasManuallyChangedAgent] = useState(false);
+  const [projectGitBranches, setProjectGitBranches] =
+    useState<ProjectGitBranches | null>(null);
+  const [loadingProjectBranches, setLoadingProjectBranches] = useState(false);
+  const [pendingWorktree, setPendingWorktree] = useState(false);
+  const [switchingProject, setSwitchingProject] = useState(false);
+  const [switchingBranch, setSwitchingBranch] = useState(false);
+  const [branchSwitchError, setBranchSwitchError] = useState<string | null>(null);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
@@ -2321,7 +2346,107 @@ export default function SessionView({
     return () => {
       cancelled = true;
     };
-  }, [session.id, selectedAgentId]);
+  }, [session.id, selectedAgentId, session.project_id]);
+
+  useEffect(() => {
+    setHasManuallyChangedAgent(false);
+    setPendingWorktree(false);
+    setBranchSwitchError(null);
+  }, [session.id]);
+
+  useEffect(() => {
+    setSelectedAgentId(session.agent_connection_id);
+  }, [session.agent_connection_id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPendingWorktree(false);
+    setBranchSwitchError(null);
+    if (!session.project_id) {
+      setProjectMcpIds(null);
+      setProjectWorkingDir(null);
+      setProjectGitBranches(null);
+      setLoadingProjectBranches(false);
+      return;
+    }
+    const pid = session.project_id;
+    getProject(pid)
+      .then((proj) => {
+        if (cancelled) return;
+        setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids));
+        setProjectWorkingDir(proj.working_dir || null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setProjectMcpIds(null);
+        setProjectWorkingDir(null);
+      });
+
+    if (messages.length === 0) {
+      setLoadingProjectBranches(true);
+      getProjectGitBranches(pid)
+        .then((branches) => {
+          if (!cancelled) setProjectGitBranches(branches);
+        })
+        .catch(() => {
+          if (!cancelled) setProjectGitBranches(null);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingProjectBranches(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, session.project_id, messages.length === 0]);
+
+  const handleSelectNewChatProject = async (nextProjectId: string | null) => {
+    if (!onChangeSessionProject || switchingProject) return;
+    setSwitchingProject(true);
+    setBranchSwitchError(null);
+    setError(null);
+    try {
+      const updated = await onChangeSessionProject(nextProjectId, {
+        applyDefaultAgent: !hasManuallyChangedAgent,
+      });
+      if (updated) {
+        setTitle(updated.title);
+        setDraftTitle(updated.title);
+        setSelectedAgentId(updated.agent_connection_id);
+      }
+      setPendingWorktree(false);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSwitchingProject(false);
+    }
+  };
+
+  const handleSelectNewChatBranch = async (branch: string) => {
+    if (!session.project_id || switchingBranch) return;
+    setBranchSwitchError(null);
+    if (pendingWorktree && branch === projectGitBranches?.currentBranch) {
+      setPendingWorktree(false);
+      return;
+    }
+    if (branch === projectGitBranches?.currentBranch) {
+      return;
+    }
+    setSwitchingBranch(true);
+    try {
+      const updatedBranches = await checkoutProjectGitBranch(
+        session.project_id,
+        branch,
+      );
+      setProjectGitBranches(updatedBranches);
+      setPendingWorktree(false);
+    } catch (e) {
+      setBranchSwitchError(String(e));
+    } finally {
+      setSwitchingBranch(false);
+    }
+  };
 
   const isResumeTyping = /^\/resume(?:\s|$)/i.test(input);
   useEffect(() => {
@@ -3096,6 +3221,11 @@ export default function SessionView({
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
     try {
+      if (pendingWorktree && session.project_id && !session.worktree_path) {
+        const wtSession = await createSessionWorktree(turnSessionId);
+        onSessionUpdated?.(wtSession);
+        setPendingWorktree(false);
+      }
       if (pendingAttachments.length > 0) {
         await createMessage(
           turnSessionId,
@@ -4072,6 +4202,7 @@ export default function SessionView({
     if (!nextId || conversationStats.messageCount === 0) {
       await updateSessionAgent(session.id, nextId);
       setSelectedAgentId(nextId);
+      setHasManuallyChangedAgent(true);
       setPendingContextMode(null);
       return;
     }
@@ -4150,6 +4281,7 @@ export default function SessionView({
     try {
       const updated = await setSessionConfigOption(session.id, configId, value);
       setConfigOptions(updated);
+      setHasManuallyChangedAgent(true);
     } catch (e) {
       setError(String(e));
     }
@@ -7149,6 +7281,31 @@ export default function SessionView({
             send();
           }}
         >
+          {messages.length === 0 &&
+            !isInactiveTile &&
+            !isMobileCompactComposer &&
+            onChangeSessionProject &&
+            projects && (
+              <NewChatContextBar
+                projects={projects}
+                selectedProjectId={session.project_id}
+                onSelectProject={handleSelectNewChatProject}
+                onRequestCreateProject={onRequestCreateProject}
+                gitBranches={projectGitBranches}
+                loadingBranches={loadingProjectBranches}
+                useWorktree={pendingWorktree || Boolean(session.worktree_branch)}
+                onSelectBranch={handleSelectNewChatBranch}
+                onSelectWorktree={() => {
+                  setBranchSwitchError(null);
+                  setPendingWorktree(true);
+                }}
+                branchError={branchSwitchError}
+                onClearBranchError={() => setBranchSwitchError(null)}
+                disabled={isLoading || isCreatingWorktree}
+                switchingProject={switchingProject}
+                switchingBranch={switchingBranch}
+              />
+            )}
           {browserComments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
               <button

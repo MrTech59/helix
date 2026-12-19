@@ -1129,6 +1129,21 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "update_session_project" => {
+            let apply_default = args
+                .get("applyProjectDefaultAgent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let res = service::update_session_project(
+                db,
+                acp,
+                str_arg(args, "id")?,
+                opt_str_arg(args, "projectId"),
+                apply_default,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "delete_session" => {
             service::delete_session(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)
@@ -2187,6 +2202,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "get_project_git_branches" => {
             let res = service::get_project_git_branches(db, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "checkout_project_git_branch" => {
+            let res = service::checkout_project_git_branch(
+                db,
+                str_arg(args, "projectId")?,
+                str_arg(args, "branch")?,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_project_source_control" => {
