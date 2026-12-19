@@ -904,4 +904,48 @@ describe("api Tauri invoke wrappers", () => {
       summaryOverride: null,
     });
   });
+
+  it("uses camelCase keys for storage management commands", async () => {
+    await api.getStorageStats();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_storage_stats");
+
+    await api.previewStorageCleanup({
+      operation: "prune_tool_payloads",
+      olderThanDays: 30,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("preview_storage_cleanup", {
+      request: {
+        operation: "prune_tool_payloads",
+        olderThanDays: 30,
+      },
+    });
+
+    await api.runStorageCleanup({
+      operation: "delete_old_sessions",
+      olderThanDays: 90,
+      projectId: "proj-1",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("run_storage_cleanup", {
+      request: {
+        operation: "delete_old_sessions",
+        olderThanDays: 90,
+        projectId: "proj-1",
+      },
+    });
+
+    await api.compactDatabase();
+    expect(mockedInvoke).toHaveBeenCalledWith("compact_database");
+
+    await api.getStorageRetentionConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_storage_retention_config");
+
+    await api.updateStorageRetentionConfig(true, 30);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_storage_retention_config",
+      {
+        enabled: true,
+        retentionDays: 30,
+      },
+    );
+  });
 });

@@ -1201,6 +1201,59 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::cleanup_attachments(db, acp, max_age_days).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_storage_stats" => {
+            let res = service::get_storage_stats(db, acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_storage_cleanup" => {
+            let request: helix_core::storage::StorageCleanupRequest = serde_json::from_value(
+                args.get("request")
+                    .cloned()
+                    .ok_or_else(|| "missing required key request".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::preview_storage_cleanup(db, acp, request).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "run_storage_cleanup" => {
+            let request: helix_core::storage::StorageCleanupRequest = serde_json::from_value(
+                args.get("request")
+                    .cloned()
+                    .ok_or_else(|| "missing required key request".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::execute_storage_cleanup(db, acp, request).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "compact_database" => {
+            let res = service::execute_storage_cleanup(
+                db,
+                acp,
+                helix_core::storage::StorageCleanupRequest {
+                    operation: helix_core::storage::StorageCleanupOperation::CompactDatabase,
+                    older_than_days: None,
+                    session_id: None,
+                    project_id: None,
+                },
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_storage_retention_config" => {
+            let res = service::get_storage_retention_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_storage_retention_config" => {
+            let enabled = bool_arg(args, "enabled")?;
+            let retention_days_u64 = args
+                .get("retentionDays")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "missing required integer key retentionDays".to_string())?;
+            let retention_days = u32::try_from(retention_days_u64)
+                .map_err(|_| "retentionDays out of range".to_string())?;
+            let res = service::update_storage_retention_config(db, enabled, retention_days).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_messages_for_session" => {
             let res = service::list_messages_for_session(db, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

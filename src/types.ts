@@ -289,6 +289,7 @@ export interface ToolCallState {
   kind?: string;
   command?: string;
   output?: string;
+  pruned?: boolean;
 }
 
 export interface AcpLogEntry {
@@ -360,6 +361,8 @@ export interface FileChangeEntry {
   added: number;
   removed: number;
   diff: string;
+  pruned?: boolean;
+  diffOmittedReason?: "pruned" | "lockfile" | "truncated" | string;
 }
 
 export interface SubagentTranscriptEntry {
@@ -1353,4 +1356,79 @@ export interface WorkerNodeProbeResult {
   online: boolean;
   capabilities?: WorkerCapabilities | null;
   error?: string | null;
+}
+
+export interface MessageCategoryStat {
+  rowCount: number;
+  totalBytes: number;
+  prunedCount: number;
+}
+
+export interface StorageBreakdown {
+  tool: MessageCategoryStat;
+  changes: MessageCategoryStat;
+  chat: MessageCategoryStat;
+  inlineAttachments: number;
+  inlineAttachmentRows: number;
+  other: MessageCategoryStat;
+}
+
+export interface StorageStats {
+  dbPath: string;
+  dbBytes: number;
+  walBytes: number;
+  shmBytes: number;
+  totalDbBytes: number;
+  pageSize: number;
+  pageCount: number;
+  freelistCount: number;
+  freelistReclaimableBytes: number;
+  totalSessions: number;
+  totalMessages: number;
+  breakdown: StorageBreakdown;
+  attachments: AttachmentStorageStats;
+  totalBytes: number;
+}
+
+export type StorageCleanupOperation =
+  | "prune_tool_payloads"
+  | "prune_diff_payloads"
+  | "clean_attachments"
+  | "delete_old_sessions"
+  | "compact_database";
+
+export interface StorageCleanupRequest {
+  operation: StorageCleanupOperation;
+  olderThanDays?: number;
+  sessionId?: string;
+  projectId?: string;
+}
+
+export interface StorageCleanupPreview {
+  operation: StorageCleanupOperation;
+  affectedSessions: number;
+  affectedMessages: number;
+  affectedAttachmentRows: number;
+  affectedAttachmentFiles: number;
+  skippedActiveSessions: number;
+  estimatedReclaimableBytes: number;
+}
+
+export interface StorageCleanupResult {
+  operation: StorageCleanupOperation;
+  affectedSessions: number;
+  affectedMessages: number;
+  affectedAttachmentRows: number;
+  affectedAttachmentFiles: number;
+  skippedActiveSessions: number;
+  reclaimedBytes: number;
+  compacted: boolean;
+  dbBytesBefore: number;
+  dbBytesAfter: number;
+}
+
+export interface AutoRetentionConfig {
+  enabled: boolean;
+  retentionDays: number;
+  lastRunAt?: string | null;
 }

@@ -225,6 +225,7 @@ pub fn run() {
                     ),
                 );
                 acp_manager.start_idle_reaper();
+                helix_core::storage::spawn_auto_retention_task(pool.clone(), acp_manager.clone());
                 // Pre-warm shell/registry PATH discovery off the async executor so the first
                 // ACP subprocess spawn does not pay the cold shell-probe cost on a tab switch.
                 tokio::task::spawn_blocking(|| {
@@ -370,6 +371,12 @@ pub fn run() {
             commands::get_attachment_data,
             commands::get_attachment_storage_stats,
             commands::cleanup_attachments,
+            commands::get_storage_stats,
+            commands::preview_storage_cleanup,
+            commands::run_storage_cleanup,
+            commands::compact_database,
+            commands::get_storage_retention_config,
+            commands::update_storage_retention_config,
             commands::list_messages_for_session,
             commands::delete_message,
             commands::create_agent_connection,

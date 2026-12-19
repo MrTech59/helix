@@ -14,6 +14,7 @@ pub mod secrets_mcp;
 pub mod service;
 pub mod skills;
 pub mod source_control;
+pub mod storage;
 pub mod teamwork;
 pub mod terminal;
 pub mod theme_ai;

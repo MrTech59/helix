@@ -359,6 +359,67 @@ pub async fn cleanup_attachments(
     service::cleanup_attachments(&db, &acp, max_age_days).await
 }
 
+// Storage & retention
+#[tauri::command]
+pub async fn get_storage_stats(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::storage::StorageStats, String> {
+    service::get_storage_stats(&db, &acp).await
+}
+
+#[tauri::command]
+pub async fn preview_storage_cleanup(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    request: helix_core::storage::StorageCleanupRequest,
+) -> Result<helix_core::storage::StorageCleanupPreview, String> {
+    service::preview_storage_cleanup(&db, &acp, request).await
+}
+
+#[tauri::command]
+pub async fn run_storage_cleanup(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    request: helix_core::storage::StorageCleanupRequest,
+) -> Result<helix_core::storage::StorageCleanupResult, String> {
+    service::execute_storage_cleanup(&db, &acp, request).await
+}
+
+#[tauri::command]
+pub async fn compact_database(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::storage::StorageCleanupResult, String> {
+    service::execute_storage_cleanup(
+        &db,
+        &acp,
+        helix_core::storage::StorageCleanupRequest {
+            operation: helix_core::storage::StorageCleanupOperation::CompactDatabase,
+            older_than_days: None,
+            session_id: None,
+            project_id: None,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_storage_retention_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::storage::AutoRetentionConfig, String> {
+    Ok(service::get_storage_retention_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_storage_retention_config(
+    db: State<'_, Db>,
+    enabled: bool,
+    retention_days: u32,
+) -> Result<helix_core::storage::AutoRetentionConfig, String> {
+    service::update_storage_retention_config(&db, enabled, retention_days).await
+}
+
 #[tauri::command]
 pub async fn list_messages_for_session(
     db: State<'_, Db>,

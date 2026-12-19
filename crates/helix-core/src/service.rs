@@ -3853,13 +3853,30 @@ pub struct PersistedToolCall {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned: Option<bool>,
 }
 
-async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
+pub async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
     for tc in calls {
-        if let Ok(json) = serde_json::to_string(tc) {
+        let capped = crate::storage::cap_persisted_tool_call(tc);
+        if let Ok(json) = serde_json::to_string(&capped) {
             let _ = create_message_internal(db, session_id, "tool", &json).await;
         }
+    }
+}
+
+pub async fn persist_turn_file_changes(
+    db: &Db,
+    session_id: &str,
+    changes: Vec<FileChangeEntry>,
+) {
+    if changes.is_empty() {
+        return;
+    }
+    let capped = crate::storage::cap_file_change_entries(changes);
+    if let Ok(json) = serde_json::to_string(&capped) {
+        let _ = create_message_internal(db, session_id, "changes", &json).await;
     }
 }
 
@@ -5917,6 +5934,7 @@ pub async fn send_prompt(
                                 kind: kind.clone(),
                                 command: command.clone(),
                                 output: output.clone(),
+                                pruned: None,
                             });
                         }
                     }
@@ -6581,11 +6599,7 @@ pub async fn send_prompt(
 
     if let Some(snapshot) = pre_snapshot.as_ref() {
         let changes = compute_turn_file_changes(snapshot);
-        if !changes.is_empty() {
-            if let Ok(json) = serde_json::to_string(&changes) {
-                let _ = create_message_internal(db, &session_id, "changes", &json).await;
-            }
-        }
+        persist_turn_file_changes(db, &session_id, changes).await;
     }
 
     if had_default_title {
@@ -7853,6 +7867,10 @@ pub struct FileChangeEntry {
     pub added: usize,
     pub removed: usize,
     pub diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_omitted_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -8196,6 +8214,8 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
                 added,
                 removed,
                 diff,
+                pruned: None,
+                diff_omitted_reason: None,
             });
         }
         return results;
@@ -8271,6 +8291,8 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
             added,
             removed,
             diff,
+            pruned: None,
+            diff_omitted_reason: None,
         });
     }
 
@@ -9916,6 +9938,52 @@ pub async fn update_terminal_config(
     config: crate::terminal::TerminalConfig,
 ) -> Result<crate::terminal::TerminalConfig, String> {
     crate::terminal::save_terminal_config(db, config).await
+}
+
+// ---------------------------------------------------------------------------
+// Storage Management & Auto-Retention
+// ---------------------------------------------------------------------------
+
+pub async fn get_storage_stats(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<crate::storage::StorageStats, String> {
+    crate::storage::get_storage_stats(db, acp_manager).await
+}
+
+pub async fn preview_storage_cleanup(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    req: crate::storage::StorageCleanupRequest,
+) -> Result<crate::storage::StorageCleanupPreview, String> {
+    crate::storage::preview_cleanup(db, acp_manager, &req).await
+}
+
+pub async fn execute_storage_cleanup(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    req: crate::storage::StorageCleanupRequest,
+) -> Result<crate::storage::StorageCleanupResult, String> {
+    crate::storage::execute_cleanup(db, acp_manager, &req).await
+}
+
+pub async fn get_storage_retention_config(db: &Db) -> crate::storage::AutoRetentionConfig {
+    crate::storage::get_auto_retention_config(db).await
+}
+
+pub async fn update_storage_retention_config(
+    db: &Db,
+    enabled: bool,
+    retention_days: u32,
+) -> Result<crate::storage::AutoRetentionConfig, String> {
+    crate::storage::update_auto_retention_config(db, enabled, retention_days).await
+}
+
+pub async fn run_storage_auto_retention_if_due(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<crate::storage::AutoRetentionRunResult, String> {
+    crate::storage::run_auto_retention_if_due(db, acp_manager).await
 }
 
 pub fn list_available_shells() -> Vec<crate::terminal::DetectedShell> {

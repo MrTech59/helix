@@ -7,6 +7,7 @@ import {
   EyeOff,
   GitBranch,
   Globe,
+  HardDrive,
   Info,
   KeyRound,
   Keyboard,
@@ -85,6 +86,7 @@ import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
 import VoiceSettingsPanel from "./VoiceSettingsPanel";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
+import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
 
 export type SettingsTab =
@@ -98,6 +100,7 @@ export type SettingsTab =
   | "source_control"
   | "memory"
   | "browser"
+  | "storage"
   | "appearance"
   | "shortcuts"
   | "about";
@@ -283,7 +286,7 @@ export default function SettingsModal({
           ? "Worker nodes are saved automatically"
           : activeTab === "secrets"
             ? "Vault secrets are managed independently"
-          : activeTab === "memory" || activeTab === "browser"
+          : activeTab === "memory" || activeTab === "browser" || activeTab === "storage"
             ? "Changes apply immediately"
             : null;
 
@@ -468,6 +471,7 @@ export default function SettingsModal({
     { id: "source_control", label: "Source Control", icon: GitBranch },
     { id: "memory", label: "Memory", icon: Brain },
     { id: "browser", label: "Browser", icon: Globe },
+    { id: "storage", label: "Storage", icon: HardDrive },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
     { id: "about", label: "About", icon: Info },
@@ -538,6 +542,7 @@ export default function SettingsModal({
             {activeTab === "worker_nodes" && <WorkerNodesPanel />}
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
+            {activeTab === "storage" && <StorageSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
             {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
             {activeTab === "voice" && isDesktopApp && <VoiceSettingsPanel />}

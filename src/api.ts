@@ -17,6 +17,7 @@ import type {
   AgentTestResult,
   AppControlConfig,
   AuthProbeResult,
+  AutoRetentionConfig,
   AvailableCommand,
   BrowserConfig,
   BrowserState,
@@ -83,6 +84,10 @@ import type {
   SkillScope,
   SourceControlConfig,
   StartTeamworkRunInput,
+  StorageCleanupPreview,
+  StorageCleanupRequest,
+  StorageCleanupResult,
+  StorageStats,
   SubagentActivitySnapshot,
   SwarmMemberSnapshot,
   SwitchSessionContextResult,
@@ -1685,3 +1690,29 @@ export const setCoordinatorAdvertiseUrl = (
   url: string | null,
 ): Promise<string | null> =>
   invoke("set_coordinator_advertise_url", { url: url ?? null });
+
+// Storage & Database Management
+export const getStorageStats = (): Promise<StorageStats> =>
+  invoke("get_storage_stats");
+
+export const previewStorageCleanup = (
+  request: StorageCleanupRequest,
+): Promise<StorageCleanupPreview> =>
+  invoke("preview_storage_cleanup", { request });
+
+export const runStorageCleanup = (
+  request: StorageCleanupRequest,
+): Promise<StorageCleanupResult> =>
+  invoke("run_storage_cleanup", { request });
+
+export const compactDatabase = (): Promise<StorageCleanupResult> =>
+  invoke("compact_database");
+
+export const getStorageRetentionConfig = (): Promise<AutoRetentionConfig> =>
+  invoke("get_storage_retention_config");
+
+export const updateStorageRetentionConfig = (
+  enabled: boolean,
+  retentionDays: number,
+): Promise<AutoRetentionConfig> =>
+  invoke("update_storage_retention_config", { enabled, retentionDays });

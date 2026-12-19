@@ -1,8 +1,160 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FileX2, GitCommitHorizontal, GitPullRequest } from "lucide-react";
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  FileDiff,
+  FilePlus2,
+  FileX2,
+  GitCommitHorizontal,
+  GitPullRequest,
+  Lock,
+  Scissors,
+} from "lucide-react";
 import type { FileChangeEntry } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+
+export type DiffOmissionReason = "pruned" | "lockfile" | "truncated";
+
+const DIFF_TRUNCATED_MARKER = "... [diff truncated]";
+
+export function getDiffOmissionReason(
+  entry: FileChangeEntry,
+): DiffOmissionReason | null {
+  if (entry.diffOmittedReason === "lockfile") return "lockfile";
+  if (entry.diffOmittedReason === "pruned") return "pruned";
+  if (entry.diffOmittedReason === "truncated") return "truncated";
+  if (entry.pruned && !entry.diff) return "pruned";
+  if (entry.diff && entry.diff.trimEnd().endsWith(DIFF_TRUNCATED_MARKER)) {
+    return "truncated";
+  }
+  return null;
+}
+
+export function parseChangesPayload(rawContent: string): FileChangeEntry[] {
+  try {
+    const raw: unknown = JSON.parse(rawContent);
+    let items: unknown[] = [];
+    let containerPruned = false;
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else if (raw && typeof raw === "object") {
+      const obj = raw as Record<string, unknown>;
+      if (Array.isArray(obj.files)) {
+        items = obj.files;
+        containerPruned = obj.pruned === true;
+      }
+    }
+    return items
+      .filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as Record<string, unknown>).path === "string",
+      )
+      .map((item) => {
+        const added =
+          typeof item.added === "number"
+            ? item.added
+            : typeof item.additions === "number"
+              ? item.additions
+              : 0;
+        const removed =
+          typeof item.removed === "number"
+            ? item.removed
+            : typeof item.deletions === "number"
+              ? item.deletions
+              : 0;
+        const pruned =
+          item.pruned === true || (containerPruned && item.pruned !== false);
+        const diff = typeof item.diff === "string" ? item.diff : "";
+        const diffOmittedReason =
+          typeof item.diffOmittedReason === "string"
+            ? item.diffOmittedReason
+            : pruned && !diff
+              ? "pruned"
+              : undefined;
+        return {
+          path: item.path as string,
+          status: typeof item.status === "string" ? item.status : "modified",
+          added,
+          removed,
+          diff,
+          ...(pruned ? { pruned: true } : {}),
+          ...(diffOmittedReason ? { diffOmittedReason } : {}),
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+function stripDiffTruncationMarker(diff: string): {
+  lines: string[];
+  hadMarker: boolean;
+} {
+  if (!diff) return { lines: [], hadMarker: false };
+  const trimmedEnd = diff.trimEnd();
+  if (trimmedEnd === DIFF_TRUNCATED_MARKER) {
+    return { lines: [], hadMarker: true };
+  }
+  if (trimmedEnd.endsWith(`\n${DIFF_TRUNCATED_MARKER}`)) {
+    const withoutMarker = trimmedEnd.slice(
+      0,
+      trimmedEnd.length - (`\n${DIFF_TRUNCATED_MARKER}`).length,
+    );
+    return {
+      lines: withoutMarker ? withoutMarker.split("\n") : [],
+      hadMarker: true,
+    };
+  }
+  if (trimmedEnd.endsWith(DIFF_TRUNCATED_MARKER)) {
+    const withoutMarker = trimmedEnd
+      .slice(0, trimmedEnd.length - DIFF_TRUNCATED_MARKER.length)
+      .trimEnd();
+    return {
+      lines: withoutMarker ? withoutMarker.split("\n") : [],
+      hadMarker: true,
+    };
+  }
+  return { lines: diff.split("\n"), hadMarker: false };
+}
+
+function DiffReasonBadge({ reason }: { reason: DiffOmissionReason }) {
+  if (reason === "lockfile") {
+    return (
+      <span
+        title="Diff skipped for lockfile or generated file"
+        className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+      >
+        <Lock className="h-2.5 w-2.5" />
+        Lockfile
+      </span>
+    );
+  }
+  if (reason === "truncated") {
+    return (
+      <span
+        title="Diff was truncated to fit storage size limits"
+        className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
+      >
+        <Scissors className="h-2.5 w-2.5" />
+        Truncated
+      </span>
+    );
+  }
+  return (
+    <span
+      title="Raw diff text was pruned to save storage space"
+      className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+    >
+      <Archive className="h-2.5 w-2.5" />
+      Pruned
+    </span>
+  );
+}
 
 interface DiffReviewPanelProps {
   changes: FileChangeEntry[];
@@ -67,8 +219,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     );
   }
 
-  const totalAdded = changes.reduce((sum, c) => sum + c.added, 0);
-  const totalRemoved = changes.reduce((sum, c) => sum + c.removed, 0);
+  const totalAdded = changes.reduce((sum, c) => sum + (c.added ?? 0), 0);
+  const totalRemoved = changes.reduce((sum, c) => sum + (c.removed ?? 0), 0);
+  const prunedCount = changes.filter(
+    (c) => getDiffOmissionReason(c) === "pruned",
+  ).length;
+  const allDiffsOmitted =
+    prunedCount > 0 && changes.every((c) => !c.diff || !c.diff.trim());
 
   const handleCommit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,6 +254,19 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           <span className="text-rose-500">-{totalRemoved}</span>
         </span>
       </div>
+
+      {allDiffsOmitted && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground"
+        >
+          <Archive className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-75" />
+          <span>
+            Raw diff text for this snapshot was pruned to save storage space.
+            File paths and +/- line counts are preserved.
+          </span>
+        </div>
+      )}
 
       {onCommit && (
         <form onSubmit={handleCommit} className="space-y-1.5">
@@ -159,7 +329,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         const isCollapsed = collapsed[entry.path] ?? false;
         const isFocused = focusedPath === entry.path;
         const { name, dir } = splitPath(entry.path);
-        const lines = entry.diff ? entry.diff.split("\n") : [];
+        const omissionReason = getDiffOmissionReason(entry);
+        const { lines, hadMarker } = stripDiffTruncationMarker(entry.diff);
+        const isTruncated = omissionReason === "truncated" || hadMarker;
 
         return (
           <div
@@ -197,6 +369,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
+                {omissionReason && <DiffReasonBadge reason={omissionReason} />}
                 <span className="text-emerald-500">+{entry.added}</span>
                 <span className="text-rose-500">-{entry.removed}</span>
               </span>
@@ -205,23 +378,56 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             {!isCollapsed && (
               <div className="overflow-x-auto border-t border-border/60 bg-[hsl(var(--code-bg))] font-mono text-[11px] leading-5">
                 {lines.length === 0 ? (
-                  <div className="px-3 py-2 text-muted-foreground">No diff preview available.</div>
+                  omissionReason === "pruned" ? (
+                    <div className="flex items-center gap-2 bg-muted/20 px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
+                      <Archive className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span>
+                        Diff pruned to save storage space — file path and +/- line counts are preserved.
+                      </span>
+                    </div>
+                  ) : omissionReason === "lockfile" ? (
+                    <div className="flex items-center gap-2 bg-muted/20 px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
+                      <Lock className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span>
+                        Diff skipped for lockfile or generated file to keep session history lightweight.
+                      </span>
+                    </div>
+                  ) : omissionReason === "truncated" ? (
+                    <div className="flex items-center gap-2 bg-amber-500/5 px-3 py-2.5 font-sans text-[11px] text-amber-700 dark:text-amber-300/90">
+                      <Scissors className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      <span>
+                        Diff omitted because this snapshot exceeded the storage size limit.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="px-3 py-2 text-muted-foreground">No diff preview available.</div>
+                  )
                 ) : (
-                  lines.map((line, idx) => {
-                    let lineClass = "text-foreground/80";
-                    if (line.startsWith("@@")) {
-                      lineClass = "bg-sky-500/10 text-sky-400";
-                    } else if (line.startsWith("+")) {
-                      lineClass = "bg-emerald-500/15 text-emerald-300";
-                    } else if (line.startsWith("-")) {
-                      lineClass = "bg-rose-500/15 text-rose-300";
-                    }
-                    return (
-                      <div key={idx} className={`whitespace-pre px-2.5 ${lineClass}`}>
-                        {line || " "}
+                  <>
+                    {lines.map((line, idx) => {
+                      let lineClass = "text-foreground/80";
+                      if (line.startsWith("@@")) {
+                        lineClass = "bg-sky-500/10 text-sky-400";
+                      } else if (line.startsWith("+")) {
+                        lineClass = "bg-emerald-500/15 text-emerald-300";
+                      } else if (line.startsWith("-")) {
+                        lineClass = "bg-rose-500/15 text-rose-300";
+                      }
+                      return (
+                        <div key={idx} className={`whitespace-pre px-2.5 ${lineClass}`}>
+                          {line || " "}
+                        </div>
+                      );
+                    })}
+                    {isTruncated && (
+                      <div className="flex items-center gap-2 border-t border-amber-500/20 bg-amber-500/10 px-3 py-2 font-sans text-[11px] text-amber-700 dark:text-amber-300">
+                        <Scissors className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Diff truncated to stay within storage size limits — only the beginning of this file diff was saved.
+                        </span>
                       </div>
-                    );
-                  })
+                    )}
+                  </>
                 )}
               </div>
             )}

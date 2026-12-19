@@ -94,6 +94,58 @@ vi.mock("../api", () => ({
   detectAgentExecutable: vi.fn().mockResolvedValue(null),
   testAgentConnection: vi.fn(),
   probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
+  getStorageStats: vi.fn().mockResolvedValue({
+    dbPath: "/tmp/helix.db",
+    dbBytes: 10 * 1024 * 1024,
+    walBytes: 1024 * 1024,
+    shmBytes: 0,
+    totalDbBytes: 11 * 1024 * 1024,
+    pageSize: 4096,
+    pageCount: 2560,
+    freelistCount: 0,
+    freelistReclaimableBytes: 0,
+    totalSessions: 5,
+    totalMessages: 80,
+    breakdown: {
+      tool: { rowCount: 20, totalBytes: 4 * 1024 * 1024, prunedCount: 0 },
+      changes: { rowCount: 10, totalBytes: 3 * 1024 * 1024, prunedCount: 0 },
+      chat: { rowCount: 50, totalBytes: 2 * 1024 * 1024, prunedCount: 0 },
+      inlineAttachments: 0,
+      inlineAttachmentRows: 0,
+      other: { rowCount: 0, totalBytes: 0, prunedCount: 0 },
+    },
+    attachments: {
+      totalCount: 2,
+      uniqueBlobCount: 2,
+      totalBlobBytes: 1024 * 1024,
+      totalThumbBytes: 0,
+      rootDir: "/tmp/attachments",
+    },
+    totalBytes: 12 * 1024 * 1024,
+  }),
+  getStorageRetentionConfig: vi.fn().mockResolvedValue({
+    enabled: true,
+    retentionDays: 30,
+    lastRunAt: null,
+  }),
+  updateStorageRetentionConfig: vi
+    .fn()
+    .mockImplementation(async (enabled: boolean, retentionDays: number) => ({
+      enabled,
+      retentionDays,
+      lastRunAt: null,
+    })),
+  previewStorageCleanup: vi.fn().mockResolvedValue({
+    operation: "prune_tool_payloads",
+    affectedSessions: 0,
+    affectedMessages: 0,
+    affectedAttachmentRows: 0,
+    affectedAttachmentFiles: 0,
+    skippedActiveSessions: 0,
+    estimatedReclaimableBytes: 0,
+  }),
+  runStorageCleanup: vi.fn(),
+  compactDatabase: vi.fn(),
 }));
 
 describe("SettingsModal", () => {
@@ -814,5 +866,37 @@ describe("SettingsModal", () => {
     expect(
       screen.getByRole("button", { name: /Reset chat settings/i }),
     ).toBeEnabled();
+  });
+
+  it("renders the Storage tab and supports opening directly with initialTab='storage'", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="storage"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const storageTab = screen.getByRole("tab", { name: "Storage" });
+    expect(storageTab).toHaveAttribute("aria-selected", "true");
+    expect(
+      await screen.findByText("Storage & Database"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Changes apply immediately")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /Reset (chat settings|appearance|to defaults)/i,
+      }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Chat" }));
+    expect(screen.getByText("Chat Window")).toBeInTheDocument();
   });
 });

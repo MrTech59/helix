@@ -121,7 +121,11 @@ import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal from "./DelegateModal";
-import { DiffReviewPanel } from "./DiffReviewPanel";
+import {
+  DiffReviewPanel,
+  getDiffOmissionReason,
+  parseChangesPayload,
+} from "./DiffReviewPanel";
 import SessionSourceControlChips, {
   notifySessionSourceControlLinksChanged,
 } from "./sourceControl/SessionSourceControlChips";
@@ -651,8 +655,26 @@ function parseMessageAttachments(raw?: string): PromptAttachment[] {
 function parsePersistedToolCall(raw: string): ToolCallState | null {
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && typeof parsed.toolCallId === "string") {
-      return parsed as ToolCallState;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.toolCallId === "string"
+    ) {
+      const obj = parsed as Record<string, unknown>;
+      return {
+        ...(parsed as ToolCallState),
+        title:
+          typeof obj.title === "string" && obj.title.length > 0
+            ? obj.title
+            : typeof obj.name === "string" && obj.name.length > 0
+              ? obj.name
+              : "Tool call",
+        status:
+          typeof obj.status === "string" && obj.status.length > 0
+            ? obj.status
+            : "completed",
+        ...(obj.pruned === true ? { pruned: true } : {}),
+      };
     }
   } catch {
     // ignore invalid JSON
@@ -5958,18 +5980,15 @@ export default function SessionView({
           }
           if (msg.role === "changes") {
             if (!activeSettings.showFileDiffs) return null;
-            let parsedChanges: FileChangeEntry[] = [];
-            try {
-              const raw = JSON.parse(msg.content);
-              if (Array.isArray(raw)) {
-                parsedChanges = raw;
-              }
-            } catch {
-              parsedChanges = [];
-            }
+            const parsedChanges = parseChangesPayload(msg.content);
             if (parsedChanges.length === 0) return null;
             const totalAdded = parsedChanges.reduce((s, c) => s + (c.added ?? 0), 0);
             const totalRemoved = parsedChanges.reduce((s, c) => s + (c.removed ?? 0), 0);
+            const hasPrunedDiff = parsedChanges.some(
+              (c) => getDiffOmissionReason(c) === "pruned",
+            );
+            const allDiffsOmitted =
+              hasPrunedDiff && parsedChanges.every((c) => !c.diff || !c.diff.trim());
             const isExpanded =
               expandedChangeCards[msg.id] ?? activeSettings.expandFileDiffsByDefault;
             const openReview = (focusPath?: string) => {
@@ -6002,27 +6021,35 @@ export default function SessionView({
                         [msg.id]: !isExpanded,
                       }))
                     }
-                    className="flex items-center gap-2 font-medium text-foreground/90 hover:text-foreground text-left cursor-pointer"
+                    className="flex items-center gap-2 font-medium text-foreground/90 hover:text-foreground text-left cursor-pointer min-w-0"
                   >
-                    <span>
+                    <span className="truncate">
                       {parsedChanges.length}{" "}
                       {parsedChanges.length === 1 ? "file" : "files"} changed
                     </span>
-                    <span className="flex items-center gap-1 font-mono text-[11px]">
+                    <span className="flex items-center gap-1 font-mono text-[11px] shrink-0">
                       <span className="text-emerald-500">+{totalAdded}</span>
                       <span className="text-rose-500">-{totalRemoved}</span>
                     </span>
+                    {allDiffsOmitted && (
+                      <span
+                        title="Raw diff text was pruned to save storage space"
+                        className="rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+                      >
+                        Diffs pruned
+                      </span>
+                    )}
                     {isExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     ) : (
-                      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     )}
                   </button>
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
-                    className="h-7 px-2.5 rounded-md border-border/80 bg-background/60 hover:bg-accent"
+                    className="h-7 px-2.5 rounded-md border-border/80 bg-background/60 hover:bg-accent shrink-0"
                     onClick={() => openReview()}
                   >
                     <FileDiff className="h-3.5 w-3.5" />
@@ -6036,6 +6063,7 @@ export default function SessionView({
                       const slash = normalized.lastIndexOf("/");
                       const fileName = slash === -1 ? normalized : normalized.slice(slash + 1);
                       const dirName = slash === -1 ? "" : normalized.slice(0, slash);
+                      const omissionReason = getDiffOmissionReason(entry);
                       return (
                         <button
                           key={entry.path}
@@ -6057,6 +6085,22 @@ export default function SessionView({
                             )}
                           </span>
                           <span className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                            {omissionReason && (
+                              <span
+                                className={cn(
+                                  "font-sans text-[10px] font-medium px-1.5 py-0.5 rounded border",
+                                  omissionReason === "truncated"
+                                    ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                    : "border-border/70 bg-muted/70 text-muted-foreground",
+                                )}
+                              >
+                                {omissionReason === "lockfile"
+                                  ? "Lockfile"
+                                  : omissionReason === "truncated"
+                                    ? "Truncated"
+                                    : "Pruned"}
+                              </span>
+                            )}
                             <span className="text-emerald-500">+{entry.added}</span>
                             <span className="text-rose-500">-{entry.removed}</span>
                           </span>

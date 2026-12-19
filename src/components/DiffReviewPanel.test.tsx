@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { DiffReviewPanel } from "./DiffReviewPanel";
+import { DiffReviewPanel, parseChangesPayload } from "./DiffReviewPanel";
 
 describe("DiffReviewPanel", () => {
   it("renders empty state when there are no changes", () => {
@@ -157,5 +157,136 @@ describe("DiffReviewPanel", () => {
 
     const commitInput = screen.getByPlaceholderText("Commit message...");
     expect(commitInput.className).toContain("h-9");
+  });
+
+  it("renders pruned diff snapshots with preserved paths, +/- counts, and informative notices", () => {
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/service.rs",
+            status: "modified",
+            added: 42,
+            removed: 15,
+            diff: "",
+            pruned: true,
+            diffOmittedReason: "pruned",
+          },
+          {
+            path: "Cargo.lock",
+            status: "modified",
+            added: 120,
+            removed: 80,
+            diff: "",
+            pruned: true,
+            diffOmittedReason: "lockfile",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("2 files changed")).toBeInTheDocument();
+    expect(screen.getByText("+162")).toBeInTheDocument();
+    expect(screen.getByText("-95")).toBeInTheDocument();
+
+    // Snapshot-level pruned banner
+    expect(
+      screen.getByText(/Raw diff text for this snapshot was pruned/i),
+    ).toBeInTheDocument();
+
+    // Preserved file paths and individual badges/notices
+    expect(screen.getByText("service.rs")).toBeInTheDocument();
+    expect(screen.getByText("Cargo.lock")).toBeInTheDocument();
+    expect(screen.getByText("Pruned")).toBeInTheDocument();
+    expect(screen.getByText("Lockfile")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Diff pruned to save storage space/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Diff skipped for lockfile or generated file/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No diff preview available/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders lockfile-skipped and truncated diffs (partial and fully omitted) cleanly", () => {
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "package-lock.json",
+            status: "modified",
+            added: 500,
+            removed: 200,
+            diff: "",
+            diffOmittedReason: "lockfile",
+          },
+          {
+            path: "src/large.ts",
+            status: "modified",
+            added: 90,
+            removed: 10,
+            diff: "@@ -1,2 +1,3 @@\n-old\n+new\n... [diff truncated]",
+            diffOmittedReason: "truncated",
+          },
+          {
+            path: "src/huge-omitted.ts",
+            status: "added",
+            added: 300,
+            removed: 0,
+            diff: "",
+            diffOmittedReason: "truncated",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("package-lock.json")).toBeInTheDocument();
+    expect(screen.getByText("Lockfile")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Diff skipped for lockfile or generated file/i),
+    ).toBeInTheDocument();
+
+    // Partial truncated diff strips raw marker and shows styled notice
+    expect(screen.getByText("-old")).toBeInTheDocument();
+    expect(screen.getByText("+new")).toBeInTheDocument();
+    expect(screen.queryByText("... [diff truncated]")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Truncated")).toHaveLength(2);
+    expect(
+      screen.getByText(/Diff truncated to stay within storage size limits/i),
+    ).toBeInTheDocument();
+
+    // Fully omitted due to snapshot cap
+    expect(screen.getByText("huge-omitted.ts")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Diff omitted because this snapshot exceeded the storage size limit/i),
+    ).toBeInTheDocument();
+  });
+
+  it("parses both array and object-wrapped pruned changes payloads", () => {
+    const wrapped = JSON.stringify({
+      pruned: true,
+      files: [
+        { path: "src/app.ts", status: "modified", additions: 12, deletions: 4, diff: "" },
+        { path: "Cargo.lock", status: "modified", added: 30, removed: 2, diff: "", diffOmittedReason: "lockfile" },
+      ],
+    });
+    const parsed = parseChangesPayload(wrapped);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      path: "src/app.ts",
+      added: 12,
+      removed: 4,
+      pruned: true,
+      diffOmittedReason: "pruned",
+    });
+    expect(parsed[1]).toMatchObject({
+      path: "Cargo.lock",
+      added: 30,
+      removed: 2,
+      pruned: true,
+      diffOmittedReason: "lockfile",
+    });
   });
 });
