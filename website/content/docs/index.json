@@ -58,11 +58,21 @@
       ]
     },
     {
+      "slug": "remote-workers",
+      "title": "Remote Workers & Multi-Machine Execution",
+      "description": "Configure SSH, Remote Helix, and Docker/Podman worker nodes, zero-config git bundle sync, and invoke remote workers via Main Chat, Delegate, or Agent Teamwork.",
+      "category": "Remote & Mobile",
+      "order": 5,
+      "readingTime": "6 min read",
+      "file": "website/content/docs/remote-workers.md",
+      "media": []
+    },
+    {
       "slug": "workspace-memory-mcp-browser",
       "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
       "description": "Configure git worktrees, Local SQLite or Hindsight memory, MCP server presets, the CDP Integrated Browser, granular tool permissions, and the Secrets vault.",
       "category": "Configuration",
-      "order": 5,
+      "order": 6,
       "readingTime": "7 min read",
       "file": "website/content/docs/workspace-memory-mcp-browser.md",
       "media": [

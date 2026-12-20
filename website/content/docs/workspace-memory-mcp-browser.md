@@ -22,9 +22,11 @@ Each **Project** in Helix includes:
 Configure how Helix remembers facts and context across sessions under **Settings → Memory**:
 
 ### Memory Providers
-- **Local SQLite (built-in)**: Zero-setup local memory stored in Helix's SQLite database.
-- **Hindsight (Vectorize)**: Connect to a Hindsight server (default `http://localhost:8888`) with an optional API key and selectable memory bank (default `helix-global`).
+- **Local SQLite (built-in, default)**: Zero-setup local memory stored in Helix's SQLite database—ideal when working on a single machine.
+- **Hindsight (Vectorize — recommended for Remote Workers)**: Connect to a Hindsight server (default `http://localhost:8888`) with an optional API key and selectable memory bank (default `helix-global`).
 - **Disabled**: Turn off cross-session memory.
+
+> **Using Remote Workers?** By default, Helix stores memory in **Local SQLite** on each machine separately. If you plan to use [Remote Workers](docs/remote-workers) and want your local machine and remote workers to share memories across sessions, switch to **Hindsight** and point all nodes to the same Hindsight server and memory bank.
 
 ### Retrieval Modes
 - **On-demand via MCP tools (Recommended)** (`mcp`): Exposes Helix's memory MCP server (`memory_recall`, `memory_retain`, `memory_reflect`, `memory_list`, `memory_forget`) to agents.

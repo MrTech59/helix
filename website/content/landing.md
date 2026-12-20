@@ -119,3 +119,6 @@ When connected to `helix-server` (or the desktop app's embedded remote server), 
 
 ### Does Helix require a cloud account?
 No. Helix is local-first. Your projects, sessions, SQLite database, encrypted secrets vault, and local memory stay on your machine or your own headless server.
+
+### Which memory backend should I use—SQLite or Hindsight?
+By default, Helix uses **Local SQLite** for zero-setup cross-session memory on a single machine. If you plan to use **Remote Workers** across multiple machines and want your local Helix instance and remote workers to share memory, switch to **Hindsight** under **Settings → Memory** and point each machine to the same Hindsight server and memory bank.
