@@ -1200,6 +1200,7 @@ function App() {
         agentConnectionId: opts.agentConnectionId || null,
         useWorktree: opts.useWorktree,
         keepAlive: Boolean(opts.keepAlive),
+        detach: true,
       });
       if (parentSession.project_id) {
         await refreshProjectSessions(parentSession.project_id);

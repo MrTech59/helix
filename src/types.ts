@@ -1387,6 +1387,7 @@ export interface DelegateRemoteTaskInput {
   keepAlive?: boolean;
   autoApprove?: boolean;
   configOptions?: Record<string, string>;
+  detach?: boolean;
 }
 
 export interface DelegateRemoteTaskResult {

@@ -180,4 +180,51 @@ describe("DelegateModal", () => {
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("closes immediately when remote delegation returns status running so user jumps into live child session", async () => {
+    const user = userEvent.setup();
+    const runningResult: DelegateRemoteTaskResult = {
+      sessionId: "local-mirror-live",
+      remoteTaskId: "rt-live-1",
+      nodeId: "node-remote",
+      nodeName: "Build Linux",
+      nodeKind: "remote_helix",
+      status: "running",
+      error: null,
+      keepAlive: false,
+      remoteSessionId: null,
+      remoteWorkingDir: null,
+      output: "",
+    };
+    const onDelegate = vi.fn().mockResolvedValue(runningResult);
+    const onClose = vi.fn();
+
+    render(
+      <DelegateModal
+        agents={sampleAgents}
+        defaultAgentId="agent-1"
+        hasProject={true}
+        workerNodes={sampleWorkerNodes}
+        onDelegate={onDelegate}
+        onClose={onClose}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Execution Target" }));
+    await user.click(screen.getByText(/Build Linux \(Remote Helix\)/));
+    await user.type(
+      screen.getByLabelText("Task Prompt"),
+      "Run live streaming build",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Dispatch to remote worker" }),
+    );
+
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.queryByTestId("remote-delegate-result"),
+    ).not.toBeInTheDocument();
+  });
 });

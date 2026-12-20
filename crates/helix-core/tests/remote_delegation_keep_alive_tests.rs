@@ -595,6 +595,7 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
             keep_alive: true,
             auto_approve: true,
             config_options: HashMap::new(),
+            detach: false,
         },
     )
     .await
@@ -733,6 +734,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             keep_alive: false,
             auto_approve: true,
             config_options: HashMap::new(),
+            detach: false,
         },
     )
     .await
@@ -794,6 +796,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             keep_alive: true,
             auto_approve: true,
             config_options: HashMap::new(),
+            detach: false,
         },
         Some(ssh_mgr),
         Arc::new(CliContainerRuntime),
@@ -806,4 +809,140 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
     assert_eq!(res.remote_session_id.as_deref(), Some("remote-sess-keep-42"));
     assert_eq!(*closed_count.lock().unwrap(), 1, "SSH tunnel should be closed after completion");
     assert_eq!(received_specs.lock().unwrap().len(), 1);
+}
+
+#[derive(Default)]
+struct CollectingEventSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl EventSink for CollectingEventSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
+#[tokio::test]
+async fn delegate_remote_task_detach_returns_running_and_streams_live_in_background() {
+    let (peer_url, _port, _received_specs) = start_mock_peer_server("env-detach-1").await;
+
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let sink = Arc::new(CollectingEventSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+
+    let project = service::create_project(
+        &db,
+        "Detach Demo".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Parent Chat".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let node = create_worker_node(
+        &db,
+        &acp.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Live Stream Box".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: peer_url,
+            auth_token: Some("tok-detach-123".to_string()),
+            pairing_code: None,
+            device_id: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    upsert_project_node_mapping(
+        &db,
+        UpsertProjectNodeMappingInput {
+            project_id: project.id.clone(),
+            node_id: node.id.clone(),
+            remote_working_dir: "/srv/detach-repo".to_string(),
+            sync_strategy: SYNC_STRATEGY_NONE.to_string(),
+            remote_agent_connection_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let res = delegate_remote_task(
+        Some(sink_dyn),
+        &db,
+        &acp,
+        DelegateRemoteTaskInput {
+            parent_session_id: parent.id.clone(),
+            target_node_id: node.id.clone(),
+            prompt: "Stream live output".to_string(),
+            title: None,
+            agent_connection_id: None,
+            use_worktree: true,
+            keep_alive: true,
+            auto_approve: true,
+            config_options: HashMap::new(),
+            detach: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Returns immediately with status "running" and the local mirror child session ID
+    assert_eq!(res.status, "running");
+    assert!(!res.session_id.is_empty());
+
+    // Wait for background task to finish streaming and persist the assistant message
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let msgs = service::list_messages_for_session(&db, res.session_id.clone())
+            .await
+            .unwrap();
+        if msgs.len() >= 2 {
+            assert_eq!(msgs[1].role, "assistant");
+            assert!(msgs[1].content.contains("Remote delegation complete!"));
+            assert!(msgs[1].content.contains("remote-sess-keep-42"));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Timed out waiting for background remote delegation to persist assistant message"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let events = sink.events.lock().unwrap();
+    assert!(events.iter().any(|(name, payload)| {
+        name == "prompt-update"
+            && payload.get("session_id").and_then(|v| v.as_str()) == Some(res.session_id.as_str())
+            && payload.get("type").and_then(|v| v.as_str()) == Some("delta")
+    }));
+    assert!(events.iter().any(|(name, payload)| {
+        name == "prompt-update"
+            && payload.get("session_id").and_then(|v| v.as_str()) == Some(res.session_id.as_str())
+            && payload.get("type").and_then(|v| v.as_str()) == Some("done")
+    }));
 }

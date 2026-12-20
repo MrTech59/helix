@@ -54,6 +54,10 @@ pub struct DelegateRemoteTaskInput {
     pub auto_approve: bool,
     #[serde(default)]
     pub config_options: HashMap<String, String>,
+    /// When true, return immediately with `status: "running"` once the remote
+    /// task is dispatched and stream `prompt-update` events in a background task.
+    #[serde(default)]
+    pub detach: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -661,7 +665,7 @@ pub async fn delegate_remote_task_with_transports(
         }
     };
 
-    let exec_result = execute_remote_delegation(
+    execute_remote_delegation(
         sink,
         db,
         &parent_session,
@@ -669,26 +673,262 @@ pub async fn delegate_remote_task_with_transports(
         &remote_task_id,
         &input,
         conn,
+        ssh_guard,
+        container_guard,
     )
-    .await;
+    .await
+}
+
+async fn finish_delegation_guards(
+    git_cleanup: &mut DelegateGitCleanupGuard,
+    ssh_guard: &mut Option<DelegateSshTunnelGuard>,
+    container_guard: &mut Option<DelegateContainerGuard>,
+    keep_alive: bool,
+    finished_status: &str,
+) {
+    git_cleanup.cleanup_now().await;
 
     // Clean up local SSH tunnel (the remote server & kept-alive session remain alive on the SSH host).
-    if let Some(mut guard) = ssh_guard {
+    if let Some(guard) = ssh_guard.as_mut() {
         guard.cleanup_now().await;
     }
 
     // For container_profile: keep the container running if keep_alive succeeded; otherwise remove it.
-    if let Some(mut guard) = container_guard {
-        let keep_container = input.keep_alive
-            && matches!(&exec_result, Ok(res) if res.status == "completed");
+    if let Some(guard) = container_guard.as_mut() {
+        let keep_container = keep_alive && finished_status == "completed";
         if keep_container {
             guard.disarm();
         } else {
             guard.cleanup_now().await;
         }
     }
+}
 
-    exec_result
+async fn stream_remote_delegation_events(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    child_session_id: String,
+    node: worker_nodes::WorkerNode,
+    remote_task_id: String,
+    keep_alive: bool,
+    append_keep_alive_note: bool,
+    ws_stream: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    mut git_cleanup: DelegateGitCleanupGuard,
+    mut ssh_guard: Option<DelegateSshTunnelGuard>,
+    mut container_guard: Option<DelegateContainerGuard>,
+) -> DelegateRemoteTaskResult {
+    let mut accumulated_text = String::new();
+    let mut finished_status = "failed".to_string();
+    let mut finished_error: Option<String> = None;
+    let mut remote_session_id: Option<String> = None;
+    let mut remote_working_dir: Option<String> = None;
+
+    let (_, mut ws_rx) = ws_stream.split();
+    while let Some(msg_res) = ws_rx.next().await {
+        match msg_res {
+            Ok(WsMessage::Text(text)) => {
+                let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                if payload.get("remoteTaskId").and_then(|v| v.as_str()) != Some(remote_task_id.as_str()) {
+                    continue;
+                }
+
+                match event_name {
+                    "worker:chunk" => {
+                        let kind = payload
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("text");
+                        let delta = payload.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                        if !delta.is_empty() {
+                            if kind == "thought" {
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "prompt-update",
+                                        json!({
+                                            "session_id": child_session_id,
+                                            "type": "thoughtDelta",
+                                            "delta": delta,
+                                        }),
+                                    );
+                                }
+                            } else {
+                                accumulated_text.push_str(delta);
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "prompt-update",
+                                        json!({
+                                            "session_id": child_session_id,
+                                            "type": "delta",
+                                            "delta": delta,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "worker:tool_call" => {
+                        if let Some(ref s) = sink {
+                            s.emit(
+                                "prompt-update",
+                                json!({
+                                    "session_id": child_session_id,
+                                    "type": "toolCall",
+                                    "toolCallId": payload.get("toolCallId"),
+                                    "title": payload.get("title"),
+                                    "name": payload.get("name"),
+                                    "status": payload.get("status"),
+                                    "kind": payload.get("kind"),
+                                    "command": payload.get("command"),
+                                    "output": payload.get("output"),
+                                }),
+                            );
+                        }
+                    }
+                    "worker:finished" => {
+                        finished_status = payload
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("completed")
+                            .to_string();
+                        finished_error = payload
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        remote_session_id = payload
+                            .get("remoteSessionId")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        remote_working_dir = payload
+                            .get("remoteWorkingDir")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+
+                        if keep_alive && append_keep_alive_note {
+                            if let Some(ref rsid) = remote_session_id {
+                                let mut note = format!(
+                                    "\n\n---\n**Remote session kept alive on `{}`**\n- Remote Session ID: `{}`",
+                                    node.name, rsid
+                                );
+                                if let Some(ref rwd) = remote_working_dir {
+                                    note.push_str(&format!("\n- Remote Working Dir: `{}`", rwd));
+                                }
+                                accumulated_text.push_str(&note);
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "prompt-update",
+                                        json!({
+                                            "session_id": child_session_id,
+                                            "type": "delta",
+                                            "delta": note,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+
+                        if let Some(ref err) = finished_error {
+                            if let Some(ref s) = sink {
+                                s.emit(
+                                    "prompt-update",
+                                    json!({
+                                        "session_id": child_session_id,
+                                        "type": "error",
+                                        "message": err,
+                                    }),
+                                );
+                            }
+                        }
+
+                        if let Some(ref s) = sink {
+                            s.emit(
+                                "prompt-update",
+                                json!({
+                                    "session_id": child_session_id,
+                                    "type": "done",
+                                }),
+                            );
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(WsMessage::Close(_)) => break,
+            Ok(_) => {}
+            Err(e) => {
+                if finished_error.is_none() {
+                    let msg = format!(
+                        "Lost connection to peer '{}' events stream: {}",
+                        node.name, e
+                    );
+                    finished_error = Some(msg.clone());
+                    if let Some(ref s) = sink {
+                        s.emit(
+                            "prompt-update",
+                            json!({
+                                "session_id": child_session_id,
+                                "type": "error",
+                                "message": msg,
+                            }),
+                        );
+                        s.emit(
+                            "prompt-update",
+                            json!({
+                                "session_id": child_session_id,
+                                "type": "done",
+                            }),
+                        );
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if !accumulated_text.trim().is_empty() {
+        let _ = service::create_message(
+            &db,
+            child_session_id.clone(),
+            "assistant".to_string(),
+            accumulated_text.clone(),
+            None,
+        )
+        .await;
+    }
+
+    finish_delegation_guards(
+        &mut git_cleanup,
+        &mut ssh_guard,
+        &mut container_guard,
+        keep_alive,
+        &finished_status,
+    )
+    .await;
+
+    DelegateRemoteTaskResult {
+        session_id: child_session_id,
+        remote_task_id,
+        node_id: node.id,
+        node_name: node.name,
+        node_kind: node.kind,
+        status: finished_status,
+        error: finished_error,
+        keep_alive,
+        remote_session_id,
+        remote_working_dir,
+        output: accumulated_text,
+    }
 }
 
 async fn execute_remote_delegation(
@@ -699,6 +939,8 @@ async fn execute_remote_delegation(
     remote_task_id: &str,
     input: &DelegateRemoteTaskInput,
     conn: PeerConnectionParams,
+    ssh_guard: Option<DelegateSshTunnelGuard>,
+    container_guard: Option<DelegateContainerGuard>,
 ) -> Result<DelegateRemoteTaskResult, String> {
     let base_title = derive_short_title(&input.prompt, input.title.as_deref());
     let child_title = format!("{} ({})", base_title, node.name);
@@ -911,153 +1153,61 @@ async fn execute_remote_delegation(
     }
     let _ = resp.json::<RemoteTaskAccepted>().await;
 
-    // Stream events until worker:finished
-    let mut accumulated_text = String::new();
-    let mut finished_status = "failed".to_string();
-    let mut finished_error: Option<String> = None;
-    let mut remote_session_id: Option<String> = None;
-    let mut remote_working_dir: Option<String> = None;
+    if input.detach {
+        let session_id_ret = child_session.id.clone();
+        let node_id_ret = node.id.clone();
+        let node_name_ret = node.name.clone();
+        let node_kind_ret = node.kind.clone();
+        let remote_task_id_ret = remote_task_id.to_string();
+        let keep_alive = input.keep_alive;
 
-    let (_, mut ws_rx) = ws_stream.split();
-    while let Some(msg_res) = ws_rx.next().await {
-        match msg_res {
-            Ok(WsMessage::Text(text)) => {
-                let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
-                    continue;
-                };
-                let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
-                if payload.get("remoteTaskId").and_then(|v| v.as_str()) != Some(remote_task_id) {
-                    continue;
-                }
+        let db_bg = db.clone();
+        let node_bg = node.clone();
+        let remote_task_id_bg = remote_task_id.to_string();
+        tokio::spawn(async move {
+            let _ = stream_remote_delegation_events(
+                sink,
+                db_bg,
+                child_session.id,
+                node_bg,
+                remote_task_id_bg,
+                keep_alive,
+                true,
+                ws_stream,
+                git_cleanup,
+                ssh_guard,
+                container_guard,
+            )
+            .await;
+        });
 
-                match event_name {
-                    "worker:chunk" => {
-                        let kind = payload
-                            .get("kind")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("text");
-                        let delta = payload.get("delta").and_then(|v| v.as_str()).unwrap_or("");
-                        if !delta.is_empty() {
-                            if kind == "thought" {
-                                if let Some(ref s) = sink {
-                                    s.emit(
-                                        "prompt-update",
-                                        json!({
-                                            "session_id": child_session.id,
-                                            "type": "thoughtDelta",
-                                            "delta": delta,
-                                        }),
-                                    );
-                                }
-                            } else {
-                                accumulated_text.push_str(delta);
-                                if let Some(ref s) = sink {
-                                    s.emit(
-                                        "prompt-update",
-                                        json!({
-                                            "session_id": child_session.id,
-                                            "type": "delta",
-                                            "delta": delta,
-                                        }),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    "worker:tool_call" => {
-                        if let Some(ref s) = sink {
-                            s.emit(
-                                "prompt-update",
-                                json!({
-                                    "session_id": child_session.id,
-                                    "type": "toolCall",
-                                    "toolCallId": payload.get("toolCallId"),
-                                    "title": payload.get("title"),
-                                    "name": payload.get("name"),
-                                    "status": payload.get("status"),
-                                    "kind": payload.get("kind"),
-                                    "command": payload.get("command"),
-                                    "output": payload.get("output"),
-                                }),
-                            );
-                        }
-                    }
-                    "worker:finished" => {
-                        finished_status = payload
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("completed")
-                            .to_string();
-                        finished_error = payload
-                            .get("error")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.trim().is_empty())
-                            .map(|s| s.to_string());
-                        remote_session_id = payload
-                            .get("remoteSessionId")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.trim().is_empty())
-                            .map(|s| s.to_string());
-                        remote_working_dir = payload
-                            .get("remoteWorkingDir")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.trim().is_empty())
-                            .map(|s| s.to_string());
-                        if let Some(ref s) = sink {
-                            s.emit(
-                                "prompt-update",
-                                json!({
-                                    "session_id": child_session.id,
-                                    "type": "done",
-                                }),
-                            );
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            Ok(WsMessage::Close(_)) => break,
-            Ok(_) => {}
-            Err(e) => {
-                if finished_error.is_none() {
-                    finished_error = Some(format!(
-                        "Lost connection to peer '{}' events stream: {}",
-                        node.name, e
-                    ));
-                }
-                break;
-            }
-        }
+        return Ok(DelegateRemoteTaskResult {
+            session_id: session_id_ret,
+            remote_task_id: remote_task_id_ret,
+            node_id: node_id_ret,
+            node_name: node_name_ret,
+            node_kind: node_kind_ret,
+            status: "running".to_string(),
+            error: None,
+            keep_alive,
+            remote_session_id: None,
+            remote_working_dir: None,
+            output: String::new(),
+        });
     }
 
-    if !accumulated_text.trim().is_empty() {
-        let _ = service::create_message(
-            db,
-            child_session.id.clone(),
-            "assistant".to_string(),
-            accumulated_text.clone(),
-            None,
-        )
-        .await;
-    }
-
-    git_cleanup.cleanup_now().await;
-
-    Ok(DelegateRemoteTaskResult {
-        session_id: child_session.id,
-        remote_task_id: remote_task_id.to_string(),
-        node_id: node.id.clone(),
-        node_name: node.name.clone(),
-        node_kind: node.kind.clone(),
-        status: finished_status,
-        error: finished_error,
-        keep_alive: input.keep_alive,
-        remote_session_id,
-        remote_working_dir,
-        output: accumulated_text,
-    })
+    Ok(stream_remote_delegation_events(
+        sink,
+        db.clone(),
+        child_session.id,
+        node.clone(),
+        remote_task_id.to_string(),
+        input.keep_alive,
+        false,
+        ws_stream,
+        git_cleanup,
+        ssh_guard,
+        container_guard,
+    )
+    .await)
 }

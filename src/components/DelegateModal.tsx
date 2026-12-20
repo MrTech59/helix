@@ -122,7 +122,12 @@ export default function DelegateModal({
             useWorktree: hasProject && useWorktree,
           };
       const result = await onDelegate(payload);
-      if (result && typeof result === "object" && "remoteTaskId" in result) {
+      if (
+        result &&
+        typeof result === "object" &&
+        "remoteTaskId" in result &&
+        result.status !== "running"
+      ) {
         setRemoteResult(result);
         setIsLaunching(false);
       } else {
