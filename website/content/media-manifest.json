@@ -1,14 +1,45 @@
 {
-  "generatedAt": "2026-12-15T21:27:26.571Z",
+  "generatedAt": "2026-12-20T15:15:00.000Z",
   "baseDir": "website/public/media",
   "publicPrefix": "media/",
   "totals": {
-    "videos": 3,
-    "posters": 3,
-    "screenshots": 9,
-    "totalBytes": 5952932
+    "videos": 4,
+    "posters": 4,
+    "screenshots": 10,
+    "totalBytes": 19234157
   },
   "assets": [
+    {
+      "filename": "helix-promo.mp4",
+      "path": "media/helix-promo.mp4",
+      "type": "video",
+      "poster": "media/helix-promo-poster.png",
+      "width": 1920,
+      "height": 1080,
+      "durationSec": 68.01,
+      "codec": "h264",
+      "sizeBytes": 12417730,
+      "sizeKB": 12127,
+      "usedIn": [
+        "landing.md"
+      ],
+      "alt": "Helix launch promo video showcasing unified ACP coding agents, offline Parakeet v3 voice dictation, Tron Grid and AI custom themes, and multi-model Agent Teamwork.",
+      "caption": "Watch the Helix launch promo: unified ACP agents, offline Parakeet v3 voice dictation, Tron Grid & AI custom themes, and multi-model Agent Teamwork."
+    },
+    {
+      "filename": "helix-promo-poster.png",
+      "path": "media/helix-promo-poster.png",
+      "type": "poster",
+      "width": 1920,
+      "height": 1080,
+      "sizeBytes": 610506,
+      "sizeKB": 596,
+      "usedIn": [
+        "landing.md"
+      ],
+      "alt": "Poster frame for the Helix launch promo video featuring the Helix ACP Workspace logo, One Harness. Every AI Agent. headline, and desktop workspace preview.",
+      "caption": "Helix launch promo video poster."
+    },
     {
       "filename": "demo-unified-harness.mp4",
       "path": "media/demo-unified-harness.mp4",
@@ -33,16 +64,16 @@
       "poster": "media/demo-agent-teamwork-poster.png",
       "width": 1280,
       "height": 720,
-      "durationSec": 27.93,
+      "durationSec": 24.0,
       "codec": "h264",
-      "sizeBytes": 907760,
-      "sizeKB": 886,
+      "sizeBytes": 924761,
+      "sizeKB": 903,
       "usedIn": [
         "landing.md",
         "docs/agent-teamwork.md"
       ],
-      "alt": "Helix multi-model Agent Teamwork demo video showing Planner, Implementer, Tester, and Reviewer role routing, live DAG Board, parallel workers in git worktrees, and Feed handoffs.",
-      "caption": "Multi-Model Agent Teamwork: route Planner, Implementer, Tester, and Reviewer roles to distinct models, approve the dependency DAG, and watch parallel workers coordinate in isolated git worktrees."
+      "alt": "Helix multi-model Agent Teamwork demo video showing Auto Team & Team Setup role routing, redesigned visual Execution Graph (DAG), parallel git worktrees, remote Linux worker verification, and Feed handoffs.",
+      "caption": "Multi-Model Agent Teamwork: launch Auto Team or custom role routing, watch the redesigned Execution Graph (DAG) execute parallel worktrees and remote Linux tests, and merge completed branches cleanly."
     },
     {
       "filename": "demo-remote-headless.mp4",
@@ -82,13 +113,13 @@
       "type": "poster",
       "width": 1280,
       "height": 720,
-      "sizeBytes": 468215,
-      "sizeKB": 457,
+      "sizeBytes": 414726,
+      "sizeKB": 405,
       "usedIn": [
         "landing.md",
         "docs/agent-teamwork.md"
       ],
-      "alt": "Poster frame for the Helix Multi-Model Agent Teamwork demo video showing Team Setup & Guardrails with distinct models per role.",
+      "alt": "Poster frame for the Helix Multi-Model Agent Teamwork demo video showing the redesigned visual Execution Graph (DAG) with completed and in-progress parallel worktree tasks.",
       "caption": "Multi-Model Agent Teamwork video poster."
     },
     {
@@ -112,13 +143,13 @@
       "type": "screenshot",
       "width": 2560,
       "height": 1440,
-      "sizeBytes": 271529,
-      "sizeKB": 265,
+      "sizeBytes": 260586,
+      "sizeKB": 254,
       "usedIn": [
         "docs/getting-started.md"
       ],
-      "alt": "Helix main desktop workspace displaying the Grouped sidebar with Projects and Quick Chats, active Markdown chat with code and file chips, collapsible Thought process block, and bottom Stats Bar.",
-      "caption": "Helix main workspace with project sidebar, streaming chat, and session stats bar."
+      "alt": "Helix main desktop workspace in the Tron Grid default theme displaying the 2-row sidebar with Projects and Quick Chats, active Markdown chat with code and file chips, worktree branch badge, and bottom Stats Bar.",
+      "caption": "Helix main workspace in Tron Grid theme with project sidebar, streaming chat, worktree pill, and session stats bar."
     },
     {
       "filename": "shot-acp-agents-settings.png",
@@ -126,13 +157,13 @@
       "type": "screenshot",
       "width": 2560,
       "height": 1440,
-      "sizeBytes": 271113,
-      "sizeKB": 265,
+      "sizeBytes": 259354,
+      "sizeKB": 253,
       "usedIn": [
         "docs/acp-agents.md"
       ],
-      "alt": "Settings → ACP Agents panel showing built-in presets including Antigravity, Claude Code, Codex, Hermes (Local), Hermes (Remote HTTP Gateway), Hermes (Remote SSH), OpenCode, and Oh My Pi (OMP).",
-      "caption": "Configuring ACP agent presets and transports in Settings → ACP Agents."
+      "alt": "Settings → ACP Agents panel showing all 14 built-in presets including Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.",
+      "caption": "Configuring all 14 ACP agent presets (including Devin Cloud, Hermes HTTP Gateway, and Jcode) in Settings → ACP Agents."
     },
     {
       "filename": "shot-teamwork-setup.png",
@@ -140,13 +171,13 @@
       "type": "screenshot",
       "width": 2560,
       "height": 1440,
-      "sizeBytes": 317752,
-      "sizeKB": 310,
+      "sizeBytes": 335494,
+      "sizeKB": 328,
       "usedIn": [
         "docs/agent-teamwork.md"
       ],
-      "alt": "Team Setup & Guardrails panel with the Full-Stack Quartet preset assigning distinct ACP agents and models to Planner, Implementer, Tester, and Reviewer roles.",
-      "caption": "Multi-model role routing and execution controls in Teamwork Setup."
+      "alt": "Team Setup & Guardrails panel alongside the Auto Team composer pill, Build with AI, Save Preset, and Role Roster for Planner, Implementer, Tester, and Reviewer roles.",
+      "caption": "Auto Team and multi-model role routing in Team Setup & Guardrails."
     },
     {
       "filename": "shot-teamwork-drawer-dag.png",
@@ -154,13 +185,27 @@
       "type": "screenshot",
       "width": 2560,
       "height": 1440,
-      "sizeBytes": 307724,
-      "sizeKB": 301,
+      "sizeBytes": 316367,
+      "sizeKB": 309,
       "usedIn": [
         "docs/agent-teamwork.md"
       ],
-      "alt": "Teamwork Board drawer displaying tasks T1 through T4 with dependency badges, parallel in-progress worktree branches, and Tasks, Workers, and Feed tabs.",
-      "caption": "Teamwork drawer Board tab displaying the dependency DAG and task statuses."
+      "alt": "Redesigned Agent Teamwork Execution Graph (DAG) displaying stage-grouped parallel tasks T1 and T2 with active git worktree branches, model badges, and Watch Live controls.",
+      "caption": "Redesigned Agent Teamwork Execution Graph (DAG) displaying parallel worktree tasks and dependency stages."
+    },
+    {
+      "filename": "shot-worker-nodes.png",
+      "path": "media/shot-worker-nodes.png",
+      "type": "screenshot",
+      "width": 2560,
+      "height": 1440,
+      "sizeBytes": 272317,
+      "sizeKB": 266,
+      "usedIn": [
+        "docs/remote-workers.md"
+      ],
+      "alt": "Settings → Worker Nodes panel showing configured SSH Tunnel (proxmox-linux), Paired Remote Helix (mac-studio), and Docker container profile (docker-rust-ci) worker nodes with labels and Test/Paths controls.",
+      "caption": "Managing SSH Tunnel, Remote Helix, and Docker/Podman worker nodes in Settings → Worker Nodes."
     },
     {
       "filename": "shot-backends-remote-access.png",

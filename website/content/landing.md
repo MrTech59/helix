@@ -12,18 +12,18 @@
 
 - **Eyebrow**: Local-First Desktop & Headless ACP Harness
 - **Headline**: One workspace for every AI coding agent.
-- **Subheadline**: Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.
+- **Subheadline**: Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.
 - **Primary CTA**: Get Started (`docs/getting-started`)
 - **Secondary CTA**: Watch Demos (`#demos`)
 - **Tertiary Link**: Star on GitHub (`https://github.com/toolsmith-dev/helix`)
 
 ### Hero Media
-- **Video**: `media/demo-unified-harness.mp4`
-- **Poster**: `media/demo-unified-harness-poster.png`
-- **Caption**: Switching ACP agents, streaming tool calls, and inspecting live task plans in Helix's unified workspace.
+- **Video**: `media/helix-promo.mp4`
+- **Poster**: `media/helix-promo-poster.png`
+- **Caption**: Watch the Helix launch promo: unified ACP agents, offline Parakeet v3 voice dictation, Tron Grid & AI custom themes, and multi-model Agent Teamwork.
 
-### Supported ACP Agents (12 Built-in Presets)
-`Antigravity` · `Claude Code` · `Codex` · `Hermes` · `OpenCode` · `Gemini CLI` · `Oh My Pi (OMP)` · `Devin CLI` · `DeepSeek Harness` · `+ Custom ACP`
+### Supported ACP Agents (14 Built-in Presets)
+`Antigravity` · `Claude Code` · `Codex` · `Devin Cloud` · `Devin CLI` · `Hermes` · `OpenCode` · `Jcode` · `Gemini CLI` · `Oh My Pi (OMP)` · `DeepSeek Harness` · `+ Custom ACP`
 
 ---
 
@@ -44,18 +44,18 @@ SQLite-backed, ACP-native, and built for real engineering workflows—from solo 
 ### 01 / Unified Harness — One Unified Multi-Harness Interface
 Connect any ACP-compatible agent under **Settings → ACP Agents** and work across all of them in a single, consistent UI.
 
-- **Four ACP Transports**: Run agents over `stdio`, `http`, `websocket`, or `hermes-gateway`—local or remote.
-- **12 Built-in Presets**: Configure top ACP agents in one click or supply custom JSON configs with live connection tests.
-- **Live Session Controls**: Switch models (`/model`) and reasoning effort (`/effort`) dynamically via ACP `configOptions`, or resume sessions with `/resume`.
-- **Rich Chat & Tiled Layouts**: Stream collapsible Thinking blocks, tool cards, live `plan` checklists, `/btw` side questions, and up to 4 tiled panes.
+- **Five ACP Transports**: Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2)—local, remote, or cloud.
+- **14 Built-in Presets & Auto-Detect**: Auto-detect installed agents in one click, authenticate in-app, or supply custom JSON configs with live connection tests.
+- **Live Session Controls & Context Transfer**: Switch agents mid-session with automatic context handoff, change `/model` and `/effort` dynamically, or resume sessions with `/resume`.
+- **Rich Chat, Skills & Tiled Layouts**: Stream collapsible Thinking blocks, tool cards, live `plan` checklists, `$` ACP Skills, `!` macros, `/btw` side questions, pop-out windows, and up to 4 tiled panes.
 - **Media**: `media/demo-unified-harness.mp4` (`media/demo-unified-harness-poster.png`)
 
 ### 02 / Agent Teamwork — Multi-Model Agent Teamwork
 Stop forcing one model to do everything. Enable **Teamwork** in the composer (or run `/team [goal]`) to orchestrate specialized roles in parallel.
 
-- **Role-Based Model Routing**: Assign distinct ACP agents, models, and reasoning levels to Planner, Implementer, Tester, and Reviewer roles—or save custom Team Presets.
-- **DAG Task Graph & Shared Board**: Decompose goals into dependency-aware DAGs with `completed`, `needs_rework`, and `failed` feedback loops.
-- **Parallel Git Worktree Isolation**: Run parallel workers in isolated git worktrees, inspect live streams in the Workers tab, and merge changes cleanly.
+- **Auto Team & Role-Based Routing**: Start immediately with single-pass Auto Team role & plan generation—or assign distinct ACP agents, models, and reasoning levels to Planner, Implementer, Tester, and Reviewer roles and save custom Team Presets.
+- **Visual Execution Graph (DAG)**: Inspect the redesigned Execution Graph with stage lanes, live task cards, `completed` / `needs_rework` / `failed` feedback loops, and crash/restart Resume UI.
+- **Parallel Git Worktrees & Distributed Workers**: Run parallel workers in isolated git worktrees locally—or pin roles to remote Linux, macOS, and Docker worker nodes over SSH or Remote Helix.
 - **Media**: `media/demo-agent-teamwork.mp4` (`media/demo-agent-teamwork-poster.png`)
 
 ### 03 / Headless & PWA — Remote Headless Server & Mobile PWA
@@ -109,7 +109,7 @@ Open the printed `http://<host>:7878/?pair=<CODE>` URL or scan the QR code in yo
 ## Frequently Asked Questions
 
 ### Which AI coding agents work with Helix?
-Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, or `hermes-gateway`. Helix includes built-in presets for Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.
+Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.
 
 ### Can I mix different models and agents inside Agent Teamwork?
 Yes. In **Teamwork Setup**, each role (**Planner**, **Implementer**, **Tester**, **Reviewer**, or custom roles) can target a different ACP agent connection, model, and reasoning effort level.

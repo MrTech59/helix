@@ -4,7 +4,7 @@ export const REPO_URL = 'https://github.com/toolsmith-dev/helix';
 export const RELEASES_URL = 'https://github.com/toolsmith-dev/helix/releases/latest';
 export const SITE_TITLE = 'Helix — One Unified Workspace for Every Coding Agent';
 export const SITE_DESCRIPTION =
-  'Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and other coding agents in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from anywhere.';
+  'Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP coding agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from anywhere.';
 
 export type WhyHelixIconKey = 'terminal' | 'cpu' | 'wifi-off';
 
@@ -51,25 +51,27 @@ export const HERO_DATA = {
   eyebrow: 'Local-First Desktop & Headless ACP Harness',
   headline: 'One workspace for every AI coding agent.',
   subheadline:
-    'Connect Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.',
+    'Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.',
   primaryCta: { label: 'Get Started', slug: 'getting-started' },
   secondaryCta: { label: 'Watch Demos', href: '#demos' },
   tertiaryCta: { label: 'Star on GitHub', href: REPO_URL },
-  videoFilename: 'demo-unified-harness.mp4',
-  posterFilename: 'demo-unified-harness-poster.png',
+  videoFilename: 'helix-promo.mp4',
+  posterFilename: 'helix-promo-poster.png',
   caption:
-    'Switching ACP agents, streaming tool calls, and inspecting live task plans in Helix’s unified workspace.',
+    'Watch the Helix launch promo: unified ACP agents, offline Parakeet v3 voice dictation, Tron Grid & AI custom themes, and multi-model Agent Teamwork.',
 };
 
 export const ACP_AGENTS = [
   'Antigravity',
   'Claude Code',
   'Codex',
+  'Devin Cloud',
+  'Devin CLI',
   'Hermes',
   'OpenCode',
+  'Jcode',
   'Gemini CLI',
   'Oh My Pi (OMP)',
-  'Devin CLI',
   'DeepSeek Harness',
   '+ Custom ACP',
 ];
@@ -104,20 +106,20 @@ export const SOLUTION_PILLARS: PillarItem[] = [
       'Connect any ACP-compatible agent under Settings → ACP Agents and work across all of them in a single, consistent UI.',
     bullets: [
       {
-        label: 'Four ACP Transports',
-        text: 'Run agents over `stdio`, `http`, `websocket`, or `hermes-gateway`—local or remote.',
+        label: 'Five ACP Transports',
+        text: 'Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (HTTP/REST v3 + ACP v2)—local, remote, or cloud.',
       },
       {
-        label: '12 Built-in Presets',
-        text: 'Configure top ACP agents in one click or supply custom JSON configs with live connection tests.',
+        label: '14 Built-in Presets & Auto-Detect',
+        text: 'Auto-detect installed agents in one click, authenticate in-app, or supply custom JSON configs with live connection tests.',
       },
       {
-        label: 'Live Session Controls',
-        text: 'Switch models (`/model`) and reasoning effort (`/effort`) dynamically, or resume sessions with `/resume`.',
+        label: 'Live Session Controls & Context Transfer',
+        text: 'Switch agents mid-session with automatic context handoff, change `/model` and `/effort` on the fly, or resume sessions with `/resume`.',
       },
       {
-        label: 'Rich Chat & Tiled Layouts',
-        text: 'Stream collapsible Thinking blocks, tool cards, live `plan` checklists, `/btw` side questions, and up to 4 tiled panes.',
+        label: 'Rich Chat, Skills & Tiled Layouts',
+        text: 'Stream Thinking blocks, tool cards, live `plan` checklists, `$` ACP Skills, `!` macros, `/btw` side questions, and pop-out windows.',
       },
     ],
     videoFilename: 'demo-unified-harness.mp4',
@@ -133,16 +135,16 @@ export const SOLUTION_PILLARS: PillarItem[] = [
       'Stop forcing one model to do everything. Enable Teamwork in the composer (or run `/team [goal]`) to orchestrate specialized roles in parallel.',
     bullets: [
       {
-        label: 'Role-Based Model Routing',
-        text: 'Assign distinct ACP agents, models, and reasoning levels to Planner, Implementer, Tester, and Reviewer roles—or save custom Team Presets.',
+        label: 'Auto Team & Role-Based Routing',
+        text: 'Start instantly with single-pass Auto Team role & plan generation—or route Planner, Implementer, Tester, and Reviewer roles to distinct ACP agents, models, and saved presets.',
       },
       {
-        label: 'DAG Task Graph & Shared Board',
-        text: 'Decompose goals into dependency-aware DAGs with `completed`, `needs_rework`, and `failed` feedback loops.',
+        label: 'Visual Execution Graph (DAG)',
+        text: 'Inspect the redesigned Execution Graph with stage lanes, live task cards, `completed` / `needs_rework` / `failed` loops, and crash-resilient Resume UI.',
       },
       {
-        label: 'Parallel Git Worktree Isolation',
-        text: 'Run parallel workers in isolated git worktrees, inspect live streams in the Workers tab, and merge changes cleanly.',
+        label: 'Worktree Isolation & Distributed Workers',
+        text: 'Run parallel workers in isolated git worktrees locally—or pin roles to remote Linux, macOS, and Docker worker nodes over SSH or Remote Helix.',
       },
     ],
     videoFilename: 'demo-agent-teamwork.mp4',
@@ -183,52 +185,52 @@ export const SOLUTION_PILLARS: PillarItem[] = [
 
 export const CAPABILITIES: CapabilityRow[] = [
   {
-    capability: 'Projects & Quick Chats',
+    capability: 'Projects, Skills & Macros',
     description:
-      'Per-project working_dir, custom instructions, reusable skills, and standalone Quick Chats.',
+      'Per-project working_dir, custom instructions, $ ACP Agent Skills, global !macros, /link & /pr commands, and Quick Chats.',
     icon: 'folder-kanban',
   },
   {
-    capability: 'Git Worktrees & Diffs',
+    capability: 'Git Worktrees & Source Control',
     description:
-      'Per-session git worktrees and a Changes panel to review and commit modified files.',
+      'Per-session git worktrees, Changes diff review, and GitHub / Azure DevOps PRs, Issues & helix-source-control MCP.',
     icon: 'git-branch',
+  },
+  {
+    capability: 'Remote Workers & Multi-OS Fleet',
+    description:
+      'Dispatch builds & tests to SSH tunnels, Remote Helix servers, or Docker/Podman containers with zero-config git bundle sync.',
+    icon: 'monitor',
   },
   {
     capability: 'Cross-Session Memory',
     description:
-      'Local SQLite (built-in) or Hindsight (Vectorize) with MCP, auto-recall, and Memory Explorer.',
+      'Local SQLite (built-in) or Hindsight (shared across Remote Workers) with MCP, auto-recall, and Memory Explorer.',
     icon: 'database',
   },
   {
-    capability: 'MCP Servers & Secrets',
+    capability: 'MCP Servers & Runtime Secrets',
     description:
-      'Global, per-project, and per-session MCP servers (stdio / http) plus an encrypted Secrets vault.',
+      'Global, project, and session MCP servers (stdio / http) plus encrypted Secrets vault with opt-in agent runtime access.',
     icon: 'plug',
   },
   {
-    capability: 'Integrated Browser',
+    capability: 'Integrated Browser (CDP)',
     description:
-      'CDP-powered Integrated Browser with /browse, headless viewport streaming, and manual login.',
+      'CDP-powered Integrated Browser with /browse, headless viewport streaming, and browser_manual_login for OAuth/2FA.',
     icon: 'globe',
   },
   {
-    capability: 'Granular Permissions',
+    capability: 'Local Voice & Custom Themes',
     description:
-      'Approve tool calls once, per session, per project, or globally—plus configurable Preferred shell.',
+      'Offline Parakeet v3 voice dictation, Tron Grid default theme, glassmorphism, custom user themes, and AI Theme Designer.',
     icon: 'shield-check',
   },
   {
-    capability: 'Usage & Performance Stats',
+    capability: 'Pop-Out Windows, Stats & Storage',
     description:
-      'Persistent TPS, TTFT, token counts, cache hit %, context window %, and global Usage Reports.',
+      'Pop-out detached chat windows, TPS/TTFT/context Usage Reports, DB storage auto-retention, and GitHub Releases auto-updater.',
     icon: 'activity',
-  },
-  {
-    capability: 'Desktop & Tray Integration',
-    description:
-      'Windows auto-start, close-to-tray, single-instance focus, and GitHub Releases auto-updater.',
-    icon: 'monitor',
   },
 ];
 
@@ -307,7 +309,7 @@ export const QUICKSTART_DESKTOP_STEPS = [
   {
     step: '02',
     title: 'Connect Your ACP Agents',
-    detail: 'Pick from 12 built-in presets under Settings → ACP Agents and verify in one click.',
+    detail: 'Pick from 14 built-in presets (or Auto-Detect installed agents) under Settings → ACP Agents and verify in one click.',
   },
   {
     step: '03',
@@ -320,22 +322,27 @@ export const FAQS: FaqItem[] = [
   {
     question: 'Which AI coding agents work with Helix?',
     answer:
-      'Any agent that speaks the Agent Client Protocol (ACP) over `stdio`, `http`, `websocket`, or `hermes-gateway`. Helix includes built-in presets for Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.',
+      'Any agent that speaks the Agent Client Protocol (ACP) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.',
   },
   {
-    question: 'Can I mix different models and agents inside Agent Teamwork?',
+    question: 'Can I mix different models, agents, and remote machines inside Agent Teamwork?',
     answer:
-      'Yes. In Teamwork Setup, each role (Planner, Implementer, Tester, Reviewer, or custom roles) can target a different ACP agent connection, model, and reasoning effort level.',
+      'Yes. By default, Auto Team generates a role roster and plan in a single pass, or you can customize Teamwork Setup so each role (Planner, Implementer, Tester, Reviewer, or custom roles) targets a different ACP agent, model, reasoning effort, and even a pinned Remote Worker node (SSH, Remote Helix, or Docker).',
   },
   {
-    question: 'What happens if I close my browser or laptop during a long run?',
+    question: 'What happens if I close my browser, laptop, or restart during a long run?',
     answer:
-      'When connected to `helix-server` (or the desktop app’s embedded remote server), prompts and Agent Teamwork runs keep executing on the server and persist to SQLite. When you reconnect from desktop or mobile, Helix automatically hydrates live streaming output, tool calls, plans, and pending permission requests.',
+      'When connected to `helix-server` (or the desktop app’s embedded remote server), prompts and Agent Teamwork runs keep executing on the server and persist to SQLite. Reconnecting automatically hydrates live output, tool calls, plans, and pending approvals—and Teamwork includes crash/restart reconciliation with an idempotent Resume UI.',
   },
   {
     question: 'Does Helix require a cloud account?',
     answer:
-      'No. Helix is local-first. Your projects, sessions, SQLite database, encrypted secrets vault, and local memory stay on your machine or your own headless server.',
+      'No. Helix is local-first. Your projects, sessions, SQLite database, encrypted secrets vault, offline voice dictation, and local memory stay on your machine or your own headless server.',
+  },
+  {
+    question: 'Which memory backend should I use—SQLite or Hindsight?',
+    answer:
+      'By default, Helix uses Local SQLite for zero-setup cross-session memory on a single machine. If you use Remote Workers across multiple machines and want your local Helix instance and remote workers to share memory, switch to Hindsight under Settings → Memory and point each machine to the same Hindsight server and memory bank.',
   },
 ];
 

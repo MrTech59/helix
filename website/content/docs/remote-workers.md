@@ -17,7 +17,9 @@ Whether you develop on Windows and want to verify a branch on Linux and macOS, o
 
 ## Step 1: Configure Worker Nodes
 
-Open **Settings → Worker Nodes** and click **Add Worker Node**. Helix supports three worker types:
+![Settings Worker Nodes panel](media/shot-worker-nodes.png)
+
+Open **Settings → Worker Nodes** and click **Add Node** (or import an already-paired remote Helix backend in one click). Helix supports three worker types:
 
 | Worker Kind | Best For | What You Configure |
 |---|---|---|

@@ -14,9 +14,11 @@ You can start a Teamwork run in two ways:
 
 ---
 
-## Configuring Roles & Multi-Model Routing
+## Auto Team (Default) & Multi-Model Role Routing
 
-Click the **Configure team setup** chevron next to the **Teamwork** pill to open **Teamwork Setup**. By default, Helix provides four roles:
+By default, Agent Teamwork starts in **Auto Team** mode: describe your goal and Helix designs the optimal role roster and dependency DAG in a single pass for you to review and approve.
+
+For full manual control, click the **Teamwork** pill chevron to open **Team Setup & Guardrails**. By default, Helix provides four roles:
 
 | Role | Default Purpose |
 |---|---|
@@ -29,7 +31,8 @@ For **each role**, you can customize:
 - **ACP Agent Connection**: Mix and match different harnesses (for example, Antigravity or Claude Code as Planner/Reviewer, Codex or OMP as Implementer).
 - **Model & Reasoning Effort**: Override `configOptions` per role so fast models handle routine work while frontier models handle architecture and review.
 - **Role Instructions**: Tailor system guidance for your repository's conventions.
-- **Custom Roles**: Add, reorder, or remove roles, or click **Generate Team** to have Helix generate a role roster for your goal.
+- **Remote Worker Node Pinning**: Optionally pin any role (such as a Linux or macOS **Tester**) to a configured [Remote Worker](remote-workers) node (SSH Tunnel, Remote Helix, or Docker/Podman container).
+- **Custom Roles**: Add, reorder, or remove roles, or click **Build with AI** to have Helix generate a role roster for your goal.
 
 ### Saving Reusable Team Presets
 Click **Save Preset** in **Teamwork Setup** to save your role roster and execution settings. Saved teams appear in the **Saved Teams** dropdown on the composer pill for one-click reuse across sessions.
@@ -46,21 +49,22 @@ In **Teamwork Setup**, tune how the run executes:
 
 ---
 
-## Monitoring the Teamwork Drawer
+## Monitoring the Execution Graph (DAG) & Teamwork Drawer
 
-![Teamwork drawer DAG board](media/shot-teamwork-drawer-dag.png)
+![Teamwork Execution Graph DAG](media/shot-teamwork-drawer-dag.png)
 
-During a Teamwork run, open the **Teamwork** drawer to inspect progress across three tabs:
+During a Teamwork run, switch to the **Execution Graph** tab (or click **Open DAG** from the chat mission card) to inspect the redesigned visual dependency graph, or open the **Teamwork Board** drawer:
 
-1. **Board**:
-   - Displays the visual **DAG** (`TeamworkDagGraph`) of tasks and their dependency edges.
-   - Shows live status badges (`pending`, `running`, `completed`, `needs_rework`, `failed`, `skipped`).
-   - Lets you approve the plan, add or edit tasks, **Retry**, **Skip**, or **Merge Worktree** directly from the board.
-2. **Workers**:
-   - Streams live output from active worker sessions (`TeamworkWorkerStream`), including tool calls and progress updates.
-   - Click through to open any worker's full session.
-3. **Feed**:
-   - Shows the shared message board (`teamwork_post_note`) with handoff summaries, rework feedback, and artifact references.
+1. **Execution Graph (DAG)**:
+   - Displays stage-grouped task cards with curved dependency edges, active worktree branch badges, remote worker OS/node labels, and token/duration stats.
+   - Switch models on pending/completed steps, click **Watch Live** / **View Output**, **Retry**, **Skip**, or **Merge** completed worktrees directly from each card.
+2. **Board, Workers & Feed Drawer**:
+   - **Tasks**: Inspect task status badges (`pending`, `in_progress`, `completed`, `needs_rework`, `failed`, `skipped`) and approve or refine the plan.
+   - **Workers**: Streams live output from active worker sessions (`TeamworkWorkerStream`), including tool calls and progress updates.
+   - **Feed**: Shows the shared message board (`teamwork_post_note`) with handoff summaries, rework feedback, and artifact references.
+
+### Crash & Restart Reconciliation (Resume UI)
+If your desktop app or `helix-server` restarts mid-run, Helix automatically reconciles interrupted Teamwork runs on startup and surfaces an idempotent **Resume** action in the Mission Card and Execution Graph so remaining tasks pick up cleanly without duplicating completed work.
 
 ---
 

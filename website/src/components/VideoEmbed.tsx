@@ -7,6 +7,7 @@ interface VideoEmbedProps {
   caption?: string;
   title?: string;
   className?: string;
+  muted?: boolean;
 }
 
 export function VideoEmbed({
@@ -15,13 +16,15 @@ export function VideoEmbed({
   caption,
   title,
   className = '',
+  muted = true,
 }: VideoEmbedProps) {
   const asset = getMediaAsset(videoFilename);
   const resolvedTitle = title || asset?.alt || 'Helix Feature Demo';
   const resolvedCaption = caption || asset?.caption || title || 'Helix feature demonstration';
+  const resolutionLabel = asset?.height && asset.height >= 1080 ? '1080p MP4' : '720p MP4';
   const durationLabel = asset?.durationSec
-    ? `${Math.round(asset.durationSec)}s · 720p MP4`
-    : '720p MP4';
+    ? `${Math.round(asset.durationSec)}s · ${resolutionLabel}`
+    : resolutionLabel;
 
   return (
     <figure
@@ -47,7 +50,7 @@ export function VideoEmbed({
           className="block h-full w-full object-contain"
           controls
           playsInline
-          muted
+          muted={muted}
           preload="metadata"
           poster={withBase(`media/${posterFilename}`)}
           aria-label={asset?.alt || resolvedCaption}

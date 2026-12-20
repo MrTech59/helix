@@ -19,7 +19,7 @@
     {
       "slug": "acp-agents",
       "title": "Configuring ACP Agents & Transports",
-      "description": "Connect Antigravity, Claude Code, Codex, Hermes, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, or Hermes Gateway.",
+      "description": "Connect Antigravity, Claude Code, Codex, Devin Cloud, Hermes, Jcode, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, Hermes Gateway, or Devin Cloud.",
       "category": "Agents",
       "order": 2,
       "readingTime": "5 min read",
@@ -32,7 +32,7 @@
     {
       "slug": "agent-teamwork",
       "title": "Agent Teamwork Setup & Workflows",
-      "description": "Orchestrate multi-model Planner, Implementer, Tester, and Reviewer roles with a dependency DAG, live worker streams, shared feed, and git worktrees.",
+      "description": "Orchestrate multi-model Auto Team or custom Planner, Implementer, Tester, and Reviewer roles with a visual Execution Graph (DAG), remote workers, git worktrees, and crash-resilient Resume.",
       "category": "Orchestration",
       "order": 3,
       "readingTime": "6 min read",
@@ -65,7 +65,9 @@
       "order": 5,
       "readingTime": "6 min read",
       "file": "website/content/docs/remote-workers.md",
-      "media": []
+      "media": [
+        "media/shot-worker-nodes.png"
+      ]
     },
     {
       "slug": "workspace-memory-mcp-browser",

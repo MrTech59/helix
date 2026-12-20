@@ -11,6 +11,7 @@ Each **Project** in Helix includes:
 - **Instructions & Skills**: Persistent project instructions and reusable skills injected into sessions.
 - **Git Worktrees**: Create per-session git worktrees so parallel sessions or Teamwork tasks can edit files without stepping on each other.
 - **Changes Panel**: Review modified files, inspect diffs, and commit changes directly from Helix.
+- **Source Control (GitHub & Azure DevOps)**: Browse and create Pull Requests and Issues/Work Items directly inside Helix (`Settings → Source Control`), link them to sessions with `/link` and `/pr`, and expose the built-in `helix-source-control` MCP server to agents.
 - **Workspace File Viewer**: Browse and open repository files without leaving the app.
 
 ---
@@ -82,9 +83,10 @@ When an agent requests permission to run a tool, you can approve:
 
 Configure project-level permission policies (`ask` or `allow_all`) and manage saved rules in your Project's configuration tab, or set the default policy for standalone Quick Chats under **Settings → Chat → Quick chat tool permissions**.
 
-### Preferred Shell & Secrets Vault
+### Preferred Shell, Secrets Vault & Storage Management
 - **Preferred shell**: Under **Settings → Chat**, pick which detected host shell Helix uses for terminal execution.
-- **Encrypted Secrets Vault**: Under **Settings → Secrets**, store API keys and credentials encrypted at rest via `SecretStore`.
+- **Encrypted Secrets Vault & Runtime Secret Access**: Under **Settings → Secrets**, store API keys and credentials encrypted at rest via `SecretStore`, with opt-in, permission-gated agent runtime secret access when needed.
+- **Database Storage & Auto-Retention**: Under **Settings → Storage**, inspect SQLite and attachment storage usage, run cleanup previews, and configure automatic retention limits.
 
 ### Usage & Performance Statistics
 - **Per-Session Stats Bar**: Tracks turns, steps, tokens/sec (TPS), time-to-first-token (TTFT), token counts, cache hit %, and context window %.

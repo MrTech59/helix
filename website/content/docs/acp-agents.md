@@ -8,35 +8,38 @@ Helix communicates with AI coding agents using the **Agent Client Protocol (ACP)
 
 ## Supported ACP Transports
 
-Helix supports four transport types (`Transport` in `helix-core`):
+Helix supports five transport types (`Transport` in `helix-core`):
 
 1. **`stdio`**: Spawns a local subprocess (or `ssh` command) and communicates over standard input/output. Helix passes the project's `working_dir` as `cwd` to `StdioTransport::spawn` and ACP `session/new`.
 2. **`http`**: Connects to an ACP agent exposed over HTTP + SSE.
 3. **`websocket`**: Connects to an ACP agent over WebSocket.
-4. **`hermes-gateway`**: Connects to a remote **Hermes** HTTP/WebSocket gateway with login/token authentication support.
+4. **`hermes-gateway`**: Connects to a remote **Hermes** HTTP/WebSocket gateway with login/token authentication and remote file viewing/downloads (with local-first fallback).
+5. **`devin-cloud`**: Connects to **Devin Cloud** using HTTP/REST v3 sessions and ACP v2 live WebSocket streaming (`wss://api.devin.ai/acp/live`), with org/token authentication, Devin session controls, and authenticated attachment viewing and downloads.
 
 ---
 
 ## Built-in ACP Agent Presets
 
-In **Settings → ACP Agents**, click a preset to pre-fill its transport, command, and arguments:
+In **Settings → ACP Agents**, click **Detect Installed** to auto-discover local agents on your PATH, or click any of the **14 built-in presets** to pre-fill its transport, command, and arguments:
 
 | Preset | Transport | Default Command / Mode |
 |---|---|---|
 | **Antigravity** | `stdio` | `agy acp` |
 | **Claude Code** | `stdio` | `npx -y @agentclientprotocol/claude-agent-acp` |
-| **Codex** | `stdio` | `npx -y @zed-industries/codex-acp` |
+| **Codex** | `stdio` | `npx -y @agentclientprotocol/codex-acp` |
 | **Hermes (Local)** | `stdio` | `hermes acp` |
-| **Hermes (Remote HTTP Gateway)** | `hermes-gateway` | Gateway URL + token/login |
+| **Hermes (Remote HTTP Gateway)** | `hermes-gateway` | Gateway URL + token/login (HTTP/WS) |
 | **Hermes (Remote SSH)** | `stdio` | `ssh -T <target> hermes acp` |
 | **OpenCode** | `stdio` | `opencode acp` |
 | **Oh My Pi (OMP)** | `stdio` | `omp acp` |
+| **Jcode** | `stdio` | `jcode acp` |
+| **Devin Cloud** | `devin-cloud` | HTTP/REST v3 + `wss://api.devin.ai/acp/live` (API key + Org ID) |
 | **Devin CLI** | `stdio` | `devin acp` |
 | **Devin Desktop** | `stdio` | `<local binary> acp` |
 | **Gemini CLI** | `stdio` | `npx -y @google/gemini-cli --acp` |
 | **DeepSeek Harness** | `stdio` | `<local binary> --profile acp` |
 
-You can also create a **Custom JSON** agent configuration with custom commands, arguments, environment variables, and working directory overrides.
+You can also create a **Custom JSON** agent configuration with custom commands, arguments, environment variables, and working directory overrides. When an agent requires sign-in, Helix opens an in-app **Agent Auth** flow directly from Settings or the active session.
 
 ---
 
@@ -64,6 +67,9 @@ During an active session, Helix reads the agent's advertised `configOptions` and
 - `/model [model]` — Switch models mid-conversation without restarting the session.
 - `/effort [level]` or `/thinking [level]` — Adjust reasoning effort.
 - `/mode [mode]` — Switch agent modes when supported.
+
+### Mid-Session Agent Switching & Context Transfer
+Switch to a different ACP agent mid-conversation without losing momentum. Helix prompts you to choose how context is handed off (**Recent turns**, **Full transcript**, **Compacted summary**, or **Fresh start**) and inserts a clear handoff divider in the chat timeline.
 
 ### Resuming External Sessions (`/resume`)
 If an ACP agent supports `session/list`, `session/resume`, or `session/load`, type `/resume` (or `/resume <query>`) in the composer to browse previous sessions from that agent and load them directly into Helix.

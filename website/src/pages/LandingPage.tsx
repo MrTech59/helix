@@ -180,14 +180,15 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               videoFilename={HERO_DATA.videoFilename}
               posterFilename={HERO_DATA.posterFilename}
               caption={HERO_DATA.caption}
-              title="helix-workspace — unified-acp-demo.mp4"
+              title="helix — launch-promo.mp4"
+              muted={false}
             />
           </div>
 
           {/* Supported ACP Agents Strip */}
           <div className="mx-auto mt-12 max-w-4xl text-center sm:mt-14">
             <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-zinc-400">
-              Works with any ACP agent — 12 built-in presets
+              Works with any ACP agent — 14 built-in presets
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               {ACP_AGENTS.map((agent) => (

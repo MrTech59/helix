@@ -88,9 +88,13 @@ Helix organizes sessions in two ways from the left sidebar:
 
 ## Mastering the Chat Composer
 
-### File Mentions & Attachments
+### File Mentions, Skills, Macros & Attachments
 - Type `@` to autocomplete workspace files directly into your prompt.
-- Attach, paste, or drag-and-drop **images, code/text files, audio, PDFs, and binaries** (up to **20 MB** per file). Helix sends native image/audio blocks when supported by the agent, with automatic staged file or embedded resource fallbacks.
+- Type `$` to insert **ACP Agent Skills** as compact chat chips (`Settings → Skills`).
+- Type `!` to expand **Global Chat Macros** (`Settings → Macros`).
+- Attach, paste, or drag-and-drop **images, code/text files, audio, PDFs, and binaries** (up to **20 MB** per file) with inline preview lightbox.
+- Queue follow-up prompts while an agent is working using the **Pending Messages Queue** (with **Send Now** and remove controls).
+- On desktop, click the microphone button for offline **Local Voice Dictation (Parakeet v3)** with microphone picker and quick switcher.
 
 ### Slash Commands
 Type `/` in the composer to open the slash command picker:
@@ -103,25 +107,27 @@ Type `/` in the composer to open the slash command picker:
 | `/resume [session]` | Browse and resume external agent sessions (`session/list`, `session/resume`, `session/load`) |
 | `/btw <question>` | Open a **Side Question** (`Ctrl+E`) in a tiled pane with parent context |
 | `/browse <url>` | Open a URL in the **Integrated Browser** panel |
-| `/team [goal]` | Enable **Agent Teamwork** and open the role roster |
+| `/team [goal]` | Enable **Agent Teamwork** (Auto Team or custom roster) |
+| `/link` / `/pr` | Link GitHub or Azure DevOps issues and pull requests to the session |
 | `/rename [title]` | Rename the current session |
 | `/new` | Start a new session |
 | `/copy` | Copy the last assistant reply |
 
 Agent-advertised ACP commands also appear automatically in the `/` menu.
 
-### Quotes, Side Questions & Tiled Layouts
+### Quotes, Side Questions, Tiled Layouts & Pop-Out Windows
 - **Quote to Composer (`Ctrl+L`)**: Highlight any text in a reply to quote it into your next prompt.
 - **Side Question (`Ctrl+E` or `/btw`)**: Ask a quick follow-up in a separate session without interrupting the main thread.
-- **Tiled Layouts**: Switch between **Single**, **Split** (2 panes), and **Grid** (up to 4 panes) with draggable resize splitters.
+- **Tiled Layouts & Pop-Out Windows**: Switch between **Single**, **Split** (2 panes), and **Grid** (up to 4 panes) with draggable splitters—or pop any chat session out into its own native window and dock it back anytime.
 
 ---
 
-## Keyboard Shortcuts & Desktop Features
+## Keyboard Shortcuts, Themes & Desktop Features
 
 Open **Settings** (`Ctrl+,`) to customize:
-- **Appearance**: Toggle **Dark Mode** on or off.
+- **Appearance & Themes**: Switch between built-in themes (**Tron Grid** default, and more), build **Custom User Themes** with in-app **glassmorphism**, or describe a look in the **AI Theme Designer**.
 - **Chat**: Configure **Preferred shell**, **Quick chat tool permissions**, and **Start with Windows** (on Windows desktop).
+- **Storage**: Manage SQLite database size with preventive caps and **Auto-Retention** policies under **Settings → Storage**.
 - **Desktop Tray & Updates**: Closing the desktop window minimizes to the system tray (double-click or right-click **Open Helix** / **Quit**). Check for updates under **Settings → About**.
 
 | Shortcut | Action |
