@@ -359,11 +359,21 @@ fn install_service(opts: &ServiceInstallOptions) -> Result<(), String> {
     }
 
     let mut enable = scope_args.to_vec();
-    enable.extend(["enable", "--now", SYSTEMD_SERVICE_NAME]);
+    enable.extend(["enable", SYSTEMD_SERVICE_NAME]);
     let out = run_cmd("systemctl", &enable)?;
     if !out.status.success() {
         return Err(format!(
-            "systemctl enable --now failed: {}",
+            "systemctl enable failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    let mut restart = scope_args.to_vec();
+    restart.extend(["restart", SYSTEMD_SERVICE_NAME]);
+    let out = run_cmd("systemctl", &restart)?;
+    if !out.status.success() {
+        return Err(format!(
+            "systemctl restart failed: {}",
             String::from_utf8_lossy(&out.stderr)
         ));
     }

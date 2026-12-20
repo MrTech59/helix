@@ -23,31 +23,32 @@ fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
     std::env::var(env_key).ok()
 }
 
-fn resolve_default_db_path() -> PathBuf {
-    let cwd_db = PathBuf::from("helix-server.db");
-    if cwd_db.exists() {
-        return cwd_db;
-    }
+fn resolve_standard_data_dir() -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(xdg).join("helix-server").join("helix-server.db");
+            return Some(PathBuf::from(xdg).join("helix-server"));
         }
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("helix-server")
-                .join("helix-server.db");
+            return Some(PathBuf::from(home).join(".local").join("share").join("helix-server"));
         }
     }
     #[cfg(windows)]
     {
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-            return PathBuf::from(local_app)
-                .join("helix-server")
-                .join("helix-server.db");
+            return Some(PathBuf::from(local_app).join("helix-server"));
         }
+    }
+    None
+}
+
+fn resolve_default_db_path() -> PathBuf {
+    let cwd_db = PathBuf::from("helix-server.db");
+    if cwd_db.exists() {
+        return cwd_db;
+    }
+    if let Some(dir) = resolve_standard_data_dir() {
+        return dir.join("helix-server.db");
     }
     cwd_db
 }
@@ -83,9 +84,47 @@ async fn run_pair_cli(args: &[String]) -> Result<(), String> {
         .find(|w| w[0] == "--db")
         .map(|w| PathBuf::from(&w[1]))
         .or_else(|| std::env::var("HELIX_DB").ok().map(PathBuf::from));
-    let db_path = db_override.unwrap_or_else(resolve_default_db_path);
-    let data_dir = resolve_data_dir_from_db(&db_path);
-    let runtime = read_runtime_info(&data_dir)?;
+
+    let runtime = if let Some(db_path) = db_override {
+        let data_dir = resolve_data_dir_from_db(&db_path);
+        read_runtime_info(&data_dir)?
+    } else {
+        // Prefer standard user data dir (where background services write runtime.json),
+        // falling back to current working directory for manual `./helix-server` runs.
+        let mut candidates = Vec::new();
+        if let Some(std_dir) = resolve_standard_data_dir() {
+            candidates.push(std_dir);
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            if !candidates.contains(&cwd) {
+                candidates.push(cwd);
+            }
+        }
+        let mut found = None;
+        let mut last_err = None;
+        for dir in candidates {
+            match read_runtime_info(&dir) {
+                Ok(info) => {
+                    found = Some(info);
+                    break;
+                }
+                Err(err) => {
+                    if last_err.is_none() {
+                        last_err = Some(err);
+                    }
+                }
+            }
+        }
+        match found {
+            Some(info) => info,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    "Could not locate running helix-server runtime.json. Is helix-server running?"
+                        .to_string()
+                }));
+            }
+        }
+    };
 
     let port = args
         .windows(2)
