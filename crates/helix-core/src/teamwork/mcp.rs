@@ -171,7 +171,8 @@ async fn handle_jsonrpc(
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-teamwork", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "helix-teamwork", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Helix teamwork MCP server. Use these tools to read the shared task board, upsert or manage tasks, post handoff notes, and coordinate multi-agent runs."
             }
         })
         .to_string(),

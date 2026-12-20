@@ -263,16 +263,24 @@ async fn handle_jsonrpc(
     let params = req.get("params").cloned().unwrap_or(Value::Null);
 
     match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-memory", "version": env!("CARGO_PKG_VERSION") }
-            }
-        })
-        .to_string(),
+        "initialize" => {
+            let instructions = if route.read_only {
+                "Helix long-term memory MCP server (read-only mode). Use memory_recall, memory_reflect, and memory_list to retrieve shared project and global memories. Write operations are disabled in this session."
+            } else {
+                "Helix long-term memory MCP server. Use memory_recall or memory_reflect to search shared project and global memories, memory_list to browse stored items, memory_retain to save durable facts/preferences/decisions, and memory_forget to remove outdated items."
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "helix-memory", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": instructions
+                }
+            })
+            .to_string()
+        }
         "notifications/initialized" => {
             json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()
         }

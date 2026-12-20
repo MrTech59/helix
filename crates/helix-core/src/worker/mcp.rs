@@ -190,7 +190,8 @@ pub async fn handle_rpc_request(
                 "serverInfo": {
                     "name": "helix-workers",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": "Helix remote workers MCP server. Call worker_list_nodes first to discover available remote machines, worker_dispatch to run tasks remotely, and worker_get_status to check progress."
             }
         })),
         "notifications/initialized" => None,

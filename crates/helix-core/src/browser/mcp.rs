@@ -113,7 +113,8 @@ async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> Strin
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-browser", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "helix-browser", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Helix integrated browser MCP server. Start with browser_open or browser_snapshot to inspect interactive element refs (@e1, @e2, ...), then use browser_click, browser_type, browser_scroll, or browser_screenshot."
             }
         })
         .to_string(),

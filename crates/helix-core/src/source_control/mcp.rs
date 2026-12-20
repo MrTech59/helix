@@ -292,7 +292,8 @@ async fn dispatch_jsonrpc(
                 "serverInfo": {
                     "name": "helix-source-control",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": "Helix source control MCP server. Use pr_* and issue_* tools to inspect, review, comment on, or create pull requests and issues for the active project's GitHub or Azure DevOps repository."
             }
         })),
         "notifications/initialized" => None,

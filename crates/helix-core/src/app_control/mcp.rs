@@ -316,7 +316,8 @@ async fn handle_jsonrpc(
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-app", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "helix-app", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Helix application control MCP server. Use these tools to adjust UI theme, layout, side panels, and open workspace files inside the Helix desktop/web app."
             }
         })
         .to_string(),

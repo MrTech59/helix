@@ -513,6 +513,26 @@ async fn memory_mcp_server_handles_initialize_list_and_tool_calls() {
         init_resp["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
+    let init_instructions = init_resp["result"]["instructions"]
+        .as_str()
+        .expect("initialize should include instructions for MCP clients");
+    assert!(init_instructions.contains("memory_recall"));
+    assert!(init_instructions.contains("memory_retain"));
+
+    let ro_init_resp: Value = client
+        .post(&format!("{}?ro=1", url))
+        .header("Authorization", &auth)
+        .json(&json!({ "jsonrpc": "2.0", "id": 100, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ro_instructions = ro_init_resp["result"]["instructions"]
+        .as_str()
+        .expect("read-only initialize should include instructions");
+    assert!(ro_instructions.contains("read-only"));
 
     let list_resp: Value = client
         .post(&url)
