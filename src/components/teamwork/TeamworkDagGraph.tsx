@@ -1,7 +1,6 @@
-import { useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowDown,
   CheckCircle2,
   Clock,
   Database,
@@ -122,6 +121,174 @@ export function computeDagStages(tasks: TeamworkTask[]): TeamworkTask[][] {
   return stages.filter((s) => s.length > 0);
 }
 
+type DagEdgeState = "active" | "completed" | "failed" | "pending";
+type CardProgressState = "completed" | "in_progress" | "failed" | "pending";
+
+interface DagEdge {
+  id: string;
+  from: string;
+  to: string;
+  state: DagEdgeState;
+  targetRole: string;
+}
+
+interface MeasuredEdge extends DagEdge {
+  d: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  hasGeometry: boolean;
+}
+
+interface RolePromoAccent {
+  keyChipClass: string;
+  roleTextClass: string;
+  activeCardClass: string;
+  progressBarClass: string;
+  edgeStrokeHex: string;
+}
+
+function getRolePromoAccent(roleKey: string): RolePromoAccent {
+  const key = roleKey.toLowerCase();
+  const planner: RolePromoAccent = {
+    keyChipClass: "bg-violet-400 text-slate-950",
+    roleTextClass: "text-violet-400",
+    activeCardClass:
+      "border-violet-400/65 shadow-[0_0_24px_-6px_rgba(167,139,250,0.45)]",
+    progressBarClass: "bg-violet-400",
+    edgeStrokeHex: "#a78bfa",
+  };
+  const implementer: RolePromoAccent = {
+    keyChipClass: "bg-sky-400 text-slate-950",
+    roleTextClass: "text-sky-400",
+    activeCardClass:
+      "border-sky-400/65 shadow-[0_0_24px_-6px_rgba(56,189,248,0.45)]",
+    progressBarClass: "bg-sky-400",
+    edgeStrokeHex: "#38bdf8",
+  };
+  const tester: RolePromoAccent = {
+    keyChipClass: "bg-emerald-400 text-slate-950",
+    roleTextClass: "text-emerald-400",
+    activeCardClass:
+      "border-emerald-400/65 shadow-[0_0_24px_-6px_rgba(52,211,153,0.45)]",
+    progressBarClass: "bg-emerald-400",
+    edgeStrokeHex: "#34d399",
+  };
+  const reviewer: RolePromoAccent = {
+    keyChipClass: "bg-amber-400 text-slate-950",
+    roleTextClass: "text-amber-400",
+    activeCardClass:
+      "border-amber-400/65 shadow-[0_0_24px_-6px_rgba(251,191,36,0.45)]",
+    progressBarClass: "bg-amber-400",
+    edgeStrokeHex: "#fbbf24",
+  };
+
+  switch (key) {
+    case "planner":
+      return planner;
+    case "implementer":
+      return implementer;
+    case "tester":
+      return tester;
+    case "reviewer":
+      return reviewer;
+    default:
+      if (/plan|architect|producer|design/.test(key)) return planner;
+      if (/test|qa|playtest|verify/.test(key)) return tester;
+      if (/review|audit|critic/.test(key)) return reviewer;
+      if (/implement|engineer|dev|code|gameplay|system/.test(key)) {
+        return implementer;
+      }
+      return {
+        keyChipClass: "bg-primary text-primary-foreground",
+        roleTextClass: "text-primary",
+        activeCardClass:
+          "border-primary/65 shadow-[0_0_24px_-6px_hsl(var(--primary)/0.45)]",
+        progressBarClass: "bg-primary",
+        edgeStrokeHex: "#38bdf8",
+      };
+  }
+}
+
+function getCardProgressState(status: string): CardProgressState {
+  if (status === "completed" || status === "skipped") return "completed";
+  if (isTaskRunning(status)) return "in_progress";
+  if (status === "failed" || status === "blocked") return "failed";
+  return "pending";
+}
+
+function getCardFrameClass(status: string, accent: RolePromoAccent): string {
+  if (status === "rework" || status === "needs_rework") {
+    return "border-amber-400/65 shadow-[0_0_24px_-6px_rgba(251,191,36,0.45)]";
+  }
+  if (isTaskRunning(status)) {
+    return accent.activeCardClass;
+  }
+  if (status === "completed") {
+    return "border-emerald-500/45 shadow-[0_0_24px_-6px_rgba(16,185,129,0.28)]";
+  }
+  if (status === "failed" || status === "blocked") {
+    return "border-red-500/55 shadow-[0_0_24px_-6px_rgba(239,68,68,0.35)]";
+  }
+  if (status === "skipped") {
+    return "border-border/70";
+  }
+  return "border-border/55";
+}
+
+function computeDagEdges(tasks: TeamworkTask[]): DagEdge[] {
+  const byKey = new Map<string, TeamworkTask>();
+  for (const t of tasks) byKey.set(t.task_key, t);
+
+  const edges: DagEdge[] = [];
+  for (const child of tasks) {
+    const deps: string[] = (() => {
+      try {
+        const parsed = JSON.parse(child.depends_on_json);
+        return Array.isArray(parsed)
+          ? parsed.filter((d): d is string => typeof d === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    for (const parentKey of deps) {
+      const parent = byKey.get(parentKey);
+      if (!parent) continue;
+
+      const isFailed =
+        parent.status === "failed" ||
+        parent.status === "blocked" ||
+        child.status === "failed" ||
+        child.status === "blocked";
+      const parentDone =
+        parent.status === "completed" || parent.status === "skipped";
+      const childDone =
+        child.status === "completed" || child.status === "skipped";
+
+      let state: DagEdgeState = "pending";
+      if (isFailed) {
+        state = "failed";
+      } else if (isTaskRunning(child.status)) {
+        state = "active";
+      } else if (parentDone && childDone) {
+        state = "completed";
+      }
+
+      edges.push({
+        id: `${parentKey}->${child.task_key}`,
+        from: parentKey,
+        to: child.task_key,
+        state,
+        targetRole: child.assigned_role,
+      });
+    }
+  }
+  return edges;
+}
+
 export default function TeamworkDagGraph({
   run,
   tasks,
@@ -162,7 +329,86 @@ export default function TeamworkDagGraph({
   );
 
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
+  const dagEdges = useMemo(() => computeDagEdges(tasks), [tasks]);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([]);
   const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
+
+  const recomputeEdgeGeometry = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || dagEdges.length === 0) {
+      setMeasuredEdges([]);
+      return;
+    }
+
+    const canvasRect = canvas.getBoundingClientRect();
+    const cardBoxes = new Map<
+      string,
+      { centerX: number; top: number; bottom: number; width: number; height: number }
+    >();
+
+    const nodes = canvas.querySelectorAll<HTMLElement>("[data-task-key]");
+    nodes.forEach((el) => {
+      const key = el.getAttribute("data-task-key");
+      if (!key) return;
+      const rect = el.getBoundingClientRect();
+      cardBoxes.set(key, {
+        centerX: rect.left - canvasRect.left + rect.width / 2,
+        top: rect.top - canvasRect.top,
+        bottom: rect.bottom - canvasRect.top,
+        width: rect.width,
+        height: rect.height,
+      });
+    });
+
+    const next: MeasuredEdge[] = dagEdges.map((edge) => {
+      const fromBox = cardBoxes.get(edge.from);
+      const toBox = cardBoxes.get(edge.to);
+      const x1 = fromBox ? Math.round(fromBox.centerX * 10) / 10 : 0;
+      const y1 = fromBox ? Math.round(fromBox.bottom * 10) / 10 : 0;
+      const x2 = toBox ? Math.round(toBox.centerX * 10) / 10 : 0;
+      const y2 = toBox ? Math.round(toBox.top * 10) / 10 : 0;
+      const midY = Math.round(((y1 + y2) / 2) * 10) / 10;
+      const hasGeometry = Boolean(
+        fromBox &&
+          toBox &&
+          (fromBox.width > 0 || fromBox.height > 0) &&
+          (toBox.width > 0 || toBox.height > 0),
+      );
+
+      return {
+        ...edge,
+        x1,
+        y1,
+        x2,
+        y2,
+        hasGeometry,
+        d: `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`,
+      };
+    });
+
+    setMeasuredEdges(next);
+  }, [dagEdges]);
+
+  useLayoutEffect(() => {
+    recomputeEdgeGeometry();
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      recomputeEdgeGeometry();
+    });
+    observer.observe(canvas);
+    canvas.querySelectorAll<HTMLElement>("[data-task-key]").forEach((el) => {
+      observer.observe(el);
+    });
+
+    window.addEventListener("resize", recomputeEdgeGeometry);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", recomputeEdgeGeometry);
+    };
+  }, [recomputeEdgeGeometry, stages, configuringTaskId]);
 
   const ensureAgentProbed = (agentId: string) => {
     if (!agentId || probedByAgent[agentId]) return;
@@ -206,7 +452,8 @@ export default function TeamworkDagGraph({
       run.status === "failed");
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-background">
+    <div className="relative flex-1 min-h-0 flex flex-col bg-background">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-10 space-y-5">
       {/* Run summary bar */}
       <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3 text-xs">
         <div className="flex items-center gap-3 min-w-0">
@@ -403,308 +650,461 @@ export default function TeamworkDagGraph({
         </div>
       )}
 
-      {/* Stages */}
-      <div className="max-w-5xl mx-auto space-y-3">
-        {stages.map((stageTasks, stageIdx) => (
-          <div key={stageIdx} className="space-y-3">
-            <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
-              <span className="px-2 py-0.5 rounded-full border border-border bg-card/70 text-foreground">
-                Stage {stageIdx + 1}
-              </span>
-              {stageTasks.length > 1 && (
-                <span className="text-sky-400">
-                  {stageTasks.length} parallel tasks
-                </span>
-              )}
-              <div className="flex-1 h-px bg-border/60" />
-            </div>
-
-            <div
-              className={cn(
-                "grid gap-3",
-                stageTasks.length === 1
-                  ? "grid-cols-1 max-w-2xl"
-                  : stageTasks.length === 2
-                    ? "grid-cols-1 md:grid-cols-2"
-                    : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3",
-              )}
-            >
-              {stageTasks.map((task) => {
-                const roleMeta = getRoleVisualMeta(task.assigned_role);
-                const RoleIcon = roleMeta.Icon;
-                const isBlockedOrFailed =
-                  task.status === "blocked" || task.status === "failed";
-                const deps: string[] = (() => {
-                  try {
-                    return JSON.parse(task.depends_on_json);
-                  } catch {
-                    return [];
-                  }
-                })();
-                const tStats = stats?.byTask?.[task.id];
-                const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
-                const execMeta = resolveTaskExecutionMeta(
-                  task,
-                  run.config_json,
-                  agents,
-                );
-                const targetMeta = resolveTaskExecutionTarget(
-                  task,
-                  run.config_json,
-                  workerNodes,
-                );
-                const isConfiguring = configuringTaskId === task.id;
-                const isPending = task.status === "pending";
-                const isDoneOrSkipped =
-                  task.status === "completed" || task.status === "skipped";
-                const canConfigureOrRestart = run.status !== "cancelled";
-                const modelConfigOpt = resolveConfigOptionForCommand(
-                  "model",
-                  probedByAgent[draftAgentId] ?? [],
-                );
-
+      {/* Stages & Bezier SVG Canvas */}
+      <div ref={canvasRef} className="relative max-w-5xl mx-auto">
+        {measuredEdges.length > 0 && (
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+            style={{ zIndex: 0 }}
+          >
+            {measuredEdges.map((edge) => {
+              const targetAccent = getRolePromoAccent(edge.targetRole);
+              if (edge.state === "active") {
                 return (
-                  <div
-                    key={task.id}
-                    data-stage={stageIdx + 1}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setInspectedTaskId(task.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setInspectedTaskId(task.id);
-                      }
-                    }}
-                    className={cn(
-                      "rounded-xl border bg-card/60 p-3 text-xs space-y-2 cursor-pointer hover:border-border/90 hover:bg-card/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
-                      isTaskRunning(task.status)
-                        ? roleMeta.activeCardClass
-                        : "border-border/80",
+                  <g key={edge.id}>
+                    <path
+                      d={edge.d}
+                      fill="none"
+                      stroke={targetAccent.edgeStrokeHex}
+                      strokeOpacity={0.22}
+                      strokeWidth={6}
+                      strokeLinecap="round"
+                    />
+                    <path
+                      data-edge-from={edge.from}
+                      data-edge-to={edge.to}
+                      data-edge-state="active"
+                      d={edge.d}
+                      fill="none"
+                      stroke={targetAccent.edgeStrokeHex}
+                      strokeWidth={2}
+                      strokeDasharray="6 6"
+                      strokeLinecap="round"
+                      className="helix-dag-edge-flow"
+                    />
+                    {edge.hasGeometry && (
+                      <>
+                        <circle
+                          cx={edge.x1}
+                          cy={edge.y1}
+                          r={3}
+                          fill={targetAccent.edgeStrokeHex}
+                          fillOpacity={0.75}
+                        />
+                        <circle
+                          cx={edge.x2}
+                          cy={edge.y2}
+                          r={3}
+                          fill={targetAccent.edgeStrokeHex}
+                          fillOpacity={0.9}
+                        />
+                      </>
                     )}
-                  >
-                    {/* Top row */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={cn(
-                            "h-6 w-6 rounded-md border flex items-center justify-center shrink-0",
-                            roleMeta.iconBgClass,
-                          )}
-                        >
-                          <RoleIcon className="h-3.5 w-3.5" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-[11px] font-semibold text-primary">
+                  </g>
+                );
+              }
+              if (edge.state === "completed") {
+                return (
+                  <g key={edge.id}>
+                    <path
+                      data-edge-from={edge.from}
+                      data-edge-to={edge.to}
+                      data-edge-state="completed"
+                      d={edge.d}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeOpacity={0.55}
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                    />
+                    {edge.hasGeometry && (
+                      <>
+                        <circle
+                          cx={edge.x1}
+                          cy={edge.y1}
+                          r={2.5}
+                          fill="#10b981"
+                          fillOpacity={0.65}
+                        />
+                        <circle
+                          cx={edge.x2}
+                          cy={edge.y2}
+                          r={2.5}
+                          fill="#10b981"
+                          fillOpacity={0.65}
+                        />
+                      </>
+                    )}
+                  </g>
+                );
+              }
+              if (edge.state === "failed") {
+                return (
+                  <path
+                    key={edge.id}
+                    data-edge-from={edge.from}
+                    data-edge-to={edge.to}
+                    data-edge-state="failed"
+                    d={edge.d}
+                    fill="none"
+                    stroke="#ef4444"
+                    strokeOpacity={0.55}
+                    strokeWidth={1.75}
+                    strokeDasharray="4 4"
+                    strokeLinecap="round"
+                  />
+                );
+              }
+              return (
+                <path
+                  key={edge.id}
+                  data-edge-from={edge.from}
+                  data-edge-to={edge.to}
+                  data-edge-state="pending"
+                  d={edge.d}
+                  fill="none"
+                  stroke="#64748b"
+                  strokeOpacity={0.35}
+                  strokeWidth={1.5}
+                  strokeLinecap="round"
+                />
+              );
+            })}
+          </svg>
+        )}
+
+        <div className="relative z-10 space-y-12">
+          {stages.map((stageTasks, stageIdx) => (
+            <div key={stageIdx} className="space-y-4">
+              <div
+                data-testid="stage-divider"
+                className={cn(
+                  "flex items-center justify-center gap-2.5 w-full mx-auto text-[11px] font-medium text-muted-foreground",
+                  stageTasks.length === 1
+                    ? "max-w-[420px]"
+                    : stageTasks.length === 2
+                      ? "max-w-[780px]"
+                      : "max-w-full",
+                )}
+              >
+                <div className="h-px flex-1 bg-gradient-to-r from-transparent via-border/55 to-border/55" />
+                <div className="inline-flex items-center gap-2 shrink-0">
+                  <span className="px-2.5 py-0.5 rounded-full border border-border/60 bg-card/90 backdrop-blur-sm text-foreground/85 text-[10px] tracking-wide uppercase">
+                    Stage {stageIdx + 1}
+                  </span>
+                  {stageTasks.length > 1 && (
+                    <span className="text-[10px] text-sky-400 font-medium">
+                      {stageTasks.length} parallel tasks
+                    </span>
+                  )}
+                </div>
+                <div className="h-px flex-1 bg-gradient-to-l from-transparent via-border/55 to-border/55" />
+              </div>
+
+              <div className="flex flex-wrap justify-center gap-4">
+                {stageTasks.map((task) => {
+                  const roleMeta = getRoleVisualMeta(task.assigned_role);
+                  const roleAccent = getRolePromoAccent(task.assigned_role);
+                  const RoleIcon = roleMeta.Icon;
+                  const isBlockedOrFailed =
+                    task.status === "blocked" || task.status === "failed";
+                  const progressState = getCardProgressState(task.status);
+                  const tStats = stats?.byTask?.[task.id];
+                  const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
+                  const execMeta = resolveTaskExecutionMeta(
+                    task,
+                    run.config_json,
+                    agents,
+                  );
+                  const targetMeta = resolveTaskExecutionTarget(
+                    task,
+                    run.config_json,
+                    workerNodes,
+                  );
+                  const isConfiguring = configuringTaskId === task.id;
+                  const isPending = task.status === "pending";
+                  const isDoneOrSkipped =
+                    task.status === "completed" || task.status === "skipped";
+                  const canConfigureOrRestart = run.status !== "cancelled";
+                  const modelConfigOpt = resolveConfigOptionForCommand(
+                    "model",
+                    probedByAgent[draftAgentId] ?? [],
+                  );
+                  const agentReadout = execMeta.model
+                    ? `${execMeta.agentName} · ${execMeta.model}`
+                    : execMeta.agentName;
+
+                  return (
+                    <div
+                      key={task.id}
+                      data-stage={stageIdx + 1}
+                      data-task-key={task.task_key}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setInspectedTaskId(task.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setInspectedTaskId(task.id);
+                        }
+                      }}
+                      className={cn(
+                        "w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                        getCardFrameClass(task.status, roleAccent),
+                      )}
+                    >
+                      <div className="p-3.5 text-xs space-y-2.5 flex-1">
+                        {/* Header row: solid task-key chip + role label (with tooltip) | status pill */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              data-testid="task-key-chip"
+                              className={cn(
+                                "inline-flex items-center px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold tracking-tight shrink-0",
+                                roleAccent.keyChipClass,
+                              )}
+                            >
                               {task.task_key}
                             </span>
-                            <span className="font-semibold text-foreground truncate">
-                              {task.title}
-                            </span>
+                            <div className="relative group/role inline-flex items-center min-w-0">
+                              <span
+                                tabIndex={0}
+                                onClick={(e) => e.stopPropagation()}
+                                className={cn(
+                                  "inline-flex items-center gap-1 text-[11px] font-semibold cursor-default truncate",
+                                  roleAccent.roleTextClass,
+                                )}
+                              >
+                                <RoleIcon className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  {resolveRoleLabel(
+                                    task.assigned_role,
+                                    run.config_json,
+                                  )}
+                                </span>
+                              </span>
+                              <div
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100 transition-opacity absolute left-0 bottom-full mb-1.5 z-30 w-max max-w-[220px] rounded-lg border border-border bg-popover px-2.5 py-1.5 shadow-lg text-[10px] text-popover-foreground space-y-0.5"
+                              >
+                                <div className="font-semibold text-foreground">
+                                  {execMeta.agentName}
+                                </div>
+                                <div className="text-muted-foreground font-mono truncate">
+                                  Model:{" "}
+                                  {execMeta.model ?? "Default / Inherited"}
+                                </div>
+                                {execMeta.thinking && (
+                                  <div className="text-muted-foreground font-mono">
+                                    Thinking: {execMeta.thinking}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
                           </div>
+
+                          <span
+                            className={cn(
+                              "shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-2 py-0.5 rounded-full border",
+                              taskStatusPillClass(task.status),
+                            )}
+                          >
+                            {isTaskRunning(task.status) && (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
+                            )}
+                            {task.status === "completed" && (
+                              <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
+                            )}
+                            {isBlockedOrFailed && (
+                              <AlertTriangle className="h-2.5 w-2.5 text-destructive" />
+                            )}
+                            {task.status.replace("_", " ")}
+                          </span>
                         </div>
-                      </div>
 
-                      <span
-                        className={cn(
-                          "shrink-0 inline-flex items-center gap-1 text-[10px] uppercase font-medium px-1.5 py-0.5 rounded border",
-                          taskStatusPillClass(task.status),
-                        )}
-                      >
-                        {isTaskRunning(task.status) && (
-                          <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
-                        )}
-                        {task.status === "completed" && (
-                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
-                        )}
-                        {isBlockedOrFailed && (
-                          <AlertTriangle className="h-2.5 w-2.5 text-destructive" />
-                        )}
-                        {task.status.replace("_", " ")}
-                      </span>
-                    </div>
-
-                    {/* Description (2-line clamp; click card to open Task Inspector Modal) */}
-                    {task.description && (
-                      <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                        {task.description}
-                      </p>
-                    )}
-
-                    {/* Badges row */}
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <div className="relative group/role inline-flex">
-                        <span
-                          tabIndex={0}
-                          onClick={(e) => e.stopPropagation()}
-                          className={cn(
-                            "px-2 py-0.5 rounded-full border font-medium cursor-default",
-                            roleMeta.activePillClass,
-                          )}
-                        >
-                          {resolveRoleLabel(
-                            task.assigned_role,
-                            run.config_json,
-                          )}
-                        </span>
-                        <div
-                          role="tooltip"
-                          className="pointer-events-none opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100 transition-opacity absolute left-0 bottom-full mb-1.5 z-30 w-max max-w-[220px] rounded-lg border border-border bg-popover px-2.5 py-1.5 shadow-lg text-[10px] text-popover-foreground space-y-0.5"
-                        >
-                          <div className="font-semibold text-foreground">
-                            {execMeta.agentName}
+                        {/* Title + compact 2-line description */}
+                        <div className="space-y-1">
+                          <div className="text-[13px] font-semibold text-foreground leading-snug">
+                            {task.title}
                           </div>
-                          <div className="text-muted-foreground font-mono truncate">
-                            Model: {execMeta.model ?? "Default / Inherited"}
+                          {task.description && (
+                            <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                              {task.description}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Metadata & worktree row */}
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              data-testid="task-agent-readout"
+                              className="font-mono text-[10px] text-muted-foreground/90 truncate max-w-[230px]"
+                              title={
+                                !targetMeta.isRemote && targetMeta.osLabel
+                                  ? `${agentReadout} · ${targetMeta.osLabel}`
+                                  : agentReadout
+                              }
+                            >
+                              {agentReadout}
+                              {!targetMeta.isRemote && targetMeta.osLabel && (
+                                <span
+                                  data-testid="task-target-badge"
+                                  className="text-muted-foreground/75"
+                                >
+                                  {" · "}
+                                  {targetMeta.osLabel}
+                                </span>
+                              )}
+                            </span>
+                            {task.retry_count > 0 && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
+                                <RotateCcw className="h-2.5 w-2.5" />
+                                {task.status === "completed" ||
+                                task.status === "skipped"
+                                  ? `Reworked ×${task.retry_count}`
+                                  : `Retry ${formatRetryDisplay(task.retry_count, task.max_retries)}`}
+                              </span>
+                            )}
+                            {targetMeta.isRemote && (
+                              <span
+                                data-testid="task-target-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border font-medium border-sky-500/35 bg-sky-500/10 text-sky-400"
+                              >
+                                <Server className="h-2.5 w-2.5 shrink-0" />
+                                {targetMeta.nodeName
+                                  ? `${targetMeta.nodeName}${targetMeta.osLabel ? ` · ${targetMeta.osLabel}` : ""}`
+                                  : targetMeta.osLabel ?? "Remote"}
+                              </span>
+                            )}
                           </div>
-                          {execMeta.thinking && (
-                            <div className="text-muted-foreground font-mono">
-                              Thinking: {execMeta.thinking}
+
+                          {task.worktree_branch && (
+                            <div className="inline-flex items-center gap-1.5 ml-auto max-w-full">
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-400 font-mono text-[10px] max-w-[140px] truncate"
+                                title={task.worktree_branch}
+                              >
+                                <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">
+                                  {task.worktree_branch}
+                                </span>
+                              </span>
+                              {task.worktree_merged ? (
+                                <span className="text-emerald-500 font-medium shrink-0">
+                                  Merged
+                                </span>
+                              ) : task.status === "completed" ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-5 px-1.5 text-[10px] shrink-0"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onMergeWorktree(task.id);
+                                  }}
+                                >
+                                  <GitMerge className="h-2.5 w-2.5 mr-1" />
+                                  Merge
+                                </Button>
+                              ) : isTaskRunning(task.status) ? (
+                                <span className="text-muted-foreground/80 shrink-0">
+                                  active branch
+                                </span>
+                              ) : null}
                             </div>
                           )}
                         </div>
-                      </div>
-                      {task.retry_count > 0 && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-medium">
-                          <RotateCcw className="h-2.5 w-2.5" />
-                          {task.status === "completed" ||
-                          task.status === "skipped"
-                            ? `Reworked ×${task.retry_count}`
-                            : `Retry ${formatRetryDisplay(task.retry_count, task.max_retries)}`}
-                        </span>
-                      )}
-                      {(targetMeta.isRemote || targetMeta.osLabel) && (
-                        <span
-                          data-testid="task-target-badge"
-                          className={cn(
-                            "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border font-medium",
-                            targetMeta.isRemote
-                              ? "border-sky-500/35 bg-sky-500/10 text-sky-400"
-                              : "border-border/80 bg-muted/40 text-muted-foreground",
-                          )}
-                        >
-                          <Server className="h-2.5 w-2.5 shrink-0" />
-                          {targetMeta.nodeName
-                            ? `${targetMeta.nodeName}${targetMeta.osLabel ? ` · ${targetMeta.osLabel}` : ""}`
-                            : targetMeta.osLabel ?? "Remote"}
-                        </span>
-                      )}
-                      {deps.map((d) => (
-                        <span
-                          key={d}
-                          className="px-1.5 py-0.5 rounded border border-border text-muted-foreground"
-                        >
-                          after {d}
-                        </span>
-                      ))}
-                    </div>
 
-                    {/* Telemetry footer row (Watch/View action aligned opposite telemetry) */}
-                    {((tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
-                      task.worker_session_id ||
-                      canConfigureOrRestart) && (
-                      <div className="flex items-center justify-between gap-1.5 text-[10px]">
-                        {tStats && (tStats.totalTokens > 0 || tMs > 0) ? (
-                          <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono tabular-nums">
-                            {tStats.totalTokens > 0
-                              ? `${formatCompactTokens(tStats.totalTokens)} tok`
-                              : ""}
-                            {tStats.totalTokens > 0 && tMs > 0 ? " · " : ""}
-                            {tMs > 0 ? formatStatDuration(tMs) : ""}
-                          </span>
-                        ) : (
-                          <span aria-hidden="true" />
-                        )}
-                        <div className="flex items-center gap-1.5">
-                          {canConfigureOrRestart && (
-                            <button
-                              type="button"
-                              aria-label={`Configure ${task.task_key}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openTaskConfigurator(task);
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                              title={
-                                isTaskRunning(task.status)
-                                  ? "Change agent/model & restart task"
-                                  : isPending
-                                    ? "Change agent/model before this step runs"
-                                    : isDoneOrSkipped
-                                      ? "Change agent/model (save or re-run)"
-                                      : "Change agent/model & retry task"
-                              }
-                            >
-                              <SlidersHorizontal className="h-2.5 w-2.5" />
-                              <span>Switch</span>
-                            </button>
-                          )}
-                          {task.worker_session_id && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onInspectWorker(task.id);
-                              }}
-                              className={cn(
-                                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
-                                isTaskRunning(task.status)
-                                  ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
-                                  : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
-                              )}
-                            >
-                              <Eye className="h-2.5 w-2.5" />
-                              <span>
-                                {isTaskRunning(task.status)
-                                  ? "Watch Live"
-                                  : "View Output"}
+                        {task.rework_feedback &&
+                          task.status !== "completed" &&
+                          task.status !== "skipped" && (
+                            <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-200">
+                              <span className="min-w-0 flex-1 line-clamp-2 leading-snug">
+                                {task.rework_feedback}
                               </span>
-                            </button>
+                              {task.worker_session_id && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onInspectWorker(task.id);
+                                  }}
+                                  className="shrink-0 text-[10px] font-medium text-amber-300 hover:text-amber-100 hover:underline underline-offset-2 transition-colors"
+                                >
+                                  See log ›
+                                </button>
+                              )}
+                            </div>
                           )}
-                        </div>
-                      </div>
-                    )}
 
-                    {task.worktree_branch && (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px]">
-                        <span className="inline-flex items-center gap-1 font-mono text-muted-foreground truncate">
-                          <GitBranch className="h-3 w-3 shrink-0" />
-                          {task.worktree_branch}
-                        </span>
-                        {task.worktree_merged ? (
-                          <span className="text-emerald-500 font-medium">
-                            Merged
-                          </span>
-                        ) : task.status === "completed" ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            className="h-5 px-1.5 text-[10px]"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onMergeWorktree(task.id);
-                            }}
-                          >
-                            <GitMerge className="h-2.5 w-2.5 mr-1" />
-                            Merge
-                          </Button>
-                        ) : isTaskRunning(task.status) ? (
-                          <span className="text-muted-foreground/80">
-                            active branch
-                          </span>
-                        ) : null}
-                      </div>
-                    )}
-
-                    {task.rework_feedback &&
-                      task.status !== "completed" &&
-                      task.status !== "skipped" && (
-                        <div className="rounded bg-amber-500/10 border border-amber-500/20 px-2 py-1 text-[11px] text-amber-200 line-clamp-2">
-                          {task.rework_feedback}
-                        </div>
-                      )}
+                        {/* Telemetry & actions footer */}
+                        {((tStats && (tStats.totalTokens > 0 || tMs > 0)) ||
+                          task.worker_session_id ||
+                          canConfigureOrRestart) && (
+                          <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-border/40 text-[10px]">
+                            {tStats && (tStats.totalTokens > 0 || tMs > 0) ? (
+                              <span className="text-muted-foreground/85 font-mono tabular-nums">
+                                {tStats.totalTokens > 0
+                                  ? `${formatCompactTokens(tStats.totalTokens)} tok`
+                                  : ""}
+                                {tStats.totalTokens > 0 && tMs > 0 ? " · " : ""}
+                                {tMs > 0 ? formatStatDuration(tMs) : ""}
+                              </span>
+                            ) : (
+                              <span aria-hidden="true" />
+                            )}
+                            <div className="flex items-center gap-1.5">
+                              {canConfigureOrRestart && (
+                                <button
+                                  type="button"
+                                  aria-label={`Configure ${task.task_key}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openTaskConfigurator(task);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                                  title={
+                                    isTaskRunning(task.status)
+                                      ? "Change agent/model & restart task"
+                                      : isPending
+                                        ? "Change agent/model before this step runs"
+                                        : isDoneOrSkipped
+                                          ? "Change agent/model (save or re-run)"
+                                          : "Change agent/model & retry task"
+                                  }
+                                >
+                                  <SlidersHorizontal className="h-2.5 w-2.5" />
+                                  <span>Switch</span>
+                                </button>
+                              )}
+                              {task.worker_session_id && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onInspectWorker(task.id);
+                                  }}
+                                  className={cn(
+                                    "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors",
+                                    isTaskRunning(task.status)
+                                      ? "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
+                                      : "border-border/70 text-muted-foreground hover:text-foreground hover:bg-accent",
+                                  )}
+                                >
+                                  <Eye className="h-2.5 w-2.5" />
+                                  <span>
+                                    {isTaskRunning(task.status)
+                                      ? "Watch Live"
+                                      : "View Output"}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
 
                     {isConfiguring && (
                       <div
@@ -965,18 +1365,39 @@ export default function TeamworkDagGraph({
                         </Button>
                       </div>
                     )}
-                  </div>
-                );
-              })}
-            </div>
+                      </div>
 
-            {stageIdx < stages.length - 1 && (
-              <div className="flex justify-center py-0.5">
-                <ArrowDown className="h-4 w-4 text-muted-foreground/50" />
+                      {/* Full-width bottom progress bar */}
+                      <div
+                        data-testid="task-progress-bar"
+                        data-progress-state={progressState}
+                        className="relative h-1 w-full bg-muted/40 overflow-hidden rounded-b-[15px]"
+                      >
+                        {progressState === "completed" && (
+                          <div className="h-full w-full bg-emerald-500 transition-all duration-300" />
+                        )}
+                        {progressState === "in_progress" && (
+                          <div
+                            className={cn(
+                              "h-full w-2/5 rounded-full helix-dag-progress-indeterminate",
+                              task.status === "rework" ||
+                                task.status === "needs_rework"
+                                ? "bg-amber-400"
+                                : roleAccent.progressBarClass,
+                            )}
+                          />
+                        )}
+                        {progressState === "failed" && (
+                          <div className="h-full w-full bg-red-500/85" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            )}
-          </div>
-        ))}
+            </div>
+          ))}
+        </div>
       </div>
       {inspectedTask && (
         <TeamworkTaskModal
@@ -997,6 +1418,12 @@ export default function TeamworkDagGraph({
           }}
         />
       )}
+      </div>
+      <div
+        aria-hidden="true"
+        data-testid="dag-bottom-fade"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-background via-background/75 to-transparent z-20"
+      />
     </div>
   );
 }

@@ -139,8 +139,17 @@ fn parse_generated_theme_accepts_3_digit_hex_hsl_and_lenient_top_level() {
         result.tokens.get("card").map(String::as_str),
         Some("220 15% 10%")
     );
-    // Missing tokens filled from Nord dark fallback with warning
+    // Missing tokens filled from Tron Grid dark fallback with warning
     assert_eq!(result.tokens.len(), 21);
+    assert_eq!(
+        result.tokens.get("code-bg").map(String::as_str),
+        Some("220 60% 3.9%")
+    );
+    assert!(helix_core::theme_ai::is_valid_preset_id("tron-grid"));
+    assert_eq!(
+        helix_core::theme_ai::default_preset_for_polarity("dark"),
+        "tron-grid"
+    );
     assert!(
         result
             .warnings

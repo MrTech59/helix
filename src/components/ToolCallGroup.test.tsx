@@ -339,4 +339,157 @@ describe("ToolCallGroup", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders a pruned single tool call with subtle badge and informative notice when expanded", async () => {
+    const user = userEvent.setup();
+    render(
+      <StatefulToolCallGroup
+        items={[
+          {
+            key: "tc-pruned",
+            toolCall: {
+              toolCallId: "tc-pruned",
+              name: "run_command",
+              title: "cargo test",
+              kind: "execute",
+              status: "completed",
+              pruned: true,
+            },
+          },
+        ]}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: /run_command: cargo test/i });
+    expect(btn).toBeInTheDocument();
+    expect(screen.getByText("Pruned")).toBeInTheDocument();
+    expect(screen.getByText("completed")).toBeInTheDocument();
+
+    await user.click(btn);
+    expect(
+      screen.getByText(
+        /Raw input and output payloads were pruned to save storage space/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No additional details recorded/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders a group of pruned tool calls with summary indicator and per-item notices", async () => {
+    const user = userEvent.setup();
+    render(
+      <StatefulToolCallGroup
+        items={[
+          {
+            key: "tc-1",
+            toolCall: {
+              toolCallId: "tc-1",
+              name: "read_file",
+              title: "src/main.rs",
+              kind: "read",
+              status: "completed",
+              pruned: true,
+            },
+          },
+          {
+            key: "tc-2",
+            toolCall: {
+              toolCallId: "tc-2",
+              name: "run_command",
+              title: "npm test",
+              kind: "execute",
+              status: "completed",
+              pruned: true,
+            },
+          },
+        ]}
+      />,
+    );
+
+    const groupBtn = screen.getByRole("button", { name: /Used 2 tools/i });
+    expect(screen.getByText("pruned")).toBeInTheDocument();
+
+    await user.click(groupBtn);
+    const firstRow = screen.getByRole("button", {
+      name: /read_file: src\/main\.rs/i,
+    });
+    await user.click(firstRow);
+    expect(
+      screen.getByText(
+        /Raw input and output payloads were pruned to save storage space/i,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("renders size-truncated tool payloads cleanly without raw truncation markers", async () => {
+    const user = userEvent.setup();
+    render(
+      <StatefulToolCallGroup
+        items={[
+          {
+            key: "tc-trunc",
+            toolCall: {
+              toolCallId: "tc-trunc",
+              name: "run_command",
+              title: "cargo test --workspace\n... [truncated]",
+              kind: "execute",
+              status: "completed",
+              command: "cargo test --workspace --all-targets\n... [truncated]",
+              output: "running 42 tests\ntest ok\n... [truncated]",
+            },
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Truncated")).toBeInTheDocument();
+    const btn = screen.getByRole("button", {
+      name: /run_command: cargo test --workspace…/i,
+    });
+    await user.click(btn);
+
+    expect(
+      screen.getByText("cargo test --workspace --all-targets"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/running 42 tests/)).toBeInTheDocument();
+    expect(screen.queryByText(/\.\.\. \[truncated\]/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Input was truncated to stay within storage limits/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Output was truncated to stay within storage limits/i),
+    ).toBeInTheDocument();
+  });
+
+  it("handles fully omitted truncated output marker without rendering an empty pre block", async () => {
+    const user = userEvent.setup();
+    render(
+      <StatefulToolCallGroup
+        items={[
+          {
+            key: "tc-omitted",
+            toolCall: {
+              toolCallId: "tc-omitted",
+              name: "read_file",
+              title: "huge.log",
+              kind: "read",
+              status: "completed",
+              output: "... [truncated]",
+            },
+          },
+        ]}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: /read_file: huge\.log/i }),
+    );
+    expect(
+      screen.getByText(
+        /Output payload was omitted because it exceeded storage limits/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("... [truncated]")).not.toBeInTheDocument();
+  });
 });

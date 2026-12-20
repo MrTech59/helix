@@ -10,7 +10,55 @@ use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::db::Db;
-use crate::models::{SecretMetadata, SecretStoreInfo};
+use crate::models::{SecretMetadata, SecretStoreInfo, SecretsAccessConfig};
+
+pub const SECRETS_ACCESS_CONFIG_KEY: &str = "secrets_access_config";
+
+pub async fn load_secrets_access_config(db: &Db) -> SecretsAccessConfig {
+    let row: Option<(String,)> = query_as("SELECT value FROM app_settings WHERE key = ?")
+        .bind(SECRETS_ACCESS_CONFIG_KEY)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    match row {
+        Some((raw,)) => serde_json::from_str::<SecretsAccessConfig>(&raw).unwrap_or_default(),
+        None => SecretsAccessConfig::default(),
+    }
+}
+
+pub async fn save_secrets_access_config(
+    db: &Db,
+    config: SecretsAccessConfig,
+) -> Result<SecretsAccessConfig, String> {
+    let serialized = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(SECRETS_ACCESS_CONFIG_KEY)
+    .bind(&serialized)
+    .bind(&now)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+pub fn resolve_secrets_access_enabled(
+    global_cfg: &SecretsAccessConfig,
+    project_mode: Option<&str>,
+) -> bool {
+    match project_mode.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("enabled") => true,
+        Some("disabled") => false,
+        _ => global_cfg.enabled,
+    }
+}
+
+pub fn secret_permission_tool_key(canonical_name: &str) -> String {
+    format!("secret:{}", canonical_name)
+}
 
 const KEYRING_SERVICE: &str = "helix-acp";
 const KEYRING_ACCOUNT: &str = "master-key";
@@ -357,12 +405,42 @@ impl SecretStore {
     }
 
     pub async fn delete_secret(&self, db: &Db, id: &str) -> Result<(), String> {
+        let existing: Option<(String,)> = query_as("SELECT name FROM secrets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+
         query("DELETE FROM secrets WHERE id = ?")
             .bind(id)
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
+
+        if let Some((name,)) = existing {
+            let tool_key = secret_permission_tool_key(&name);
+            query("DELETE FROM permission_rules WHERE tool_name = ? COLLATE NOCASE")
+                .bind(&tool_key)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
         Ok(())
+    }
+
+    pub async fn get_secret_metadata_by_name(
+        &self,
+        db: &Db,
+        name: &str,
+    ) -> Result<Option<SecretMetadata>, String> {
+        query_as::<_, SecretMetadata>(
+            "SELECT id, name, description, created_at, updated_at FROM secrets WHERE name = ? COLLATE NOCASE",
+        )
+        .bind(name.trim())
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())
     }
 
     pub async fn get_secret_value_by_name(

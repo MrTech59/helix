@@ -267,6 +267,24 @@ pub async fn update_session_agent(
 }
 
 #[tauri::command]
+pub async fn update_session_project(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    id: String,
+    project_id: Option<String>,
+    apply_project_default_agent: Option<bool>,
+) -> Result<Session, String> {
+    service::update_session_project(
+        &db,
+        &acp_manager,
+        id,
+        project_id,
+        apply_project_default_agent.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn delete_session(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
@@ -339,6 +357,67 @@ pub async fn cleanup_attachments(
     max_age_days: Option<u32>,
 ) -> Result<helix_core::attachments::AttachmentCleanupStats, String> {
     service::cleanup_attachments(&db, &acp, max_age_days).await
+}
+
+// Storage & retention
+#[tauri::command]
+pub async fn get_storage_stats(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::storage::StorageStats, String> {
+    service::get_storage_stats(&db, &acp).await
+}
+
+#[tauri::command]
+pub async fn preview_storage_cleanup(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    request: helix_core::storage::StorageCleanupRequest,
+) -> Result<helix_core::storage::StorageCleanupPreview, String> {
+    service::preview_storage_cleanup(&db, &acp, request).await
+}
+
+#[tauri::command]
+pub async fn run_storage_cleanup(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+    request: helix_core::storage::StorageCleanupRequest,
+) -> Result<helix_core::storage::StorageCleanupResult, String> {
+    service::execute_storage_cleanup(&db, &acp, request).await
+}
+
+#[tauri::command]
+pub async fn compact_database(
+    db: State<'_, Db>,
+    acp: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::storage::StorageCleanupResult, String> {
+    service::execute_storage_cleanup(
+        &db,
+        &acp,
+        helix_core::storage::StorageCleanupRequest {
+            operation: helix_core::storage::StorageCleanupOperation::CompactDatabase,
+            older_than_days: None,
+            session_id: None,
+            project_id: None,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_storage_retention_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::storage::AutoRetentionConfig, String> {
+    Ok(service::get_storage_retention_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_storage_retention_config(
+    db: State<'_, Db>,
+    enabled: bool,
+    retention_days: u32,
+) -> Result<helix_core::storage::AutoRetentionConfig, String> {
+    service::update_storage_retention_config(&db, enabled, retention_days).await
 }
 
 #[tauri::command]
@@ -805,6 +884,21 @@ pub async fn get_secret_store_info(
 }
 
 #[tauri::command]
+pub async fn get_secrets_access_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::models::SecretsAccessConfig, String> {
+    Ok(service::get_secrets_access_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn save_secrets_access_config(
+    db: State<'_, Db>,
+    config: helix_core::models::SecretsAccessConfig,
+) -> Result<helix_core::models::SecretsAccessConfig, String> {
+    service::save_secrets_access_config(&db, config).await
+}
+
+#[tauri::command]
 pub async fn update_project_mcp_servers(
     db: State<'_, Db>,
     project_id: String,
@@ -821,6 +915,15 @@ pub async fn update_project_memory(
     memory_bank_id: Option<String>,
 ) -> Result<helix_core::models::Project, String> {
     service::update_project_memory(&db, project_id, memory_provider, memory_bank_id).await
+}
+
+#[tauri::command]
+pub async fn update_project_secrets_access(
+    db: State<'_, Db>,
+    project_id: String,
+    secrets_access_mode: Option<String>,
+) -> Result<helix_core::models::Project, String> {
+    service::update_project_secrets_access(&db, project_id, secrets_access_mode).await
 }
 
 #[tauri::command]
@@ -1514,6 +1617,13 @@ pub async fn list_permission_rules(
 }
 
 #[tauri::command]
+pub async fn list_secret_permission_rules(
+    db: State<'_, Db>,
+) -> Result<Vec<PermissionRule>, String> {
+    service::list_secret_permission_rules(&db).await
+}
+
+#[tauri::command]
 pub async fn delete_permission_rule(db: State<'_, Db>, id: String) -> Result<(), String> {
     service::delete_permission_rule(&db, id).await
 }
@@ -1550,10 +1660,17 @@ pub async fn list_session_workspace_files(
 #[tauri::command]
 pub async fn read_session_workspace_file(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     path: String,
 ) -> Result<helix_core::service::WorkspaceFileContent, String> {
-    service::read_session_workspace_file(&db, session_id, path).await
+    service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1572,10 +1689,17 @@ pub async fn reveal_session_workspace_file(
 #[tauri::command]
 pub async fn read_session_workspace_file_for_download(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     path: String,
 ) -> Result<service::WorkspaceFileDownload, String> {
-    service::read_session_workspace_file_for_download(&db, session_id, path).await
+    service::read_session_workspace_file_for_download_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1590,6 +1714,7 @@ pub fn open_file_in_default_app(app: AppHandle, path: String) -> Result<(), Stri
 pub async fn download_session_workspace_file(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     path: String,
 ) -> Result<service::SavedDownloadResult, String> {
@@ -1597,7 +1722,14 @@ pub async fn download_session_workspace_file(
         .path()
         .download_dir()
         .map_err(|e| format!("Failed to locate Downloads folder: {}", e))?;
-    service::save_session_workspace_file_to_dir(&db, session_id, path, &downloads_dir).await
+    service::save_session_workspace_file_to_dir_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+        &downloads_dir,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2065,6 +2197,15 @@ pub async fn get_project_git_branches(
     project_id: String,
 ) -> Result<helix_core::source_control::ProjectGitBranches, String> {
     service::get_project_git_branches(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn checkout_project_git_branch(
+    db: State<'_, Db>,
+    project_id: String,
+    branch: String,
+) -> Result<helix_core::source_control::ProjectGitBranches, String> {
+    service::checkout_project_git_branch(&db, project_id, branch).await
 }
 
 #[tauri::command]
@@ -2645,6 +2786,7 @@ pub async fn open_session_window(
         .min_inner_size(480.0, 420.0)
         .decorations(false)
         .resizable(true)
+        .disable_drag_drop_handler()
         .build()
         .map_err(|e| format!("Failed to open session window: {}", e))?;
 

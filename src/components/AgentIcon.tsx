@@ -49,7 +49,7 @@ export function resolveAgentBrand(
     if (pid === "devin-cli" || pid === "devin-desktop" || pid === "devin-cloud") return "devin";
     if (pid === "opencode") return "opencode";
     if (pid.startsWith("hermes")) return "hermes";
-    if (pid === "omp") return "generic";
+    if (pid === "omp" || pid === "jcode") return "generic";
   }
 
   if (!agent) return "generic";

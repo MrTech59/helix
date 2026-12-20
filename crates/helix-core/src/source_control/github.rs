@@ -750,6 +750,8 @@ impl PullRequestProvider for GitHubClient {
                     added,
                     removed,
                     diff,
+                    pruned: None,
+                    diff_omitted_reason: None,
                 });
             }
         }

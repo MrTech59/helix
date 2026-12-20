@@ -65,6 +65,7 @@ pub fn platform_extra_tool_dirs() -> Vec<PathBuf> {
             dirs.push(local_app.join("Programs").join("opencode"));
             dirs.push(local_app.join("Programs").join("hermes"));
             dirs.push(local_app.join("Programs").join("Antigravity").join("bin"));
+            dirs.push(local_app.join("jcode").join("bin"));
             dirs.push(local_app.join("Volta").join("bin"));
             dirs.push(local_app.join("fnm_multishells"));
         }
@@ -94,6 +95,7 @@ pub fn platform_extra_tool_dirs() -> Vec<PathBuf> {
             dirs.push(h.join(".local").join("share").join("pnpm"));
             dirs.push(h.join(".yarn").join("bin"));
             dirs.push(h.join(".antigravity").join("bin"));
+            dirs.push(h.join(".jcode").join("bin"));
         }
     }
 
@@ -378,6 +380,7 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
     let binary_candidates: &[&str] = match preset_id {
         "antigravity" => &["agy"],
         "omp" => &["omp"],
+        "jcode" => &["jcode"],
         "opencode" => &["opencode"],
         "hermes" => &["hermes"],
         "devin-cli" => &["devin"],
@@ -533,6 +536,16 @@ const PRESET_SCAN_SPECS: &[PresetScanSpec] = &[
         preset_id: "omp",
         label: "Oh My Pi (OMP)",
         binary: "omp",
+        args: &["acp"],
+        npx_package: None,
+        companion_cli: None,
+        auth_hint: Some("cli_login"),
+        check_app_bundle: false,
+    },
+    PresetScanSpec {
+        preset_id: "jcode",
+        label: "Jcode",
+        binary: "jcode",
         args: &["acp"],
         npx_package: None,
         companion_cli: None,

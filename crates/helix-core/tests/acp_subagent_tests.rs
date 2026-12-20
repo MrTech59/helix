@@ -927,6 +927,7 @@ fn finalize_turn_subagents_and_tool_calls_closes_non_terminal_entries_except_ask
             kind: None,
             command: None,
             output: None,
+            pruned: None,
         },
         PersistedToolCall {
             tool_call_id: "tc-ask".to_string(),
@@ -936,6 +937,7 @@ fn finalize_turn_subagents_and_tool_calls_closes_non_terminal_entries_except_ask
             kind: None,
             command: None,
             output: None,
+            pruned: None,
         },
     ];
     let finalized_calls = finalize_turn_tool_calls(&mut calls, "completed");

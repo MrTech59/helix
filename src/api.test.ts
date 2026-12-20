@@ -595,6 +595,29 @@ describe("api Tauri invoke wrappers", () => {
 
     await api.getSecretStoreInfo();
     expect(mockedInvoke).toHaveBeenCalledWith("get_secret_store_info");
+
+    await api.getSecretsAccessConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_secrets_access_config");
+
+    await api.saveSecretsAccessConfig({ enabled: true });
+    expect(mockedInvoke).toHaveBeenCalledWith("save_secrets_access_config", {
+      config: { enabled: true },
+    });
+
+    await api.updateProjectSecretsAccess("p1", "enabled");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_secrets_access", {
+      projectId: "p1",
+      secretsAccessMode: "enabled",
+    });
+
+    await api.updateProjectSecretsAccess("p1", null);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_project_secrets_access", {
+      projectId: "p1",
+      secretsAccessMode: null,
+    });
+
+    await api.listSecretPermissionRules();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_secret_permission_rules");
   });
 
   it("uses camelCase keys for app control config and response commands", async () => {
@@ -880,5 +903,49 @@ describe("api Tauri invoke wrappers", () => {
       mode: "fresh",
       summaryOverride: null,
     });
+  });
+
+  it("uses camelCase keys for storage management commands", async () => {
+    await api.getStorageStats();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_storage_stats");
+
+    await api.previewStorageCleanup({
+      operation: "prune_tool_payloads",
+      olderThanDays: 30,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("preview_storage_cleanup", {
+      request: {
+        operation: "prune_tool_payloads",
+        olderThanDays: 30,
+      },
+    });
+
+    await api.runStorageCleanup({
+      operation: "delete_old_sessions",
+      olderThanDays: 90,
+      projectId: "proj-1",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("run_storage_cleanup", {
+      request: {
+        operation: "delete_old_sessions",
+        olderThanDays: 90,
+        projectId: "proj-1",
+      },
+    });
+
+    await api.compactDatabase();
+    expect(mockedInvoke).toHaveBeenCalledWith("compact_database");
+
+    await api.getStorageRetentionConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_storage_retention_config");
+
+    await api.updateStorageRetentionConfig(true, 30);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_storage_retention_config",
+      {
+        enabled: true,
+        retentionDays: 30,
+      },
+    );
   });
 });

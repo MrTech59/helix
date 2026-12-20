@@ -384,6 +384,58 @@ describe("TeamworkMissionCard", () => {
     expect(screen.queryByText("deliverable-5.md")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "+2 more" })).toBeInTheDocument();
   });
+
+  it("renders Open DAG button when onOpenDag is provided, invokes it on click, and applies cohesive header button chrome", () => {
+    const onOpenDag = vi.fn();
+    const { rerender } = render(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "running" }}
+        tasks={baseTasks}
+        isBoardOpen={false}
+        onOpenBoard={vi.fn()}
+        onOpenDag={onOpenDag}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const openDagBtn = screen.getByRole("button", { name: /open dag/i });
+    expect(openDagBtn).toBeInTheDocument();
+    expect(openDagBtn.className).toContain("rounded-lg");
+    expect(openDagBtn.className).toContain("border-violet-500/35");
+    expect(openDagBtn.className).toContain("text-violet-300");
+
+    fireEvent.click(openDagBtn);
+    expect(onOpenDag).toHaveBeenCalledTimes(1);
+
+    const openBoardBtn = screen.getByRole("button", { name: /open board/i });
+    expect(openBoardBtn.className).toContain("rounded-lg");
+    expect(openBoardBtn.className).toContain("border-border/80");
+
+    const cancelBtn = screen.getByRole("button", { name: /cancel/i });
+    expect(cancelBtn.className).toContain("rounded-lg");
+    expect(cancelBtn.className).toContain("border-red-500/30");
+    expect(cancelBtn.className).toContain("text-red-400");
+
+    // When board is open and onOpenDag is omitted
+    rerender(
+      <TeamworkMissionCard
+        run={{ ...baseRun, status: "running" }}
+        tasks={baseTasks}
+        isBoardOpen={true}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /open dag/i })).toBeNull();
+    const closeBoardBtn = screen.getByRole("button", { name: /close board/i });
+    expect(closeBoardBtn.className).toContain("border-primary/40");
+    expect(closeBoardBtn.className).toContain("text-primary");
+  });
 });
 
 describe("computeTeamworkCardInsertIndex", () => {

@@ -554,6 +554,34 @@ describe("AgentConnectionPanel", () => {
     );
   });
 
+  it("creates Jcode preset using jcode acp directly", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createAgentConnection).mockResolvedValue({
+      ...secondaryAgent,
+      id: "jcode-1",
+      name: "Jcode",
+      config: JSON.stringify({ command: "jcode", args: ["acp"] }, null, 2),
+    });
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+    await user.click(screen.getByRole("button", { name: "More presets" }));
+    await user.click(screen.getByRole("button", { name: "+ Jcode" }));
+    expect(screen.getByPlaceholderText("Agent name")).toHaveValue("Jcode");
+
+    await user.click(screen.getByRole("button", { name: "Add agent" }));
+    expect(api.createAgentConnection).toHaveBeenCalledWith(
+      "Jcode",
+      "stdio",
+      JSON.stringify({ command: "jcode", args: ["acp"] }, null, 2),
+    );
+  });
+
   it("opens Add/Edit Agent modal on demand and closes with Cancel or Escape", async () => {
     const user = userEvent.setup();
     render(<AgentConnectionPanel embedded onClose={vi.fn()} />);

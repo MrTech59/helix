@@ -20,6 +20,7 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         memory_provider: None,
         memory_bank_id: None,
         enabled_mcp_server_ids: "[]".to_string(),
+        secrets_access_mode: None,
         created_at: now,
         updated_at: now,
     }

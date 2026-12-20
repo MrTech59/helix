@@ -6,6 +6,7 @@ import "./index.css";
 import { applyThemeToDocument, loadAppearance, loadCustomThemes } from "./themes";
 import { registerPwaServiceWorker } from "./pwa";
 import { startPerfMonitor } from "./utils/perfMonitor";
+import { installWindowFileDropGuard } from "./utils/fileDrop";
 
 // Apply the persisted theme (including custom themes) synchronously before first paint (FOUC prevention).
 const initialCustomThemes = loadCustomThemes();
@@ -15,6 +16,7 @@ applyThemeToDocument(loadAppearance(initialCustomThemes), {
 
 startPerfMonitor();
 registerPwaServiceWorker();
+installWindowFileDropGuard();
 
 const detachedSessionId =
   typeof window !== "undefined"

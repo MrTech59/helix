@@ -381,3 +381,20 @@ async fn credentials_auth_flow_stores_encrypted_secret_and_updates_agent_env() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn list_auth_methods_for_jcode_includes_verify_terminal_and_api_key() {
+    let conn = AgentConnection {
+        id: "jcode-test".to_string(),
+        name: "Jcode".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"jcode","args":["acp"]}"#.to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+    };
+
+    let methods = list_auth_methods_for_agent(&conn).await;
+    let ids: Vec<&str> = methods.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["acp-verify", "jcode-terminal", "generic-api-key"]);
+}

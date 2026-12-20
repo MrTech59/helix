@@ -70,12 +70,18 @@ vi.mock("../api", () => ({
   nativeBrowserSetBounds: vi.fn().mockResolvedValue(undefined),
   cancelPrompt: vi.fn(),
   checkSessionAgentAuth: vi.fn(),
+  checkoutProjectGitBranch: vi.fn(),
   commitSessionChanges: vi.fn(),
   connectAcpSession: vi.fn(),
   createMessage: vi.fn(),
   createPullRequest: vi.fn(),
   createSessionWorktree: vi.fn(),
   getProject: vi.fn(),
+  getProjectGitBranches: vi.fn().mockResolvedValue({
+    currentBranch: null,
+    defaultBranch: null,
+    branches: [],
+  }),
   getProjectSourceControl: vi.fn().mockResolvedValue(null),
   generateSessionHandoffSummary: vi.fn(),
   getIssue: vi.fn(),
@@ -3491,6 +3497,211 @@ describe("SessionView", () => {
     expect(chatTab).toHaveAttribute("aria-selected", "false");
   });
 
+  it("switches to the DAG view and closes the board drawer when clicking Open DAG on TeamworkMissionCard", async () => {
+    const user = userEvent.setup();
+
+    const completedRun = {
+      id: "tw-run-open-dag",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "completed" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      completedRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: completedRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const openBoardBtn = await screen.findByRole("button", {
+      name: /open board/i,
+    });
+    await user.click(openBoardBtn);
+    expect(
+      await screen.findByRole("complementary", { name: "Teamwork drawer" }),
+    ).toBeInTheDocument();
+
+    const openDagBtn = screen.getByRole("button", { name: /open dag/i });
+    await user.click(openDagBtn);
+
+    const tablist = screen.getByRole("tablist", { name: "Session views" });
+    const dagTab = within(tablist).getByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("scrolls chat to the bottom when submitting a Teamwork prompt with existing history", async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValueOnce([
+      {
+        id: "m-hist-1",
+        session_id: "s1",
+        role: "user",
+        content: "Earlier question",
+        created_at: "2026-12-14T00:00:00Z",
+      },
+      {
+        id: "m-hist-2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Earlier answer",
+        created_at: "2026-12-14T00:01:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      id: "tw-run-scroll",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Plan and build feature",
+      status: "planning",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:02:00Z",
+      updated_at: "2026-12-14T00:02:00Z",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        initialTeamwork={true}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+
+    const readingCol = screen.getByTestId("reading-column");
+    const viewport = readingCol.parentElement?.parentElement as HTMLDivElement;
+    let currentScrollTop = 100;
+    Object.defineProperty(viewport, "scrollHeight", {
+      value: 1800,
+      configurable: true,
+    });
+    Object.defineProperty(viewport, "clientHeight", {
+      value: 500,
+      configurable: true,
+    });
+    Object.defineProperty(viewport, "scrollTop", {
+      get: () => currentScrollTop,
+      set: (val: number) => {
+        currentScrollTop = val;
+      },
+      configurable: true,
+    });
+    fireEvent.scroll(viewport);
+    expect(currentScrollTop).toBe(100);
+
+    const composer = screen.getByPlaceholderText(
+      "Describe a complex task for the team to coordinate on...",
+    );
+    await user.type(composer, "Plan and build feature");
+    await user.click(screen.getByRole("button", { name: "Launch Team" }));
+
+    expect(
+      await screen.findByLabelText("Agent teamwork mission"),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(currentScrollTop).toBe(1800);
+    });
+  });
+
+  it("switches from DAG view back to Chat and scrolls to the bottom when submitting a prompt", async () => {
+    const user = userEvent.setup();
+
+    const runningRun = {
+      id: "tw-run-dag-switch",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    };
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-dag-1",
+        session_id: "s1",
+        role: "user",
+        content: "Initial prompt",
+        created_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      runningRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+    });
+    vi.mocked(api.createMessage).mockResolvedValueOnce({
+      id: "m-dag-2",
+      session_id: "s1",
+      role: "user",
+      content: "Check status from DAG",
+      created_at: "2026-12-14T00:02:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValueOnce(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Session views",
+    });
+    const dagTab = within(tablist).getByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+
+    await user.click(dagTab);
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+
+    const scrollIntoViewSpy = vi.spyOn(
+      window.HTMLElement.prototype,
+      "scrollIntoView",
+    );
+
+    try {
+      const composer = screen.getByPlaceholderText(/message|goal|prompt/i);
+      await user.type(composer, "Check status from DAG");
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(chatTab).toHaveAttribute("aria-selected", "true");
+        expect(dagTab).toHaveAttribute("aria-selected", "false");
+      });
+
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: "auto" });
+      });
+    } finally {
+      scrollIntoViewSpy.mockRestore();
+    }
+  });
+
   it("keeps the unified model picker open when switching ACP agents", async () => {
     const user = userEvent.setup();
     vi.mocked(api.listAgentConnections).mockResolvedValue([
@@ -5368,6 +5579,53 @@ describe("SessionView", () => {
       expect(persistedArg?.endsWith("\nfor v0.1.46")).toBe(true);
     });
 
+    it("keeps focus in the composer (not Attach files) after Tab-selecting a macro or slash command, even on repeated Tab", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listChatMacros).mockResolvedValue([
+        {
+          id: "m1",
+          trigger: "mergerelease",
+          description: "Merge & tag",
+          template: "commit merge and tag for release",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} />);
+      const input = await screen.findByPlaceholderText(/Message/i);
+      const attachBtn = screen.getByRole("button", { name: "Attach files" });
+
+      await user.type(input, "!merge");
+      expect(
+        await screen.findByRole("option", { name: /!mergerelease/i }),
+      ).toBeInTheDocument();
+
+      // Accept macro with Tab, then immediately fire a repeat/double Tab
+      await user.keyboard("{Tab}{Tab}");
+      expect(
+        screen.getByRole("button", { name: /Remove macro !mergerelease/i }),
+      ).toBeInTheDocument();
+      expect(input).toHaveFocus();
+      expect(attachBtn).not.toHaveFocus();
+
+      // Pressing Enter immediately sends the message rather than triggering Attach files
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalled();
+      });
+
+      // Slash command Tab completion also keeps focus inside the composer
+      await user.type(input, "/ren");
+      expect(
+        await screen.findByRole("option", { name: /\/rename/i }),
+      ).toBeInTheDocument();
+      await user.keyboard("{Tab}");
+      expect(input).toHaveValue("/rename ");
+      expect(input).toHaveFocus();
+      expect(attachBtn).not.toHaveFocus();
+    });
+
     it("groups consecutive persisted tool calls into a single expandable line", async () => {
       const user = userEvent.setup();
       vi.mocked(api.listMessagesForSession).mockResolvedValue([
@@ -6438,6 +6696,118 @@ describe("SessionView", () => {
       expect(
         screen.queryByTestId("pending-context-indicator"),
       ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("drag and drop file attachments", () => {
+    it("shows drop overlay on file drag and attaches dropped files to the chat composer", async () => {
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+      const file = new File(["hello world"], "readme.txt", {
+        type: "text/plain",
+      });
+
+      const dragData = {
+        types: ["Files"],
+        files: [file],
+        dropEffect: "none",
+      };
+
+      fireEvent.dragEnter(composer, { dataTransfer: dragData });
+      fireEvent.dragOver(composer, { dataTransfer: dragData });
+
+      expect(screen.getByTestId("chat-file-drop-overlay")).toBeInTheDocument();
+      expect(dragData.dropEffect).toBe("copy");
+
+      fireEvent.drop(composer, { dataTransfer: dragData });
+
+      expect(
+        screen.queryByTestId("chat-file-drop-overlay"),
+      ).not.toBeInTheDocument();
+      expect(await screen.findByText("readme.txt")).toBeInTheDocument();
+    });
+
+    it("ignores non-file drags and shows an error when a folder is dropped", async () => {
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const composer = await screen.findByPlaceholderText("Type a message...");
+
+      // Plain text drag should not show the file drop overlay
+      fireEvent.dragEnter(composer, {
+        dataTransfer: { types: ["text/plain"], files: [] },
+      });
+      expect(
+        screen.queryByTestId("chat-file-drop-overlay"),
+      ).not.toBeInTheDocument();
+
+      // Dropping a directory should report a friendly error
+      fireEvent.drop(composer, {
+        dataTransfer: {
+          types: ["Files"],
+          items: [
+            {
+              kind: "file",
+              webkitGetAsEntry: () => ({ isDirectory: true, name: "src" }),
+              getAsFile: () => new File([], "src"),
+            },
+          ],
+          files: [],
+        },
+      });
+
+      expect(
+        await screen.findByText(/Folders cannot be attached directly: src/i),
+      ).toBeInTheDocument();
+    });
+
+    it("preserves draft attachments when switching to another chat tab and back", async () => {
+      const sessionA: Session = {
+        ...baseSession,
+        id: "draft-att-s1",
+        title: "Chat A",
+      };
+      const sessionB: Session = {
+        ...baseSession,
+        id: "draft-att-s2",
+        title: "Chat B",
+      };
+
+      const { unmount } = render(<SessionView session={sessionA} />);
+      const composerA = await screen.findByPlaceholderText("Type a message...");
+
+      const file1 = new File(["one"], "spec.md", { type: "text/markdown" });
+      const file2 = new File(["two"], "diagram.png", { type: "image/png" });
+      fireEvent.drop(composerA, {
+        dataTransfer: { types: ["Files"], files: [file1, file2] },
+      });
+
+      expect(await screen.findByText("spec.md")).toBeInTheDocument();
+      expect(await screen.findByText("diagram.png")).toBeInTheDocument();
+
+      // Switch away to Chat B (unmounting Chat A)
+      unmount();
+      const viewB = render(<SessionView session={sessionB} />);
+      await screen.findByPlaceholderText("Type a message...");
+      expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+      expect(screen.queryByText("diagram.png")).not.toBeInTheDocument();
+
+      // Switch back to Chat A — both attachments should still be there
+      viewB.unmount();
+      const restoredA = render(<SessionView session={sessionA} />);
+      expect(await screen.findByText("spec.md")).toBeInTheDocument();
+      expect(await screen.findByText("diagram.png")).toBeInTheDocument();
+
+      // Removing one attachment updates the persisted draft across rerender switches
+      fireEvent.click(screen.getByRole("button", { name: "Remove spec.md" }));
+      expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+
+      restoredA.rerender(<SessionView session={sessionB} />);
+      expect(screen.queryByText("diagram.png")).not.toBeInTheDocument();
+
+      restoredA.rerender(<SessionView session={sessionA} />);
+      expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+      expect(await screen.findByText("diagram.png")).toBeInTheDocument();
     });
   });
 });

@@ -389,6 +389,8 @@ fn build_transfer_context_recent_caps_messages_and_chars_and_includes_artifacts(
             added: 10,
             removed: 1,
             diff: String::new(),
+            pruned: None,
+            diff_omitted_reason: None,
         },
         FileChangeEntry {
             path: "crates/helix-core/src/db.rs".to_string(),
@@ -396,6 +398,8 @@ fn build_transfer_context_recent_caps_messages_and_chars_and_includes_artifacts(
             added: 20,
             removed: 0,
             diff: String::new(),
+            pruned: None,
+            diff_omitted_reason: None,
         },
     ])
     .unwrap();
@@ -405,6 +409,8 @@ fn build_transfer_context_recent_caps_messages_and_chars_and_includes_artifacts(
         added: 5,
         removed: 2,
         diff: String::new(),
+        pruned: None,
+        diff_omitted_reason: None,
     }])
     .unwrap();
     msgs.push(make_msg("changes", &changes_1));
@@ -557,6 +563,8 @@ fn build_transfer_context_compacted_uses_summary_and_skips_raw_history() {
         added: 4,
         removed: 1,
         diff: String::new(),
+        pruned: None,
+        diff_omitted_reason: None,
     }])
     .unwrap();
     let msgs = vec![

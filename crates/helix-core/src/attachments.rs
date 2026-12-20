@@ -562,6 +562,23 @@ pub async fn cleanup_attachments_with_grace(
     max_age_days: Option<u32>,
     sweep_grace: std::time::Duration,
 ) -> Result<AttachmentCleanupStats, String> {
+    cleanup_attachments_protected_with_grace(
+        db,
+        store,
+        max_age_days,
+        sweep_grace,
+        &HashSet::new(),
+    )
+    .await
+}
+
+pub async fn cleanup_attachments_protected_with_grace(
+    db: &Db,
+    store: &AttachmentStore,
+    max_age_days: Option<u32>,
+    sweep_grace: std::time::Duration,
+    protected_session_ids: &HashSet<String>,
+) -> Result<AttachmentCleanupStats, String> {
     let mut stats = AttachmentCleanupStats::default();
 
     // 1. Prune dangling rows whose owning session or message no longer exists.
@@ -577,22 +594,37 @@ pub async fn cleanup_attachments_with_grace(
 
     // 2. Delete unattached staged uploads older than 24 hours.
     let stale_cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
-    let res = query("DELETE FROM attachments WHERE message_id IS NULL AND created_at < ?")
+    let res = query("DELETE FROM attachments WHERE message_id IS NULL AND datetime(created_at) < datetime(?)")
         .bind(&stale_cutoff)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
     stats.removed_db_rows += res.rows_affected();
 
-    // 3. Optionally remove attachments older than `max_age_days`.
+    // 3. Optionally remove attachments older than `max_age_days`, skipping protected active sessions.
     if let Some(days) = max_age_days {
         let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
-        let res = query("DELETE FROM attachments WHERE created_at < ?")
-            .bind(&cutoff)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
-        stats.removed_db_rows += res.rows_affected();
+        let rows: Vec<(String, Option<String>)> = query_as(
+            "SELECT id, session_id FROM attachments WHERE datetime(created_at) < datetime(?)",
+        )
+        .bind(&cutoff)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for (att_id, session_id) in rows {
+            if let Some(ref sid) = session_id {
+                if protected_session_ids.contains(sid) {
+                    continue;
+                }
+            }
+            let res = query("DELETE FROM attachments WHERE id = ?")
+                .bind(&att_id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            stats.removed_db_rows += res.rows_affected();
+        }
     }
 
     // 4. Collect all currently referenced relative paths.
@@ -629,6 +661,147 @@ pub async fn cleanup_attachments_with_grace(
     );
 
     Ok(stats)
+}
+
+pub async fn preview_cleanup_attachments_with_grace(
+    db: &Db,
+    store: &AttachmentStore,
+    max_age_days: Option<u32>,
+    sweep_grace: std::time::Duration,
+    protected_session_ids: &HashSet<String>,
+) -> Result<AttachmentCleanupStats, String> {
+    let mut stats = AttachmentCleanupStats::default();
+    let mut removed_ids: HashSet<String> = HashSet::new();
+
+    // 1. Dangling rows whose owning session or message no longer exists.
+    let dangling: Vec<(String,)> = query_as(
+        "SELECT id FROM attachments
+         WHERE (session_id IS NOT NULL AND session_id NOT IN (SELECT id FROM sessions))
+            OR (message_id IS NOT NULL AND message_id NOT IN (SELECT id FROM messages))",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (id,) in dangling {
+        removed_ids.insert(id);
+    }
+
+    // 2. Stale unattached uploads older than 24h.
+    let stale_cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
+    let stale: Vec<(String,)> = query_as(
+        "SELECT id FROM attachments WHERE message_id IS NULL AND datetime(created_at) < datetime(?)",
+    )
+    .bind(&stale_cutoff)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (id,) in stale {
+        removed_ids.insert(id);
+    }
+
+    // 3. Age-based deletions, excluding protected active sessions.
+    if let Some(days) = max_age_days {
+        let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
+        let old_rows: Vec<(String, Option<String>)> = query_as(
+            "SELECT id, session_id FROM attachments WHERE datetime(created_at) < datetime(?)",
+        )
+        .bind(&cutoff)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        for (id, session_id) in old_rows {
+            if let Some(ref sid) = session_id {
+                if protected_session_ids.contains(sid) {
+                    continue;
+                }
+            }
+            removed_ids.insert(id);
+        }
+    }
+
+    stats.removed_db_rows = removed_ids.len() as u64;
+
+    // 4. Determine which blobs/thumbs would remain referenced after deleting `removed_ids`.
+    let all_rows: Vec<(String, String, Option<String>)> =
+        query_as("SELECT id, blob_rel_path, thumb_rel_path FROM attachments")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let mut remaining_blobs = HashSet::new();
+    let mut remaining_thumbs = HashSet::new();
+    for (id, blob_rel, thumb_rel) in all_rows {
+        if removed_ids.contains(&id) {
+            continue;
+        }
+        remaining_blobs.insert(normalize_rel(&blob_rel));
+        if let Some(trel) = thumb_rel {
+            remaining_thumbs.insert(normalize_rel(&trel));
+        }
+    }
+
+    // 5. Dry-run disk sweep under blobs/ and thumbs/.
+    preview_sweep_unreferenced(
+        store.root_dir(),
+        &store.root_dir().join("blobs"),
+        &remaining_blobs,
+        sweep_grace,
+        &mut stats.removed_blob_files,
+        &mut stats.freed_bytes,
+    );
+    preview_sweep_unreferenced(
+        store.root_dir(),
+        &store.root_dir().join("thumbs"),
+        &remaining_thumbs,
+        sweep_grace,
+        &mut stats.removed_thumb_files,
+        &mut stats.freed_bytes,
+    );
+
+    Ok(stats)
+}
+
+fn preview_sweep_unreferenced(
+    root: &Path,
+    dir: &Path,
+    live_rel_paths: &HashSet<String>,
+    grace: std::time::Duration,
+    would_remove_count: &mut u64,
+    would_free_bytes: &mut u64,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            preview_sweep_unreferenced(
+                root,
+                &path,
+                live_rel_paths,
+                grace,
+                would_remove_count,
+                would_free_bytes,
+            );
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            let rel_str = normalize_rel(&rel.to_string_lossy());
+            if !live_rel_paths.contains(&rel_str) {
+                let meta = entry.metadata().ok();
+                if !grace.is_zero() {
+                    if let Some(modified) = meta.as_ref().and_then(|m| m.modified().ok()) {
+                        match now.duration_since(modified) {
+                            Ok(age) if age < grace => continue,
+                            Err(_) => continue,
+                            _ => {}
+                        }
+                    }
+                }
+                let sz = meta.map(|m| m.len()).unwrap_or(0);
+                *would_remove_count += 1;
+                *would_free_bytes = would_free_bytes.saturating_add(sz);
+            }
+        }
+    }
 }
 
 fn normalize_rel(rel: &str) -> String {

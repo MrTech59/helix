@@ -427,6 +427,7 @@ async fn live_state_and_active_sessions_rpcs_report_running_turns_and_teamwork()
                 kind: Some("read".to_string()),
                 command: None,
                 output: None,
+                pruned: None,
             },
         ]));
         let entry = helix_core::service::ActiveTurnEntry {

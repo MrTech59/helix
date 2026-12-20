@@ -1,5 +1,7 @@
 export type PermissionPolicy = "ask" | "allow_all";
 
+export type SecretsAccessMode = "enabled" | "disabled";
+
 export type PermissionScope =
   | "once"
   | "session_tool"
@@ -25,6 +27,7 @@ export interface Project {
   default_agent_connection_id: string | null;
   default_config_options: string;
   permission_policy: PermissionPolicy;
+  secrets_access_mode?: SecretsAccessMode | null;
   memory_provider?: string | null;
   memory_bank_id?: string | null;
   enabled_mcp_server_ids?: string;
@@ -286,6 +289,7 @@ export interface ToolCallState {
   kind?: string;
   command?: string;
   output?: string;
+  pruned?: boolean;
 }
 
 export interface AcpLogEntry {
@@ -357,6 +361,8 @@ export interface FileChangeEntry {
   added: number;
   removed: number;
   diff: string;
+  pruned?: boolean;
+  diffOmittedReason?: "pruned" | "lockfile" | "truncated" | string;
 }
 
 export interface SubagentTranscriptEntry {
@@ -778,6 +784,10 @@ export interface SecretSummary {
 
 export interface SecretStoreInfo {
   backend: string;
+}
+
+export interface SecretsAccessConfig {
+  enabled: boolean;
 }
 
 export interface CompactionItem {
@@ -1391,4 +1401,79 @@ export interface DelegateRemoteTaskResult {
   remoteSessionId?: string | null;
   remoteWorkingDir?: string | null;
   output: string;
+}
+
+export interface MessageCategoryStat {
+  rowCount: number;
+  totalBytes: number;
+  prunedCount: number;
+}
+
+export interface StorageBreakdown {
+  tool: MessageCategoryStat;
+  changes: MessageCategoryStat;
+  chat: MessageCategoryStat;
+  inlineAttachments: number;
+  inlineAttachmentRows: number;
+  other: MessageCategoryStat;
+}
+
+export interface StorageStats {
+  dbPath: string;
+  dbBytes: number;
+  walBytes: number;
+  shmBytes: number;
+  totalDbBytes: number;
+  pageSize: number;
+  pageCount: number;
+  freelistCount: number;
+  freelistReclaimableBytes: number;
+  totalSessions: number;
+  totalMessages: number;
+  breakdown: StorageBreakdown;
+  attachments: AttachmentStorageStats;
+  totalBytes: number;
+}
+
+export type StorageCleanupOperation =
+  | "prune_tool_payloads"
+  | "prune_diff_payloads"
+  | "clean_attachments"
+  | "delete_old_sessions"
+  | "compact_database";
+
+export interface StorageCleanupRequest {
+  operation: StorageCleanupOperation;
+  olderThanDays?: number;
+  sessionId?: string;
+  projectId?: string;
+}
+
+export interface StorageCleanupPreview {
+  operation: StorageCleanupOperation;
+  affectedSessions: number;
+  affectedMessages: number;
+  affectedAttachmentRows: number;
+  affectedAttachmentFiles: number;
+  skippedActiveSessions: number;
+  estimatedReclaimableBytes: number;
+}
+
+export interface StorageCleanupResult {
+  operation: StorageCleanupOperation;
+  affectedSessions: number;
+  affectedMessages: number;
+  affectedAttachmentRows: number;
+  affectedAttachmentFiles: number;
+  skippedActiveSessions: number;
+  reclaimedBytes: number;
+  compacted: boolean;
+  dbBytesBefore: number;
+  dbBytesAfter: number;
+}
+
+export interface AutoRetentionConfig {
+  enabled: boolean;
+  retentionDays: number;
+  lastRunAt?: string | null;
 }

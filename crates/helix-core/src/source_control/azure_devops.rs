@@ -839,6 +839,8 @@ impl PullRequestProvider for AzureDevOpsClient {
                     added: 0,
                     removed: 0,
                     diff: String::new(),
+                    pruned: None,
+                    diff_omitted_reason: None,
                 });
             }
         }

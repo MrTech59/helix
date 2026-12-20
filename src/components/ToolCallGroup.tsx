@@ -1,4 +1,5 @@
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -6,6 +7,7 @@ import {
   FileText,
   Globe,
   Pencil,
+  Scissors,
   Search,
   Terminal,
   Wrench,
@@ -13,6 +15,37 @@ import {
 import { cn } from "../lib/utils";
 import type { ToolCallState } from "../types";
 import { useStabilizedLiveActive } from "../utils/stabilizeLiveStatus";
+
+const TOOL_TRUNCATED_MARKER = "... [truncated]";
+
+export function stripToolTruncationMarker(value?: string): {
+  text: string;
+  isTruncated: boolean;
+} {
+  if (!value) return { text: "", isTruncated: false };
+  const trimmedEnd = value.trimEnd();
+  if (trimmedEnd === TOOL_TRUNCATED_MARKER) {
+    return { text: "", isTruncated: true };
+  }
+  if (trimmedEnd.endsWith(`\n${TOOL_TRUNCATED_MARKER}`)) {
+    return {
+      text: trimmedEnd.slice(
+        0,
+        trimmedEnd.length - (`\n${TOOL_TRUNCATED_MARKER}`).length,
+      ),
+      isTruncated: true,
+    };
+  }
+  if (trimmedEnd.endsWith(TOOL_TRUNCATED_MARKER)) {
+    return {
+      text: trimmedEnd
+        .slice(0, trimmedEnd.length - TOOL_TRUNCATED_MARKER.length)
+        .trimEnd(),
+      isTruncated: true,
+    };
+  }
+  return { text: value, isTruncated: false };
+}
 
 export interface ToolCallGroupItem {
   key: string;
@@ -62,7 +95,11 @@ export function shortenToolTitle(
   title: string,
   workingDir?: string | null,
 ): string {
-  let cleaned = title;
+  const { text: withoutTruncMarker, isTruncated } =
+    stripToolTruncationMarker(title);
+  let cleaned = isTruncated
+    ? `${withoutTruncMarker || title}…`
+    : title;
   // Strip ACP "File /C:/..." or "File /home/..." prefix
   const filePrefixMatch = cleaned.match(/^File\s+((?:\/?[A-Za-z]:[/\\]|\/).+)$/);
   if (filePrefixMatch) {
@@ -168,6 +205,12 @@ function ToolCallRow({
   const { isSuccess, badgeClass } = getToolStatusMeta(tc.status);
   const isTerminal = isTerminalToolCall(tc);
   const label = formatToolCallLabel(tc, workingDir);
+  const isPruned = Boolean(tc.pruned);
+  const commandState = stripToolTruncationMarker(tc.command);
+  const outputState = stripToolTruncationMarker(tc.output);
+  const titleTruncated = stripToolTruncationMarker(tc.title).isTruncated;
+  const isTruncated =
+    commandState.isTruncated || outputState.isTruncated || titleTruncated;
 
   return (
     <div>
@@ -193,6 +236,23 @@ function ToolCallRow({
               {tc.kind}
             </span>
           )}
+          {isPruned ? (
+            <span
+              title="Raw input and output payloads were pruned to save storage space"
+              className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-border/70 bg-muted/70 text-muted-foreground shrink-0"
+            >
+              <Archive className="h-2.5 w-2.5" />
+              Pruned
+            </span>
+          ) : isTruncated ? (
+            <span
+              title="Payload was truncated to stay within storage limits"
+              className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 shrink-0"
+            >
+              <Scissors className="h-2.5 w-2.5" />
+              Truncated
+            </span>
+          ) : null}
         </span>
         {nested && isSuccess ? (
           <span
@@ -222,44 +282,86 @@ function ToolCallRow({
         >
           {tc.command && (
             <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {isTerminal ? "Command" : "Input / Command"}
+                  {commandState.isTruncated && (
+                    <span className="normal-case tracking-normal font-medium rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.25 text-[9px] text-amber-700 dark:text-amber-300">
+                      truncated
+                    </span>
+                  )}
                 </span>
-                <button
-                  type="button"
-                  aria-label="Copy command"
-                  title="Copy command"
-                  onClick={() => {
-                    if (tc.command) {
-                      void navigator.clipboard?.writeText(tc.command);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground"
-                >
-                  <Copy className="h-3 w-3" />
-                  Copy
-                </button>
-              </div>
-              <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
-                {isTerminal && (
-                  <span className="select-none text-muted-foreground">$ </span>
+                {commandState.text && (
+                  <button
+                    type="button"
+                    aria-label="Copy command"
+                    title="Copy command"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(commandState.text);
+                    }}
+                    className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    <Copy className="h-3 w-3" />
+                    Copy
+                  </button>
                 )}
-                <span>{tc.command}</span>
-              </pre>
+              </div>
+              {commandState.text && (
+                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-all">
+                  {isTerminal && (
+                    <span className="select-none text-muted-foreground">$ </span>
+                  )}
+                  <span>{commandState.text}</span>
+                </pre>
+              )}
+              {commandState.isTruncated && (
+                <p className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300/90">
+                  <Scissors className="h-3 w-3 shrink-0" />
+                  <span>
+                    {commandState.text
+                      ? "Input was truncated to stay within storage limits."
+                      : "Input payload was omitted because it exceeded storage limits."}
+                  </span>
+                </p>
+              )}
             </div>
           )}
           {tc.output && (
             <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Output
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <span>Output</span>
+                {outputState.isTruncated && (
+                  <span className="normal-case tracking-normal font-medium rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.25 text-[9px] text-amber-700 dark:text-amber-300">
+                    truncated
+                  </span>
+                )}
               </div>
-              <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-72 overflow-auto whitespace-pre-wrap break-words">
-                {tc.output}
-              </pre>
+              {outputState.text && (
+                <pre className="p-2 rounded bg-background border border-border font-mono text-[11px] max-h-72 overflow-auto whitespace-pre-wrap break-words">
+                  {outputState.text}
+                </pre>
+              )}
+              {outputState.isTruncated && (
+                <p className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300/90">
+                  <Scissors className="h-3 w-3 shrink-0" />
+                  <span>
+                    {outputState.text
+                      ? "Output was truncated to stay within storage limits."
+                      : "Output payload was omitted because it exceeded storage limits."}
+                  </span>
+                </p>
+              )}
             </div>
           )}
-          {!tc.command && !tc.output && (
+          {isPruned && (
+            <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <Archive className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>
+                Raw input and output payloads were pruned to save storage space.
+              </span>
+            </p>
+          )}
+          {!isPruned && !tc.command && !tc.output && (
             <p className="text-[11px] text-muted-foreground">
               No additional details recorded.
             </p>
@@ -283,9 +385,13 @@ export function ToolCallGroup({
   let activeCount = 0;
   let failedCount = 0;
   let completedCount = 0;
+  let prunedCount = 0;
   let currentItem = items[items.length - 1];
 
   for (const item of items) {
+    if (item.toolCall.pruned) {
+      prunedCount += 1;
+    }
     const meta = getToolStatusMeta(item.toolCall.status);
     if (meta.isActive) {
       activeCount += 1;
@@ -366,9 +472,22 @@ export function ToolCallGroup({
               </span>
             </>
           ) : (
-            <span className="font-medium text-muted-foreground truncate">
-              Used {items.length} tools
-            </span>
+            <>
+              <span className="font-medium text-muted-foreground truncate">
+                Used {items.length} tools
+              </span>
+              {prunedCount > 0 && (
+                <span
+                  title="Raw input and output payloads were pruned to save storage space"
+                  className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-border/70 bg-muted/70 text-muted-foreground shrink-0"
+                >
+                  <Archive className="h-2.5 w-2.5" />
+                  {prunedCount === items.length
+                    ? "pruned"
+                    : `${prunedCount} pruned`}
+                </span>
+              )}
+            </>
           )}
         </span>
         <span

@@ -243,6 +243,58 @@ pub struct DevinBlueprint {
     pub status: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DevinSessionAttachment {
+    #[serde(alias = "attachment_id")]
+    pub attachment_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default, alias = "content_type")]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DevinDownloadedAttachment {
+    pub name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub size_bytes: u64,
+}
+
+/// Parses a Devin attachment URL into `(attachment_uuid, filename)`.
+/// Supports:
+/// - `https://app.devin.ai/attachments/{uuid}/{name}`
+/// - `https://api.devin.ai/v1/attachments/{uuid}/{name}`
+/// - `https://api.devin.ai/v3/organizations/{org_id}/attachments/{uuid}/{name}`
+/// - Optional `ATTACHMENT:"<url>"` wrapper.
+pub fn parse_devin_attachment_url(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let unwrapped = trimmed
+        .strip_prefix("ATTACHMENT:")
+        .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+        .unwrap_or(trimmed);
+    let parsed = reqwest::Url::parse(unwrapped).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "app.devin.ai" && host != "api.devin.ai" && !host.ends_with(".devin.ai") {
+        return None;
+    }
+    let segs: Vec<&str> = parsed
+        .path_segments()
+        .map(|it| it.filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let att_idx = segs.iter().position(|&s| s == "attachments")?;
+    let uuid = segs.get(att_idx + 1)?.trim();
+    let name = segs.get(att_idx + 2)?.trim();
+    if uuid.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((uuid.to_string(), name.to_string()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DevinOrgResources {
@@ -652,6 +704,110 @@ impl DevinApiClient {
             return Ok(trimmed.to_string());
         }
         Err("Devin upload_attachment did not return an attachment URL".to_string())
+    }
+
+    pub async fn list_session_attachments(
+        &self,
+        org_id: &str,
+        devin_id: &str,
+    ) -> Result<Vec<DevinSessionAttachment>, String> {
+        self.check_token()?;
+        let url = format!(
+            "{}/organizations/{}/sessions/{}/attachments",
+            self.base_url,
+            org_id,
+            urlencoding_simple(devin_id)
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .header("Authorization", self.auth_header())
+            .send()
+            .await
+            .map_err(|e| format!("Devin list_session_attachments failed: {}", e))?;
+        let val = Self::parse_json_response(resp).await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("items").and_then(|v| v.as_array()))
+            .or_else(|| val.get("attachments").and_then(|v| v.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for item in arr {
+            if let Ok(att) = serde_json::from_value::<DevinSessionAttachment>(item) {
+                if !att.attachment_id.is_empty() && !att.name.is_empty() {
+                    out.push(att);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn download_attachment(
+        &self,
+        org_id: &str,
+        uuid: &str,
+        name: &str,
+        max_bytes: u64,
+    ) -> Result<DevinDownloadedAttachment, String> {
+        self.check_token()?;
+        let url = format!(
+            "{}/organizations/{}/attachments/{}/{}",
+            self.base_url,
+            org_id,
+            urlencoding_simple(uuid),
+            urlencoding_simple(name)
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .header("Authorization", self.auth_header())
+            .send()
+            .await
+            .map_err(|e| format!("Devin download_attachment failed: {}", e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "Devin download_attachment {} error: {}",
+                status.as_u16(),
+                text.chars().take(240).collect::<String>()
+            ));
+        }
+        if let Some(cl) = resp.content_length() {
+            if cl > max_bytes {
+                return Err(format!(
+                    "File exceeds {} MB download limit ({} bytes)",
+                    max_bytes / (1024 * 1024),
+                    cl
+                ));
+            }
+        }
+        let mime_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read Devin attachment stream: {}", e))?;
+        let size_bytes = bytes.len() as u64;
+        if size_bytes > max_bytes {
+            return Err(format!(
+                "File exceeds {} MB download limit ({} bytes)",
+                max_bytes / (1024 * 1024),
+                size_bytes
+            ));
+        }
+        Ok(DevinDownloadedAttachment {
+            name: name.to_string(),
+            mime_type,
+            bytes: bytes.to_vec(),
+            size_bytes,
+        })
     }
 
     pub async fn list_repositories(&self, org_id: &str) -> Result<Vec<DevinRepository>, String> {

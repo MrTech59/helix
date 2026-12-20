@@ -27,7 +27,9 @@ import {
   type UpdateInfo,
 } from "../updater";
 import { formatShortcut } from "../utils/platform";
+import { useWindowMaximized } from "../utils/useWindowMaximized";
 import { Button } from "./ui/button";
+import { WindowMaximizeIcon } from "./WindowMaximizeIcon";
 
 export type LayoutMode = "single" | "split" | "grid";
 
@@ -112,6 +114,7 @@ export default function TitleBar({
   const newChatShortcut = formatShortcut("N");
   const settingsShortcut = formatShortcut(",");
   const [isMaximizeHovered, setIsMaximizeHovered] = useState(false);
+  const { isMaximized, syncMaximized } = useWindowMaximized(isTauri);
   const [menuOpen, setMenuOpen] = useState(false);
   const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
   const [updateCheckStatus, setUpdateCheckStatus] = useState<
@@ -216,7 +219,9 @@ export default function TitleBar({
       if (action === "minimize") {
         void win.minimize();
       } else if (action === "maximize") {
-        void win.toggleMaximize();
+        void Promise.resolve(win.toggleMaximize()).finally(() => {
+          void syncMaximized();
+        });
       } else {
         void win.close();
       }
@@ -546,8 +551,8 @@ export default function TitleBar({
             <button
               id="titlebar-maximize-btn"
               type="button"
-              aria-label="Maximize window"
-              title="Maximize / Restore"
+              aria-label={isMaximized ? "Restore window" : "Maximize window"}
+              title={isMaximized ? "Restore" : "Maximize"}
               onClick={() => runWindowAction("maximize")}
               className={`h-7 w-8 inline-flex items-center justify-center rounded transition-colors cursor-pointer ${
                 isMaximizeHovered
@@ -555,7 +560,7 @@ export default function TitleBar({
                   : "text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
-              <Square className="h-3 w-3" />
+              <WindowMaximizeIcon maximized={isMaximized} />
             </button>
             <button
               type="button"

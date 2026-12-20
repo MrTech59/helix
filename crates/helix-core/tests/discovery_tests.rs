@@ -140,6 +140,36 @@ fn is_preset_already_configured_matches_full_paths_and_npx_packages() {
         ],
         &legacy_codex
     ));
+
+    // Jcode installed under LOCALAPPDATA\jcode\bin\jcode.exe should match the jcode preset
+    let jcode_existing = vec![AgentConnection {
+        id: "4".to_string(),
+        name: "Jcode".to_string(),
+        transport: "stdio".to_string(),
+        config: r#"{"command":"C:\\Users\\test\\AppData\\Local\\jcode\\bin\\jcode.exe","args":["acp"]}"#
+            .to_string(),
+        is_default: false,
+        default_config_options: "{}".to_string(),
+        created_at: Utc::now(),
+    }];
+    assert!(is_preset_already_configured(
+        "jcode",
+        "jcode",
+        &["acp".to_string()],
+        &jcode_existing
+    ));
+    assert!(is_preset_already_configured(
+        "jcode",
+        "/usr/local/bin/jcode",
+        &["acp".to_string()],
+        &jcode_existing
+    ));
+    assert!(!is_preset_already_configured(
+        "jcode",
+        "jcode",
+        &["acp".to_string()],
+        &existing
+    ));
 }
 
 #[tokio::test]

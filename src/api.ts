@@ -17,6 +17,7 @@ import type {
   AgentTestResult,
   AppControlConfig,
   AuthProbeResult,
+  AutoRetentionConfig,
   AvailableCommand,
   BrowserConfig,
   BrowserState,
@@ -73,6 +74,8 @@ import type {
   SecretMetadata,
   SecretStoreInfo,
   SecretSummary,
+  SecretsAccessConfig,
+  SecretsAccessMode,
   Session,
   SessionConfigOption,
   SessionLiveState,
@@ -82,6 +85,10 @@ import type {
   SourceControlConfig,
   SshWorkerConfig,
   StartTeamworkRunInput,
+  StorageCleanupPreview,
+  StorageCleanupRequest,
+  StorageCleanupResult,
+  StorageStats,
   SubagentActivitySnapshot,
   SwarmMemberSnapshot,
   SwitchSessionContextResult,
@@ -260,6 +267,17 @@ export const updateSessionAgent = (
   invoke("update_session_agent", {
     id,
     agentConnectionId,
+  });
+
+export const updateSessionProject = (
+  id: string,
+  projectId: string | null,
+  applyProjectDefaultAgent = true,
+): Promise<Session> =>
+  invoke("update_session_project", {
+    id,
+    projectId,
+    applyProjectDefaultAgent,
   });
 
 export const deleteSession = (id: string): Promise<void> =>
@@ -842,6 +860,23 @@ export const deleteSecret = (id: string): Promise<void> =>
 export const getSecretStoreInfo = (): Promise<SecretStoreInfo> =>
   invoke("get_secret_store_info");
 
+export const getSecretsAccessConfig = (): Promise<SecretsAccessConfig> =>
+  invoke("get_secrets_access_config");
+
+export const saveSecretsAccessConfig = (
+  config: SecretsAccessConfig,
+): Promise<SecretsAccessConfig> =>
+  invoke("save_secrets_access_config", { config });
+
+export const updateProjectSecretsAccess = (
+  projectId: string,
+  secretsAccessMode: SecretsAccessMode | null,
+): Promise<Project> =>
+  invoke("update_project_secrets_access", { projectId, secretsAccessMode });
+
+export const listSecretPermissionRules = (): Promise<PermissionRule[]> =>
+  invoke("list_secret_permission_rules");
+
 export const updateProjectMcpServers = (
   projectId: string,
   serverIds: string[],
@@ -1273,6 +1308,12 @@ export const getProjectGitBranches = (
 ): Promise<ProjectGitBranches> =>
   invoke("get_project_git_branches", { projectId });
 
+export const checkoutProjectGitBranch = (
+  projectId: string,
+  branch: string,
+): Promise<ProjectGitBranches> =>
+  invoke("checkout_project_git_branch", { projectId, branch });
+
 export const getProjectSourceControl = (
   projectId: string,
 ): Promise<ProjectSourceControl | null> =>
@@ -1676,3 +1717,29 @@ export const delegateRemoteTask = (
   input: DelegateRemoteTaskInput,
 ): Promise<DelegateRemoteTaskResult> =>
   invoke("delegate_remote_task", { input });
+
+// Storage & Database Management
+export const getStorageStats = (): Promise<StorageStats> =>
+  invoke("get_storage_stats");
+
+export const previewStorageCleanup = (
+  request: StorageCleanupRequest,
+): Promise<StorageCleanupPreview> =>
+  invoke("preview_storage_cleanup", { request });
+
+export const runStorageCleanup = (
+  request: StorageCleanupRequest,
+): Promise<StorageCleanupResult> =>
+  invoke("run_storage_cleanup", { request });
+
+export const compactDatabase = (): Promise<StorageCleanupResult> =>
+  invoke("compact_database");
+
+export const getStorageRetentionConfig = (): Promise<AutoRetentionConfig> =>
+  invoke("get_storage_retention_config");
+
+export const updateStorageRetentionConfig = (
+  enabled: boolean,
+  retentionDays: number,
+): Promise<AutoRetentionConfig> =>
+  invoke("update_storage_retention_config", { enabled, retentionDays });

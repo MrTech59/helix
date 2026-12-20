@@ -140,6 +140,7 @@ async fn main() {
         data_dir,
     ));
     acp_manager.start_idle_reaper();
+    helix_core::storage::spawn_auto_retention_task(db.clone(), acp_manager.clone());
     tokio::task::spawn_blocking(|| {
         let _ = helix_core::acp::discovery::enriched_search_dirs();
     });

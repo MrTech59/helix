@@ -576,4 +576,237 @@ describe("TeamworkDagGraph", () => {
       }),
     );
   });
+
+  it("renders curved SVG Bezier dependency edges with active, completed, pending, and failed states", () => {
+    const tasks = [
+      makeTask("1", "T1", "planner", [], "completed"),
+      makeTask("2", "T2", "implementer", ["T1"], "completed"),
+      makeTask("3", "T3", "implementer", ["T1"], "in_progress"),
+      makeTask("4", "T4", "tester", ["T3"], "pending"),
+      makeTask("5", "T5", "reviewer", ["T2"], "failed"),
+    ];
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={tasks}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const svg = container.querySelector('svg[aria-hidden="true"]');
+    expect(svg).not.toBeNull();
+
+    const completedEdge = svg!.querySelector(
+      'path[data-edge-from="T1"][data-edge-to="T2"]',
+    );
+    expect(completedEdge).not.toBeNull();
+    expect(completedEdge).toHaveAttribute("data-edge-state", "completed");
+    expect(completedEdge?.getAttribute("d")).toMatch(/^M .+ C .+/);
+
+    const activeEdge = svg!.querySelector(
+      'path[data-edge-from="T1"][data-edge-to="T3"]',
+    );
+    expect(activeEdge).not.toBeNull();
+    expect(activeEdge).toHaveAttribute("data-edge-state", "active");
+    expect(activeEdge?.getAttribute("class")).toContain("helix-dag-edge-flow");
+
+    const pendingEdge = svg!.querySelector(
+      'path[data-edge-from="T3"][data-edge-to="T4"]',
+    );
+    expect(pendingEdge).not.toBeNull();
+    expect(pendingEdge).toHaveAttribute("data-edge-state", "pending");
+
+    const failedEdge = svg!.querySelector(
+      'path[data-edge-from="T2"][data-edge-to="T5"]',
+    );
+    expect(failedEdge).not.toBeNull();
+    expect(failedEdge).toHaveAttribute("data-edge-state", "failed");
+  });
+
+  it("renders full-width bottom progress bars matching task status states", () => {
+    const tasks = [
+      makeTask("1", "T1", "planner", [], "completed"),
+      makeTask("2", "T2", "implementer", ["T1"], "in_progress"),
+      makeTask("3", "T3", "tester", ["T2"], "pending"),
+      makeTask("4", "T4", "reviewer", ["T1"], "failed"),
+    ];
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={tasks}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const cardBar = (key: string) => {
+      const card = container.querySelector(`[data-task-key="${key}"]`)!;
+      return card.querySelector('[data-testid="task-progress-bar"]')!;
+    };
+
+    const t1Bar = cardBar("T1");
+    expect(t1Bar).toHaveAttribute("data-progress-state", "completed");
+    expect(t1Bar.firstElementChild?.className).toContain("bg-emerald-500");
+
+    const t2Bar = cardBar("T2");
+    expect(t2Bar).toHaveAttribute("data-progress-state", "in_progress");
+    expect(t2Bar.firstElementChild?.className).toContain(
+      "helix-dag-progress-indeterminate",
+    );
+
+    const t3Bar = cardBar("T3");
+    expect(t3Bar).toHaveAttribute("data-progress-state", "pending");
+    expect(t3Bar.childElementCount).toBe(0);
+
+    const t4Bar = cardBar("T4");
+    expect(t4Bar).toHaveAttribute("data-progress-state", "failed");
+    expect(t4Bar.firstElementChild?.className).toContain("bg-red-500");
+  });
+
+  it("renders solid task-key chips and monospace agent/model readouts on task cards", () => {
+    const agents = [
+      {
+        id: "agent-ag",
+        name: "Antigravity",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: true,
+        default_config_options: JSON.stringify({ model: "gemini-4-neon" }),
+        created_at: "",
+      },
+    ];
+    const runWithRoles: TeamworkRun = {
+      ...run,
+      config_json: JSON.stringify({
+        roles: [
+          {
+            role: "implementer",
+            label: "Implementer",
+            agentConnectionId: "agent-ag",
+            configOptions: { model: "gemini-4-hydrogen" },
+          },
+        ],
+      }),
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={runWithRoles}
+        tasks={[makeTask("1", "T1", "implementer", [], "in_progress")]}
+        agents={agents}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const card = container.querySelector('[data-task-key="T1"]') as HTMLElement;
+    const chip = within(card).getByTestId("task-key-chip");
+    expect(chip).toHaveTextContent("T1");
+    expect(chip.className).toContain("bg-sky-400");
+    expect(chip.className).toContain("text-slate-950");
+
+    const readout = within(card).getByTestId("task-agent-readout");
+    expect(readout).toHaveTextContent("Antigravity · gemini-4-hydrogen");
+    expect(readout.className).toContain("font-mono");
+  });
+
+  it("renders local OS inline with agent readout, unboxed telemetry, actionable rework banner, and wide parallel stage dividers", () => {
+    const onInspectWorker = vi.fn();
+    const agents = [
+      {
+        id: "agent-ag",
+        name: "Antigravity",
+        transport: "stdio" as const,
+        config: "{}",
+        is_default: true,
+        default_config_options: JSON.stringify({ model: "gemini-4-neon" }),
+        created_at: "",
+      },
+    ];
+    const t1: TeamworkTask = {
+      ...makeTask("1", "T1", "implementer", [], "rework"),
+      retry_count: 1,
+      max_retries: 10,
+      resolved_os: "windows",
+      rework_feedback: "Previous attempt failed",
+    };
+    const t2 = makeTask("2", "T2", "implementer", ["T1"], "pending");
+    const t3 = makeTask("3", "T3", "tester", ["T1"], "pending");
+    const stats: TeamworkRunStats = {
+      runId: "run-1",
+      totalTurns: 1,
+      totalSteps: 1,
+      inputTokens: 10000,
+      outputTokens: 4000,
+      cachedReadTokens: 0,
+      totalTokens: 14000,
+      totalLlmMs: 5000,
+      totalToolMs: 500,
+      plannerTokens: 0,
+      byTask: {
+        "1": {
+          taskId: "1",
+          turns: 1,
+          steps: 1,
+          inputTokens: 10000,
+          outputTokens: 4000,
+          cachedReadTokens: 0,
+          totalTokens: 14000,
+          llmMs: 5000,
+          toolMs: 500,
+        },
+      },
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[t1, t2, t3]}
+        stats={stats}
+        agents={agents}
+        onApprove={vi.fn()}
+        onInspectWorker={onInspectWorker}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const t1Card = container.querySelector('[data-task-key="T1"]') as HTMLElement;
+    const readout = within(t1Card).getByTestId("task-agent-readout");
+    expect(readout).toHaveTextContent("Antigravity · gemini-4-neon · Windows");
+    const localOsBadge = within(readout).getByTestId("task-target-badge");
+    expect(localOsBadge.className).not.toContain("rounded-full");
+
+    // Telemetry text is unboxed plain monospace
+    const telemetry = t1Card.querySelector("span.tabular-nums") as HTMLElement;
+    expect(telemetry).toHaveTextContent(/14.*tok/);
+    expect(telemetry.className).not.toContain("bg-muted");
+
+    // Rework callout has actionable "See log ›" button that calls onInspectWorker without opening modal
+    const seeLogBtn = within(t1Card).getByRole("button", { name: /see log/i });
+    fireEvent.click(seeLogBtn);
+    expect(onInspectWorker).toHaveBeenCalledWith("1");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Stage dividers widen for parallel stages & bottom fade renders
+    const dividers = screen.getAllByTestId("stage-divider");
+    expect(dividers[0].className).toContain("max-w-[420px]");
+    expect(dividers[1].className).toContain("max-w-[780px]");
+    expect(screen.getByTestId("dag-bottom-fade")).toBeInTheDocument();
+  });
 });

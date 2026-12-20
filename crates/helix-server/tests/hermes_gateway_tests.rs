@@ -1401,3 +1401,309 @@ async fn hermes_gateway_forwards_profile_and_aborts_on_attach_error_or_disconnec
 
     let _ = client.close().await;
 }
+
+#[tokio::test]
+async fn hermes_remote_fs_local_first_fallback_and_session_switching() {
+    #[derive(Deserialize)]
+    struct FsQuery {
+        path: String,
+        profile: Option<String>,
+        session_id: Option<String>,
+    }
+
+    let remote_hits: Arc<Mutex<Vec<(String, String, Option<String>, Option<String>)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+
+    let hits_text = remote_hits.clone();
+    let hits_img = remote_hits.clone();
+    let hits_dl = remote_hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/fs/read-text",
+            get(move |headers: HeaderMap, Query(q): Query<FsQuery>| {
+                let hits = hits_text.clone();
+                async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer secret-hermes-tok" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" })))
+                            .into_response();
+                    }
+                    hits.lock().unwrap().push((
+                        "read-text".to_string(),
+                        q.path.clone(),
+                        q.profile.clone(),
+                        q.session_id.clone(),
+                    ));
+                    if q.path == "src/app/s/schedule/new/service-combobox.tsx" {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "path": "/home/justim/app/src/app/s/schedule/new/service-combobox.tsx",
+                                "text": "export function ServiceCombobox() { return null; }\n",
+                                "byteSize": 49,
+                                "language": "tsx",
+                                "binary": false,
+                                "truncated": false
+                            })),
+                        )
+                            .into_response();
+                    }
+                    (StatusCode::NOT_FOUND, Json(json!({ "detail": "Not found" }))).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/fs/read-data-url",
+            get(move |headers: HeaderMap, Query(q): Query<FsQuery>| {
+                let hits = hits_img.clone();
+                async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer secret-hermes-tok" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" })))
+                            .into_response();
+                    }
+                    hits.lock().unwrap().push((
+                        "read-data-url".to_string(),
+                        q.path.clone(),
+                        q.profile.clone(),
+                        q.session_id.clone(),
+                    ));
+                    if q.path == "/tmp/booking-form-closed.png" {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "dataUrl": "data:image/png;base64,iVBORw0KGgo=",
+                                "path": "/tmp/booking-form-closed.png"
+                            })),
+                        )
+                            .into_response();
+                    }
+                    (StatusCode::NOT_FOUND, Json(json!({ "detail": "Not found" }))).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/fs/download",
+            get(move |headers: HeaderMap, Query(q): Query<FsQuery>| {
+                let hits = hits_dl.clone();
+                async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer secret-hermes-tok" {
+                        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+                    }
+                    hits.lock().unwrap().push((
+                        "download".to_string(),
+                        q.path.clone(),
+                        q.profile.clone(),
+                        q.session_id.clone(),
+                    ));
+                    if q.path == "/tmp/booking-form-closed.png" {
+                        return (
+                            StatusCode::OK,
+                            [
+                                (axum::http::header::CONTENT_TYPE, "image/png"),
+                                (
+                                    axum::http::header::CONTENT_DISPOSITION,
+                                    "attachment; filename=\"booking-form-closed.png\"",
+                                ),
+                            ],
+                            vec![137u8, 80, 78, 71, 13, 10, 26, 10],
+                        )
+                            .into_response();
+                    }
+                    (StatusCode::NOT_FOUND, "not found").into_response()
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_root = std::env::temp_dir().join(format!(
+        "helix-hermes-fs-test-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let workspace_dir = tmp_root.join("workspace");
+    let downloads_dir = tmp_root.join("downloads");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    std::fs::write(workspace_dir.join("local-only.txt"), "hello from local disk").unwrap();
+
+    let db = helix_core::db::init_memory_db().await.unwrap();
+    let secret_store = helix_core::secrets::SecretStore::ephemeral();
+    secret_store
+        .create_secret(&db, "HermesTestToken", "secret-hermes-tok", "")
+        .await
+        .unwrap();
+
+    let hermes_conn = helix_core::service::create_agent_connection(
+        &db,
+        "Hermes Remote".to_string(),
+        "hermes-gateway".to_string(),
+        json!({
+            "url": format!("http://{}", addr),
+            "token": "{{secret:HermesTestToken}}",
+            "profile": "dev"
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let local_conn = helix_core::service::create_agent_connection(
+        &db,
+        "Local Agent".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let project = helix_core::service::create_project(
+        &db,
+        "Test Project".to_string(),
+        String::new(),
+        String::new(),
+        workspace_dir.to_string_lossy().to_string(),
+        Some(hermes_conn.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let session = helix_core::service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Hermes Session".to_string(),
+        Some(hermes_conn.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("hermes-sid-99")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // 1. Local-first: file exists locally -> reads local disk without hitting remote Hermes.
+    let local_file = helix_core::service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "local-only.txt".to_string(),
+    )
+    .await
+    .expect("local file should be read first");
+    assert_eq!(local_file.content, "hello from local disk");
+    assert!(
+        remote_hits.lock().unwrap().is_empty(),
+        "local file read must not call remote Hermes API"
+    );
+
+    // 2. Remote text file fallback via `/api/fs/read-text` with session_id + profile.
+    let remote_code = helix_core::service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "src/app/s/schedule/new/service-combobox.tsx".to_string(),
+    )
+    .await
+    .expect("remote text file should fall back to Hermes API");
+    assert!(remote_code.content.contains("ServiceCombobox"));
+    assert_eq!(remote_code.language, "tsx");
+    assert!(!remote_code.is_binary);
+    {
+        let hits = remote_hits.lock().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "read-text");
+        assert_eq!(hits[0].2.as_deref(), Some("dev"));
+        assert_eq!(hits[0].3.as_deref(), Some("hermes-sid-99"));
+    }
+
+    // 3. Remote image fallback via `/api/fs/read-data-url`.
+    let remote_img = helix_core::service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/tmp/booking-form-closed.png".to_string(),
+    )
+    .await
+    .expect("remote image should fall back to Hermes API");
+    assert_eq!(
+        remote_img.image_data_url.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgo=")
+    );
+    assert!(remote_img.is_binary);
+
+    // 4. Remote download (base64 + save-to-dir).
+    let dl = helix_core::service::read_session_workspace_file_for_download_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/tmp/booking-form-closed.png".to_string(),
+    )
+    .await
+    .expect("remote download should succeed");
+    assert_eq!(dl.name, "booking-form-closed.png");
+    assert_eq!(dl.mime_type, "image/png");
+    assert_eq!(dl.size_bytes, 8);
+
+    let saved = helix_core::service::save_session_workspace_file_to_dir_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/tmp/booking-form-closed.png".to_string(),
+        &downloads_dir,
+    )
+    .await
+    .expect("remote save-to-dir should succeed");
+    assert_eq!(saved.file_name, "booking-form-closed.png");
+    assert_eq!(saved.size_bytes, 8);
+    assert!(std::path::Path::new(&saved.saved_path).exists());
+
+    // 5. Session switched from Hermes to a local agent:
+    //    local file still reads locally, and missing local file still falls back to Hermes!
+    sqlx::query("UPDATE sessions SET agent_connection_id = ? WHERE id = ?")
+        .bind(&local_conn.id)
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let switched_img = helix_core::service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/tmp/booking-form-closed.png".to_string(),
+    )
+    .await
+    .expect("session switched to local agent should still fall back to Hermes for remote files");
+    assert_eq!(
+        switched_img.image_data_url.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgo=")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}

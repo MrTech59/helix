@@ -59,6 +59,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Upload,
   Users,
   Wrench,
   X,
@@ -120,7 +121,11 @@ import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
-import { DiffReviewPanel } from "./DiffReviewPanel";
+import {
+  DiffReviewPanel,
+  getDiffOmissionReason,
+  parseChangesPayload,
+} from "./DiffReviewPanel";
 import SessionSourceControlChips, {
   notifySessionSourceControlLinksChanged,
 } from "./sourceControl/SessionSourceControlChips";
@@ -128,11 +133,13 @@ import DevinSessionControls from "./DevinSessionControls";
 import { AGENT_SKILLS_CHANGED_EVENT } from "./AgentSkillsPanel";
 import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
+  checkoutProjectGitBranch,
   createPullRequest,
   fetchRemoteAttachmentBlob,
   getAttachmentData,
   getAttachmentRemoteUrl,
   getIssue,
+  getProjectGitBranches,
   getProjectSourceControl,
   getPullRequest,
   linkSessionSourceControlItem,
@@ -144,7 +151,13 @@ import {
   pushSessionGitBranch,
   uploadAttachmentFile,
 } from "../api";
-import type { AgentSkill, ProjectSourceControl } from "../types";
+import type {
+  AgentSkill,
+  Project,
+  ProjectGitBranches,
+  ProjectSourceControl,
+} from "../types";
+import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -214,7 +227,13 @@ import {
   usePendingMessages,
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
-import { getSessionDraft, setSessionDraft } from "../utils/sessionDrafts";
+import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
+import {
+  getSessionDraft,
+  getSessionDraftAttachments,
+  setSessionDraft,
+  setSessionDraftAttachments,
+} from "../utils/sessionDrafts";
 import {
   getSessionScrollState,
   setSessionScrollState,
@@ -370,6 +389,12 @@ type PendingContextTransferRequest =
 
 interface SessionViewProps {
   session: Session;
+  projects?: Project[];
+  onChangeSessionProject?: (
+    projectId: string | null,
+    opts: { applyDefaultAgent: boolean },
+  ) => Promise<Session | void>;
+  onRequestCreateProject?: () => void;
   projectName?: string;
   onOpenProject?: () => void;
   onSessionUpdated?: (session: Session) => void;
@@ -628,8 +653,26 @@ function parseMessageAttachments(raw?: string): PromptAttachment[] {
 function parsePersistedToolCall(raw: string): ToolCallState | null {
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && typeof parsed.toolCallId === "string") {
-      return parsed as ToolCallState;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.toolCallId === "string"
+    ) {
+      const obj = parsed as Record<string, unknown>;
+      return {
+        ...(parsed as ToolCallState),
+        title:
+          typeof obj.title === "string" && obj.title.length > 0
+            ? obj.title
+            : typeof obj.name === "string" && obj.name.length > 0
+              ? obj.name
+              : "Tool call",
+        status:
+          typeof obj.status === "string" && obj.status.length > 0
+            ? obj.status
+            : "completed",
+        ...(obj.pruned === true ? { pruned: true } : {}),
+      };
     }
   } catch {
     // ignore invalid JSON
@@ -639,6 +682,9 @@ function parsePersistedToolCall(raw: string): ToolCallState | null {
 
 export default function SessionView({
   session,
+  projects,
+  onChangeSessionProject,
+  onRequestCreateProject,
   projectName,
   onOpenProject,
   onSessionUpdated,
@@ -834,6 +880,14 @@ export default function SessionView({
   );
   const [showDelegateModal, setShowDelegateModal] = useState(false);
   const [isCreatingWorktree, setIsCreatingWorktree] = useState(false);
+  const [hasManuallyChangedAgent, setHasManuallyChangedAgent] = useState(false);
+  const [projectGitBranches, setProjectGitBranches] =
+    useState<ProjectGitBranches | null>(null);
+  const [loadingProjectBranches, setLoadingProjectBranches] = useState(false);
+  const [pendingWorktree, setPendingWorktree] = useState(false);
+  const [switchingProject, setSwitchingProject] = useState(false);
+  const [switchingBranch, setSwitchingBranch] = useState(false);
+  const [branchSwitchError, setBranchSwitchError] = useState<string | null>(null);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
@@ -992,6 +1046,7 @@ export default function SessionView({
   const [fileSearchFilter, setFileSearchFilter] = useState("");
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const lastAutocompleteTabAcceptAtRef = useRef<number>(0);
   const voiceSupported = isTauriEnv();
   const voiceInputRef = useRef<VoiceInputHandle>(null);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({
@@ -1006,7 +1061,23 @@ export default function SessionView({
   const showPillVoiceWaveform =
     isVoiceRecording && input.trim().length > 0 && !isInactiveTile;
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [attachments, setAttachmentsState] = useState<PromptAttachment[]>(() =>
+    getSessionDraftAttachments(session.id),
+  );
+  const setAttachments = useCallback(
+    (
+      next:
+        | PromptAttachment[]
+        | ((prev: PromptAttachment[]) => PromptAttachment[]),
+    ) => {
+      setAttachmentsState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        setSessionDraftAttachments(sessionIdRef.current, resolved);
+        return resolved;
+      });
+    },
+    [],
+  );
   const [browserComments, setBrowserComments] = useState<
     BrowserElementComment[]
   >([]);
@@ -1244,6 +1315,7 @@ export default function SessionView({
   const savedScrollOnInit = getSessionScrollState(session.id);
   const isNearBottomRef = useRef(savedScrollOnInit?.isNearBottom ?? true);
   const hasInitialScrolledRef = useRef(false);
+  const pendingForceScrollToBottomRef = useRef(false);
   const pendingScrollRestoreRef = useRef<number | null>(
     savedScrollOnInit && !savedScrollOnInit.isNearBottom
       ? savedScrollOnInit.scrollTop
@@ -1268,6 +1340,17 @@ export default function SessionView({
       bottomRef.current?.scrollIntoView({ behavior: "auto" });
     }
   }, []);
+
+  const openTeamworkDagView = useCallback(() => {
+    setTeamworkCanvasTab("dag");
+    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
+      if (teamworkTasks.some((t) => Boolean(t.worker_session_id))) {
+        setTeamworkDrawerTab("workers");
+      } else {
+        setShowTeamworkDrawer(false);
+      }
+    }
+  }, [showTeamworkDrawer, teamworkDrawerTab, teamworkTasks]);
 
   const handleJumpToLatest = useCallback(() => {
     pendingScrollRestoreRef.current = null;
@@ -1340,6 +1423,7 @@ export default function SessionView({
     let active = true;
     let liveStatsUpdated = false;
     setInputState(getSessionDraft(session.id));
+    setAttachmentsState(getSessionDraftAttachments(session.id));
     setResponseDurations({});
     setPlanEntries([]);
     setLiveSubagents([]);
@@ -1348,6 +1432,7 @@ export default function SessionView({
     const savedScroll = getSessionScrollState(session.id);
     isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
     hasInitialScrolledRef.current = false;
+    pendingForceScrollToBottomRef.current = false;
     pendingScrollRestoreRef.current =
       savedScroll && !savedScroll.isNearBottom ? savedScroll.scrollTop : null;
     setShowJumpToLatest(false);
@@ -2203,7 +2288,30 @@ export default function SessionView({
     messages,
     streamingThought,
     toolCalls.length,
+    activeTeamworkRun?.id,
+    activeTeamworkRun?.status,
     activeSettings.autoScrollChat,
+    scrollToBottomInstant,
+  ]);
+
+  useEffect(() => {
+    if (
+      teamworkCanvasTab !== "chat" ||
+      !pendingForceScrollToBottomRef.current ||
+      !messagesContainerRef.current
+    ) {
+      return;
+    }
+    pendingForceScrollToBottomRef.current = false;
+    scrollToBottomInstant();
+    const rafId = window.requestAnimationFrame(() => {
+      scrollToBottomInstant();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    activeTeamworkRun?.id,
+    activeTeamworkRun?.status,
+    teamworkCanvasTab,
     scrollToBottomInstant,
   ]);
 
@@ -2319,7 +2427,107 @@ export default function SessionView({
     return () => {
       cancelled = true;
     };
-  }, [session.id, selectedAgentId]);
+  }, [session.id, selectedAgentId, session.project_id]);
+
+  useEffect(() => {
+    setHasManuallyChangedAgent(false);
+    setPendingWorktree(false);
+    setBranchSwitchError(null);
+  }, [session.id]);
+
+  useEffect(() => {
+    setSelectedAgentId(session.agent_connection_id);
+  }, [session.agent_connection_id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPendingWorktree(false);
+    setBranchSwitchError(null);
+    if (!session.project_id) {
+      setProjectMcpIds(null);
+      setProjectWorkingDir(null);
+      setProjectGitBranches(null);
+      setLoadingProjectBranches(false);
+      return;
+    }
+    const pid = session.project_id;
+    getProject(pid)
+      .then((proj) => {
+        if (cancelled) return;
+        setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids));
+        setProjectWorkingDir(proj.working_dir || null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setProjectMcpIds(null);
+        setProjectWorkingDir(null);
+      });
+
+    if (messages.length === 0) {
+      setLoadingProjectBranches(true);
+      getProjectGitBranches(pid)
+        .then((branches) => {
+          if (!cancelled) setProjectGitBranches(branches);
+        })
+        .catch(() => {
+          if (!cancelled) setProjectGitBranches(null);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingProjectBranches(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, session.project_id, messages.length === 0]);
+
+  const handleSelectNewChatProject = async (nextProjectId: string | null) => {
+    if (!onChangeSessionProject || switchingProject) return;
+    setSwitchingProject(true);
+    setBranchSwitchError(null);
+    setError(null);
+    try {
+      const updated = await onChangeSessionProject(nextProjectId, {
+        applyDefaultAgent: !hasManuallyChangedAgent,
+      });
+      if (updated) {
+        setTitle(updated.title);
+        setDraftTitle(updated.title);
+        setSelectedAgentId(updated.agent_connection_id);
+      }
+      setPendingWorktree(false);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSwitchingProject(false);
+    }
+  };
+
+  const handleSelectNewChatBranch = async (branch: string) => {
+    if (!session.project_id || switchingBranch) return;
+    setBranchSwitchError(null);
+    if (pendingWorktree && branch === projectGitBranches?.currentBranch) {
+      setPendingWorktree(false);
+      return;
+    }
+    if (branch === projectGitBranches?.currentBranch) {
+      return;
+    }
+    setSwitchingBranch(true);
+    try {
+      const updatedBranches = await checkoutProjectGitBranch(
+        session.project_id,
+        branch,
+      );
+      setProjectGitBranches(updatedBranches);
+      setPendingWorktree(false);
+    } catch (e) {
+      setBranchSwitchError(String(e));
+    } finally {
+      setSwitchingBranch(false);
+    }
+  };
 
   const isResumeTyping = /^\/resume(?:\s|$)/i.test(input);
   useEffect(() => {
@@ -2444,8 +2652,12 @@ export default function SessionView({
     if (!usingOverride && isConnectingAgent) return;
     if (!fromQueue) {
       onDraftActivity?.();
+      if (teamworkCanvasTab === "dag") {
+        setTeamworkCanvasTab("chat");
+      }
       pendingScrollRestoreRef.current = null;
       isNearBottomRef.current = true;
+      pendingForceScrollToBottomRef.current = true;
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       setSessionScrollState(sessionIdRef.current, {
@@ -2934,6 +3146,13 @@ export default function SessionView({
 
     const launchTeamworkRun = async (goalPrompt: string) => {
       setShowTeamworkSetup(false);
+      setTeamworkCanvasTab("chat");
+      isNearBottomRef.current = true;
+      pendingScrollRestoreRef.current = null;
+      setShowJumpToLatest(false);
+      setHasUnreadBelow(false);
+      pendingForceScrollToBottomRef.current = true;
+      scrollToBottomInstant();
       onTeamworkStarted?.();
       const useAutoRoles =
         Boolean(teamworkConfig.autoRoles) && !teamworkConfig.presetId;
@@ -2950,6 +3169,7 @@ export default function SessionView({
         autoRoles: useAutoRoles,
         inheritedConfigOptions,
       });
+      pendingForceScrollToBottomRef.current = true;
       setActiveTeamworkRun(run);
       setTeamworkTasks([]);
       setTeamworkNotes([]);
@@ -2957,6 +3177,7 @@ export default function SessionView({
       setShowTeamworkSetup(false);
       setTeamworkDrawerTab("board");
       setShowTeamworkDrawer(true);
+      scrollToBottomInstant();
     };
 
     const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
@@ -3094,6 +3315,11 @@ export default function SessionView({
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
     try {
+      if (pendingWorktree && session.project_id && !session.worktree_path) {
+        const wtSession = await createSessionWorktree(turnSessionId);
+        onSessionUpdated?.(wtSession);
+        setPendingWorktree(false);
+      }
       if (pendingAttachments.length > 0) {
         await createMessage(
           turnSessionId,
@@ -3312,6 +3538,7 @@ export default function SessionView({
   };
 
   const handleAttachFiles = async (files: FileList | File[]) => {
+    const targetSessionId = session.id;
     const list = Array.from(files);
     if (list.length === 0) return;
     const oversized = list.filter((f) => f.size > MAX_ATTACHMENT_BYTES);
@@ -3322,28 +3549,102 @@ export default function SessionView({
       );
     }
     if (valid.length === 0) return;
-    const loaded = await Promise.all(
-      valid.map(async (file): Promise<PromptAttachment> => {
+    const failedNames: string[] = [];
+    const results = await Promise.all(
+      valid.map(async (file): Promise<PromptAttachment | null> => {
         const isImg = file.type.startsWith("image/");
         try {
-          const uploaded = await uploadAttachmentFile(file, session.id);
+          const uploaded = await uploadAttachmentFile(file, targetSessionId);
           if (uploaded && (uploaded.id || uploaded.data)) {
             return uploaded;
           }
         } catch {
           // Fall back to inline base64 (e.g. mocked/legacy backends)
         }
-        return {
-          kind: (isImg ? "image" : "file") as "image" | "file",
-          data: await fileToBase64(file),
-          mimeType: file.type || "application/octet-stream",
-          name: file.name || (isImg ? "pasted-image.png" : "attachment"),
-          size: file.size,
-        };
+        try {
+          return {
+            kind: (isImg ? "image" : "file") as "image" | "file",
+            data: await fileToBase64(file),
+            mimeType: file.type || "application/octet-stream",
+            name: file.name || (isImg ? "pasted-image.png" : "attachment"),
+            size: file.size,
+          };
+        } catch {
+          failedNames.push(file.name || "file");
+          return null;
+        }
       }),
     );
-    setAttachments((prev) => [...prev, ...loaded]);
-    onDraftActivity?.();
+    if (failedNames.length > 0 && sessionIdRef.current === targetSessionId) {
+      setError(`Failed to read file: ${failedNames.join(", ")}`);
+    }
+    const loaded = results.filter((att): att is PromptAttachment => att !== null);
+    if (loaded.length === 0) return;
+    if (sessionIdRef.current === targetSessionId) {
+      setAttachments((prev) => [...prev, ...loaded]);
+      onDraftActivity?.();
+    } else {
+      setSessionDraftAttachments(targetSessionId, [
+        ...getSessionDraftAttachments(targetSessionId),
+        ...loaded,
+      ]);
+    }
+  };
+
+  useEffect(() => {
+    if (!isDraggingFiles) return;
+    const clearDragState = () => setIsDraggingFiles(false);
+    window.addEventListener("dragend", clearDragState);
+    window.addEventListener("drop", clearDragState);
+    window.addEventListener("blur", clearDragState);
+    return () => {
+      window.removeEventListener("dragend", clearDragState);
+      window.removeEventListener("drop", clearDragState);
+      window.removeEventListener("blur", clearDragState);
+    };
+  }, [isDraggingFiles]);
+
+  const handlePaneDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    setIsDraggingFiles(true);
+  };
+
+  const handlePaneDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    if (!isDraggingFiles) {
+      setIsDraggingFiles(true);
+    }
+  };
+
+  const handlePaneDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handlePaneDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer);
+    if (skippedDirectories.length > 0) {
+      setError(
+        `Folders cannot be attached directly: ${skippedDirectories.join(", ")}`,
+      );
+    }
+    if (files.length > 0) {
+      if (isMobileViewport && !isInactiveTile) {
+        setIsMobileComposerExpanded(true);
+      }
+      void handleAttachFiles(files);
+      composerInputRef.current?.focus();
+    }
   };
 
   const activeSlashToken = findActiveSlashToken(input, composerCursor);
@@ -3601,12 +3902,35 @@ export default function SessionView({
     });
   };
 
+  const focusComposerInput = useCallback((cursorPos?: number) => {
+    const applyFocus = () => {
+      const el = composerInputRef.current;
+      if (!el) return;
+      el.focus();
+      if (typeof cursorPos === "number") {
+        try {
+          el.setSelectionRange(cursorPos, cursorPos);
+        } catch {
+          // ignore selection errors on detached/non-selectable inputs
+        }
+      }
+    };
+    applyFocus();
+    window.requestAnimationFrame(applyFocus);
+    window.setTimeout(() => {
+      const el = composerInputRef.current;
+      if (el && document.activeElement !== el) {
+        applyFocus();
+      }
+    }, 0);
+  }, []);
+
   const selectLinkTarget = async (item: LinkableSourceControlItem) => {
     setInput("");
     setSelectedSlashIndex(0);
     setSlashDismissed(true);
     setError(null);
-    composerInputRef.current?.focus();
+    focusComposerInput(0);
     try {
       await linkItemToSession(item);
     } catch (err) {
@@ -3625,20 +3949,19 @@ export default function SessionView({
     if (cmd.localAction === "team") {
       setTeamworkEnabled(true);
       setShowTeamworkSetup(true);
+      let nextCursor = 0;
       if (activeSlashToken) {
-        const { nextInput, nextCursor } = stripActiveSlashToken(
-          input,
-          activeSlashToken,
-        );
-        setInput(nextInput);
-        setComposerCursor(nextCursor);
+        const stripped = stripActiveSlashToken(input, activeSlashToken);
+        setInput(stripped.nextInput);
+        setComposerCursor(stripped.nextCursor);
+        nextCursor = stripped.nextCursor;
       } else {
         setInput("");
         setComposerCursor(0);
       }
       setSelectedSlashIndex(0);
       setSlashDismissed(true);
-      composerInputRef.current?.focus();
+      focusComposerInput(nextCursor);
       return;
     }
     if (cmd.source === "agent") {
@@ -3650,27 +3973,21 @@ export default function SessionView({
       setAttachedSlashCommand(cmd);
       setSelectedSlashIndex(0);
       setSlashDismissed(true);
-      composerInputRef.current?.focus();
-      requestAnimationFrame(() => {
-        const el = composerInputRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(stripped.nextCursor, stripped.nextCursor);
-        }
-      });
+      focusComposerInput(stripped.nextCursor);
       return;
     }
+    let nextCursor = cmd.name.length + 2;
     if (activeSlashToken) {
       const before = input.slice(0, activeSlashToken.start);
       const after = input.slice(activeSlashToken.end);
       const replacement = `/${cmd.name} `;
       const nextInput = `${before}${replacement}${after.replace(/^ /, "")}`;
-      const nextCursor = before.length + replacement.length;
+      nextCursor = before.length + replacement.length;
       setInput(nextInput);
       setComposerCursor(nextCursor);
     } else {
       setInput(`/${cmd.name} `);
-      setComposerCursor(cmd.name.length + 2);
+      setComposerCursor(nextCursor);
     }
     setSelectedSlashIndex(0);
     setSlashDismissed(
@@ -3678,14 +3995,14 @@ export default function SessionView({
         cmd.localAction !== "resume" &&
         cmd.localAction !== "link",
     );
-    composerInputRef.current?.focus();
+    focusComposerInput(nextCursor);
   };
 
   const selectResumeTarget = async (target: ResumeTarget) => {
     setInput("");
     setSelectedSlashIndex(0);
     setSlashDismissed(true);
-    composerInputRef.current?.focus();
+    focusComposerInput(0);
     if (target.kind === "helix") {
       onResumeSession?.(target.session);
       return;
@@ -3716,7 +4033,7 @@ export default function SessionView({
     setSelectedSlashIndex(0);
     setSlashDismissed(true);
     void changeConfigOption(configOption.id, choice.value);
-    composerInputRef.current?.focus();
+    focusComposerInput(0);
   };
 
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
@@ -3767,14 +4084,7 @@ export default function SessionView({
     );
     setSelectedMacroIndex(0);
     setMacroDismissed(true);
-    composerInputRef.current?.focus();
-    requestAnimationFrame(() => {
-      const el = composerInputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    focusComposerInput(nextCursor);
   };
 
   const activeSkillToken =
@@ -3811,14 +4121,7 @@ export default function SessionView({
     setAttachedSkill(skill);
     setSelectedSkillIndex(0);
     setSkillDismissed(true);
-    composerInputRef.current?.focus();
-    requestAnimationFrame(() => {
-      const el = composerInputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    focusComposerInput(nextCursor);
   };
 
   useEffect(() => {
@@ -3853,12 +4156,14 @@ export default function SessionView({
   }, [isMentionOpen, selectedFileIndex]);
 
   const selectMentionFile = (filePath: string) => {
-    setInput((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `));
+    const nextInput = input.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `);
+    setInput(nextInput);
+    setComposerCursor(nextInput.length);
     setFileResults([]);
     setFileSearchFilter("");
     setSelectedFileIndex(0);
     setMentionDismissed(false);
-    composerInputRef.current?.focus();
+    focusComposerInput(nextInput.length);
   };
 
   const handleMentionKeyDown = (e: React.KeyboardEvent): boolean => {
@@ -3877,14 +4182,25 @@ export default function SessionView({
       return true;
     } else if (e.key === "Enter" || e.key === "Tab") {
       const target = displayedFiles[selectedFileIndex] ?? displayedFiles[0];
-      if (!target) return false;
+      if (!target) {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+        return false;
+      }
       e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Tab") {
+        lastAutocompleteTabAcceptAtRef.current = Date.now();
+      }
       selectMentionFile(target);
       return true;
     } else if (e.key === "Escape") {
       e.preventDefault();
       setMentionDismissed(true);
-      composerInputRef.current?.focus();
+      focusComposerInput();
       return true;
     }
     return false;
@@ -3905,12 +4221,18 @@ export default function SessionView({
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          lastAutocompleteTabAcceptAtRef.current = Date.now();
+        }
         if (isSlashArgOpen && slashArgMatch) {
           const targetChoice =
             slashArgMatch.choices[selectedSlashIndex] ??
             slashArgMatch.choices[0];
           if (!targetChoice) return;
           e.preventDefault();
+          e.stopPropagation();
           selectSlashConfigChoice(slashArgMatch.configOption, targetChoice);
           return;
         }
@@ -3920,6 +4242,7 @@ export default function SessionView({
             slashResumeMatch.targets[0];
           if (!target) return;
           e.preventDefault();
+          e.stopPropagation();
           void selectResumeTarget(target);
           return;
         }
@@ -3929,6 +4252,7 @@ export default function SessionView({
             slashLinkMatch.items[0];
           if (!target) return;
           e.preventDefault();
+          e.stopPropagation();
           void selectLinkTarget(target);
           return;
         }
@@ -3936,13 +4260,14 @@ export default function SessionView({
           matchingSlashCommands[selectedSlashIndex] ?? matchingSlashCommands[0];
         if (!target) return;
         e.preventDefault();
+        e.stopPropagation();
         selectSlashCommand(target);
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
         setSlashDismissed(true);
-        composerInputRef.current?.focus();
+        focusComposerInput();
         return;
       }
     }
@@ -3960,6 +4285,11 @@ export default function SessionView({
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          lastAutocompleteTabAcceptAtRef.current = Date.now();
+        }
         const target =
           matchingMacros[selectedMacroIndex] ?? matchingMacros[0];
         if (!target) return;
@@ -3971,7 +4301,7 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setMacroDismissed(true);
-        composerInputRef.current?.focus();
+        focusComposerInput();
         return;
       }
     }
@@ -3989,6 +4319,11 @@ export default function SessionView({
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          lastAutocompleteTabAcceptAtRef.current = Date.now();
+        }
         const target =
           matchingSkills[selectedSkillIndex] ?? matchingSkills[0];
         if (!target) return;
@@ -4000,11 +4335,21 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setSkillDismissed(true);
-        composerInputRef.current?.focus();
+        focusComposerInput();
         return;
       }
     }
     if (handleMentionKeyDown(e)) return;
+    if (
+      e.key === "Tab" &&
+      !e.shiftKey &&
+      (e.repeat || Date.now() - lastAutocompleteTabAcceptAtRef.current < 250)
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusComposerInput();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (!isConnectingAgent) {
@@ -4070,6 +4415,7 @@ export default function SessionView({
     if (!nextId || conversationStats.messageCount === 0) {
       await updateSessionAgent(session.id, nextId);
       setSelectedAgentId(nextId);
+      setHasManuallyChangedAgent(true);
       setPendingContextMode(null);
       return;
     }
@@ -4148,6 +4494,7 @@ export default function SessionView({
     try {
       const updated = await setSessionConfigOption(session.id, configId, value);
       setConfigOptions(updated);
+      setHasManuallyChangedAgent(true);
     } catch (e) {
       setError(String(e));
     }
@@ -4605,8 +4952,29 @@ export default function SessionView({
   return (
     <div
       ref={paneRootRef}
-      className="flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
+      onDragEnter={handlePaneDragEnter}
+      onDragOver={handlePaneDragOver}
+      onDragLeave={handlePaneDragLeave}
+      onDrop={handlePaneDrop}
+      className="relative flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
     >
+      {isDraggingFiles && (
+        <div
+          data-testid="chat-file-drop-overlay"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-[1px] p-4"
+        >
+          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-card/95 px-6 py-5 shadow-lg text-center">
+            <Upload className="h-6 w-6 text-primary" />
+            <p className="text-sm font-medium text-foreground">
+              Drop files to attach
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Up to 20 MB per file
+            </p>
+          </div>
+        </div>
+      )}
       <div
         data-pane-header="true"
         data-pane-focused={compact ? (isFocused ? "true" : "false") : undefined}
@@ -5087,18 +5455,7 @@ export default function SessionView({
                   type="button"
                   role="tab"
                   aria-selected={teamworkCanvasTab === "dag"}
-                  onClick={() => {
-                    setTeamworkCanvasTab("dag");
-                    if (showTeamworkDrawer && teamworkDrawerTab === "board") {
-                      if (
-                        teamworkTasks.some((t) => Boolean(t.worker_session_id))
-                      ) {
-                        setTeamworkDrawerTab("workers");
-                      } else {
-                        setShowTeamworkDrawer(false);
-                      }
-                    }
-                  }}
+                  onClick={openTeamworkDagView}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border-b-2 transition-colors font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
                     teamworkCanvasTab === "dag"
@@ -5416,6 +5773,7 @@ export default function SessionView({
                 setTeamworkDrawerTab("board");
                 setShowTeamworkDrawer((v) => !v);
               }}
+              onOpenDag={openTeamworkDagView}
               onInspectWorker={(taskId) => {
                 setSelectedWorkerTaskId(taskId);
                 setTeamworkDrawerTab("workers");
@@ -5620,18 +5978,15 @@ export default function SessionView({
           }
           if (msg.role === "changes") {
             if (!activeSettings.showFileDiffs) return null;
-            let parsedChanges: FileChangeEntry[] = [];
-            try {
-              const raw = JSON.parse(msg.content);
-              if (Array.isArray(raw)) {
-                parsedChanges = raw;
-              }
-            } catch {
-              parsedChanges = [];
-            }
+            const parsedChanges = parseChangesPayload(msg.content);
             if (parsedChanges.length === 0) return null;
             const totalAdded = parsedChanges.reduce((s, c) => s + (c.added ?? 0), 0);
             const totalRemoved = parsedChanges.reduce((s, c) => s + (c.removed ?? 0), 0);
+            const hasPrunedDiff = parsedChanges.some(
+              (c) => getDiffOmissionReason(c) === "pruned",
+            );
+            const allDiffsOmitted =
+              hasPrunedDiff && parsedChanges.every((c) => !c.diff || !c.diff.trim());
             const isExpanded =
               expandedChangeCards[msg.id] ?? activeSettings.expandFileDiffsByDefault;
             const openReview = (focusPath?: string) => {
@@ -5664,27 +6019,35 @@ export default function SessionView({
                         [msg.id]: !isExpanded,
                       }))
                     }
-                    className="flex items-center gap-2 font-medium text-foreground/90 hover:text-foreground text-left cursor-pointer"
+                    className="flex items-center gap-2 font-medium text-foreground/90 hover:text-foreground text-left cursor-pointer min-w-0"
                   >
-                    <span>
+                    <span className="truncate">
                       {parsedChanges.length}{" "}
                       {parsedChanges.length === 1 ? "file" : "files"} changed
                     </span>
-                    <span className="flex items-center gap-1 font-mono text-[11px]">
+                    <span className="flex items-center gap-1 font-mono text-[11px] shrink-0">
                       <span className="text-emerald-500">+{totalAdded}</span>
                       <span className="text-rose-500">-{totalRemoved}</span>
                     </span>
+                    {allDiffsOmitted && (
+                      <span
+                        title="Raw diff text was pruned to save storage space"
+                        className="rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+                      >
+                        Diffs pruned
+                      </span>
+                    )}
                     {isExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     ) : (
-                      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     )}
                   </button>
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
-                    className="h-7 px-2.5 rounded-md border-border/80 bg-background/60 hover:bg-accent"
+                    className="h-7 px-2.5 rounded-md border-border/80 bg-background/60 hover:bg-accent shrink-0"
                     onClick={() => openReview()}
                   >
                     <FileDiff className="h-3.5 w-3.5" />
@@ -5698,6 +6061,7 @@ export default function SessionView({
                       const slash = normalized.lastIndexOf("/");
                       const fileName = slash === -1 ? normalized : normalized.slice(slash + 1);
                       const dirName = slash === -1 ? "" : normalized.slice(0, slash);
+                      const omissionReason = getDiffOmissionReason(entry);
                       return (
                         <button
                           key={entry.path}
@@ -5719,6 +6083,22 @@ export default function SessionView({
                             )}
                           </span>
                           <span className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                            {omissionReason && (
+                              <span
+                                className={cn(
+                                  "font-sans text-[10px] font-medium px-1.5 py-0.5 rounded border",
+                                  omissionReason === "truncated"
+                                    ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                    : "border-border/70 bg-muted/70 text-muted-foreground",
+                                )}
+                              >
+                                {omissionReason === "lockfile"
+                                  ? "Lockfile"
+                                  : omissionReason === "truncated"
+                                    ? "Truncated"
+                                    : "Pruned"}
+                              </span>
+                            )}
                             <span className="text-emerald-500">+{entry.added}</span>
                             <span className="text-rose-500">-{entry.removed}</span>
                           </span>
@@ -6145,7 +6525,7 @@ export default function SessionView({
                           size="sm"
                           variant="secondary"
                           className="h-7 px-2.5 text-[11px]"
-                          onClick={() => setTeamworkCanvasTab("dag")}
+                          onClick={openTeamworkDagView}
                         >
                           <LayoutGrid className="h-3 w-3 mr-1 text-violet-400" />
                           Open Execution Graph
@@ -6644,7 +7024,9 @@ export default function SessionView({
                         }}
                         type="button"
                         role="option"
+                        tabIndex={-1}
                         aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setSelectedSlashIndex(idx)}
                         onClick={() =>
                           selectSlashConfigChoice(
@@ -6708,7 +7090,9 @@ export default function SessionView({
                         }}
                         type="button"
                         role="option"
+                        tabIndex={-1}
                         aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setSelectedSlashIndex(idx)}
                         onClick={() => void selectResumeTarget(target)}
                         className={cn(
@@ -6777,7 +7161,9 @@ export default function SessionView({
                           }}
                           type="button"
                           role="option"
+                          tabIndex={-1}
                           aria-selected={isSelected}
+                          onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => setSelectedSlashIndex(idx)}
                           onClick={() => void selectLinkTarget(item)}
                           className={cn(
@@ -6832,7 +7218,9 @@ export default function SessionView({
                         }}
                         type="button"
                         role="option"
+                        tabIndex={-1}
                         aria-selected={isSelected}
+                        onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setSelectedSlashIndex(idx)}
                         onClick={() => selectSlashCommand(cmd)}
                         className={cn(
@@ -6905,6 +7293,7 @@ export default function SessionView({
                     }}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isSelected}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedMacroIndex(idx)}
@@ -6962,6 +7351,7 @@ export default function SessionView({
                     }}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isSelected}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedSkillIndex(idx)}
@@ -7037,7 +7427,9 @@ export default function SessionView({
                       }}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={isSelected}
+                      onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setSelectedFileIndex(idx)}
                       onClick={() => selectMentionFile(filePath)}
                       className={cn(
@@ -7121,32 +7513,39 @@ export default function SessionView({
                 ? "rounded-full border border-input bg-card/90 shadow-sm hover:border-border"
                 : "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring",
             isDraggingFiles
-              ? "border-primary ring-2 ring-primary/40"
+              ? "border-primary ring-2 ring-primary/40 bg-primary/[0.03]"
               : !isInactiveTile && !isMobileCompactComposer && "border-input",
           )}
-          onDragOver={(e) => {
-            if (e.dataTransfer?.types?.includes("Files")) {
-              e.preventDefault();
-              setIsDraggingFiles(true);
-            }
-          }}
-          onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              setIsDraggingFiles(false);
-            }
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDraggingFiles(false);
-            if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-              handleAttachFiles(e.dataTransfer.files);
-            }
-          }}
           onSubmit={(e) => {
             e.preventDefault();
             send();
           }}
         >
+          {messages.length === 0 &&
+            !isInactiveTile &&
+            !isMobileCompactComposer &&
+            onChangeSessionProject &&
+            projects && (
+              <NewChatContextBar
+                projects={projects}
+                selectedProjectId={session.project_id}
+                onSelectProject={handleSelectNewChatProject}
+                onRequestCreateProject={onRequestCreateProject}
+                gitBranches={projectGitBranches}
+                loadingBranches={loadingProjectBranches}
+                useWorktree={pendingWorktree || Boolean(session.worktree_branch)}
+                onSelectBranch={handleSelectNewChatBranch}
+                onSelectWorktree={() => {
+                  setBranchSwitchError(null);
+                  setPendingWorktree(true);
+                }}
+                branchError={branchSwitchError}
+                onClearBranchError={() => setBranchSwitchError(null)}
+                disabled={isLoading || isCreatingWorktree}
+                switchingProject={switchingProject}
+                switchingBranch={switchingBranch}
+              />
+            )}
           {browserComments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
               <button
@@ -9054,6 +9453,13 @@ export default function SessionView({
                 onClick={async () => {
                   const goal = pendingTeamworkGoal;
                   setPendingTeamworkGoal(null);
+                  setTeamworkCanvasTab("chat");
+                  isNearBottomRef.current = true;
+                  pendingScrollRestoreRef.current = null;
+                  setShowJumpToLatest(false);
+                  setHasUnreadBelow(false);
+                  pendingForceScrollToBottomRef.current = true;
+                  scrollToBottomInstant();
                   try {
                     if (
                       activeTeamworkRun.status === "planning" ||
@@ -9089,6 +9495,7 @@ export default function SessionView({
                       autoRoles: useAutoRoles,
                       inheritedConfigOptions,
                     });
+                    pendingForceScrollToBottomRef.current = true;
                     setActiveTeamworkRun(run);
                     setTeamworkTasks([]);
                     setTeamworkNotes([]);
@@ -9096,6 +9503,7 @@ export default function SessionView({
                     setShowTeamworkSetup(false);
                     setTeamworkDrawerTab("board");
                     setShowTeamworkDrawer(true);
+                    scrollToBottomInstant();
                   } catch (e) {
                     setError(String(e));
                   }

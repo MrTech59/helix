@@ -40,6 +40,7 @@ vi.mock("../api", () => ({
   updateProjectDevinConfig: vi.fn(),
   updateProjectMcpServers: vi.fn(),
   updateProjectMemory: vi.fn(),
+  updateProjectSecretsAccess: vi.fn(),
   updateProjectSourceControl: vi.fn(),
   updateSkill: vi.fn(),
 }));
@@ -443,5 +444,63 @@ describe("ProjectDetail", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("/code-review")).toBeInTheDocument();
     expect(screen.getByText("Reusable Skills")).toBeInTheDocument();
+  });
+
+  it("supports per-project secrets access override in the Configuration tab", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    const updatedEnabled: Project = {
+      ...project,
+      secrets_access_mode: "enabled",
+    };
+    const updatedDisabled: Project = {
+      ...project,
+      secrets_access_mode: "disabled",
+    };
+    const updatedDefault: Project = {
+      ...project,
+      secrets_access_mode: null,
+    };
+    vi.mocked(api.updateProjectSecretsAccess)
+      .mockResolvedValueOnce(updatedEnabled)
+      .mockResolvedValueOnce(updatedDisabled)
+      .mockResolvedValueOnce(updatedDefault);
+
+    render(
+      <ProjectDetail
+        project={project}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+    const select = screen.getByLabelText("Project secrets access override");
+    expect(select).toHaveValue("");
+
+    await user.selectOptions(select, "enabled");
+    await waitFor(() => {
+      expect(api.updateProjectSecretsAccess).toHaveBeenCalledWith(
+        "p1",
+        "enabled",
+      );
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedEnabled);
+    });
+
+    await user.selectOptions(select, "disabled");
+    await waitFor(() => {
+      expect(api.updateProjectSecretsAccess).toHaveBeenCalledWith(
+        "p1",
+        "disabled",
+      );
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedDisabled);
+    });
+
+    await user.selectOptions(select, "");
+    await waitFor(() => {
+      expect(api.updateProjectSecretsAccess).toHaveBeenCalledWith("p1", null);
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedDefault);
+    });
   });
 });

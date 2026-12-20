@@ -89,8 +89,9 @@ afterEach(() => {
 });
 
 describe("preset registry", () => {
-  it("defines exactly the 6 curated dark and 5 curated light presets", () => {
+  it("defines exactly the 7 curated dark and 5 curated light presets", () => {
     expect(DARK_PRESET_IDS).toEqual([
+      "tron-grid",
       "helix-oled",
       "midnight-slate",
       "tokyo-night",
@@ -105,8 +106,8 @@ describe("preset registry", () => {
       "rose-pine-dawn",
       "high-contrast-light",
     ]);
-    expect(ALL_PRESET_IDS).toHaveLength(11);
-    expect(new Set(ALL_PRESET_IDS).size).toBe(11);
+    expect(ALL_PRESET_IDS).toHaveLength(12);
+    expect(new Set(ALL_PRESET_IDS).size).toBe(12);
   });
 
   it("every preset declares polarity, meta color, shiki theme and full token set", () => {
@@ -124,14 +125,28 @@ describe("preset registry", () => {
     }
   });
 
-  it("keeps Nord + Amber as the default dark appearance and preserves Helix OLED tokens", () => {
+  it("keeps Tron Grid + Theme default + Sharp as the default dark appearance and preserves Helix OLED tokens", () => {
+    const tronGrid = DARK_THEME_PRESETS["tron-grid"];
+    expect(tronGrid.polarity).toBe("dark");
+    expect(tronGrid.label).toBe("Tron Grid");
+    expect(tronGrid.tokens.background).toBe("218.6 53.8% 5.1%");
+    expect(tronGrid.tokens.primary).toBe("189.2 100% 50%");
+    expect(tronGrid.tokens["primary-foreground"]).toBe("203.5 79.3% 5.7%");
+    expect(tronGrid.tokens["code-bg"]).toBe("220 60% 3.9%");
+    expect(tronGrid.tokens["code-border"]).toBe("207.1 65.8% 21.8%");
+    expect(tronGrid.metaThemeColor).toBe("#060b14");
+    expect(tronGrid.shikiTheme).toBe("nord");
+
     const oled = DARK_THEME_PRESETS["helix-oled"];
     expect(oled.polarity).toBe("dark");
     expect(oled.tokens.background).toBe("225 18% 4.3%");
     expect(oled.metaThemeColor).toBe("#090a0d");
     expect(oled.shikiTheme).toBe("github-dark-default");
-    expect(DEFAULT_APPEARANCE.darkPreset).toBe("nord");
-    expect(DEFAULT_APPEARANCE.accentColor).toBe("amber");
+
+    expect(DEFAULT_APPEARANCE.darkPreset).toBe("tron-grid");
+    expect(DEFAULT_APPEARANCE.accentColor).toBe("preset");
+    expect(DEFAULT_APPEARANCE.cornerRadius).toBe("sharp");
+    expect(DEFAULT_APPEARANCE.fontSize).toBe("default");
   });
 
   it("keeps Helix Paper as the default light preset with light Shiki parity", () => {
@@ -278,7 +293,10 @@ describe("color math", () => {
     expect(
       resolveAccent({ ...DEFAULT_APPEARANCE, accentColor: "preset" }, "dark"),
     ).toBeNull();
-    expect(resolveAccent(DEFAULT_APPEARANCE, "dark")).toEqual({
+    expect(resolveAccent(DEFAULT_APPEARANCE, "dark")).toBeNull();
+    expect(
+      resolveAccent({ ...DEFAULT_APPEARANCE, accentColor: "amber" }, "dark"),
+    ).toEqual({
       primary: "38 92% 55%",
       primaryForeground: "240 10% 6%",
     });
@@ -419,7 +437,7 @@ describe("resolution", () => {
 
   it("picks the preset matching the resolved polarity", () => {
     const system = { ...DEFAULT_APPEARANCE, colorMode: "system" as const };
-    expect(resolveActivePreset(system, true).id).toBe("nord");
+    expect(resolveActivePreset(system, true).id).toBe("tron-grid");
     expect(resolveActivePreset(system, false).id).toBe("helix-paper");
 
     const custom = {
@@ -437,7 +455,7 @@ describe("resolution", () => {
       ...DEFAULT_APPEARANCE,
       darkPreset: "nope" as AppearanceSettings["darkPreset"],
     };
-    expect(resolveActivePreset(corrupt, true).id).toBe("nord");
+    expect(resolveActivePreset(corrupt, true).id).toBe("tron-grid");
   });
 
   it("reads the OS dark preference, defaulting to dark without matchMedia", () => {
@@ -500,20 +518,20 @@ describe("applyThemeToDocument", () => {
     });
     const root = document.documentElement;
     expect(resolved.polarity).toBe("dark");
-    expect(resolved.preset.id).toBe("nord");
+    expect(resolved.preset.id).toBe("tron-grid");
     expect(root.classList.contains("dark")).toBe(true);
-    expect(root.getAttribute("data-theme")).toBe("nord");
+    expect(root.getAttribute("data-theme")).toBe("tron-grid");
     expect(root.getAttribute("data-polarity")).toBe("dark");
     expect(root.style.colorScheme).toBe("dark");
     expect(root.getAttribute("data-font-size")).toBe("default");
-    expect(rootStyleProperty("--radius")).toBe("0.5rem");
-    expect(rootStyleProperty("--background")).toBe("220 16% 18%");
-    expect(rootStyleProperty("--primary")).toBe("38 92% 55%");
-    expect(rootStyleProperty("--code-bg")).toBe("220 18% 15%");
-    expect(rootStyleProperty("--code-border")).toBe("220 16% 32%");
+    expect(rootStyleProperty("--radius")).toBe("0.25rem");
+    expect(rootStyleProperty("--background")).toBe("218.6 53.8% 5.1%");
+    expect(rootStyleProperty("--primary")).toBe("189.2 100% 50%");
+    expect(rootStyleProperty("--code-bg")).toBe("220 60% 3.9%");
+    expect(rootStyleProperty("--code-border")).toBe("207.1 65.8% 21.8%");
     expect(
       document.querySelector('meta[name="theme-color"]')?.getAttribute("content"),
-    ).toBe("#272c36");
+    ).toBe("#060b14");
   });
 
   it("applies light polarity by removing .dark and switching tokens", () => {
@@ -535,7 +553,7 @@ describe("applyThemeToDocument", () => {
   it("honors system mode against the OS preference", () => {
     const system = { ...DEFAULT_APPEARANCE, colorMode: "system" as const };
     expect(applyThemeToDocument(system, { prefersDark: true }).preset.id).toBe(
-      "nord",
+      "tron-grid",
     );
     expect(applyThemeToDocument(system, { prefersDark: false }).preset.id).toBe(
       "helix-paper",
@@ -626,7 +644,7 @@ describe("applyThemeToDocument", () => {
       { ...DEFAULT_APPEARANCE, accentColor: "preset" },
       { prefersDark: true },
     );
-    expect(rootStyleProperty("--primary")).toBe("193 43% 67%");
+    expect(rootStyleProperty("--primary")).toBe("189.2 100% 50%");
 
     applyThemeToDocument(
       {
@@ -636,8 +654,8 @@ describe("applyThemeToDocument", () => {
       },
       { prefersDark: true },
     );
-    expect(rootStyleProperty("--primary")).toBe("193 43% 67%");
-    expect(rootStyleProperty("--primary-foreground")).toBe("240 10% 6%");
+    expect(rootStyleProperty("--primary")).toBe("189.2 100% 50%");
+    expect(rootStyleProperty("--primary-foreground")).toBe("203.5 79.3% 5.7%");
   });
 
   it("tracks Shiki theme, revision counter, and change subscribers", () => {
@@ -674,8 +692,8 @@ describe("applyThemeToDocument", () => {
 
     const reset = resetAppearance();
     applyThemeToDocument(reset, { prefersDark: true });
-    expect(rootStyleProperty("--primary")).toBe("38 92% 55%");
-    expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
+    expect(rootStyleProperty("--primary")).toBe("189.2 100% 50%");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("tron-grid");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 });
@@ -871,7 +889,7 @@ describe("custom theme cloning, resolution, sanitization & persistence", () => {
     expect(sanitized).toHaveLength(1);
     expect(sanitized[0].id).toBe("custom-valid1");
     expect(sanitized[0].name).toBe("Neon Night");
-    expect(sanitized[0].basePresetId).toBe("nord");
+    expect(sanitized[0].basePresetId).toBe("tron-grid");
     expect(sanitized[0].overrides).toEqual({
       background: "0 0% 0%",
       primary: "120 100% 50%",
@@ -928,14 +946,14 @@ describe("custom theme cloning, resolution, sanitization & persistence", () => {
       lightCustom.id,
     );
 
-    // When custom themes are deleted / missing, falls back to Nord / Helix Paper
-    expect(resolveActivePreset(appearance, true, []).id).toBe("nord");
+    // When custom themes are deleted / missing, falls back to Tron Grid / Helix Paper
+    expect(resolveActivePreset(appearance, true, []).id).toBe("tron-grid");
     expect(resolveActivePreset(appearance, false, []).id).toBe("helix-paper");
 
     // sanitizeAppearance also drops missing custom IDs back to defaults
     expect(sanitizeAppearance(appearance, [darkCustom])?.darkPreset).toBe(darkCustom.id);
     expect(sanitizeAppearance(appearance, [darkCustom])?.lightPreset).toBe("helix-paper");
-    expect(sanitizeAppearance(appearance, [])?.darkPreset).toBe("nord");
+    expect(sanitizeAppearance(appearance, [])?.darkPreset).toBe("tron-grid");
   });
 
   it("preserves custom themes on resetAppearance", () => {
@@ -945,7 +963,7 @@ describe("custom theme cloning, resolution, sanitization & persistence", () => {
     expect(loadAppearance().darkPreset).toBe(custom.id);
 
     const reset = resetAppearance();
-    expect(reset.darkPreset).toBe("nord");
+    expect(reset.darkPreset).toBe("tron-grid");
     expect(loadCustomThemes()).toHaveLength(1);
     expect(loadCustomThemes()[0].id).toBe(custom.id);
   });

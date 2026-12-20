@@ -179,6 +179,7 @@ pub struct AcpSessionManager {
     pub teamwork_task_abort_handles:
         Arc<TokioMutex<HashMap<String, tokio::task::AbortHandle>>>,
     pub secret_store: Arc<crate::secrets::SecretStore>,
+    pub secrets_mcp: TokioMutex<Option<Arc<crate::secrets_mcp::SecretsMcpServer>>>,
     pub auth_manager: Arc<crate::acp::auth_flow::AgentAuthManager>,
     pub source_control: Arc<crate::source_control::SourceControlManager>,
     pub source_control_mcp:
@@ -225,6 +226,7 @@ impl Default for AcpSessionManager {
             teamwork_run_notifiers: Arc::new(TokioMutex::new(HashMap::new())),
             teamwork_task_abort_handles: Arc::new(TokioMutex::new(HashMap::new())),
             secret_store: Arc::new(crate::secrets::SecretStore::default()),
+            secrets_mcp: TokioMutex::new(None),
             auth_manager: Arc::new(crate::acp::auth_flow::AgentAuthManager::default()),
             source_control: Arc::new(crate::source_control::SourceControlManager::default()),
             source_control_mcp: TokioMutex::new(None),
@@ -1043,6 +1045,71 @@ pub async fn update_session_agent(
         "UPDATE sessions SET agent_connection_id = ?, acp_session_id = NULL, pending_context_mode = NULL, pending_context_payload = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&agent_connection_id)
+    .bind(&now)
+    .bind(&id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    query_as::<_, Session>("SELECT * FROM sessions WHERE id = ?")
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn update_session_project(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    id: String,
+    project_id: Option<String>,
+    apply_project_default_agent: bool,
+) -> Result<Session, String> {
+    let existing = fetch_session(db, &id).await?;
+    let project = match project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+
+    if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
+        let _ = cached.client.close().await;
+    }
+    if apply_project_default_agent {
+        acp_manager.session_config_overrides.lock().await.remove(&id);
+    }
+    acp_manager.session_agent_ids.lock().await.remove(&id);
+    acp_manager.session_connect_locks.lock().await.remove(&id);
+    acp_manager.clear_session_logs(&id);
+
+    let resolved_agent_id = if apply_project_default_agent {
+        match project.as_ref() {
+            Some(proj) => match proj.default_agent_connection_id.clone() {
+                Some(agent_id) => Some(agent_id),
+                None => fetch_default_agent_id(db)
+                    .await
+                    .or(existing.agent_connection_id.clone()),
+            },
+            None => fetch_default_agent_id(db)
+                .await
+                .or(existing.agent_connection_id.clone()),
+        }
+    } else {
+        existing.agent_connection_id.clone()
+    };
+
+    let next_title = match (existing.title.trim(), project_id.is_some()) {
+        (t, true) if t.eq_ignore_ascii_case("quick chat") => "New chat".to_string(),
+        (t, false) if t.eq_ignore_ascii_case("new chat") => "Quick chat".to_string(),
+        _ => existing.title.clone(),
+    };
+
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET project_id = ?, title = ?, agent_connection_id = ?, acp_session_id = NULL, worktree_path = NULL, worktree_branch = NULL, pending_context_mode = NULL, pending_context_payload = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(&project_id)
+    .bind(&next_title)
+    .bind(&resolved_agent_id)
     .bind(&now)
     .bind(&id)
     .execute(db)
@@ -2068,7 +2135,7 @@ fn emit_acp_log(
     emit_event(sink, "acp-log", entry);
 }
 
-fn emit_console(
+pub(crate) fn emit_console(
     sink: Option<&Arc<dyn EventSink>>,
     console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     session_id: &str,
@@ -2808,6 +2875,19 @@ async fn ensure_acp_session(
             acp_manager,
             session.project_id.as_deref(),
             session_id,
+            supports_mcp_http,
+        )
+        .await
+        {
+            mcp_servers.push(descriptor);
+        }
+
+        if let Some(descriptor) = resolve_secrets_mcp_descriptor(
+            db,
+            acp_manager,
+            session.project_id.as_deref(),
+            session_id,
+            sink,
             supports_mcp_http,
         )
         .await
@@ -3614,6 +3694,15 @@ pub async fn list_permission_rules(
     }
 }
 
+pub async fn list_secret_permission_rules(db: &Db) -> Result<Vec<PermissionRule>, String> {
+    query_as::<_, PermissionRule>(
+        "SELECT * FROM permission_rules WHERE tool_name LIKE 'secret:%' ORDER BY created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
 pub async fn delete_permission_rule(db: &Db, id: String) -> Result<(), String> {
     query("DELETE FROM permission_rules WHERE id = ?")
         .bind(&id)
@@ -3680,7 +3769,14 @@ pub async fn respond_permission(
         .await
         .remove(&request_id)
     {
-        if option_id.is_some() {
+        let is_allow = option_id
+            .as_deref()
+            .map(|opt| {
+                let lower = opt.trim().to_ascii_lowercase();
+                !lower.is_empty() && !lower.contains("deny") && !lower.contains("reject")
+            })
+            .unwrap_or(false);
+        if is_allow {
             match scope.as_deref() {
                 Some("session_tool") => {
                     acp_manager
@@ -3804,13 +3900,30 @@ pub struct PersistedToolCall {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned: Option<bool>,
 }
 
-async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
+pub async fn persist_turn_tool_calls(db: &Db, session_id: &str, calls: &[PersistedToolCall]) {
     for tc in calls {
-        if let Ok(json) = serde_json::to_string(tc) {
+        let capped = crate::storage::cap_persisted_tool_call(tc);
+        if let Ok(json) = serde_json::to_string(&capped) {
             let _ = create_message_internal(db, session_id, "tool", &json).await;
         }
+    }
+}
+
+pub async fn persist_turn_file_changes(
+    db: &Db,
+    session_id: &str,
+    changes: Vec<FileChangeEntry>,
+) {
+    if changes.is_empty() {
+        return;
+    }
+    let capped = crate::storage::cap_file_change_entries(changes);
+    if let Ok(json) = serde_json::to_string(&capped) {
+        let _ = create_message_internal(db, session_id, "changes", &json).await;
     }
 }
 
@@ -4830,6 +4943,9 @@ pub async fn send_prompt(
     let session = fetch_session(db, &session_id).await?;
     if let Some(ref s) = sink {
         if let Some(ref srv) = *acp_manager.app_control_mcp.lock().await {
+            srv.set_event_sink(Some(Arc::clone(s))).await;
+        }
+        if let Some(ref srv) = *acp_manager.secrets_mcp.lock().await {
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
     }
@@ -5902,6 +6018,7 @@ pub async fn send_prompt(
                                 kind: kind.clone(),
                                 command: command.clone(),
                                 output: output.clone(),
+                                pruned: None,
                             });
                         }
                     }
@@ -6566,11 +6683,7 @@ pub async fn send_prompt(
 
     if let Some(snapshot) = pre_snapshot.as_ref() {
         let changes = compute_turn_file_changes(snapshot);
-        if !changes.is_empty() {
-            if let Ok(json) = serde_json::to_string(&changes) {
-                let _ = create_message_internal(db, &session_id, "changes", &json).await;
-            }
-        }
+        persist_turn_file_changes(db, &session_id, changes).await;
     }
 
     if had_default_title {
@@ -7502,8 +7615,319 @@ pub fn read_workspace_file_with_fallback(
     read_workspace_file_at(parent_dir, requested_path).map_err(|_| primary_err)
 }
 
+struct HermesFallbackTarget {
+    config: crate::acp::hermes_gateway::HermesGatewayConfig,
+    is_current_agent: bool,
+}
+
+fn resolve_remote_unix_cwd(
+    session: &Session,
+    project: Option<&Project>,
+) -> Option<String> {
+    let candidates = [
+        session.worktree_path.as_deref(),
+        project.map(|p| p.working_dir.as_str()),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        let trimmed = cand.trim();
+        if trimmed.starts_with('/') {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+async fn resolve_hermes_fallback_targets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session: &Session,
+) -> Vec<HermesFallbackTarget> {
+    let rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+         FROM agent_connections \
+         WHERE transport = 'hermes-gateway' \
+         ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut targets = Vec::new();
+    let current_id = session.agent_connection_id.as_deref();
+
+    // Put the session's current agent first (if it's a hermes-gateway), then any other
+    // configured hermes-gateway connections so sessions switched between local & Hermes
+    // can still open files created while on Hermes.
+    let mut ordered: Vec<(&AgentConnection, bool)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if current_id == Some(row.id.as_str()) {
+            ordered.push((row, true));
+        }
+    }
+    for row in &rows {
+        if current_id != Some(row.id.as_str()) {
+            ordered.push((row, false));
+        }
+    }
+
+    for (conn, is_current_agent) in ordered {
+        let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&conn.config) else {
+            continue;
+        };
+        let resolved_val = match secret_store {
+            Some(store) => match store.resolve_json_strings(db, &raw_val).await {
+                Ok((val, _)) => val,
+                Err(_) => raw_val,
+            },
+            None => raw_val,
+        };
+        if let Ok(gw_cfg) =
+            serde_json::from_value::<crate::acp::hermes_gateway::HermesGatewayConfig>(resolved_val)
+        {
+            targets.push(HermesFallbackTarget {
+                config: gw_cfg,
+                is_current_agent,
+            });
+        }
+    }
+
+    targets
+}
+
+struct DevinFallbackTarget {
+    client: crate::acp::devin_api::DevinApiClient,
+    org_id: String,
+    is_current_agent: bool,
+}
+
+async fn resolve_devin_fallback_targets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session: &Session,
+    project: Option<&Project>,
+) -> Vec<DevinFallbackTarget> {
+    let rows: Vec<AgentConnection> = sqlx::query_as(
+        "SELECT id, name, transport, config, created_at, is_default, default_config_options \
+         FROM agent_connections \
+         WHERE transport = 'devin-cloud' \
+         ORDER BY is_default DESC, created_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let project_devin_cfg = match project {
+        Some(p) => get_project_devin_config(db, p.id.clone()).await.ok().flatten(),
+        None => None,
+    };
+
+    let current_id = session.agent_connection_id.as_deref();
+    let mut ordered: Vec<(&AgentConnection, bool)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if current_id == Some(row.id.as_str()) {
+            ordered.push((row, true));
+        }
+    }
+    for row in &rows {
+        if current_id != Some(row.id.as_str()) {
+            ordered.push((row, false));
+        }
+    }
+
+    let mut targets = Vec::new();
+    for (conn, is_current_agent) in ordered {
+        let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&conn.config) else {
+            continue;
+        };
+        let resolved_val = match secret_store {
+            Some(store) => match store.resolve_json_strings(db, &raw_val).await {
+                Ok((val, _)) => val,
+                Err(_) => raw_val,
+            },
+            None => raw_val,
+        };
+        let Ok(cfg) = serde_json::from_value::<crate::acp::devin_api::DevinCloudConfig>(resolved_val) else {
+            continue;
+        };
+        let Ok(client) = crate::acp::devin_api::DevinApiClient::from_config(&cfg) else {
+            continue;
+        };
+        let org_id = match cfg.effective_org_id(project_devin_cfg.as_ref()) {
+            Some(id) => id,
+            None => {
+                let key = format!("devin_discovered_org:{}", conn.id);
+                match get_app_setting(db, &key)
+                    .await
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(id) => id,
+                    None => continue,
+                }
+            }
+        };
+        targets.push(DevinFallbackTarget {
+            client,
+            org_id,
+            is_current_agent,
+        });
+    }
+    targets
+}
+
+async fn download_devin_fallback_attachment(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session: &Session,
+    project: Option<&Project>,
+    requested_path: &str,
+    max_bytes: u64,
+) -> (Option<crate::acp::devin_api::DevinDownloadedAttachment>, Option<String>) {
+    let targets = resolve_devin_fallback_targets(db, secret_store, session, project).await;
+    if targets.is_empty() {
+        return (None, None);
+    }
+
+    let direct_ref = crate::acp::devin_api::parse_devin_attachment_url(requested_path);
+    let req_basename = requested_path
+        .trim()
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let devin_sid = session
+        .acp_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut current_err: Option<String> = None;
+
+    for target in targets {
+        if let Some((ref uuid, ref name)) = direct_ref {
+            match target
+                .client
+                .download_attachment(&target.org_id, uuid, name, max_bytes)
+                .await
+            {
+                Ok(dl) => return (Some(dl), None),
+                Err(err) => {
+                    if target.is_current_agent || current_err.is_none() {
+                        current_err = Some(err);
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let Some(sid) = devin_sid else {
+            continue;
+        };
+        if req_basename.is_empty() {
+            continue;
+        }
+        match target.client.list_session_attachments(&target.org_id, sid).await {
+            Ok(atts) => {
+                if let Some(matched) = atts.iter().find(|a| {
+                    a.name.eq_ignore_ascii_case(&req_basename)
+                        || a.url
+                            .as_deref()
+                            .map(|u| u.eq_ignore_ascii_case(requested_path.trim()))
+                            .unwrap_or(false)
+                }) {
+                    match target
+                        .client
+                        .download_attachment(&target.org_id, &matched.attachment_id, &matched.name, max_bytes)
+                        .await
+                    {
+                        Ok(dl) => return (Some(dl), None),
+                        Err(err) => {
+                            if target.is_current_agent {
+                                current_err = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_err = Some(err);
+                }
+            }
+        }
+    }
+
+    (None, current_err)
+}
+
+fn devin_attachment_to_workspace_content(
+    requested_path: &str,
+    att: crate::acp::devin_api::DevinDownloadedAttachment,
+) -> WorkspaceFileContent {
+    const MAX_READ_BYTES: usize = 512 * 1024;
+    const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+    let name_path = std::path::Path::new(&att.name);
+    let image_mime = if att.mime_type.to_ascii_lowercase().starts_with("image/") {
+        Some(att.mime_type.split(';').next().unwrap_or("image/png").trim().to_string())
+    } else {
+        image_mime_for_path(name_path).map(String::from)
+    };
+
+    if let Some(mime) = image_mime {
+        if att.size_bytes <= MAX_IMAGE_BYTES {
+            let data_url = format!("data:{};base64,{}", mime, encode_base64(&att.bytes));
+            return WorkspaceFileContent {
+                path: requested_path.to_string(),
+                relative_path: att.name.clone(),
+                content: String::new(),
+                size_bytes: att.size_bytes,
+                truncated: false,
+                is_binary: true,
+                language: infer_language_from_path(name_path),
+                image_data_url: Some(data_url),
+            };
+        }
+    }
+
+    let truncated = att.bytes.len() > MAX_READ_BYTES;
+    let slice = if truncated {
+        &att.bytes[..MAX_READ_BYTES]
+    } else {
+        &att.bytes[..]
+    };
+    let probe_len = slice.len().min(8192);
+    let is_binary = slice[..probe_len].contains(&0);
+    let content = if is_binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(slice).to_string()
+    };
+
+    WorkspaceFileContent {
+        path: requested_path.to_string(),
+        relative_path: att.name.clone(),
+        content,
+        size_bytes: att.size_bytes,
+        truncated,
+        is_binary,
+        language: infer_language_from_path(name_path),
+        image_data_url: None,
+    }
+}
+
 pub async fn read_session_workspace_file(
     db: &Db,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileContent, String> {
+    read_session_workspace_file_with_secrets(db, None, session_id, path).await
+}
+
+pub async fn read_session_workspace_file_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
     session_id: String,
     path: String,
 ) -> Result<WorkspaceFileContent, String> {
@@ -7524,7 +7948,102 @@ pub async fn read_session_workspace_file(
         .as_ref()
         .map(|p| p.working_dir.trim())
         .filter(|s| !s.is_empty());
-    read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path)
+
+    let is_devin_url = crate::acp::devin_api::parse_devin_attachment_url(&path).is_some();
+
+    // Direct Devin attachment URL: fetch authenticated via Devin API.
+    if is_devin_url {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            10 * 1024 * 1024,
+        )
+        .await;
+        if let Some(dl) = att {
+            return Ok(devin_attachment_to_workspace_content(&path, dl));
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to fetch Devin attachment '{}'", path)
+        }));
+    }
+
+    // Local-first: works immediately for local sessions and sessions switched between local & remote.
+    let local_err = match read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path) {
+        Ok(content) => return Ok(content),
+        Err(err) => err,
+    };
+
+    // Fallback to remote Hermes Gateway `/api/fs/*` for Hermes sessions (or sessions switched from Hermes).
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::read_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+        )
+        .await
+        {
+            Ok(remote) => {
+                let rel = match remote_cwd.as_deref() {
+                    Some(rcwd) => remote
+                        .path
+                        .strip_prefix(rcwd.trim_end_matches('/'))
+                        .map(|s| s.trim_start_matches('/').to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| remote.path.clone()),
+                    None => remote.path.clone(),
+                };
+                let language = if remote.language == "text" {
+                    infer_language_from_path(std::path::Path::new(&remote.path))
+                } else {
+                    remote.language
+                };
+                return Ok(WorkspaceFileContent {
+                    path: remote.path,
+                    relative_path: rel,
+                    content: remote.content,
+                    size_bytes: remote.size_bytes,
+                    truncated: remote.truncated,
+                    is_binary: remote.is_binary,
+                    language,
+                    image_data_url: remote.image_data_url,
+                });
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
+    }
+
+    // Fallback to Devin Cloud session attachments (if the file was attached to a Devin session).
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        10 * 1024 * 1024,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        return Ok(devin_attachment_to_workspace_content(&path, dl));
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7741,31 +8260,139 @@ pub async fn read_session_workspace_file_for_download(
     session_id: String,
     path: String,
 ) -> Result<WorkspaceFileDownload, String> {
+    read_session_workspace_file_for_download_with_secrets(db, None, session_id, path).await
+}
+
+pub async fn read_session_workspace_file_for_download_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceFileDownload, String> {
     const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
-    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
-    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false)?;
-    let meta = std::fs::metadata(&canonical)
-        .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
-    let size_bytes = meta.len();
-    if size_bytes > MAX_DOWNLOAD_BYTES {
-        return Err(format!(
-            "File exceeds 25 MB download limit ({} bytes)",
-            size_bytes
-        ));
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    let fallback_project_dir = project
+        .as_ref()
+        .map(|p| p.working_dir.trim())
+        .filter(|s| !s.is_empty());
+
+    if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await;
+        if let Some(dl) = att {
+            return Ok(WorkspaceFileDownload {
+                name: dl.name,
+                mime_type: dl.mime_type,
+                base64_data: encode_base64(&dl.bytes),
+                size_bytes: dl.size_bytes,
+            });
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to download Devin attachment '{}'", path)
+        }));
     }
-    let raw_bytes =
-        std::fs::read(&canonical).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
-    let name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("download")
-        .to_string();
-    Ok(WorkspaceFileDownload {
-        name,
-        mime_type: download_mime_for_path(&canonical),
-        base64_data: encode_base64(&raw_bytes),
-        size_bytes,
-    })
+
+    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
+        Ok(canonical) => {
+            let meta = std::fs::metadata(&canonical)
+                .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
+            let size_bytes = meta.len();
+            if size_bytes > MAX_DOWNLOAD_BYTES {
+                return Err(format!(
+                    "File exceeds 25 MB download limit ({} bytes)",
+                    size_bytes
+                ));
+            }
+            let raw_bytes = std::fs::read(&canonical)
+                .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+            let name = canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+                .to_string();
+            return Ok(WorkspaceFileDownload {
+                name,
+                mime_type: download_mime_for_path(&canonical),
+                base64_data: encode_base64(&raw_bytes),
+                size_bytes,
+            });
+        }
+        Err(err) => err,
+    };
+
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::download_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await
+        {
+            Ok(remote) => {
+                return Ok(WorkspaceFileDownload {
+                    name: remote.name,
+                    mime_type: remote.mime_type,
+                    base64_data: encode_base64(&remote.bytes),
+                    size_bytes: remote.size_bytes,
+                });
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
+    }
+
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        MAX_DOWNLOAD_BYTES,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        return Ok(WorkspaceFileDownload {
+            name: dl.name,
+            mime_type: dl.mime_type,
+            base64_data: encode_base64(&dl.bytes),
+            size_bytes: dl.size_bytes,
+        });
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7819,15 +8446,152 @@ pub fn copy_file_to_dir_unique(
     })
 }
 
+pub fn write_bytes_to_dir_unique(
+    orig_name: &str,
+    bytes: &[u8],
+    dest_dir: &std::path::Path,
+) -> Result<SavedDownloadResult, String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create Downloads directory: {}", e))?;
+
+    let clean_name = std::path::Path::new(orig_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let stem = std::path::Path::new(clean_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(clean_name);
+    let ext = std::path::Path::new(clean_name)
+        .extension()
+        .and_then(|e| e.to_str());
+
+    let mut candidate_name = clean_name.to_string();
+    let mut dest_path = dest_dir.join(&candidate_name);
+    let mut counter: usize = 1;
+    while dest_path.exists() {
+        candidate_name = match ext {
+            Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, counter, e),
+            _ => format!("{} ({})", stem, counter),
+        };
+        dest_path = dest_dir.join(&candidate_name);
+        counter += 1;
+    }
+
+    std::fs::write(&dest_path, bytes)
+        .map_err(|e| format!("Failed to write file to Downloads: {}", e))?;
+
+    Ok(SavedDownloadResult {
+        saved_path: strip_windows_verbatim_prefix(&dest_path),
+        file_name: candidate_name,
+        size_bytes: bytes.len() as u64,
+    })
+}
+
 pub async fn save_session_workspace_file_to_dir(
     db: &Db,
     session_id: String,
     path: String,
     dest_dir: &std::path::Path,
 ) -> Result<SavedDownloadResult, String> {
-    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
-    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false)?;
-    copy_file_to_dir_unique(&canonical, dest_dir)
+    save_session_workspace_file_to_dir_with_secrets(db, None, session_id, path, dest_dir).await
+}
+
+pub async fn save_session_workspace_file_to_dir_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+    dest_dir: &std::path::Path,
+) -> Result<SavedDownloadResult, String> {
+    const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    let fallback_project_dir = project
+        .as_ref()
+        .map(|p| p.working_dir.trim())
+        .filter(|s| !s.is_empty());
+
+    if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
+        let (att, devin_err) = download_devin_fallback_attachment(
+            db,
+            secret_store,
+            &session,
+            project.as_ref(),
+            &path,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await;
+        if let Some(dl) = att {
+            return write_bytes_to_dir_unique(&dl.name, &dl.bytes, dest_dir);
+        }
+        return Err(devin_err.unwrap_or_else(|| {
+            format!("Failed to download Devin attachment '{}'", path)
+        }));
+    }
+
+    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
+        Ok(canonical) => return copy_file_to_dir_unique(&canonical, dest_dir),
+        Err(err) => err,
+    };
+
+    let remote_cwd = resolve_remote_unix_cwd(&session, project.as_ref());
+    let hermes_targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let mut current_agent_err: Option<String> = None;
+
+    for target in hermes_targets {
+        let hermes_sid = if target.is_current_agent {
+            session.acp_session_id.as_deref()
+        } else {
+            None
+        };
+        match crate::acp::hermes_gateway::download_remote_file(
+            &target.config,
+            &path,
+            remote_cwd.as_deref(),
+            hermes_sid,
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await
+        {
+            Ok(remote) => {
+                return write_bytes_to_dir_unique(&remote.name, &remote.bytes, dest_dir);
+            }
+            Err(err) => {
+                if target.is_current_agent {
+                    current_agent_err = Some(err);
+                }
+            }
+        }
+    }
+
+    let (devin_att, devin_err) = download_devin_fallback_attachment(
+        db,
+        secret_store,
+        &session,
+        project.as_ref(),
+        &path,
+        MAX_DOWNLOAD_BYTES,
+    )
+    .await;
+    if let Some(dl) = devin_att {
+        return write_bytes_to_dir_unique(&dl.name, &dl.bytes, dest_dir);
+    }
+
+    Err(current_agent_err.or(devin_err).unwrap_or(local_err))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -7838,6 +8602,10 @@ pub struct FileChangeEntry {
     pub added: usize,
     pub removed: usize,
     pub diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_omitted_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -8181,6 +8949,8 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
                 added,
                 removed,
                 diff,
+                pruned: None,
+                diff_omitted_reason: None,
             });
         }
         return results;
@@ -8256,6 +9026,8 @@ pub fn compute_turn_file_changes(snapshot: &WorkspaceSnapshot) -> Vec<FileChange
             added,
             removed,
             diff,
+            pruned: None,
+            diff_omitted_reason: None,
         });
     }
 
@@ -9772,6 +10544,37 @@ pub async fn update_project_memory(
     get_project(db, project_id).await
 }
 
+pub async fn update_project_secrets_access(
+    db: &Db,
+    project_id: String,
+    secrets_access_mode: Option<String>,
+) -> Result<crate::models::Project, String> {
+    let normalized = match secrets_access_mode
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .as_deref()
+    {
+        None => None,
+        Some("enabled") => Some("enabled".to_string()),
+        Some("disabled") => Some("disabled".to_string()),
+        Some(other) => {
+            return Err(format!(
+                "Invalid secrets_access_mode '{}': expected 'enabled', 'disabled', or null",
+                other
+            ));
+        }
+    };
+    let now = chrono::Utc::now();
+    sqlx::query("UPDATE projects SET secrets_access_mode = ?, updated_at = ? WHERE id = ?")
+        .bind(normalized)
+        .bind(now)
+        .bind(&project_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_project(db, project_id).await
+}
+
 pub async fn update_session_mcp_servers(
     db: &Db,
     session_id: String,
@@ -9872,6 +10675,52 @@ pub async fn update_terminal_config(
     crate::terminal::save_terminal_config(db, config).await
 }
 
+// ---------------------------------------------------------------------------
+// Storage Management & Auto-Retention
+// ---------------------------------------------------------------------------
+
+pub async fn get_storage_stats(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<crate::storage::StorageStats, String> {
+    crate::storage::get_storage_stats(db, acp_manager).await
+}
+
+pub async fn preview_storage_cleanup(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    req: crate::storage::StorageCleanupRequest,
+) -> Result<crate::storage::StorageCleanupPreview, String> {
+    crate::storage::preview_cleanup(db, acp_manager, &req).await
+}
+
+pub async fn execute_storage_cleanup(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    req: crate::storage::StorageCleanupRequest,
+) -> Result<crate::storage::StorageCleanupResult, String> {
+    crate::storage::execute_cleanup(db, acp_manager, &req).await
+}
+
+pub async fn get_storage_retention_config(db: &Db) -> crate::storage::AutoRetentionConfig {
+    crate::storage::get_auto_retention_config(db).await
+}
+
+pub async fn update_storage_retention_config(
+    db: &Db,
+    enabled: bool,
+    retention_days: u32,
+) -> Result<crate::storage::AutoRetentionConfig, String> {
+    crate::storage::update_auto_retention_config(db, enabled, retention_days).await
+}
+
+pub async fn run_storage_auto_retention_if_due(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> Result<crate::storage::AutoRetentionRunResult, String> {
+    crate::storage::run_auto_retention_if_due(db, acp_manager).await
+}
+
 pub fn list_available_shells() -> Vec<crate::terminal::DetectedShell> {
     crate::terminal::detect_available_shells()
 }
@@ -9963,6 +10812,76 @@ pub async fn update_app_control_config(
     config: crate::app_control::AppControlConfig,
 ) -> Result<crate::app_control::AppControlConfig, String> {
     crate::app_control::save_app_control_config(db, config).await
+}
+
+// ---------------------------------------------------------------------------
+// Agent Runtime Secrets Access (Opt-in, Permission-Gated MCP Server)
+// ---------------------------------------------------------------------------
+
+pub async fn resolve_secrets_mcp_descriptor(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: Option<&str>,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let global_cfg = crate::secrets::load_secrets_access_config(db).await;
+    let project_mode: Option<String> = match project_id {
+        Some(pid) => {
+            let row: Option<(Option<String>,)> =
+                query_as("SELECT secrets_access_mode FROM projects WHERE id = ?")
+                    .bind(pid)
+                    .fetch_optional(db)
+                    .await
+                    .ok()
+                    .flatten();
+            row.and_then(|(m,)| m)
+        }
+        None => None,
+    };
+
+    if !crate::secrets::resolve_secrets_access_enabled(&global_cfg, project_mode.as_deref()) {
+        return None;
+    }
+
+    let mut smcp_guard = acp_manager.secrets_mcp.lock().await;
+    if smcp_guard.is_none() {
+        let ctx = crate::secrets_mcp::SecretsMcpContext {
+            db: db.clone(),
+            secret_store: Arc::clone(&acp_manager.secret_store),
+            pending_permissions: Arc::clone(&acp_manager.pending_permissions),
+            session_allowed_tools: Arc::clone(&acp_manager.session_allowed_tools),
+            teamwork_session_bindings: Arc::clone(&acp_manager.teamwork_session_bindings),
+            session_console_logs: Arc::clone(&acp_manager.session_console_logs),
+        };
+        if let Ok(srv) =
+            crate::secrets_mcp::SecretsMcpServer::start(ctx, sink.cloned()).await
+        {
+            *smcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *smcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor(
+            "helix-secrets",
+            &srv.url_for_context(project_id, Some(session_id)),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
+pub async fn get_secrets_access_config(db: &Db) -> crate::models::SecretsAccessConfig {
+    crate::secrets::load_secrets_access_config(db).await
+}
+
+pub async fn save_secrets_access_config(
+    db: &Db,
+    config: crate::models::SecretsAccessConfig,
+) -> Result<crate::models::SecretsAccessConfig, String> {
+    crate::secrets::save_secrets_access_config(db, config).await
 }
 
 pub async fn respond_app_control(
@@ -10941,6 +11860,44 @@ pub async fn get_project_git_branches(
     Ok(crate::source_control::remote::list_git_branches(
         &project.working_dir,
     ))
+}
+
+pub async fn checkout_project_git_branch(
+    db: &Db,
+    project_id: String,
+    branch: String,
+) -> Result<crate::source_control::ProjectGitBranches, String> {
+    let project = get_project(db, project_id).await?;
+    let working_dir = project.working_dir.trim();
+    if working_dir.is_empty() {
+        return Err("Project working directory is not configured".to_string());
+    }
+    let trimmed_branch = branch.trim();
+    if trimmed_branch.is_empty() {
+        return Err("Branch name cannot be empty".to_string());
+    }
+    if trimmed_branch.starts_with('-') {
+        return Err("Invalid branch name".to_string());
+    }
+
+    let out = git_command(working_dir)
+        .args(["checkout", trimmed_branch])
+        .output()
+        .map_err(|e| format!("Failed to run git checkout: {}", e))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("Failed to switch to branch '{}'", trimmed_branch)
+        });
+    }
+
+    Ok(crate::source_control::remote::list_git_branches(working_dir))
 }
 
 pub async fn get_project_source_control(

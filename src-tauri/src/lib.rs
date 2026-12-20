@@ -225,6 +225,7 @@ pub fn run() {
                     ),
                 );
                 acp_manager.start_idle_reaper();
+                helix_core::storage::spawn_auto_retention_task(pool.clone(), acp_manager.clone());
                 // Pre-warm shell/registry PATH discovery off the async executor so the first
                 // ACP subprocess spawn does not pay the cold shell-probe cost on a tab switch.
                 tokio::task::spawn_blocking(|| {
@@ -362,6 +363,7 @@ pub fn run() {
             commands::get_session,
             commands::update_session_title,
             commands::update_session_agent,
+            commands::update_session_project,
             commands::delete_session,
             commands::create_message,
             commands::upload_attachment,
@@ -369,6 +371,12 @@ pub fn run() {
             commands::get_attachment_data,
             commands::get_attachment_storage_stats,
             commands::cleanup_attachments,
+            commands::get_storage_stats,
+            commands::preview_storage_cleanup,
+            commands::run_storage_cleanup,
+            commands::compact_database,
+            commands::get_storage_retention_config,
+            commands::update_storage_retention_config,
             commands::list_messages_for_session,
             commands::delete_message,
             commands::create_agent_connection,
@@ -418,8 +426,11 @@ pub fn run() {
             commands::update_secret,
             commands::delete_secret,
             commands::get_secret_store_info,
+            commands::get_secrets_access_config,
+            commands::save_secrets_access_config,
             commands::update_project_mcp_servers,
             commands::update_project_memory,
+            commands::update_project_secrets_access,
             commands::update_session_mcp_servers,
             commands::get_quick_chat_permission_policy,
             commands::update_quick_chat_permission_policy,
@@ -467,6 +478,7 @@ pub fn run() {
             commands::switch_session_context,
             commands::respond_permission,
             commands::list_permission_rules,
+            commands::list_secret_permission_rules,
             commands::delete_permission_rule,
             commands::cancel_prompt,
             commands::list_session_workspace_files,
@@ -510,6 +522,7 @@ pub fn run() {
             commands::test_source_control_connection,
             commands::detect_project_source_control,
             commands::get_project_git_branches,
+            commands::checkout_project_git_branch,
             commands::get_project_source_control,
             commands::update_project_source_control,
             commands::delete_project_source_control,

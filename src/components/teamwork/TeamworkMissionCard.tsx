@@ -5,6 +5,7 @@ import {
   Database,
   FileText,
   GitBranch,
+  GitFork,
   GitMerge,
   LayoutGrid,
   Loader2,
@@ -48,6 +49,7 @@ interface TeamworkMissionCardProps {
   isBoardOpen?: boolean;
   plannerLivePreview?: PlannerLivePreview | null;
   onOpenBoard: () => void;
+  onOpenDag?: () => void;
   onOpenArtifact?: (path: string) => void;
   onInspectWorker?: (taskId: string) => void;
   onApprove: (runId: string) => void;
@@ -106,6 +108,7 @@ export default function TeamworkMissionCard({
   isBoardOpen = false,
   plannerLivePreview,
   onOpenBoard,
+  onOpenDag,
   onOpenArtifact,
   onInspectWorker,
   onApprove,
@@ -215,11 +218,28 @@ export default function TeamworkMissionCard({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenDag && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 rounded-lg px-2.5 text-[11px] font-medium border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20 hover:border-violet-500/50 transition-colors"
+              onClick={onOpenDag}
+            >
+              <GitFork className="h-3 w-3 mr-1" />
+              Open DAG
+            </Button>
+          )}
           <Button
             type="button"
-            variant={isBoardOpen ? "secondary" : "outline"}
+            variant="outline"
             size="sm"
-            className="h-7 px-2.5 text-[11px]"
+            className={cn(
+              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition-colors",
+              isBoardOpen
+                ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20"
+                : "border-border/80 bg-background/60 text-foreground/90 hover:bg-accent/70",
+            )}
             onClick={onOpenBoard}
           >
             <LayoutGrid className="h-3 w-3 mr-1" />
@@ -228,9 +248,9 @@ export default function TeamworkMissionCard({
           {isActive && (
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
-              className="h-7 px-2 text-[11px] text-red-400 hover:text-red-300 hover:bg-red-500/15"
+              className="h-7 rounded-lg px-2.5 text-[11px] font-medium border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:border-red-500/45 hover:text-red-300 transition-colors"
               onClick={() => onCancel(run.id)}
             >
               <Square className="h-3 w-3 mr-1" />

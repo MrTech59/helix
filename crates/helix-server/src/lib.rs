@@ -1275,6 +1275,21 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "update_session_project" => {
+            let apply_default = args
+                .get("applyProjectDefaultAgent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let res = service::update_session_project(
+                db,
+                acp,
+                str_arg(args, "id")?,
+                opt_str_arg(args, "projectId"),
+                apply_default,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "delete_session" => {
             service::delete_session(db, acp, str_arg(args, "id")?).await?;
             Ok(Value::Null)
@@ -1330,6 +1345,59 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 .and_then(|v| v.as_u64())
                 .map(|v| v as u32);
             let res = service::cleanup_attachments(db, acp, max_age_days).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_storage_stats" => {
+            let res = service::get_storage_stats(db, acp).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_storage_cleanup" => {
+            let request: helix_core::storage::StorageCleanupRequest = serde_json::from_value(
+                args.get("request")
+                    .cloned()
+                    .ok_or_else(|| "missing required key request".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::preview_storage_cleanup(db, acp, request).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "run_storage_cleanup" => {
+            let request: helix_core::storage::StorageCleanupRequest = serde_json::from_value(
+                args.get("request")
+                    .cloned()
+                    .ok_or_else(|| "missing required key request".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::execute_storage_cleanup(db, acp, request).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "compact_database" => {
+            let res = service::execute_storage_cleanup(
+                db,
+                acp,
+                helix_core::storage::StorageCleanupRequest {
+                    operation: helix_core::storage::StorageCleanupOperation::CompactDatabase,
+                    older_than_days: None,
+                    session_id: None,
+                    project_id: None,
+                },
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_storage_retention_config" => {
+            let res = service::get_storage_retention_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_storage_retention_config" => {
+            let enabled = bool_arg(args, "enabled")?;
+            let retention_days_u64 = args
+                .get("retentionDays")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "missing required integer key retentionDays".to_string())?;
+            let retention_days = u32::try_from(retention_days_u64)
+                .map_err(|_| "retentionDays out of range".to_string())?;
+            let res = service::update_storage_retention_config(db, enabled, retention_days).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_messages_for_session" => {
@@ -1515,6 +1583,10 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::list_permission_rules(db, opt_str_arg(args, "projectId")).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_secret_permission_rules" => {
+            let res = service::list_secret_permission_rules(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "delete_permission_rule" => {
             service::delete_permission_rule(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
@@ -1544,8 +1616,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_session_workspace_file" => {
-            let res = service::read_session_workspace_file(
+            let res = service::read_session_workspace_file_with_secrets(
                 db,
+                Some(&state.acp_manager.secret_store),
                 str_arg(args, "sessionId")?,
                 str_arg(args, "path")?,
             )
@@ -1553,8 +1626,9 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_session_workspace_file_for_download" => {
-            let res = service::read_session_workspace_file_for_download(
+            let res = service::read_session_workspace_file_for_download_with_secrets(
                 db,
+                Some(&state.acp_manager.secret_store),
                 str_arg(args, "sessionId")?,
                 str_arg(args, "path")?,
             )
@@ -1835,6 +1909,14 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::get_secret_store_info(&state.acp_manager.secret_store);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_secrets_access_config" => {
+            let res = service::get_secrets_access_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_secrets_access_config" => {
+            let res = service::save_secrets_access_config(db, json_arg(args, "config")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "update_project_mcp_servers" => {
             let res = service::update_project_mcp_servers(
                 db,
@@ -1850,6 +1932,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 str_arg(args, "projectId")?,
                 opt_str_arg(args, "memoryProvider"),
                 opt_str_arg(args, "memoryBankId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_secrets_access" => {
+            let res = service::update_project_secrets_access(
+                db,
+                str_arg(args, "projectId")?,
+                opt_str_arg(args, "secretsAccessMode"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -2333,6 +2424,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "get_project_git_branches" => {
             let res = service::get_project_git_branches(db, str_arg(args, "projectId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "checkout_project_git_branch" => {
+            let res = service::checkout_project_git_branch(
+                db,
+                str_arg(args, "projectId")?,
+                str_arg(args, "branch")?,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_project_source_control" => {

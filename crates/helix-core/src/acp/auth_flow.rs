@@ -465,6 +465,7 @@ enum ProviderKind {
     DeepSeekHarness,
     OpenCode,
     Omp,
+    Jcode,
     Hermes,
     GeminiCli,
     Devin,
@@ -527,6 +528,8 @@ fn classify_agent(conn: &AgentConnection) -> (ProviderKind, String, Vec<String>,
         ProviderKind::OpenCode
     } else if stem == "omp" || name_lower.contains("omp") || name_lower.contains("oh my pi") {
         ProviderKind::Omp
+    } else if stem == "jcode" || name_lower.contains("jcode") {
+        ProviderKind::Jcode
     } else if stem == "hermes" || name_lower.contains("hermes") {
         ProviderKind::Hermes
     } else if stem == "gemini"
@@ -701,6 +704,30 @@ pub async fn list_auth_methods_for_agent(
                 id: "generic-api-key".to_string(),
                 name: "API Key (Environment)".to_string(),
                 description: Some("Store an API key in Helix Secrets and bind it to this agent.".to_string()),
+                kind: "credentials".to_string(),
+            },
+        ],
+        ProviderKind::Jcode => vec![
+            AgentAuthMethodInfo {
+                id: "acp-verify".to_string(),
+                name: "Verify Existing Local Credentials".to_string(),
+                description: Some(
+                    "Check whether Jcode is already configured and authenticated locally without starting a new sign-in.".to_string(),
+                ),
+                kind: "acp_agent".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "jcode-terminal".to_string(),
+                name: "Jcode Interactive Login".to_string(),
+                description: Some("Runs `jcode login` in an interactive terminal.".to_string()),
+                kind: "terminal".to_string(),
+            },
+            AgentAuthMethodInfo {
+                id: "generic-api-key".to_string(),
+                name: "API Key (Environment)".to_string(),
+                description: Some(
+                    "Store an API key in Helix Secrets and bind it to this agent.".to_string(),
+                ),
                 kind: "credentials".to_string(),
             },
         ],
@@ -1237,6 +1264,7 @@ async fn run_auth_driver(
         "opencode-terminal" => (resolved_cmd, vec!["auth".to_string(), "login".to_string()]),
         "devin-terminal" => (resolved_cmd, vec!["auth".to_string(), "login".to_string()]),
         "omp-terminal" => (resolved_cmd, vec!["login".to_string()]),
+        "jcode-terminal" => (resolved_cmd, vec!["login".to_string()]),
         "hermes-terminal" => (resolved_cmd, vec!["setup".to_string()]),
         "gemini-terminal" => {
             let bin = resolve_executable_path("gemini")

@@ -107,3 +107,58 @@ pub async fn set_session_pending_context(
 pub async fn clear_session_pending_context(pool: &Db, session_id: &str) -> Result<(), sqlx::Error> {
     set_session_pending_context(pool, session_id, None, None).await
 }
+
+#[derive(Debug, Clone, Default)]
+pub struct SqlitePageStats {
+    pub page_size: u64,
+    pub page_count: u64,
+    pub freelist_count: u64,
+}
+
+impl SqlitePageStats {
+    pub fn freelist_reclaimable_bytes(&self) -> u64 {
+        self.freelist_count.saturating_mul(self.page_size)
+    }
+}
+
+/// Returns the filesystem path of SQLite's `main` database, or `None` for in-memory databases.
+pub async fn main_db_file_path(pool: &Db) -> Result<Option<String>, sqlx::Error> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+        .fetch_all(pool)
+        .await?;
+    for (_, name, file) in rows {
+        if name == "main" {
+            let trimmed = file.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Queries SQLite page size, page count, and freelist count.
+pub async fn sqlite_page_stats(pool: &Db) -> Result<SqlitePageStats, sqlx::Error> {
+    let (page_size,): (i64,) = sqlx::query_as("PRAGMA page_size").fetch_one(pool).await?;
+    let (page_count,): (i64,) = sqlx::query_as("PRAGMA page_count").fetch_one(pool).await?;
+    let (freelist_count,): (i64,) = sqlx::query_as("PRAGMA freelist_count")
+        .fetch_one(pool)
+        .await?;
+    Ok(SqlitePageStats {
+        page_size: page_size.max(0) as u64,
+        page_count: page_count.max(0) as u64,
+        freelist_count: freelist_count.max(0) as u64,
+    })
+}
+
+/// Runs `PRAGMA wal_checkpoint(TRUNCATE)` followed by `VACUUM` to reclaim disk space.
+pub async fn wal_checkpoint_and_vacuum(pool: &Db) -> Result<(), sqlx::Error> {
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(pool)
+        .await?;
+    sqlx::query("VACUUM").execute(pool).await?;
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(pool)
+        .await;
+    Ok(())
+}
