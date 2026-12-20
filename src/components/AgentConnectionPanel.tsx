@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import type {
   AgentConnection,
+  AgentMemoryOwner,
+  AgentMemoryStatus,
   AgentTestResult,
   DetectedAcpAgent,
   SecretSummary,
@@ -35,6 +37,7 @@ import {
   deleteAgentConnection,
   detectAgentExecutable,
   detectInstalledAgents,
+  getAgentMemoryStatus,
   listAgentConnections,
   listSecrets,
   pickExecutableFile,
@@ -198,6 +201,48 @@ function summarizeConfig(transport: Transport, rawConfig: string): string {
   return "";
 }
 
+function parseAgentMemoryOwnerFromConfig(rawConfig: string): AgentMemoryOwner {
+  try {
+    const parsed = JSON.parse(rawConfig) as Record<string, unknown>;
+    const mem = parsed.memory;
+    if (mem && typeof mem === "object" && !Array.isArray(mem)) {
+      const owner = (mem as Record<string, unknown>).owner;
+      if (typeof owner === "string") {
+        const lower = owner.trim().toLowerCase();
+        if (lower === "helix" || lower === "agent" || lower === "off" || lower === "auto") {
+          return lower;
+        }
+        if (lower === "none" || lower === "disabled") {
+          return "off";
+        }
+      }
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return "auto";
+}
+
+function applyAgentMemoryOwnerToParsed(
+  parsed: Record<string, unknown>,
+  owner: AgentMemoryOwner,
+): void {
+  const existing =
+    parsed.memory && typeof parsed.memory === "object" && !Array.isArray(parsed.memory)
+      ? { ...(parsed.memory as Record<string, unknown>) }
+      : {};
+  if (owner === "auto") {
+    delete existing.owner;
+    if (Object.keys(existing).length === 0) {
+      delete parsed.memory;
+    } else {
+      parsed.memory = existing;
+    }
+  } else {
+    parsed.memory = { ...existing, owner };
+  }
+}
+
 function parseDefaultConfigOptions(raw: string): Record<string, string> {
   try {
     const parsed = JSON.parse(raw);
@@ -276,6 +321,9 @@ export default function AgentConnectionPanel({
   const [devinDefaultRepos, setDevinDefaultRepos] = useState("");
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [kvRows, setKvRows] = useState<KvSecretRow[]>([]);
+  const [memoryOwner, setMemoryOwner] = useState<AgentMemoryOwner>("auto");
+  const [agentMemoryStatus, setAgentMemoryStatus] =
+    useState<AgentMemoryStatus | null>(null);
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
@@ -666,6 +714,8 @@ export default function AgentConnectionPanel({
         }
       }
 
+      applyAgentMemoryOwnerToParsed(parsed, memoryOwner);
+
       const finalConfig = JSON.stringify(parsed, null, 2);
       if (editing) {
         await updateAgentConnection(
@@ -712,6 +762,8 @@ export default function AgentConnectionPanel({
     setDevinOrgId("");
     setDevinDefaultRepos("");
     setKvRows([]);
+    setMemoryOwner("auto");
+    setAgentMemoryStatus(null);
     setDetectWarning(null);
     setShowAdvanced(false);
     setEditing(null);
@@ -779,9 +831,16 @@ export default function AgentConnectionPanel({
     setName(conn.name);
     setTransport(conn.transport);
     setConfig(conn.config);
+    setMemoryOwner(parseAgentMemoryOwnerFromConfig(conn.config));
+    setAgentMemoryStatus(null);
     setDefaultConfigOptions(
       parseDefaultConfigOptions(conn.default_config_options),
     );
+    if (typeof getAgentMemoryStatus === "function") {
+      getAgentMemoryStatus(conn.id)
+        .then((status) => setAgentMemoryStatus(status ?? null))
+        .catch(() => setAgentMemoryStatus(null));
+    }
     setShowAdvanced(false);
     setError(null);
     if (conn.transport === "devin-cloud") {
@@ -1377,6 +1436,52 @@ export default function AgentConnectionPanel({
                 />
               </div>
             )}
+
+            <div className="space-y-1.5 pt-2 border-t border-border/60">
+              <label
+                htmlFor="agent-memory-owner-select"
+                className="text-xs font-medium text-muted-foreground block"
+              >
+                Memory Handling
+              </label>
+              <SearchableConfigSelect
+                id="agent-memory-owner-select"
+                ariaLabel="Memory Handling"
+                optionName="Memory Handling"
+                choices={[
+                  {
+                    value: "auto",
+                    name: "Auto (defer to agent if native memory detected)",
+                  },
+                  { value: "helix", name: "Helix managed" },
+                  { value: "agent", name: "Agent native (skip Helix memory)" },
+                  { value: "off", name: "Disabled" },
+                ]}
+                value={memoryOwner}
+                variant="compact"
+                triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                onChange={(val) => {
+                  const nextOwner = val as AgentMemoryOwner;
+                  setMemoryOwner(nextOwner);
+                  try {
+                    const parsedCfg = config.trim()
+                      ? (JSON.parse(config) as Record<string, unknown>)
+                      : {};
+                    applyAgentMemoryOwnerToParsed(parsedCfg, nextOwner);
+                    setConfig(JSON.stringify(parsedCfg, null, 2));
+                  } catch {
+                    // ignore if manual JSON is temporarily invalid
+                  }
+                }}
+              />
+              {agentMemoryStatus && (
+                <p className="text-[11px] text-muted-foreground">
+                  {agentMemoryStatus.nativeMemoryDetected
+                    ? `Native memory detected (${agentMemoryStatus.nativeMemoryReason ?? agentMemoryStatus.agentKind}) — effective owner: ${agentMemoryStatus.effectiveOwner}`
+                    : `No native memory detected — effective owner: ${agentMemoryStatus.effectiveOwner}`}
+                </p>
+              )}
+            </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">
               <button

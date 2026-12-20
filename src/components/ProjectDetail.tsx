@@ -457,7 +457,9 @@ export default function ProjectDetail({
       const updated = await updateProjectMemory(
         project.id,
         memoryProvider.trim() || null,
-        memoryBankId.trim() || null,
+        memoryProvider === "local" || memoryProvider === "none"
+          ? null
+          : memoryBankId.trim() || null,
       );
       onProjectUpdated(updated);
     } catch (err) {
@@ -1394,6 +1396,7 @@ export default function ProjectDetail({
                       choices={[
                         { value: "local", name: "Local SQLite" },
                         { value: "hindsight", name: "Hindsight" },
+                        { value: "none", name: "Disabled" },
                       ]}
                       value={memoryProvider}
                       emptyOptionLabel="Use global setting"
@@ -1401,21 +1404,23 @@ export default function ProjectDetail({
                       onChange={setMemoryProvider}
                     />
                   </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="project-memory-bank"
-                      className="block text-[11px] text-muted-foreground select-none"
-                    >
-                      Hindsight Bank ID
-                    </label>
-                    <Input
-                      id="project-memory-bank"
-                      aria-label="Project memory bank ID"
-                      placeholder="Optional bank ID"
-                      value={memoryBankId}
-                      onChange={(e) => setMemoryBankId(e.target.value)}
-                    />
-                  </div>
+                  {memoryProvider !== "local" && memoryProvider !== "none" && (
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="project-memory-bank"
+                        className="block text-[11px] text-muted-foreground select-none"
+                      >
+                        Hindsight Bank ID
+                      </label>
+                      <Input
+                        id="project-memory-bank"
+                        aria-label="Project memory bank ID"
+                        placeholder="Optional bank ID"
+                        value={memoryBankId}
+                        onChange={(e) => setMemoryBankId(e.target.value)}
+                      />
+                    </div>
+                  )}
                   <Button
                     type="button"
                     size="sm"

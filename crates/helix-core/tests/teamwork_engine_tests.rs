@@ -34,14 +34,15 @@ impl EventSink for RecordingSink {
     }
 }
 
-async fn post_mcp(port: u16, path: &str, payload: Value) -> Value {
+async fn post_mcp(port: u16, token: &str, path: &str, payload: Value) -> Value {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
         .await
         .unwrap();
     let body = payload.to_string();
     let req = format!(
-        "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         path,
+        token,
         body.len(),
         body
     );
@@ -99,17 +100,54 @@ async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
     srv.set_event_sink(Some(sink)).await;
 
     let planner_path = format!("/mcp/run/{}/planner", run_id);
+    let token = srv.bearer_token();
+
+    // Verify 401/403/202 hardening
+    let http = reqwest::Client::new();
+    let planner_url = srv.url_for_planner(&run_id);
+    assert_eq!(
+        http.post(&planner_url)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        http.post(&planner_url)
+            .header("Authorization", format!("Bearer {}", token))
+            .header("Origin", "https://evil.example")
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    let notif = http
+        .post(&planner_url)
+        .header("Authorization", format!("Bearer {}", token))
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notif.status(), reqwest::StatusCode::ACCEPTED);
+    assert!(notif.text().await.unwrap().is_empty());
 
     let init = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
     )
     .await;
     assert_eq!(init["result"]["serverInfo"]["name"], "helix-teamwork");
+    assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
 
     let tools = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )
@@ -130,6 +168,7 @@ async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
 
     let upsert = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({
             "jsonrpc": "2.0",
@@ -168,6 +207,7 @@ async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
     let worker_path = format!("/mcp/run/{}/task/{}", run_id, t1_id);
     let report = post_mcp(
         srv.port,
+        token,
         &worker_path,
         json!({
             "jsonrpc": "2.0",
@@ -187,6 +227,7 @@ async fn teamwork_mcp_server_planner_and_worker_roundtrip() {
 
     let note = post_mcp(
         srv.port,
+        token,
         &worker_path,
         json!({
             "jsonrpc": "2.0",
@@ -1104,10 +1145,12 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     srv.set_acp_manager(&acp).await;
     let planner_path = format!("/mcp/run/{}/planner", run_id);
     let worker_path = format!("/mcp/run/{}/task/{}", run_id, t2.id);
+    let token = srv.bearer_token();
 
     // Worker tools/list must NOT include orchestrator tools
     let w_tools = post_mcp(
         srv.port,
+        token,
         &worker_path,
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
     )
@@ -1124,6 +1167,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     // Worker calling orchestrator tool must be rejected
     let w_retry = post_mcp(
         srv.port,
+        token,
         &worker_path,
         json!({
             "jsonrpc": "2.0",
@@ -1138,6 +1182,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     // 1) teamwork_get_worker_messages
     let msgs_resp = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({
             "jsonrpc": "2.0",
@@ -1159,6 +1204,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     // 2) teamwork_retry_task with feedback, model, and resetDownstream
     let retry_resp = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({
             "jsonrpc": "2.0",
@@ -1203,6 +1249,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     // 3) teamwork_update_run_config
     let cfg_resp = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({
             "jsonrpc": "2.0",
@@ -1223,6 +1270,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     // 4) teamwork_skip_task
     let skip_resp = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({
             "jsonrpc": "2.0",
@@ -1241,6 +1289,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
     // 5) teamwork_cancel_run
     let cancel_resp = post_mcp(
         srv.port,
+        token,
         &planner_path,
         json!({
             "jsonrpc": "2.0",

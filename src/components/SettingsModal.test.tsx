@@ -474,8 +474,16 @@ describe("SettingsModal", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
   });
 
-  it("reveals and hides the Hindsight API key with an embedded toggle", async () => {
+  it("saves a new Hindsight API key to the Secrets Vault via SecretFieldInput", async () => {
     const user = userEvent.setup();
+    vi.mocked(api.upsertSecret).mockResolvedValueOnce({
+      id: "sec-new",
+      name: "hindsight-api-key",
+      description: "",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    });
+
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
@@ -498,15 +506,20 @@ describe("SettingsModal", () => {
     const keyInput = screen.getByLabelText("Hindsight API Key");
     expect(keyInput).toHaveAttribute("type", "password");
 
-    await user.click(
-      screen.getByRole("button", { name: "Show Hindsight API Key" }),
-    );
-    expect(keyInput).toHaveAttribute("type", "text");
+    await user.type(keyInput, "hs_live_secret_token");
+    await user.click(screen.getByRole("button", { name: /Save to Vault/i }));
 
-    await user.click(
-      screen.getByRole("button", { name: "Hide Hindsight API Key" }),
-    );
-    expect(keyInput).toHaveAttribute("type", "password");
+    await waitFor(() => {
+      expect(api.upsertSecret).toHaveBeenCalledWith(
+        "hindsight-api-key",
+        "hs_live_secret_token",
+      );
+      expect(api.updateMemoryConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hindsightApiKey: "{{secret:hindsight-api-key}}",
+        }),
+      );
+    });
   });
 
   it("loads and persists the opt-in AI agent app shell control toggle in Chat settings", async () => {
@@ -898,5 +911,128 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Chat" }));
     expect(screen.getByText("Chat Window")).toBeInTheDocument();
+  });
+
+  it("loads secrets on Memory tab, supports SecretFieldInput vault selection, debounced blur save, error banner, and Hindsight controls", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listSecrets).mockResolvedValue([
+      {
+        id: "sec-1",
+        name: "hindsight-api-key",
+        description: "Hindsight API key",
+        used_by: [],
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getMemoryConfig).mockResolvedValueOnce({
+      provider: "hindsight",
+      retrievalMode: "mcp",
+      autoRetain: false,
+      autoRetainEveryNTurns: 10,
+      maxRecallItems: 5,
+      hindsightBaseUrl: "http://localhost:8888",
+      hindsightApiKey: "",
+      hindsightDefaultBank: "helix-global",
+      hindsightScoping: "tagged",
+      hindsightRecallBudget: "low",
+      hindsightRecallMaxTokens: 1024,
+      hindsightTimeouts: {
+        requestSecs: 15,
+        recallSecs: 60,
+        retainSecs: 60,
+        reflectSecs: 120,
+      },
+    });
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="memory"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.listSecrets).toHaveBeenCalled();
+      expect(
+        screen.getByRole("button", {
+          name: /Select existing secret for API Key/i,
+        }),
+      ).toBeInTheDocument();
+    });
+
+    // Select an existing secret from the vault via SecretFieldInput
+    await user.click(
+      screen.getByRole("button", {
+        name: /Select existing secret for API Key/i,
+      }),
+    );
+    await user.click(
+      screen.getByRole("option", { name: "hindsight-api-key" }),
+    );
+    await waitFor(() => {
+      expect(api.updateMemoryConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hindsightApiKey: "{{secret:hindsight-api-key}}",
+        }),
+      );
+    });
+
+    // Verify new Hindsight controls and collapsible Advanced timeouts
+    expect(screen.getByLabelText("Max Recall Items")).toBeInTheDocument();
+    expect(screen.getByLabelText("Project Scoping")).toBeInTheDocument();
+    expect(screen.getByLabelText("Recall Budget")).toBeInTheDocument();
+    expect(screen.getByLabelText("Recall Max Tokens")).toBeInTheDocument();
+
+    const timeoutsToggle = screen.getByRole("button", {
+      name: /Advanced timeouts/i,
+    });
+    expect(timeoutsToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(timeoutsToggle);
+    expect(timeoutsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByLabelText("Hindsight Request (s) timeout"),
+    ).toBeInTheDocument();
+
+    // Enable auto-retain and verify Auto-retain every N turns appears
+    await user.click(
+      screen.getByRole("switch", { name: "Auto-retain completed turns" }),
+    );
+    expect(
+      screen.getByLabelText("Auto-retain every N turns"),
+    ).toBeInTheDocument();
+
+    // Debounced input commits once on blur (no duplicate save after debounce window)
+    vi.mocked(api.updateMemoryConfig).mockClear();
+    const bankInput = screen.getByLabelText("Default Bank ID");
+    await user.clear(bankInput);
+    await user.type(bankInput, "custom-bank");
+    expect(api.updateMemoryConfig).not.toHaveBeenCalled();
+    await user.tab(); // triggers onBlur
+    await waitFor(() => {
+      expect(api.updateMemoryConfig).toHaveBeenCalledTimes(1);
+      expect(api.updateMemoryConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ hindsightDefaultBank: "custom-bank" }),
+      );
+    });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(api.updateMemoryConfig).toHaveBeenCalledTimes(1);
+
+    // Visible error banner when updateMemoryConfig rejects
+    vi.mocked(api.updateMemoryConfig).mockRejectedValueOnce(
+      new Error("Invalid Hindsight URL"),
+    );
+    await user.click(screen.getByLabelText("Recall Budget"));
+    await user.click(screen.getByRole("option", { name: "High (Thorough)" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid Hindsight URL",
+    );
   });
 });

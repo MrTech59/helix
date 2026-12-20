@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::internal_mcp_http::InternalMcpHttpServer;
 
 use super::{BrowserManager, BrowserManagerPool};
 
@@ -26,6 +25,7 @@ pub fn extract_session_id_from_request_target(target: &str) -> Option<String> {
 
 pub struct BrowserMcpServer {
     pub port: u16,
+    http: InternalMcpHttpServer,
 }
 
 impl BrowserMcpServer {
@@ -47,32 +47,35 @@ impl BrowserMcpServer {
         pool: Option<Arc<BrowserManagerPool>>,
         sink: Option<Arc<dyn EventSink>>,
     ) -> Result<Arc<Self>, String> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Failed to bind Browser MCP server: {}", e))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read Browser MCP addr: {}", e))?
-            .port();
-
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
+        let http = InternalMcpHttpServer::start("Browser", move |target, body| {
+            let db_clone = db.clone();
+            let mgr_clone = fixed_manager.clone();
+            let pool_clone = pool.clone();
+            let sink_clone = sink.clone();
+            async move {
+                let session_id = extract_session_id_from_request_target(&target);
+                let manager = if let Some(ref p) = pool_clone {
+                    let mgr = p.for_session(session_id.as_deref()).await;
+                    if let Some(ref s) = sink_clone {
+                        mgr.set_event_sink(Arc::clone(s)).await;
+                    }
+                    mgr
+                } else if let Some(m) = mgr_clone {
+                    m
+                } else {
+                    return None;
                 };
-                let db_clone = db.clone();
-                let mgr_clone = fixed_manager.clone();
-                let pool_clone = pool.clone();
-                let sink_clone = sink.clone();
-                tokio::spawn(async move {
-                    let _ =
-                        handle_connection(stream, db_clone, mgr_clone, pool_clone, sink_clone)
-                            .await;
-                });
+                Some(handle_jsonrpc(&db_clone, &manager, &body).await)
             }
-        });
+        })
+        .await?;
+        let port = http.port();
 
-        Ok(Arc::new(Self { port }))
+        Ok(Arc::new(Self { port, http }))
+    }
+
+    pub fn bearer_token(&self) -> &str {
+        self.http.bearer_token()
     }
 
     pub fn url(&self) -> String {
@@ -87,80 +90,6 @@ impl BrowserMcpServer {
             format!("http://127.0.0.1:{}/mcp?session_id={}", self.port, trimmed)
         }
     }
-}
-
-async fn handle_connection(
-    mut stream: TcpStream,
-    db: Db,
-    fixed_manager: Option<Arc<BrowserManager>>,
-    pool: Option<Arc<BrowserManagerPool>>,
-    sink: Option<Arc<dyn EventSink>>,
-) -> Result<(), String> {
-    let mut reader = BufReader::new(&mut stream);
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let session_id = extract_session_id_from_request_target(parts[1]);
-
-    let mut content_length: usize = 0;
-    loop {
-        let mut header_line = String::new();
-        let n = reader
-            .read_line(&mut header_line)
-            .await
-            .map_err(|e| e.to_string())?;
-        if n == 0 || header_line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, val)) = header_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = val.trim().parse::<usize>().unwrap_or(0);
-            }
-        }
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    let manager = if let Some(ref p) = pool {
-        let mgr = p.for_session(session_id.as_deref()).await;
-        if let Some(ref s) = sink {
-            mgr.set_event_sink(Arc::clone(s)).await;
-        }
-        mgr
-    } else if let Some(m) = fixed_manager {
-        m
-    } else {
-        return Ok(());
-    };
-
-    let response_json = handle_jsonrpc(&db, &manager, &body).await;
-    let resp_bytes = response_json.as_bytes();
-    let http_resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp_bytes.len()
-    );
-    stream
-        .write_all(http_resp.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    stream
-        .write_all(resp_bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-    stream.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> String {
@@ -184,7 +113,7 @@ async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> Strin
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-browser", "version": "0.1.0" }
+                "serverInfo": { "name": "helix-browser", "version": env!("CARGO_PKG_VERSION") }
             }
         })
         .to_string(),

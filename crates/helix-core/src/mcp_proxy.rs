@@ -89,9 +89,29 @@ async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result
     Ok(())
 }
 
-/// Bridges newline-delimited JSON-RPC over `reader`/`writer` to a Helix HTTP MCP endpoint.
+/// Bridges newline-delimited JSON-RPC over `reader`/`writer` to a Helix HTTP MCP endpoint,
+/// reading any bearer token from `HELIX_MCP_BEARER_TOKEN`.
 pub async fn run_stdio_proxy_io<R, W>(
     url: &str,
+    reader: R,
+    writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let env_token = std::env::var(STDIO_PROXY_BEARER_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    run_stdio_proxy_io_with_token(url, env_token.as_deref(), reader, writer).await
+}
+
+/// Bridges newline-delimited JSON-RPC over `reader`/`writer` to a Helix HTTP MCP endpoint
+/// using an explicit optional bearer token (useful for callers and parallel tests).
+pub async fn run_stdio_proxy_io_with_token<R, W>(
+    url: &str,
+    bearer_token: Option<&str>,
     reader: R,
     mut writer: W,
 ) -> Result<(), String>
@@ -101,6 +121,7 @@ where
 {
     let client = reqwest::Client::new();
     let mut lines = BufReader::new(reader).lines();
+    let token_opt = bearer_token.map(str::trim).filter(|s| !s.is_empty());
 
     while let Some(raw_line) = lines
         .next_line()
@@ -121,12 +142,8 @@ where
             .post(url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
-        if let Ok(tok) = std::env::var(STDIO_PROXY_BEARER_ENV) {
-            let trimmed_tok = tok.trim();
-            if !trimmed_tok.is_empty() {
-                req_builder =
-                    req_builder.header("Authorization", format!("Bearer {}", trimmed_tok));
-            }
+        if let Some(tok) = token_opt {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", tok));
         }
         let resp = req_builder.body(trimmed.to_string()).send().await;
 

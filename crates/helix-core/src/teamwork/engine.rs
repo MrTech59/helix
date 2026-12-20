@@ -1585,6 +1585,7 @@ Shared Run Artifacts Dir: {artifacts_dir}
 
 Coordination Instructions:
 - Worker sessions are non-interactive and do NOT receive automatic wakeups after you end your turn. Never background a long-running command/build/test and end your turn waiting for it — run commands synchronously or poll until they finish before responding.
+- Do NOT write long-term memory from worker sessions (memory tools are read-only for workers; the planner records run-level memory).
 - Use `teamwork_post_note` to share important handoffs or findings.
 - You MUST call `teamwork_report_task_result` once all deliverables and checks are finished (outcome `completed`, `needs_rework` with `targetTaskKey` and `feedback`, or `failed`)."#,
         role = task.assigned_role,

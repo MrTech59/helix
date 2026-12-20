@@ -1,5 +1,8 @@
 use helix_core::db::init_memory_db;
-use helix_core::mcp_proxy::{build_internal_mcp_descriptor, run_stdio_proxy_io, STDIO_PROXY_FLAG};
+use helix_core::mcp_proxy::{
+    build_internal_mcp_descriptor, build_internal_mcp_descriptor_with_bearer,
+    run_stdio_proxy_io_with_token, STDIO_PROXY_BEARER_ENV, STDIO_PROXY_FLAG,
+};
 use helix_core::service::create_session;
 use helix_core::teamwork::mcp::TeamworkMcpServer;
 use helix_core::teamwork::{
@@ -25,6 +28,14 @@ fn build_internal_mcp_descriptor_uses_http_when_supported_and_stdio_proxy_otherw
     assert_eq!(args.len(), 2);
     assert_eq!(args[0], STDIO_PROXY_FLAG);
     assert_eq!(args[1], url);
+
+    let http_auth = build_internal_mcp_descriptor_with_bearer("helix-teamwork", url, Some("tok123"), true);
+    assert_eq!(http_auth["headers"][0]["name"], "Authorization");
+    assert_eq!(http_auth["headers"][0]["value"], "Bearer tok123");
+
+    let stdio_auth = build_internal_mcp_descriptor_with_bearer("helix-teamwork", url, Some("tok123"), false);
+    assert_eq!(stdio_auth["env"][0]["name"], STDIO_PROXY_BEARER_ENV);
+    assert_eq!(stdio_auth["env"][0]["value"], "tok123");
 }
 
 #[tokio::test]
@@ -73,6 +84,7 @@ async fn run_stdio_proxy_io_bridges_teamwork_mcp_calls_over_stdio() {
     let task_id = tasks[0].id.clone();
 
     let srv = TeamworkMcpServer::start(db.clone()).await.unwrap();
+    let bearer_token = srv.bearer_token().to_string();
     let worker_url = format!(
         "http://127.0.0.1:{}{}",
         srv.port,
@@ -84,7 +96,7 @@ async fn run_stdio_proxy_io_bridges_teamwork_mcp_calls_over_stdio() {
     let (proxy_out, client_out) = tokio::io::duplex(8192);
 
     let proxy_handle = tokio::spawn(async move {
-        run_stdio_proxy_io(&worker_url, proxy_in, proxy_out).await
+        run_stdio_proxy_io_with_token(&worker_url, Some(&bearer_token), proxy_in, proxy_out).await
     });
 
     let mut writer = client_in;

@@ -13,6 +13,7 @@ import type {
   AgentAuthMethodInfo,
   AgentAuthStateEvent,
   AgentConnection,
+  AgentMemoryStatus,
   AgentSkill,
   AgentTestResult,
   AppControlConfig,
@@ -48,6 +49,7 @@ import type {
   IssueSummary,
   McpServer,
   MemoryConfig,
+  MemoryContext,
   MemoryHealth,
   MemoryItem,
   MemoryReflectResult,
@@ -723,6 +725,13 @@ export const updateMemoryConfig = (
   config: MemoryConfig,
 ): Promise<MemoryConfig> => invoke("update_memory_config", { config });
 
+export const getMemoryContext = (scope: MemoryScope): Promise<MemoryContext> =>
+  invoke("get_memory_context", { scope });
+
+export const getAgentMemoryStatus = (
+  agentId: string,
+): Promise<AgentMemoryStatus> => invoke("get_agent_memory_status", { agentId });
+
 export const testMemoryConnection = (): Promise<MemoryHealth> =>
   invoke("test_memory_connection");
 
@@ -789,7 +798,9 @@ export const reflectMemories = (
 export const setMemoryPinned = (
   id: string,
   pinned: boolean,
-): Promise<MemoryItem> => invoke("set_memory_pinned", { id, pinned });
+  scope?: MemoryScope | null,
+): Promise<MemoryItem> =>
+  invoke("set_memory_pinned", { scope: scope ?? null, id, pinned });
 
 export const forgetMemory = (scope: MemoryScope, id: string): Promise<void> =>
   invoke("forget_memory", { scope, id });

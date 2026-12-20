@@ -316,10 +316,16 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     )
     .await;
     assert!(desc_active.is_some());
+    let desc_val = desc_active.unwrap();
     assert_eq!(
-        desc_active.unwrap().get("name").and_then(|v| v.as_str()),
+        desc_val.get("name").and_then(|v| v.as_str()),
         Some("helix-workers")
     );
+    assert_eq!(desc_val["headers"][0]["name"], "Authorization");
+    assert!(desc_val["headers"][0]["value"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("Bearer "));
 
     let srv = WorkerMcpServer::start(
         db.clone(),
@@ -330,10 +336,42 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     .unwrap();
     let mcp_url = srv.url_for_session(&parent.id);
     let client = reqwest::Client::new();
+    let auth = format!("Bearer {}", srv.bearer_token());
+
+    // 0. Verify 401/403/202 hardening and no CORS headers
+    let unauth = client
+        .post(&mcp_url)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(unauth.headers().get("access-control-allow-origin").is_none());
+
+    let origin_rej = client
+        .post(&mcp_url)
+        .header("Authorization", &auth)
+        .header("Origin", "https://evil.example")
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin_rej.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let notif = client
+        .post(&mcp_url)
+        .header("Authorization", &auth)
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notif.status(), reqwest::StatusCode::ACCEPTED);
+    assert!(notif.text().await.unwrap().is_empty());
 
     // 1. tools/list
     let list_resp: Value = client
         .post(&mcp_url)
+        .header("Authorization", &auth)
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .send()
         .await
@@ -353,6 +391,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     // 2. worker_list_nodes
     let nodes_resp: Value = client
         .post(&mcp_url)
+        .header("Authorization", &auth)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -372,6 +411,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     // 3. worker_dispatch by targetNodeName (detached by default)
     let dispatch_resp: Value = client
         .post(&mcp_url)
+        .header("Authorization", &auth)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -403,6 +443,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     loop {
         let status_resp: Value = client
             .post(&mcp_url)
+            .header("Authorization", &auth)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 4,

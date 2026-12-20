@@ -645,8 +645,41 @@ async fn source_control_mcp_server_lists_tools() {
         .expect("start mcp server");
 
     let http = reqwest::Client::new();
+    let auth = format!("Bearer {}", srv.bearer_token());
+
+    // Verify 401/403/202 hardening and no CORS headers
+    let unauth = http
+        .post(srv.url())
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(unauth.headers().get("access-control-allow-origin").is_none());
+
+    let origin_rej = http
+        .post(srv.url())
+        .header("Authorization", &auth)
+        .header("Origin", "https://evil.example")
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin_rej.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let notif = http
+        .post(srv.url())
+        .header("Authorization", &auth)
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notif.status(), reqwest::StatusCode::ACCEPTED);
+    assert!(notif.text().await.unwrap().is_empty());
+
     let init_resp: Value = http
         .post(srv.url())
+        .header("Authorization", &auth)
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
         .send()
         .await
@@ -658,9 +691,14 @@ async fn source_control_mcp_server_lists_tools() {
         init_resp.pointer("/result/serverInfo/name").and_then(Value::as_str),
         Some("helix-source-control")
     );
+    assert_eq!(
+        init_resp.pointer("/result/serverInfo/version").and_then(Value::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
 
     let tools_resp: Value = http
         .post(srv.url())
+        .header("Authorization", &auth)
         .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
         .send()
         .await

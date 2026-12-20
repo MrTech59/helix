@@ -115,14 +115,15 @@ fn normalize_browser_url_converts_local_paths_to_file_urls() {
     );
 }
 
-async fn post_jsonrpc(port: u16, body: Value) -> Value {
+async fn post_jsonrpc(port: u16, token: &str, body: Value) -> Value {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
     let payload = body.to_string();
     let req = format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         port,
+        token,
         payload.len(),
         payload
     );
@@ -273,12 +274,46 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     manager.connect_cdp_ws(&ws_url, true).await.unwrap();
 
     let mcp = BrowserMcpServer::start(db.clone(), manager.clone()).await.unwrap();
+    let token = mcp.bearer_token();
+
+    // Verify 401/403/202 hardening
+    let http = reqwest::Client::new();
+    assert_eq!(
+        http.post(mcp.url())
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        http.post(mcp.url())
+            .header("Authorization", format!("Bearer {}", token))
+            .header("Origin", "https://evil.example")
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    let notif = http
+        .post(mcp.url())
+        .header("Authorization", format!("Bearer {}", token))
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notif.status(), reqwest::StatusCode::ACCEPTED);
+    assert!(notif.text().await.unwrap().is_empty());
 
     // 3. Test MCP initialize + tools/list + tool calls
-    let init = post_jsonrpc(mcp.port, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
+    let init = post_jsonrpc(mcp.port, token, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
     assert_eq!(init["result"]["serverInfo"]["name"], "helix-browser");
+    assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
 
-    let list = post_jsonrpc(mcp.port, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+    let list = post_jsonrpc(mcp.port, token, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "browser_open"));
     assert!(tools.iter().any(|t| t["name"] == "browser_click"));
@@ -286,6 +321,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
 
     let open_res = post_jsonrpc(
         mcp.port,
+        token,
         json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -300,6 +336,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
 
     let click_res = post_jsonrpc(
         mcp.port,
+        token,
         json!({
             "jsonrpc": "2.0",
             "id": 4,
@@ -315,6 +352,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     std::fs::write(&upload_file, b"hello upload").unwrap();
     let upload_res = post_jsonrpc(
         mcp.port,
+        token,
         json!({
             "jsonrpc": "2.0",
             "id": 41,
@@ -337,6 +375,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
 
     let eval_res = post_jsonrpc(
         mcp.port,
+        token,
         json!({
             "jsonrpc": "2.0",
             "id": 5,
@@ -352,6 +391,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
 
     let back_res = post_jsonrpc(
         mcp.port,
+        token,
         json!({
             "jsonrpc": "2.0",
             "id": 6,

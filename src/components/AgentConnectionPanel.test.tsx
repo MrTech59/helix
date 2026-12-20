@@ -11,6 +11,7 @@ vi.mock("../api", () => ({
   deleteAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
   detectInstalledAgents: vi.fn(),
+  getAgentMemoryStatus: vi.fn(),
   listAgentConnections: vi.fn(),
   listSecrets: vi.fn(),
   pickExecutableFile: vi.fn(),
@@ -70,6 +71,15 @@ describe("AgentConnectionPanel", () => {
     vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([]);
     vi.mocked(api.detectAgentExecutable).mockResolvedValue(null);
     vi.mocked(api.detectInstalledAgents).mockResolvedValue([]);
+    vi.mocked(api.getAgentMemoryStatus).mockResolvedValue({
+      agentId: "a1",
+      agentKind: "agy",
+      configuredOwner: "auto",
+      effectiveOwner: "helix",
+      nativeMemoryDetected: false,
+      nativeMemoryReason: null,
+      helixMemoryActive: true,
+    });
     vi.mocked(api.bulkCreateAgentConnections).mockResolvedValue([]);
   });
 
@@ -800,5 +810,57 @@ describe("AgentConnectionPanel", () => {
       screen.getByRole("button", { name: "Sign in Antigravity" }),
     ).toHaveTextContent("Re-auth");
     expect(screen.getByText("Not tested")).toBeInTheDocument();
+  });
+
+  it("displays detected native memory status and saves Memory Handling owner override", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getAgentMemoryStatus).mockResolvedValueOnce({
+      agentId: "a1",
+      agentKind: "omp",
+      configuredOwner: "auto",
+      effectiveOwner: "agent",
+      nativeMemoryDetected: true,
+      nativeMemoryReason: "Hindsight configured in ~/.omp/agent/settings.json",
+      helixMemoryActive: false,
+    });
+    vi.mocked(api.updateAgentConnection).mockResolvedValueOnce(savedAgent);
+
+    render(<AgentConnectionPanel onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    const editButtons = screen.getAllByRole("button", { name: "Edit" });
+    await user.click(editButtons[0]);
+
+    await waitFor(() => {
+      expect(api.getAgentMemoryStatus).toHaveBeenCalledWith("a1");
+      expect(
+        screen.getByText(
+          /Native memory detected \(Hindsight configured in ~\/\.omp\/agent\/settings\.json\) — effective owner: agent/i,
+        ),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByLabelText("Memory Handling"));
+    await user.click(screen.getByRole("option", { name: "Helix managed" }));
+    await user.click(screen.getByRole("button", { name: "Update agent" }));
+
+    expect(api.updateAgentConnection).toHaveBeenCalledWith(
+      "a1",
+      "Antigravity",
+      "stdio",
+      JSON.stringify(
+        {
+          command: "agy",
+          args: ["acp"],
+          memory: { owner: "helix" },
+        },
+        null,
+        2,
+      ),
+      "{}",
+    );
   });
 });

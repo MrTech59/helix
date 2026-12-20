@@ -404,10 +404,13 @@ export interface MemoryScope {
   scope: "global" | "project" | string;
   projectId?: string | null;
   bankId?: string | null;
+  tags?: string[];
+  tagsMatch?: string | null;
 }
 
 export interface MemoryItem {
   id: string;
+  documentId?: string | null;
   scope: string;
   projectId?: string | null;
   content: string;
@@ -417,6 +420,43 @@ export interface MemoryItem {
   score?: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type HindsightScoping = "tagged" | "per_project_bank" | "global";
+
+export type HindsightRecallBudget = "low" | "mid" | "high";
+
+export interface HindsightTimeouts {
+  requestSecs: number;
+  recallSecs: number;
+  retainSecs: number;
+  reflectSecs: number;
+}
+
+export interface MemoryContext {
+  provider: "local" | "hindsight" | "none" | string;
+  providerName: string;
+  enabled: boolean;
+  scope: string;
+  projectId?: string | null;
+  bankId?: string | null;
+  tags?: string[];
+  tagsMatch?: string | null;
+  scoping: HindsightScoping | string;
+  retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;
+  capabilities: MemoryCapabilities;
+}
+
+export type AgentMemoryOwner = "auto" | "helix" | "agent" | "off";
+
+export interface AgentMemoryStatus {
+  agentId: string;
+  agentKind: "omp" | "dsh" | "agy" | "generic" | string;
+  configuredOwner: AgentMemoryOwner | string;
+  effectiveOwner: "helix" | "agent" | "off" | string;
+  nativeMemoryDetected: boolean;
+  nativeMemoryReason?: string | null;
+  helixMemoryActive: boolean;
 }
 
 export interface MemoryCapabilities {
@@ -501,10 +541,15 @@ export interface MemoryConfig {
   provider: "local" | "hindsight" | "none" | string;
   retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;
   autoRetain: boolean;
+  autoRetainEveryNTurns?: number;
   maxRecallItems: number;
   hindsightBaseUrl: string;
   hindsightApiKey: string;
   hindsightDefaultBank: string;
+  hindsightScoping?: HindsightScoping | string;
+  hindsightRecallBudget?: HindsightRecallBudget | string;
+  hindsightRecallMaxTokens?: number;
+  hindsightTimeouts?: HindsightTimeouts;
 }
 
 export interface EmbeddedServerStatus {

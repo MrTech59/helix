@@ -4,12 +4,11 @@ use std::sync::{Arc, Weak};
 use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::query;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::internal_mcp_http::{BoxedMcpFuture, InternalMcpHttpServer};
 use crate::service::AcpSessionManager;
 
 use super::{
@@ -26,19 +25,13 @@ enum McpCaller {
 
 pub struct TeamworkMcpServer {
     pub port: u16,
+    http: InternalMcpHttpServer,
     event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
     acp_manager: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>>,
 }
 
 impl TeamworkMcpServer {
     pub async fn start(db: Db) -> Result<Arc<Self>, String> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Failed to bind Teamwork MCP server: {}", e))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read Teamwork MCP addr: {}", e))?
-            .port();
         let event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>> =
             Arc::new(TokioMutex::new(None));
         let acp_manager: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>> =
@@ -46,25 +39,25 @@ impl TeamworkMcpServer {
         let sink_clone = Arc::clone(&event_sink);
         let acp_clone = Arc::clone(&acp_manager);
 
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let db_clone = db.clone();
-                let sink_ref = Arc::clone(&sink_clone);
-                let acp_ref = Arc::clone(&acp_clone);
-                tokio::spawn(async move {
-                    let _ = handle_connection_boxed(stream, db_clone, sink_ref, acp_ref).await;
-                });
-            }
-        });
+        let http = InternalMcpHttpServer::start("Teamwork", move |path, body| {
+            let db_clone = db.clone();
+            let sink_ref = Arc::clone(&sink_clone);
+            let acp_ref = Arc::clone(&acp_clone);
+            handle_mcp_request_boxed(path, body, db_clone, sink_ref, acp_ref)
+        })
+        .await?;
+        let port = http.port();
 
         Ok(Arc::new(Self {
             port,
+            http,
             event_sink,
             acp_manager,
         }))
+    }
+
+    pub fn bearer_token(&self) -> &str {
+        self.http.bearer_token()
     }
 
     pub async fn set_event_sink(&self, sink: Option<Arc<dyn EventSink>>) {
@@ -132,81 +125,23 @@ fn parse_caller_from_path(path: &str) -> Option<McpCaller> {
     }
 }
 
-fn handle_connection_boxed(
-    stream: TcpStream,
+fn handle_mcp_request_boxed(
+    path: String,
+    body: Vec<u8>,
     db: Db,
     sink_ref: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
     acp_ref: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
-    Box::pin(handle_connection(stream, db, sink_ref, acp_ref))
-}
-
-async fn handle_connection(
-    mut stream: TcpStream,
-    db: Db,
-    sink_ref: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
-    acp_ref: Arc<TokioMutex<Option<Weak<AcpSessionManager>>>>,
-) -> Result<(), String> {
-    let mut reader = BufReader::new(&mut stream);
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let path = parts[1].to_string();
-
-    let mut content_length: usize = 0;
-    loop {
-        let mut header_line = String::new();
-        let n = reader
-            .read_line(&mut header_line)
+) -> BoxedMcpFuture {
+    Box::pin(async move {
+        let sink_opt = sink_ref.lock().await.clone();
+        let acp_opt = acp_ref
+            .lock()
             .await
-            .map_err(|e| e.to_string())?;
-        if n == 0 || header_line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, val)) = header_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = val.trim().parse::<usize>().unwrap_or(0);
-            }
-        }
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    let sink_opt = sink_ref.lock().await.clone();
-    let acp_opt = acp_ref
-        .lock()
-        .await
-        .as_ref()
-        .and_then(|weak| weak.upgrade());
-    let caller = parse_caller_from_path(&path);
-    let response_json = handle_jsonrpc(&db, sink_opt.as_ref(), acp_opt, caller, &body).await;
-    let resp_bytes = response_json.as_bytes();
-    let http_resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp_bytes.len()
-    );
-    stream
-        .write_all(http_resp.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    stream
-        .write_all(resp_bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-    stream.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
+            .as_ref()
+            .and_then(|weak| weak.upgrade());
+        let caller = parse_caller_from_path(&path);
+        Some(handle_jsonrpc(&db, sink_opt.as_ref(), acp_opt, caller, &body).await)
+    })
 }
 
 async fn handle_jsonrpc(
@@ -236,7 +171,7 @@ async fn handle_jsonrpc(
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-teamwork", "version": "0.1.0" }
+                "serverInfo": { "name": "helix-teamwork", "version": env!("CARGO_PKG_VERSION") }
             }
         })
         .to_string(),

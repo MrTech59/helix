@@ -411,7 +411,6 @@ async fn protocol_compaction_persists_message_and_reinjects_project_context_once
             supports_session_load: false,
             supports_session_resume: false,
             working_dir: std::env::temp_dir().to_string_lossy().to_string(),
-            last_seen_memory_version: 0,
             last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
         },
     );
@@ -539,7 +538,6 @@ async fn slash_compact_without_protocol_update_persists_divider_and_reinjects_co
             supports_session_load: false,
             supports_session_resume: false,
             working_dir: std::env::temp_dir().to_string_lossy().to_string(),
-            last_seen_memory_version: 0,
             last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
         },
     );

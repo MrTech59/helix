@@ -51,7 +51,6 @@ pub struct CachedAcpSession {
     pub supports_session_load: bool,
     pub supports_session_resume: bool,
     pub working_dir: String,
-    pub last_seen_memory_version: u64,
     pub last_activity: Arc<StdMutex<std::time::Instant>>,
 }
 
@@ -163,6 +162,7 @@ pub struct AcpSessionManager {
     pub session_console_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     pub session_acp_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
     pub memory_mcp: TokioMutex<Option<Arc<crate::memory::mcp::MemoryMcpServer>>>,
+    pub session_memory_versions: crate::memory::mcp::SessionMemoryVersionMap,
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_pool: Arc<crate::browser::BrowserManagerPool>,
     pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
@@ -216,6 +216,7 @@ impl Default for AcpSessionManager {
             session_console_logs: Arc::new(StdMutex::new(HashMap::new())),
             session_acp_logs: Arc::new(StdMutex::new(HashMap::new())),
             memory_mcp: TokioMutex::new(None),
+            session_memory_versions: Arc::new(StdMutex::new(HashMap::new())),
             browser_manager: Arc::new(crate::browser::BrowserManager::default()),
             browser_pool: Arc::new(crate::browser::BrowserManagerPool::default()),
             browser_mcp: TokioMutex::new(None),
@@ -305,6 +306,27 @@ impl AcpSessionManager {
             map.remove(session_id);
         }
         if let Ok(mut map) = self.session_acp_logs.lock() {
+            map.remove(session_id);
+        }
+    }
+
+    pub fn record_session_memory_version(&self, session_id: &str, target_key: &str, version: u64) {
+        if let Ok(mut map) = self.session_memory_versions.lock() {
+            map.entry(session_id.to_string())
+                .or_default()
+                .insert(target_key.to_string(), version);
+        }
+    }
+
+    pub fn last_seen_memory_version(&self, session_id: &str, target_key: &str) -> Option<u64> {
+        self.session_memory_versions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).and_then(|m| m.get(target_key).copied()))
+    }
+
+    pub fn clear_session_memory_versions(&self, session_id: &str) {
+        if let Ok(mut map) = self.session_memory_versions.lock() {
             map.remove(session_id);
         }
     }
@@ -409,6 +431,7 @@ impl AcpSessionManager {
 
         let count = evicted.len();
         for (session_id, cached) in evicted {
+            self.clear_session_memory_versions(&session_id);
             eprintln!(
                 "[acp] evicting idle session {} (agent {}, resumable={})",
                 session_id,
@@ -731,6 +754,12 @@ pub async fn delete_project(
         .await;
     }
 
+    query("DELETE FROM memories WHERE scope = 'project' AND project_id = ?")
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
     query("DELETE FROM projects WHERE id = ?")
         .bind(&id)
         .execute(db)
@@ -1043,6 +1072,7 @@ pub async fn update_session_agent(
     acp_manager.session_agent_ids.lock().await.remove(&id);
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
+    acp_manager.clear_session_memory_versions(&id);
 
     let now = Utc::now();
     query(
@@ -1084,6 +1114,7 @@ pub async fn update_session_project(
     acp_manager.session_agent_ids.lock().await.remove(&id);
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
+    acp_manager.clear_session_memory_versions(&id);
 
     let resolved_agent_id = if apply_project_default_agent {
         match project.as_ref() {
@@ -1150,6 +1181,7 @@ pub async fn delete_session(
         acp_manager.session_agent_ids.lock().await.remove(child_id);
         acp_manager.session_connect_locks.lock().await.remove(child_id);
         acp_manager.clear_session_logs(child_id);
+        acp_manager.clear_session_memory_versions(child_id);
     }
 
     if !child_ids.is_empty() {
@@ -1170,6 +1202,7 @@ pub async fn delete_session(
     acp_manager.session_agent_ids.lock().await.remove(&id);
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
+    acp_manager.clear_session_memory_versions(&id);
 
     let mut deleted_session_ids = vec![id.clone()];
     for (child_id,) in &child_ids {
@@ -1567,7 +1600,10 @@ async fn evict_agent_clients(acp_manager: &AcpSessionManager, agent_id: &str) {
             })
             .collect();
         keys.into_iter()
-            .filter_map(|k| map.remove(&k).map(|cached| cached.client))
+            .filter_map(|k| {
+                acp_manager.clear_session_memory_versions(&k);
+                map.remove(&k).map(|cached| cached.client)
+            })
             .collect()
     };
 
@@ -2786,14 +2822,36 @@ async fn ensure_acp_session(
         None
     };
 
+    let is_teamwork_worker = matches!(
+        acp_manager
+            .teamwork_session_bindings
+            .lock()
+            .await
+            .get(session_id),
+        Some(
+            crate::teamwork::TeamworkSessionBinding::Worker { .. }
+                | crate::teamwork::TeamworkSessionBinding::RemoteWorker { .. }
+        )
+    );
+
+    let extra_env = if is_teamwork_worker && crate::memory::is_omp_agent(&agent) {
+        let mut overrides = HashMap::new();
+        overrides.insert("HINDSIGHT_AUTO_RECALL".to_string(), "false".to_string());
+        overrides.insert("HINDSIGHT_AUTO_RETAIN".to_string(), "false".to_string());
+        Some(overrides)
+    } else {
+        None
+    };
+
     let client = Arc::new(
-        build_acp_client_with_project_devin(
+        build_acp_client_with_options(
             db,
             &acp_manager.secret_store,
             &agent,
             Some(cwd.clone()),
             on_stderr,
             project_devin_cfg,
+            extra_env,
         )
         .await?,
     );
@@ -2814,26 +2872,48 @@ async fn ensure_acp_session(
     let supports_embedded_context = init_res.supports_embedded_context();
 
     let is_cloud_agent = agent.transport == "devin-cloud";
-    let mem_cfg = crate::memory::load_memory_config(db).await;
-    let project_mem_override = project.as_ref().and_then(|p| p.memory_provider.as_deref());
-    let mem_provider_active =
-        crate::memory::resolve_provider(db.clone(), &mem_cfg, project_mem_override).is_some();
+    let agent_mem_status = crate::memory::resolve_agent_memory_status(&agent);
+    let mem_cfg =
+        crate::memory::load_memory_config_with_secrets(db, &acp_manager.secret_store).await;
+    let mem_scope_for_session = match session.project_id.as_deref() {
+        Some(pid) if !pid.trim().is_empty() => crate::memory::MemoryScope::project(pid, None),
+        _ => crate::memory::MemoryScope::global(),
+    };
+    let mem_target_for_session = crate::memory::resolve_memory_target(
+        db,
+        &acp_manager.secret_store,
+        &mem_scope_for_session,
+    )
+    .await
+    .ok();
+    let mem_provider_active = mem_target_for_session
+        .as_ref()
+        .map(|t| t.context.enabled)
+        .unwrap_or(false);
     let mut mcp_servers: Vec<Value> = Vec::new();
     if !is_cloud_agent
+        && agent_mem_status.helix_memory_active
         && mem_provider_active
-        && (mem_cfg.retrieval_mode == "mcp" || mem_cfg.retrieval_mode == "both")
+        && mem_cfg.retrieval_mode.has_mcp()
     {
         let mut mcp_guard = acp_manager.memory_mcp.lock().await;
         if mcp_guard.is_none() {
-            if let Ok(srv) = crate::memory::mcp::MemoryMcpServer::start(db.clone()).await {
+            if let Ok(srv) = crate::memory::mcp::MemoryMcpServer::start_with_state(
+                db.clone(),
+                acp_manager.secret_store.clone(),
+                Some(acp_manager.session_memory_versions.clone()),
+            )
+            .await
+            {
                 *mcp_guard = Some(srv);
             }
         }
         if let Some(ref srv) = *mcp_guard {
-            let url = srv.url_for_scope(session.project_id.as_deref());
-            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+            let url = srv.url_for_session(session_id, is_teamwork_worker);
+            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
                 "helix-memory",
                 &url,
+                Some(srv.bearer_token()),
                 supports_mcp_http,
             ));
         }
@@ -2858,9 +2938,10 @@ async fn ensure_acp_session(
             }
         }
         if let Some(ref srv) = *bmcp_guard {
-            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+            mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
                 "helix-browser",
                 &srv.url_for_session(session_id),
+                Some(srv.bearer_token()),
                 supports_mcp_http,
             ));
         }
@@ -2978,9 +3059,10 @@ async fn ensure_acp_session(
                             unreachable!()
                         }
                     };
-                    mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor(
+                    mcp_servers.push(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
                         "helix-teamwork",
                         &url,
+                        Some(srv.bearer_token()),
                         supports_mcp_http,
                     ));
                 }
@@ -3234,9 +3316,13 @@ async fn ensure_acp_session(
         supports_session_load: init_res.supports_session_load(),
         supports_session_resume: init_res.supports_session_resume(),
         working_dir: cwd.clone(),
-        last_seen_memory_version: crate::memory::current_memory_version(),
         last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
     };
+
+    if let Some(ref target) = mem_target_for_session {
+        let ver = crate::memory::current_memory_version_for(&target.target_key);
+        acp_manager.record_session_memory_version(session_id, &target.target_key, ver);
+    }
 
     let previous = acp_manager
         .sessions
@@ -4824,6 +4910,7 @@ pub async fn switch_session_context(
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
         let _ = cached.client.close().await;
     }
+    acp_manager.clear_session_memory_versions(&session_id);
     acp_manager
         .session_config_overrides
         .lock()
@@ -4967,109 +5054,42 @@ pub async fn send_prompt(
     cached.touch_activity();
     let original_content = content.clone();
 
-    let mem_cfg = crate::memory::load_memory_config(db).await;
     let project_opt = match session.project_id.as_deref() {
         Some(pid) => fetch_project(db, pid).await.ok(),
         None => None,
     };
-    let mem_scope = match project_opt.as_ref() {
+    let raw_mem_scope = match project_opt.as_ref() {
         Some(p) => crate::memory::MemoryScope::project(p.id.clone(), p.memory_bank_id.clone()),
         None => crate::memory::MemoryScope::global(),
     };
-    let mem_provider = crate::memory::resolve_provider(
-        db.clone(),
-        &mem_cfg,
-        project_opt.as_ref().and_then(|p| p.memory_provider.as_deref()),
-    );
+    let mem_target = crate::memory::resolve_memory_target(
+        db,
+        &acp_manager.secret_store,
+        &raw_mem_scope,
+    )
+    .await
+    .ok();
+    let mem_cfg = match mem_target.as_ref() {
+        Some(t) => t.config.clone(),
+        None => {
+            crate::memory::load_memory_config_with_secrets(db, &acp_manager.secret_store).await
+        }
+    };
+    let mem_scope = mem_target
+        .as_ref()
+        .map(|t| t.effective_scope.clone())
+        .unwrap_or(raw_mem_scope);
+    let mem_provider = mem_target.as_ref().and_then(|t| t.provider.clone());
 
-    let is_slash = is_slash_command(&original_content);
-    let mut memory_prefix = String::new();
-    if !is_slash {
-        if let Some(ref provider) = mem_provider {
-        if cached.context_sent
-            && (mem_cfg.retrieval_mode == "mcp" || mem_cfg.retrieval_mode == "both")
-            && crate::memory::current_memory_version() > cached.last_seen_memory_version
-        {
-            memory_prefix.push_str(
-                "[Note: Shared memory was updated in another chat since your last turn; call memory_recall or memory_list if needed.]\n\n",
-            );
-        }
-        let mut recalled: Vec<crate::memory::MemoryItem> = Vec::new();
-        let should_auto_recall =
-            mem_cfg.retrieval_mode == "auto_recall" || mem_cfg.retrieval_mode == "both";
-        if should_auto_recall {
-            if let Ok(items) = provider
-                .recall(&mem_scope, &original_content, mem_cfg.max_recall_items)
-                .await
-            {
-                recalled.extend(items);
-            }
-        } else if !cached.context_sent || cached.needs_context_reinjection {
-            if let Ok(items) = provider.list(&mem_scope, None, 20).await {
-                for item in items {
-                    if item.pinned {
-                        recalled.push(item);
-                    }
-                }
-            }
-        }
-        if !recalled.is_empty() {
-            let mut block = String::from("[Recalled Memory]\n");
-            for item in &recalled {
-                let line = format!("- {}\n", item.content);
-                if block.len() + line.len() > 4000 {
-                    break;
-                }
-                block.push_str(&line);
-            }
-            block.push('\n');
-            memory_prefix.push_str(&block);
-            emit_console(
-                sink.as_ref(),
-                Some(&acp_manager.session_console_logs),
-                &session_id,
-                "info",
-                None,
-                format!("Recalled {} memory item(s)", recalled.len()),
-            );
-        }
-        }
-    }
-
-    if !is_slash && !original_content.starts_with("[Helix Agent Teamwork") {
-        let binding = acp_manager
-            .teamwork_session_bindings
-            .lock()
-            .await
-            .get(&session_id)
-            .cloned();
-        if let Some(crate::teamwork::TeamworkSessionBinding::Planner { run_id }) = binding {
-            if let Ok(run) = crate::teamwork::get_teamwork_run(db, &run_id).await {
-                if matches!(run.status.as_str(), "running" | "paused" | "failed") {
-                    let hint = format!(
-                        "[Helix Agent Teamwork — Live Orchestrator Mode]\n\
-                         An Agent Teamwork run (id: {}, status: {}) is active on this session.\n\
-                         You are the Orchestrator/Planner and can inspect and control the team via the `helix-teamwork` MCP tools:\n\
-                         - `teamwork_get_board`: view all tasks, statuses, dependencies, and recent notes\n\
-                         - `teamwork_get_worker_messages`: inspect a task worker's recent messages\n\
-                         - `teamwork_retry_task`: restart/re-run any task (even `in_progress` or `completed`) with optional `feedback`, `resetDownstream`, `assignedRole`, `agentConnectionId`, or `model`\n\
-                         - `teamwork_skip_task`: skip a task and advance the DAG\n\
-                         - `teamwork_upsert_tasks`: add or edit tasks (newly runnable tasks start automatically)\n\
-                         - `teamwork_update_run_config`: adjust `maxParallelWorkers` or `maxRetries`\n\
-                         - `teamwork_post_note`: post a shared note to the board\n\
-                         - `teamwork_cancel_run`: cancel the active run\n\n",
-                        run.id, run.status
-                    );
-                    memory_prefix = format!("{}{}", hint, memory_prefix);
-                }
-            }
-        }
-    }
-
-    let is_remote_agent = fetch_agent_connection(db, &cached.agent_id)
-        .await
-        .map(|a| is_remote_or_cloud_agent(&a))
+    let agent_conn_opt = fetch_agent_connection(db, &cached.agent_id).await.ok();
+    let is_remote_agent = agent_conn_opt
+        .as_ref()
+        .map(is_remote_or_cloud_agent)
         .unwrap_or(false);
+    let helix_memory_active = agent_conn_opt
+        .as_ref()
+        .map(|a| crate::memory::resolve_agent_memory_status(a).helix_memory_active)
+        .unwrap_or(true);
 
     let effective_working_dir = session
         .worktree_path
@@ -5109,21 +5129,9 @@ pub async fn send_prompt(
     .await
     .unwrap_or_default();
 
-    let needs_initial_context = !cached.context_sent || cached.needs_context_reinjection;
-    let catalog_injection_enabled = if !is_remote_agent && needs_initial_context {
-        get_agent_skills_catalog_injection_enabled(db).await
-    } else {
-        false
-    };
-    let skills_catalog_context = if catalog_injection_enabled {
-        crate::skills::build_skills_catalog_context(&agent_skills, &native_cmd_names)
-    } else {
-        String::new()
-    };
-
-    let mut skill_activated = false;
-    let full_content = if is_slash {
-        let mut activated_body: Option<String> = None;
+    let is_slash = is_slash_command(&original_content);
+    let mut activated_body: Option<String> = None;
+    if is_slash {
         if let Some((cmd_name, args)) = crate::skills::parse_slash_invocation(&content) {
             if !native_cmd_names.contains(&cmd_name.to_lowercase()) {
                 if let Some(skill) = agent_skills.iter().find(|s| {
@@ -5147,9 +5155,136 @@ pub async fn send_prompt(
                 }
             }
         }
+    }
+    let skill_activated = activated_body.is_some();
 
+    let mut memory_prefix = String::new();
+    if (!is_slash || skill_activated) && helix_memory_active {
+        if let (Some(ref target), Some(ref provider)) = (mem_target.as_ref(), mem_provider.as_ref())
+        {
+            let current_ver = crate::memory::current_memory_version_for(&target.target_key);
+            let last_seen_ver = acp_manager
+                .last_seen_memory_version(&session_id, &target.target_key)
+                .unwrap_or(current_ver);
+            if cached.context_sent
+                && mem_cfg.retrieval_mode.has_mcp()
+                && current_ver > last_seen_ver
+            {
+                memory_prefix.push_str(
+                    "[Note: Shared memory was updated in another chat since your last turn; call memory_recall or memory_list if needed.]\n\n",
+                );
+            }
+            let mut recalled: Vec<crate::memory::MemoryItem> = Vec::new();
+            let should_auto_recall = mem_cfg.retrieval_mode.has_auto_recall();
+            let is_first_turn = !cached.context_sent || cached.needs_context_reinjection;
+            if should_auto_recall {
+                let recall_res = if is_first_turn
+                    && target.context.provider == crate::memory::ProviderKind::Hindsight
+                {
+                    let cap_secs = mem_cfg.hindsight_timeouts.recall_secs.min(8);
+                    provider
+                        .recall_with_timeout(
+                            &mem_scope,
+                            &original_content,
+                            mem_cfg.max_recall_items,
+                            std::time::Duration::from_secs(cap_secs),
+                        )
+                        .await
+                } else {
+                    provider
+                        .recall(&mem_scope, &original_content, mem_cfg.max_recall_items)
+                        .await
+                };
+                match recall_res {
+                    Ok(items) => recalled.extend(items),
+                    Err(err) => {
+                        emit_console(
+                            sink.as_ref(),
+                            Some(&acp_manager.session_console_logs),
+                            &session_id,
+                            "stderr",
+                            None,
+                            format!("Memory auto-recall warning: {}", err),
+                        );
+                    }
+                }
+            } else if is_first_turn && target.context.capabilities.supports_pin {
+                if let Ok(items) = provider.list(&mem_scope, None, 20).await {
+                    for item in items {
+                        if item.pinned {
+                            recalled.push(item);
+                        }
+                    }
+                }
+            }
+            if let Some(block) = crate::memory::format_recalled_memories_block(&recalled) {
+                memory_prefix.push_str(&block);
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "info",
+                    None,
+                    format!("Recalled {} memory item(s)", recalled.len()),
+                );
+            }
+        }
+    }
+
+    let teamwork_binding_for_prompt = acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .get(&session_id)
+        .cloned();
+    let is_teamwork_worker_session = matches!(
+        teamwork_binding_for_prompt,
+        Some(
+            crate::teamwork::TeamworkSessionBinding::Worker { .. }
+                | crate::teamwork::TeamworkSessionBinding::RemoteWorker { .. }
+        )
+    );
+
+    if !is_slash && !original_content.starts_with("[Helix Agent Teamwork") {
+        if let Some(crate::teamwork::TeamworkSessionBinding::Planner { run_id }) =
+            teamwork_binding_for_prompt
+        {
+            if let Ok(run) = crate::teamwork::get_teamwork_run(db, &run_id).await {
+                if matches!(run.status.as_str(), "running" | "paused" | "failed") {
+                    let hint = format!(
+                        "[Helix Agent Teamwork — Live Orchestrator Mode]\n\
+                         An Agent Teamwork run (id: {}, status: {}) is active on this session.\n\
+                         You are the Orchestrator/Planner and can inspect and control the team via the `helix-teamwork` MCP tools:\n\
+                         - `teamwork_get_board`: view all tasks, statuses, dependencies, and recent notes\n\
+                         - `teamwork_get_worker_messages`: inspect a task worker's recent messages\n\
+                         - `teamwork_retry_task`: restart/re-run any task (even `in_progress` or `completed`) with optional `feedback`, `resetDownstream`, `assignedRole`, `agentConnectionId`, or `model`\n\
+                         - `teamwork_skip_task`: skip a task and advance the DAG\n\
+                         - `teamwork_upsert_tasks`: add or edit tasks (newly runnable tasks start automatically)\n\
+                         - `teamwork_update_run_config`: adjust `maxParallelWorkers` or `maxRetries`\n\
+                         - `teamwork_post_note`: post a shared note to the board\n\
+                         - `teamwork_cancel_run`: cancel the active run\n\n",
+                        run.id, run.status
+                    );
+                    memory_prefix = format!("{}{}", hint, memory_prefix);
+                }
+            }
+        }
+    }
+
+    let needs_initial_context = !cached.context_sent || cached.needs_context_reinjection;
+    let catalog_injection_enabled = if !is_remote_agent && needs_initial_context {
+        get_agent_skills_catalog_injection_enabled(db).await
+    } else {
+        false
+    };
+    let skills_catalog_context = if catalog_injection_enabled {
+        crate::skills::build_skills_catalog_context(&agent_skills, &native_cmd_names)
+    } else {
+        String::new()
+    };
+
+    let full_content = if is_slash {
         if let Some(activated) = activated_body {
-            skill_activated = true;
             if needs_initial_context {
                 let terminal_context = if is_remote_agent {
                     String::new()
@@ -6422,7 +6557,10 @@ pub async fn send_prompt(
     if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
         if !is_slash || skill_activated {
             entry.context_sent = true;
-            entry.last_seen_memory_version = crate::memory::current_memory_version();
+            if let Some(ref target) = mem_target {
+                let ver = crate::memory::current_memory_version_for(&target.target_key);
+                acp_manager.record_session_memory_version(&session_id, &target.target_key, ver);
+            }
         }
         if compacted_this_turn {
             entry.needs_context_reinjection = true;
@@ -6676,21 +6814,82 @@ pub async fn send_prompt(
 
     if !final_content.is_empty() {
         create_message_internal(db, &session_id, "assistant", &final_content).await?;
-        if mem_cfg.auto_retain {
-            if let Some(provider_bg) = mem_provider.clone() {
-                let scope_bg = mem_scope.clone();
-                let user_snippet: String = original_content.chars().take(600).collect();
-                let asst_snippet: String = final_content.chars().take(1200).collect();
-                let turn_text = format!("User: {}\nAssistant: {}", user_snippet, asst_snippet);
-                tokio::spawn(async move {
-                    if provider_bg
-                        .retain(&scope_bg, turn_text, vec![], "auto".to_string(), false)
-                        .await
-                        .is_ok()
+        let should_try_auto_retain = mem_cfg.auto_retain
+            && helix_memory_active
+            && !is_slash
+            && !stop_reason.eq_ignore_ascii_case("cancelled")
+            && !is_teamwork_worker_session
+            && crate::memory::is_substantive_turn(&original_content, &final_content)
+            && mem_target
+                .as_ref()
+                .map(|t| t.context.provider == crate::memory::ProviderKind::Hindsight)
+                .unwrap_or(false);
+        if should_try_auto_retain {
+            if let Some(ref target) = mem_target {
+                let user_turn_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ? AND role = 'user'",
+                )
+                .bind(&session_id)
+                .fetch_one(db)
+                .await
+                .unwrap_or(0);
+                let interval = mem_cfg.auto_retain_every_n_turns.max(1);
+                if user_turn_count > 0 && (user_turn_count as usize) % interval == 0 {
+                    if let Ok(all_msgs) =
+                        list_messages_for_session(db, session_id.clone()).await
                     {
-                        crate::memory::bump_memory_version();
+                        if let Some(transcript) =
+                            crate::memory::build_session_transcript_for_retain(
+                                &all_msgs,
+                                crate::memory::MAX_AUTO_RETAIN_TRANSCRIPT_BYTES,
+                            )
+                        {
+                            if let Ok((resolved_key, secrets)) =
+                                crate::memory::resolve_hindsight_api_key(
+                                    db,
+                                    &acp_manager.secret_store,
+                                    &target.config.hindsight_api_key,
+                                )
+                                .await
+                            {
+                                let hs = crate::memory::hindsight::HindsightMemoryProvider::with_resolved_api_key(
+                                    target.config.clone(),
+                                    resolved_key,
+                                    secrets,
+                                );
+                                let scope_bg = mem_scope.clone();
+                                let doc_id = format!("helix-session-{}", session_id);
+                                let target_key_bg = target.target_key.clone();
+                                let sid_bg = session_id.clone();
+                                let versions_bg = acp_manager.session_memory_versions.clone();
+                                tokio::spawn(async move {
+                                    if hs
+                                        .retain_document(
+                                            &scope_bg,
+                                            &doc_id,
+                                            transcript,
+                                            vec!["source:auto-retain".to_string()],
+                                            "auto".to_string(),
+                                            true,
+                                            true,
+                                        )
+                                        .await
+                                        .is_ok()
+                                    {
+                                        let ver = crate::memory::bump_memory_version_for(
+                                            &target_key_bg,
+                                        );
+                                        if let Ok(mut map) = versions_bg.lock() {
+                                            map.entry(sid_bg)
+                                                .or_default()
+                                                .insert(target_key_bg, ver);
+                                        }
+                                    }
+                                });
+                            }
+                        }
                     }
-                });
+                }
             }
         }
     }
@@ -6976,6 +7175,27 @@ async fn build_acp_client_with_project_devin(
     on_stderr: Option<StderrCallback>,
     project_devin_config: Option<crate::acp::devin_api::ProjectDevinConfig>,
 ) -> Result<AcpClient, String> {
+    build_acp_client_with_options(
+        db,
+        secret_store,
+        agent,
+        working_dir,
+        on_stderr,
+        project_devin_config,
+        None,
+    )
+    .await
+}
+
+async fn build_acp_client_with_options(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    agent: &AgentConnection,
+    working_dir: Option<String>,
+    on_stderr: Option<StderrCallback>,
+    project_devin_config: Option<crate::acp::devin_api::ProjectDevinConfig>,
+    extra_env: Option<HashMap<String, String>>,
+) -> Result<AcpClient, String> {
     let raw_config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
     let (config, resolved_secrets) = secret_store.resolve_json_strings(db, &raw_config).await?;
     let res = match agent.transport.as_str() {
@@ -7002,7 +7222,12 @@ async fn build_acp_client_with_project_devin(
                     .and_then(|v| v.as_str())
                     .map(String::from)
             });
-            let env = extract_string_map(config.get("env"));
+            let mut env = extract_string_map(config.get("env"));
+            if let Some(overrides) = extra_env {
+                for (k, v) in overrides {
+                    env.insert(k, v);
+                }
+            }
             AcpClient::stdio_with_env(command, args, resolved_dir, env, on_stderr)
                 .await
                 .map_err(|e| e.to_string())
@@ -10262,6 +10487,7 @@ pub async fn create_or_reuse_session_worktree(
     if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
         let _ = stale.client.close().await;
     }
+    acp_manager.clear_session_memory_versions(&session_id);
 
     fetch_session(db, &session_id).await
 }
@@ -10309,6 +10535,7 @@ pub async fn create_session_worktree(
     if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
         let _ = stale.client.close().await;
     }
+    acp_manager.clear_session_memory_versions(&session_id);
 
     fetch_session(db, &session_id).await
 }
@@ -10384,20 +10611,58 @@ pub async fn commit_session_changes(
 // Memory Service Commands
 // ---------------------------------------------------------------------------
 
-pub async fn get_memory_config(db: &Db) -> crate::memory::MemoryConfig {
-    crate::memory::load_memory_config(db).await
+pub async fn get_memory_config(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+) -> crate::memory::MemoryConfig {
+    crate::memory::load_memory_config_with_secrets(db, secret_store).await
 }
 
 pub async fn update_memory_config(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     config: crate::memory::MemoryConfig,
 ) -> Result<crate::memory::MemoryConfig, String> {
-    crate::memory::save_memory_config(db, &config).await
+    crate::memory::save_memory_config_with_secrets(db, secret_store, &config).await
 }
 
-pub async fn test_memory_connection(db: &Db) -> crate::memory::MemoryHealth {
-    let cfg = crate::memory::load_memory_config(db).await;
-    let mut health = match crate::memory::resolve_provider(db.clone(), &cfg, None) {
+pub async fn get_memory_context(
+    db: &Db,
+    scope: crate::memory::MemoryScope,
+) -> Result<crate::memory::MemoryContext, String> {
+    crate::memory::resolve_memory_context(db, &scope).await
+}
+
+pub async fn get_agent_memory_status(
+    db: &Db,
+    agent_id: String,
+) -> Result<crate::memory::AgentMemoryStatus, String> {
+    let agent = fetch_agent_connection(db, &agent_id).await?;
+    Ok(crate::memory::resolve_agent_memory_status(&agent))
+}
+
+pub async fn test_memory_connection(
+    db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+) -> crate::memory::MemoryHealth {
+    let target = match crate::memory::resolve_memory_target(
+        db,
+        secret_store,
+        &crate::memory::MemoryScope::global(),
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return crate::memory::MemoryHealth {
+                ok: false,
+                provider: "hindsight".to_string(),
+                message: e,
+            };
+        }
+    };
+
+    let mut health = match target.provider {
         Some(provider) => provider.health_check().await,
         None => crate::memory::MemoryHealth {
             ok: true,
@@ -10405,20 +10670,33 @@ pub async fn test_memory_connection(db: &Db) -> crate::memory::MemoryHealth {
             message: "Memory provider is disabled.".to_string(),
         },
     };
-    if health.ok && cfg.provider == "hindsight" {
-        let hs = crate::memory::hindsight::HindsightMemoryProvider::new(cfg.clone());
-        let target_bank = {
-            let trimmed = cfg.hindsight_default_bank.trim();
-            if trimmed.is_empty() {
-                "helix-global"
-            } else {
-                trimmed
-            }
-        };
-        if let Ok(banks) = hs.list_banks().await {
-            if !banks.iter().any(|b| b.bank_id == target_bank) {
-                if hs.ensure_bank(target_bank, None).await.is_ok() {
-                    health.message = format!("{} (created bank '{}')", health.message, target_bank);
+    if health.ok && target.config.provider == crate::memory::ProviderKind::Hindsight {
+        if let Ok((resolved_key, secrets)) = crate::memory::resolve_hindsight_api_key(
+            db,
+            secret_store,
+            &target.config.hindsight_api_key,
+        )
+        .await
+        {
+            let hs = crate::memory::hindsight::HindsightMemoryProvider::with_resolved_api_key(
+                target.config.clone(),
+                resolved_key,
+                secrets,
+            );
+            let target_bank = {
+                let trimmed = target.config.hindsight_default_bank.trim();
+                if trimmed.is_empty() {
+                    crate::memory::DEFAULT_HINDSIGHT_BANK
+                } else {
+                    trimmed
+                }
+            };
+            if let Ok(banks) = hs.list_banks().await {
+                if !banks.iter().any(|b| b.bank_id == target_bank) {
+                    if hs.ensure_bank(target_bank, None).await.is_ok() {
+                        health.message =
+                            format!("{} (created bank '{}')", health.message, target_bank);
+                    }
                 }
             }
         }
@@ -10428,81 +10706,76 @@ pub async fn test_memory_connection(db: &Db) -> crate::memory::MemoryHealth {
 
 pub async fn list_hindsight_banks(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<Vec<crate::memory::HindsightBank>, String> {
-    let mut cfg = crate::memory::load_memory_config(db).await;
+    let mut cfg = crate::memory::load_memory_config_with_secrets(db, secret_store).await;
     if let Some(url) = base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         cfg.hindsight_base_url = url.to_string();
     }
-    if let Some(key) = api_key {
-        cfg.hindsight_api_key = key;
-    }
-    crate::memory::hindsight::HindsightMemoryProvider::new(cfg)
-        .list_banks()
-        .await
+    let key_input = api_key.unwrap_or_else(|| cfg.hindsight_api_key.clone());
+    let (resolved_key, secrets) =
+        crate::memory::resolve_hindsight_api_key(db, secret_store, &key_input).await?;
+    crate::memory::hindsight::HindsightMemoryProvider::with_resolved_api_key(
+        cfg,
+        resolved_key,
+        secrets,
+    )
+    .list_banks()
+    .await
 }
 
 pub async fn ensure_hindsight_bank(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     base_url: Option<String>,
     api_key: Option<String>,
     bank_id: String,
 ) -> Result<crate::memory::HindsightBank, String> {
-    let mut cfg = crate::memory::load_memory_config(db).await;
+    let mut cfg = crate::memory::load_memory_config_with_secrets(db, secret_store).await;
     if let Some(url) = base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         cfg.hindsight_base_url = url.to_string();
     }
-    if let Some(key) = api_key {
-        cfg.hindsight_api_key = key;
-    }
-    crate::memory::hindsight::HindsightMemoryProvider::new(cfg)
-        .ensure_bank(&bank_id, None)
-        .await
+    let key_input = api_key.unwrap_or_else(|| cfg.hindsight_api_key.clone());
+    let (resolved_key, secrets) =
+        crate::memory::resolve_hindsight_api_key(db, secret_store, &key_input).await?;
+    crate::memory::hindsight::HindsightMemoryProvider::with_resolved_api_key(
+        cfg,
+        resolved_key,
+        secrets,
+    )
+    .ensure_bank(&bank_id, None)
+    .await
 }
 
 async fn resolve_scope_and_provider(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: &crate::memory::MemoryScope,
 ) -> Result<
     (
         crate::memory::MemoryScope,
         Arc<dyn crate::memory::MemoryProvider>,
+        String,
     ),
     String,
 > {
-    let cfg = crate::memory::load_memory_config(db).await;
-    let project_opt = match scope.project_id.as_deref() {
-        Some(pid) if scope.scope == "project" => fetch_project(db, pid).await.ok(),
-        _ => None,
-    };
-    let effective_scope = if scope.scope == "project" {
-        crate::memory::MemoryScope::project(
-            scope.project_id.clone().unwrap_or_default(),
-            scope
-                .bank_id
-                .clone()
-                .or_else(|| project_opt.as_ref().and_then(|p| p.memory_bank_id.clone())),
-        )
-    } else {
-        crate::memory::MemoryScope::global()
-    };
-    let provider = crate::memory::resolve_provider(
-        db.clone(),
-        &cfg,
-        project_opt.as_ref().and_then(|p| p.memory_provider.as_deref()),
-    )
-    .ok_or_else(|| "Memory provider is disabled".to_string())?;
-    Ok((effective_scope, provider))
+    let target = crate::memory::resolve_memory_target(db, secret_store, scope).await?;
+    let provider = target
+        .provider
+        .ok_or_else(|| "Memory provider is disabled".to_string())?;
+    Ok((target.effective_scope, provider, target.target_key))
 }
 
 pub async fn list_memories(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: crate::memory::MemoryScope,
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<crate::memory::MemoryItem>, String> {
-    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    let (eff_scope, provider, _) = resolve_scope_and_provider(db, secret_store, &scope).await?;
     provider
         .list(&eff_scope, query.as_deref(), limit.unwrap_or(50))
         .await
@@ -10510,13 +10783,15 @@ pub async fn list_memories(
 
 pub async fn retain_memory(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: crate::memory::MemoryScope,
     content: String,
     tags: Vec<String>,
     source: Option<String>,
     pinned: Option<bool>,
 ) -> Result<crate::memory::MemoryItem, String> {
-    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    let (eff_scope, provider, target_key) =
+        resolve_scope_and_provider(db, secret_store, &scope).await?;
     let item = provider
         .retain(
             &eff_scope,
@@ -10526,17 +10801,18 @@ pub async fn retain_memory(
             pinned.unwrap_or(false),
         )
         .await?;
-    crate::memory::bump_memory_version();
+    crate::memory::bump_memory_version_for(&target_key);
     Ok(item)
 }
 
 pub async fn recall_memories(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: crate::memory::MemoryScope,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<crate::memory::MemoryItem>, String> {
-    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    let (eff_scope, provider, _) = resolve_scope_and_provider(db, secret_store, &scope).await?;
     provider
         .recall(&eff_scope, &query, limit.unwrap_or(5))
         .await
@@ -10544,44 +10820,68 @@ pub async fn recall_memories(
 
 pub async fn reflect_memories(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: crate::memory::MemoryScope,
     query: String,
 ) -> Result<crate::memory::MemoryReflectResult, String> {
-    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    let (eff_scope, provider, _) = resolve_scope_and_provider(db, secret_store, &scope).await?;
     provider.reflect(&eff_scope, &query).await
 }
 
 pub async fn set_memory_pinned(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
+    scope: Option<crate::memory::MemoryScope>,
     id: String,
     pinned: bool,
 ) -> Result<crate::memory::MemoryItem, String> {
-    let cfg = crate::memory::load_memory_config(db).await;
-    let provider = crate::memory::resolve_provider(db.clone(), &cfg, None)
-        .ok_or_else(|| "Memory provider is disabled".to_string())?;
-    let item = provider.set_pinned(&id, pinned).await?;
-    crate::memory::bump_memory_version();
+    let effective_input_scope = match scope {
+        Some(s) => s,
+        None => {
+            let row: Option<(String, Option<String>)> =
+                query_as("SELECT scope, project_id FROM memories WHERE id = ?")
+                    .bind(&id)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            match row {
+                Some((s, Some(pid))) if s == "project" && !pid.trim().is_empty() => {
+                    crate::memory::MemoryScope::project(pid, None)
+                }
+                Some((s, _)) if s == "global" => crate::memory::MemoryScope::global(),
+                _ => return Err(format!("Memory '{}' not found", id)),
+            }
+        }
+    };
+    let (eff_scope, provider, target_key) =
+        resolve_scope_and_provider(db, secret_store, &effective_input_scope).await?;
+    let item = provider.set_pinned(&eff_scope, &id, pinned).await?;
+    crate::memory::bump_memory_version_for(&target_key);
     Ok(item)
 }
 
 pub async fn forget_memory(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: crate::memory::MemoryScope,
     id: String,
 ) -> Result<(), String> {
-    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    let (eff_scope, provider, target_key) =
+        resolve_scope_and_provider(db, secret_store, &scope).await?;
     provider.forget(&eff_scope, &id).await?;
-    crate::memory::bump_memory_version();
+    crate::memory::bump_memory_version_for(&target_key);
     Ok(())
 }
 
 pub async fn clear_memories(
     db: &Db,
+    secret_store: &crate::secrets::SecretStore,
     scope: crate::memory::MemoryScope,
 ) -> Result<usize, String> {
-    let (eff_scope, provider) = resolve_scope_and_provider(db, &scope).await?;
+    let (eff_scope, provider, target_key) =
+        resolve_scope_and_provider(db, secret_store, &scope).await?;
     let count = provider.clear(&eff_scope).await?;
-    crate::memory::bump_memory_version();
+    crate::memory::bump_memory_version_for(&target_key);
     Ok(count)
 }
 
@@ -11088,9 +11388,10 @@ pub async fn resolve_app_control_mcp_descriptor(
     }
     if let Some(ref srv) = *acmcp_guard {
         srv.set_event_sink(sink.cloned()).await;
-        Some(crate::mcp_proxy::build_internal_mcp_descriptor(
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
             "helix-app",
             &srv.url_for_session(session_id),
+            Some(srv.bearer_token()),
             supports_mcp_http,
         ))
     } else {
@@ -11195,9 +11496,10 @@ pub async fn resolve_worker_mcp_descriptor(
     }
     if let Some(ref srv) = *wmcp_guard {
         srv.set_event_sink(sink.cloned()).await;
-        Some(crate::mcp_proxy::build_internal_mcp_descriptor(
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
             "helix-workers",
             &srv.url_for_session(session_id),
+            Some(srv.bearer_token()),
             supports_mcp_http,
         ))
     } else {
@@ -12102,9 +12404,10 @@ pub async fn resolve_source_control_mcp_descriptor(
         }
     }
     guard.as_ref().map(|srv| {
-        crate::mcp_proxy::build_internal_mcp_descriptor(
+        crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
             "helix-source-control",
             &srv.url_for_context(Some(pid), Some(session_id)),
+            Some(srv.bearer_token()),
             supports_mcp_http,
         )
     })
@@ -13169,6 +13472,7 @@ pub async fn disconnect_session_acp(
         let _ = cached.client.close().await;
     }
     acp_manager.clear_session_logs(&session_id);
+    acp_manager.clear_session_memory_versions(&session_id);
     Ok(())
 }
 
@@ -13184,6 +13488,7 @@ pub async fn terminate_devin_session(
     if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
         let _ = stale.client.close().await;
     }
+    acp_manager.clear_session_memory_versions(&session_id);
     Ok(())
 }
 
