@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub mod service_mgr;
+pub mod updater;
+
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Multipart, Path, Query, State, WebSocketUpgrade};
@@ -57,6 +60,10 @@ pub struct ServerState {
     pub event_sink: Arc<dyn EventSink>,
     pub peer_workers: Arc<PeerWorkerManager>,
     pub bundle_cache: Arc<tokio::sync::Mutex<HashMap<(String, String), Vec<u8>>>>,
+    pub self_update_supported: bool,
+    pub static_dir: Option<PathBuf>,
+    pub update_manifest_url: Option<String>,
+    pub restart_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
 impl ServerState {
@@ -85,6 +92,35 @@ impl ServerState {
             event_sink,
             peer_workers: Arc::new(PeerWorkerManager::new()),
             bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            self_update_supported: false,
+            static_dir: None,
+            update_manifest_url: None,
+            restart_tx: Arc::new(tokio::sync::Mutex::new(None)),
+        })
+    }
+
+    pub fn with_self_update(
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+        static_dir: Option<PathBuf>,
+        update_manifest_url: Option<String>,
+        restart_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Arc<Self> {
+        let hub = Arc::new(EventHub::with_default_capacity());
+        let events_tx = hub.sender();
+        let event_sink: Arc<dyn EventSink> = hub;
+        Arc::new(Self {
+            db,
+            acp_manager,
+            auth: Arc::new(AuthManager::default()),
+            events_tx,
+            event_sink,
+            peer_workers: Arc::new(PeerWorkerManager::new()),
+            bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            self_update_supported: restart_tx.is_some(),
+            static_dir,
+            update_manifest_url,
+            restart_tx: Arc::new(tokio::sync::Mutex::new(restart_tx)),
         })
     }
 }
@@ -207,6 +243,7 @@ async fn health(State(state): State<Arc<ServerState>>) -> Json<Value> {
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "version": env!("CARGO_PKG_VERSION"),
+        "selfUpdateSupported": state.self_update_supported,
     }))
 }
 
@@ -2870,6 +2907,91 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let parent_session_id = str_arg(&args, "parentSessionId")?;
             let res = service::list_remote_delegations(acp, parent_session_id).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "check_server_update" => {
+            let platform = updater::current_platform_key();
+            let info = updater::check_for_server_update(
+                state.update_manifest_url.as_deref(),
+                env!("CARGO_PKG_VERSION"),
+                &platform,
+                state.self_update_supported,
+            )
+            .await?;
+            Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
+        }
+        "apply_server_update" => {
+            if !state.self_update_supported {
+                return Err(
+                    "Self-update is only supported on standalone headless helix-server instances."
+                        .to_string(),
+                );
+            }
+            let platform = updater::current_platform_key();
+            let info = updater::check_for_server_update(
+                state.update_manifest_url.as_deref(),
+                env!("CARGO_PKG_VERSION"),
+                &platform,
+                state.self_update_supported,
+            )
+            .await?;
+            if !info.update_available {
+                return Ok(json!({
+                    "updated": false,
+                    "version": info.current_version,
+                    "message": "Server is already up to date",
+                }));
+            }
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("failed to resolve executable path: {e}"))?;
+            updater::download_and_install_update(
+                &info,
+                &exe,
+                state.static_dir.as_deref(),
+                Some(&state.event_sink),
+            )
+            .await?;
+
+            // Trigger graceful shutdown & restart after sending the HTTP response
+            let restart_tx = state.restart_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                if let Some(tx) = restart_tx.lock().await.take() {
+                    let _ = tx.send(());
+                }
+            });
+
+            Ok(json!({
+                "updated": true,
+                "version": info.latest_version,
+                "restarting": true,
+            }))
+        }
+        "get_server_update_config" => {
+            let cfg = updater::get_server_update_config(db).await;
+            Ok(json!({
+                "autoUpdateEnabled": cfg.auto_update_enabled,
+                "checkIntervalMinutes": cfg.check_interval_minutes,
+                "selfUpdateSupported": state.self_update_supported,
+            }))
+        }
+        "update_server_update_config" => {
+            let auto_update_enabled = bool_arg(args, "autoUpdateEnabled")?;
+            let check_interval_minutes = args
+                .get("checkIntervalMinutes")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(updater::DEFAULT_CHECK_INTERVAL_MINUTES);
+            let cfg = updater::update_server_update_config(
+                db,
+                auto_update_enabled,
+                check_interval_minutes,
+            )
+            .await?;
+            Ok(json!({
+                "autoUpdateEnabled": cfg.auto_update_enabled,
+                "checkIntervalMinutes": cfg.check_interval_minutes,
+                "selfUpdateSupported": state.self_update_supported,
+            }))
         }
         other => Err(format!("Unknown RPC command: {}", other)),
     }

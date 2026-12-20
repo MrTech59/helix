@@ -24,27 +24,49 @@ You can view and revoke **Paired devices** at any time from the same panel.
 
 ## Option 2: Standalone Headless Server (`helix-server`)
 
-For headless Linux boxes, home servers, or cloud VMs (no GUI libraries, Rust, or Node toolchain required), download the standalone archive from [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest):
-
-- **Linux (x64)**: `helix-server-linux-x64.tar.gz`
-- **macOS (Apple Silicon)**: `helix-server-macos-arm64.tar.gz`
-- **macOS (Intel)**: `helix-server-macos-x64.tar.gz`
-- **Windows (x64)**: `helix-server-windows-x64.zip`
-
-Each archive includes the `helix-server` binary and the pre-built `dist/` web UI. `helix-server` automatically detects `./dist` next to the binary (or in the current working directory), so no `--static-dir` flag is needed:
+For headless Linux boxes, home servers, macOS minis, or Windows machines (no GUI libraries, Rust, or Node toolchain required), run the one-line installer. It downloads the binary + pre-built `dist/` web UI and installs an OS autostart service so `helix-server` automatically starts on reboot:
 
 ```bash
-# Quick start on a headless Linux box
-curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
-tar -xzf helix-server-linux-x64.tar.gz
-cd helix-server-linux-x64
-./helix-server --host 0.0.0.0 --port 7878
+# Linux (systemd) & macOS (launchd)
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
 
-# Or configure via environment variables
-HELIX_HOST=0.0.0.0 HELIX_PORT=7878 HELIX_DB=/var/lib/helix/helix-server.db ./helix-server
+# Enable idle-only automatic updates during install:
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --auto-update
 ```
 
-On startup, `helix-server` prints the listening URL, database path, secret store backend, a one-time **Pairing code**, a **Pairing URL** (`http://<host>:7878/?pair=<CODE>`), and a **terminal QR code**.
+```powershell
+# Windows (PowerShell — installs Windows Task Scheduler autostart)
+irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
+
+# Enable idle-only automatic updates during install:
+& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -AutoUpdate
+```
+
+On startup, `helix-server` prints the listening URL, database path, secret store backend, a one-time **Pairing code**, a **Pairing URL** (`http://<host>:7878/?pair=<CODE>`), and a **terminal QR code**. When running as a background service, view your pairing code anytime with:
+
+```bash
+helix-server service logs
+```
+
+### Managing the Autostart Service
+
+`helix-server` includes built-in service commands for **Linux (`systemd`)**, **macOS (`launchd`)**, and **Windows (Task Scheduler)**:
+
+| Command | Description |
+|---|---|
+| `helix-server service install [--host 0.0.0.0] [--port 7878] [--auto-update]` | Install and start the autostart background service (add `--system` on Linux for system-wide `systemd`) |
+| `helix-server service status` | Show current service status |
+| `helix-server service logs` | View recent logs, pairing URL, and QR code |
+| `helix-server service restart` | Restart the background service |
+| `helix-server service uninstall` | Stop and remove the autostart service |
+
+### Updating Headless `helix-server`
+
+Standalone `helix-server` supports three update workflows (preserving your SQLite database and secrets):
+
+1. **From the Web / Desktop UI**: Open **Settings → About** (or click the top update banner / menu item) and click **Update & Restart**. The server downloads and verifies the latest release archive, replaces the binary and `dist/` UI, restarts automatically, and reconnects your browser.
+2. **Idle-Only Automatic Updates**: Pass `--auto-update` (or `HELIX_AUTO_UPDATE=1`) or enable **Automatic server updates (when idle)** in **Settings → About**. The server checks periodically and only updates when no active chats, Teamwork runs, or permission prompts are in progress.
+3. **From the CLI**: Run `helix-server update` (or `helix-server update --check`) and restart the service with `helix-server service restart`.
 
 ### CLI Flags & Environment Variables
 
@@ -52,8 +74,9 @@ On startup, `helix-server` prints the listening URL, database path, secret store
 |---|---|---|---|
 | `--host` | `HELIX_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for LAN / Tailscale access) |
 | `--port` | `HELIX_PORT` | `7878` | HTTP & WebSocket server port |
-| `--db` | `HELIX_DB` | `helix-server.db` | SQLite database path |
+| `--db` | `HELIX_DB` | `~/.local/share/helix-server/helix-server.db` | SQLite database path |
 | `--static-dir` | `HELIX_STATIC_DIR` | *(auto-detects `dist/`)* | Path to built web UI directory (`dist`) |
+| `--auto-update` | `HELIX_AUTO_UPDATE` | `false` | Automatically install updates when the server is idle |
 | `-h`, `--help` | — | — | Print CLI help |
 | `-V`, `--version` | — | — | Print `helix-server` version |
 

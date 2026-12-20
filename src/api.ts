@@ -1749,3 +1749,47 @@ export const updateStorageRetentionConfig = (
   retentionDays: number,
 ): Promise<AutoRetentionConfig> =>
   invoke("update_storage_retention_config", { enabled, retentionDays });
+
+// Headless Server Self-Update
+export interface ServerUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  platform: string;
+  downloadUrl?: string | null;
+  sha256?: string | null;
+  notes?: string | null;
+  pubDate?: string | null;
+  selfUpdateSupported: boolean;
+}
+
+export interface ApplyServerUpdateResult {
+  updated: boolean;
+  version: string;
+  restarting?: boolean;
+  message?: string;
+}
+
+export interface ServerUpdateConfig {
+  autoUpdateEnabled: boolean;
+  checkIntervalMinutes: number;
+  selfUpdateSupported: boolean;
+}
+
+export const checkServerUpdate = (): Promise<ServerUpdateInfo> =>
+  invoke("check_server_update");
+
+export const applyServerUpdate = (): Promise<ApplyServerUpdateResult> =>
+  invoke("apply_server_update");
+
+export const getServerUpdateConfig = (): Promise<ServerUpdateConfig> =>
+  invoke("get_server_update_config");
+
+export const updateServerUpdateConfig = (
+  autoUpdateEnabled: boolean,
+  checkIntervalMinutes = 60,
+): Promise<ServerUpdateConfig> =>
+  invoke("update_server_update_config", {
+    autoUpdateEnabled,
+    checkIntervalMinutes,
+  });

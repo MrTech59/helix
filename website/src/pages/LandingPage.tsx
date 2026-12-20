@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -29,12 +29,13 @@ import {
   CAPABILITIES,
   FAQS,
   HERO_DATA,
-  QUICKSTART_DESKTOP_STEPS,
-  QUICKSTART_SERVER_CMD,
+  INSTALL_COMMANDS,
   RELEASES_URL,
   SOLUTION_PILLARS,
   WHY_HELIX_ITEMS,
   type CapabilityIconKey,
+  type InstallMode,
+  type InstallOs,
   type WhyHelixIconKey,
 } from '../lib/landing';
 import { withBase } from '../lib/media';
@@ -79,7 +80,27 @@ function renderInlineCode(text: string) {
 
 export function LandingPage({ onNavigate }: LandingPageProps) {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
-  const [quickstartTab, setQuickstartTab] = useState<'server' | 'desktop'>('server');
+  const [quickstartTab, setQuickstartTab] = useState<InstallMode>('server');
+  const [installOs, setInstallOs] = useState<InstallOs>('linux');
+  const [serverAutoUpdate, setServerAutoUpdate] = useState(false);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+    if (ua.includes('win')) {
+      setInstallOs('windows');
+    } else if (ua.includes('mac')) {
+      setInstallOs('macos');
+    } else {
+      setInstallOs('linux');
+    }
+  }, []);
+
+  const activeInstall = INSTALL_COMMANDS[quickstartTab][installOs];
+  const activeCommand =
+    quickstartTab === 'server' && serverAutoUpdate && activeInstall.autoUpdateCommand
+      ? activeInstall.autoUpdateCommand
+      : activeInstall.command;
 
   const handleNav = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
     if (onNavigate && !path.startsWith('http') && !path.startsWith('#')) {
@@ -427,11 +448,11 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             </p>
           </div>
 
-          {/* Segmented Tab Switcher */}
-          <div className="mt-8 flex justify-center">
+          {/* Mode + OS Picker */}
+          <div className="mt-8 flex flex-col items-center gap-3">
             <div
               role="tablist"
-              aria-label="Quickstart installation methods"
+              aria-label="Quickstart installation target"
               className="grid w-full max-w-sm grid-cols-2 rounded-xl border border-white/[0.08] bg-surface-950 p-1"
             >
               <button
@@ -439,7 +460,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 role="tab"
                 id="tab-server"
                 aria-selected={quickstartTab === 'server'}
-                aria-controls="panel-server"
+                aria-controls="panel-quickstart"
                 onClick={() => setQuickstartTab('server')}
                 className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150 ${
                   quickstartTab === 'server'
@@ -455,7 +476,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 role="tab"
                 id="tab-desktop"
                 aria-selected={quickstartTab === 'desktop'}
-                aria-controls="panel-desktop"
+                aria-controls="panel-quickstart"
                 onClick={() => setQuickstartTab('desktop')}
                 className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150 ${
                   quickstartTab === 'desktop'
@@ -467,66 +488,82 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 Desktop App
               </button>
             </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <div
+                role="radiogroup"
+                aria-label="Choose operating system"
+                className="inline-flex items-center rounded-lg border border-white/[0.08] bg-surface-950 p-0.5"
+              >
+                {(
+                  [
+                    { id: 'macos', label: 'macOS' },
+                    { id: 'linux', label: 'Linux' },
+                    { id: 'windows', label: 'Windows' },
+                  ] as const
+                ).map((osOption) => (
+                  <button
+                    key={osOption.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={installOs === osOption.id}
+                    onClick={() => setInstallOs(osOption.id)}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 ${
+                      installOs === osOption.id
+                        ? 'bg-brand-500/20 text-brand-300 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {osOption.label}
+                  </button>
+                ))}
+              </div>
+
+              {quickstartTab === 'server' && (
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-white/[0.08] bg-surface-950 px-3 py-1.5 text-xs text-zinc-300 hover:border-white/[0.15]">
+                  <input
+                    type="checkbox"
+                    checked={serverAutoUpdate}
+                    onChange={(e) => setServerAutoUpdate(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-sky-400"
+                  />
+                  <span>Auto-update when idle</span>
+                </label>
+              )}
+            </div>
           </div>
 
-          {/* Tab Panels */}
-          <div className="mt-6">
-            {quickstartTab === 'server' ? (
-              <div
-                id="panel-server"
-                role="tabpanel"
-                aria-labelledby="tab-server"
-                className="overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0b0c10] shadow-2xl"
-              >
-                <div className="flex items-center justify-between border-b border-white/[0.07] bg-white/[0.025] px-4 py-2.5">
-                  <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-1.5" aria-hidden="true">
-                      <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
-                      <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
-                      <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
-                    </div>
-                    <span className="font-mono text-[11px] text-zinc-400">helix-server · bash</span>
+          {/* Copyable One-Liner Terminal Panel */}
+          <div className="mt-5">
+            <div
+              id="panel-quickstart"
+              role="tabpanel"
+              aria-labelledby={quickstartTab === 'server' ? 'tab-server' : 'tab-desktop'}
+              className="overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0b0c10] shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-white/[0.07] bg-white/[0.025] px-4 py-2.5">
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-1.5" aria-hidden="true">
+                    <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-white/[0.12]" />
                   </div>
-                  <CopyButton text={QUICKSTART_SERVER_CMD} />
+                  <span className="font-mono text-[11px] text-zinc-400">
+                    {activeInstall.shellLabel}
+                  </span>
                 </div>
-                <pre className="overflow-x-auto p-5 font-mono text-sm leading-7 text-zinc-200">
-                  <code>
-                    <span className="select-none text-zinc-600">$ </span>
-                    {QUICKSTART_SERVER_CMD}
-                  </code>
-                </pre>
-                <div className="border-t border-white/[0.07] bg-surface-925/80 px-5 py-3 text-xs leading-relaxed text-zinc-400">
-                  Open the printed{' '}
-                  <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-brand-300">
-                    http://&lt;host&gt;:7878/?pair=&lt;CODE&gt;
-                  </code>{' '}
-                  URL or scan the terminal QR code to pair any browser or phone.
-                </div>
+                <CopyButton text={activeCommand} />
               </div>
-            ) : (
-              <div
-                id="panel-desktop"
-                role="tabpanel"
-                aria-labelledby="tab-desktop"
-                className="surface-card rounded-2xl p-6"
-              >
-                <div className="space-y-4">
-                  {QUICKSTART_DESKTOP_STEPS.map((item) => (
-                    <div key={item.step} className="flex items-start gap-4">
-                      <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.04] font-mono text-[11px] font-medium text-brand-400">
-                        {item.step}
-                      </span>
-                      <div>
-                        <h3 className="text-sm font-semibold text-zinc-100">{item.title}</h3>
-                        <p className="mt-1 text-xs leading-relaxed text-zinc-400 sm:text-[13px]">
-                          {renderInlineCode(item.detail)}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              <pre className="overflow-x-auto p-5 font-mono text-sm leading-7 text-zinc-200">
+                <code>
+                  <span className="select-none text-zinc-600">{activeInstall.prompt}</span>
+                  {activeCommand}
+                </code>
+              </pre>
+              <div className="border-t border-white/[0.07] bg-surface-925/80 px-5 py-3 text-xs leading-relaxed text-zinc-400">
+                {renderInlineCode(activeInstall.note)}
               </div>
-            )}
+            </div>
           </div>
 
           <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">

@@ -5,7 +5,9 @@ use std::sync::Arc;
 use helix_core::db::init_db_at;
 use helix_core::secrets::SecretStore;
 use helix_core::service::AcpSessionManager;
-use helix_server::{build_router, render_qr_unicode, resolve_static_dir, ServerState};
+use helix_server::{
+    build_router, render_qr_unicode, resolve_static_dir, service_mgr, updater, ServerState,
+};
 
 fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -54,6 +56,8 @@ fn has_flag(flags: &[&str]) -> bool {
 
 #[tokio::main]
 async fn main() {
+    updater::cleanup_stale_old_binary();
+
     if helix_core::acp::auth_flow::maybe_run_browser_helper() {
         return;
     }
@@ -61,15 +65,38 @@ async fn main() {
         let _ = helix_core::mcp_proxy::run_stdio_proxy_stdio(&url).await;
         return;
     }
+
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(first) = raw_args.first().map(String::as_str) {
+        if first == "service" {
+            if let Err(err) = service_mgr::run_service_cli(&raw_args[1..]) {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if first == "update" {
+            if let Err(err) = updater::run_update_cli(&raw_args[1..]).await {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
     if has_flag(&["-h", "--help"]) {
         println!(
             "Helix ACP Server v{}\n\n\
-             Usage: helix-server [OPTIONS]\n\n\
+             Usage:\n  \
+               helix-server [OPTIONS]\n  \
+               helix-server service <install|uninstall|status|restart|logs> [OPTIONS]\n  \
+               helix-server update [--check]\n\n\
              Options:\n  \
                --host <ADDR>        Bind address (env: HELIX_HOST, default: 127.0.0.1)\n  \
                --port <PORT>        HTTP & WebSocket port (env: HELIX_PORT, default: 7878)\n  \
                --db <PATH>          SQLite database path (env: HELIX_DB, default: helix-server.db)\n  \
                --static-dir <DIR>   Web UI dist directory (env: HELIX_STATIC_DIR, auto-detects ./dist)\n  \
+               --auto-update        Automatically install updates when idle (env: HELIX_AUTO_UPDATE=1)\n  \
                -V, --version        Print version\n  \
                -h, --help           Print help",
             env!("CARGO_PKG_VERSION")
@@ -144,7 +171,27 @@ async fn main() {
     tokio::task::spawn_blocking(|| {
         let _ = helix_core::acp::discovery::enriched_search_dirs();
     });
-    let state = ServerState::with_shared(db, acp_manager);
+    let cli_auto_update = has_flag(&["--auto-update"])
+        || matches!(
+            std::env::var("HELIX_AUTO_UPDATE").ok().as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        );
+    let (restart_tx, restart_rx) = tokio::sync::oneshot::channel::<()>();
+    let state = ServerState::with_self_update(
+        db.clone(),
+        acp_manager.clone(),
+        static_dir.clone(),
+        None,
+        Some(restart_tx),
+    );
+    updater::spawn_auto_update_task(
+        db,
+        acp_manager,
+        state.event_sink.clone(),
+        state.restart_tx.clone(),
+        static_dir.clone(),
+        cli_auto_update,
+    );
 
     let pairing = state.auth.generate_pairing_code().await;
 
@@ -154,13 +201,16 @@ async fn main() {
 
     let pairing_url = format!("http://{}/?pair={}", addr, pairing.code);
     println!("============================================================");
-    println!("Helix ACP Server ({} / {})", std::env::consts::OS, std::env::consts::ARCH);
+    println!("Helix ACP Server v{} ({} / {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     println!("Environment:   {}", environment_id);
     println!("Listening on:  http://{}", addr);
     println!("Database:      {}", db_path.display());
     println!("Secrets key:   {}", secret_backend);
     if let Some(dir) = &static_dir {
         println!("Web UI dir:    {}", dir.display());
+    }
+    if cli_auto_update {
+        println!("Auto-update:   enabled (idle-only)");
     }
     println!("Pairing code:  {}  (expires at {})", pairing.code, pairing.expires_at.format("%H:%M:%S UTC"));
     println!("Pairing URL:   {}", pairing_url);
@@ -173,5 +223,28 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
-    axum::serve(listener, router).await.expect("server error");
+
+    let restart_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let restart_flag = restart_requested.clone();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = restart_rx.await;
+            restart_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await
+        .expect("server error");
+
+    if restart_requested.load(std::sync::atomic::Ordering::SeqCst) {
+        let managed = std::env::var("HELIX_MANAGED_SERVICE").unwrap_or_default();
+        if matches!(managed.as_str(), "systemd" | "launchd") {
+            println!("Update installed; exiting so {managed} restarts helix-server.");
+            return;
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            println!("Update installed; spawning updated binary {}...", exe.display());
+            if let Err(err) = std::process::Command::new(&exe).args(&raw_args).spawn() {
+                eprintln!("Failed to re-launch updated binary: {err}");
+            }
+        }
+    }
 }

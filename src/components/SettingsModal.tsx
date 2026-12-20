@@ -21,7 +21,11 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { isLocalBackend, isTauriEnv } from "../backend";
+import {
+  getActiveRemoteBackend,
+  isLocalBackend,
+  isTauriEnv,
+} from "../backend";
 import { getAutostartLabel } from "../utils/platform";
 import {
   clearPerfEvents,
@@ -43,6 +47,7 @@ import {
   getBrowserConfig,
   getMemoryConfig,
   getQuickChatPermissionPolicy,
+  getServerUpdateConfig,
   getTerminalConfig,
   listAvailableShells,
   listHindsightBanks,
@@ -54,7 +59,9 @@ import {
   updateBrowserConfig,
   updateMemoryConfig,
   updateQuickChatPermissionPolicy,
+  updateServerUpdateConfig,
   updateTerminalConfig,
+  type ServerUpdateConfig,
 } from "../api";
 import {
   DEFAULT_SETTINGS,
@@ -268,6 +275,13 @@ export default function SettingsModal({
     null,
   );
   const [localUpdateError, setLocalUpdateError] = useState<string | null>(null);
+  const [serverUpdateConfig, setServerUpdateConfig] =
+    useState<ServerUpdateConfig | null>(null);
+  const [savingServerUpdateConfig, setSavingServerUpdateConfig] =
+    useState(false);
+
+  const isRemoteServer = !isLocalBackend() && Boolean(getActiveRemoteBackend());
+  const updatesSupported = isTauriEnv() || isRemoteServer;
   const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
 
   const effectiveUpdate = foundUpdate ?? availableUpdate ?? null;
@@ -359,6 +373,13 @@ export default function SettingsModal({
         if (!cancelled && ver) setAppVersion(ver);
       })
       .catch(() => {});
+    if (isRemoteServer) {
+      getServerUpdateConfig()
+        .then((cfg) => {
+          if (!cancelled && cfg) setServerUpdateConfig(cfg);
+        })
+        .catch(() => {});
+    }
     getMemoryConfig()
       .then((cfg) => {
         if (!cancelled && cfg) setMemConfig(cfg);
@@ -1357,22 +1378,24 @@ export default function SettingsModal({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
-                        Updates
+                        {isRemoteServer ? "Server Updates" : "Updates"}
                       </p>
-                      {isTauriEnv() ? (
+                      {updatesSupported ? (
                         <p className="text-xs text-muted-foreground">
                           {effectiveUpdate
-                            ? `Helix v${effectiveUpdate.version} is available.`
+                            ? `${effectiveUpdate.target === "server" ? "Helix Server" : "Helix"} v${effectiveUpdate.version} is available.`
                             : upToDateMessage ??
-                              "Helix checks for updates automatically on startup and asks before installing."}
+                              (isRemoteServer
+                                ? "Check for headless helix-server updates and apply them with one click."
+                                : "Helix checks for updates automatically on startup and asks before installing.")}
                         </p>
                       ) : (
                         <p className="text-xs text-muted-foreground">
-                          Automatic updates are available in the desktop app.
+                          Automatic updates are available in the desktop app or when connected to a standalone headless server.
                         </p>
                       )}
                     </div>
-                    {isTauriEnv() && (
+                    {updatesSupported && (
                       effectiveUpdate ? (
                         <Button
                           type="button"
@@ -1442,6 +1465,40 @@ export default function SettingsModal({
                       )
                     )}
                   </div>
+
+                  {isRemoteServer && serverUpdateConfig?.selfUpdateSupported && (
+                    <label className="flex items-center justify-between gap-3 pt-2 border-t border-border/50 cursor-pointer">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-foreground">
+                          Automatic server updates (when idle)
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Periodically install new helix-server releases automatically when no chats or Teamwork runs are active.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={serverUpdateConfig.autoUpdateEnabled}
+                        disabled={savingServerUpdateConfig}
+                        onChange={(e) => {
+                          const nextEnabled = e.target.checked;
+                          setSavingServerUpdateConfig(true);
+                          updateServerUpdateConfig(
+                            nextEnabled,
+                            serverUpdateConfig.checkIntervalMinutes,
+                          )
+                            .then((updated) => setServerUpdateConfig(updated))
+                            .catch((err) =>
+                              setLocalUpdateError(
+                                `Failed to save auto-update setting: ${String(err)}`,
+                              ),
+                            )
+                            .finally(() => setSavingServerUpdateConfig(false));
+                        }}
+                        className="h-4 w-4 accent-primary rounded"
+                      />
+                    </label>
+                  )}
 
                   {effectiveUpdate?.notes && (
                     <div className="rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs text-muted-foreground whitespace-pre-wrap max-h-32 overflow-auto">

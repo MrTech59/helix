@@ -948,4 +948,21 @@ describe("api Tauri invoke wrappers", () => {
       },
     );
   });
+
+  it("wraps headless server update RPC commands", async () => {
+    await api.checkServerUpdate();
+    expect(mockedInvoke).toHaveBeenCalledWith("check_server_update");
+
+    await api.applyServerUpdate();
+    expect(mockedInvoke).toHaveBeenCalledWith("apply_server_update");
+
+    await api.getServerUpdateConfig();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_server_update_config");
+
+    await api.updateServerUpdateConfig(true, 30);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_server_update_config", {
+      autoUpdateEnabled: true,
+      checkIntervalMinutes: 30,
+    });
+  });
 });

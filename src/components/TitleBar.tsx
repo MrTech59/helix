@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauriEnv } from "../backend";
+import { getActiveRemoteBackend, isTauriEnv } from "../backend";
 import {
   FALLBACK_APP_VERSION,
   getAppVersion,
@@ -368,7 +368,8 @@ export default function TitleBar({
                 Version {appVersion}
               </div>
 
-              {isTauri && (onCheckForUpdates || availableUpdate) && (
+              {(isTauri || Boolean(getActiveRemoteBackend())) &&
+                (onCheckForUpdates || availableUpdate) && (
                 <button
                   type="button"
                   role="menuitem"

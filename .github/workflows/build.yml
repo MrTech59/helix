@@ -214,6 +214,48 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Generate and upload helix-server-latest.json manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          VERSION="${TAG#v}"
+          mkdir -p /tmp/helix-server-assets
+          gh release download "$TAG" -p 'helix-server-*.tar.gz' -p 'helix-server-*.zip' -D /tmp/helix-server-assets --clobber
+          TAG="$TAG" VERSION="$VERSION" REPO="${{ github.repository }}" node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const dir = "/tmp/helix-server-assets";
+            const tag = process.env.TAG;
+            const version = process.env.VERSION;
+            const repo = process.env.REPO;
+            const platforms = {};
+            for (const file of fs.readdirSync(dir)) {
+              const m = file.match(/^helix-server-(.+)\.(tar\.gz|zip)$/);
+              if (!m) continue;
+              const platform = m[1];
+              const buf = fs.readFileSync(path.join(dir, file));
+              const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+              platforms[platform] = {
+                url: `https://github.com/${repo}/releases/download/${tag}/${file}`,
+                sha256,
+              };
+            }
+            const manifest = {
+              version,
+              pub_date: new Date().toISOString(),
+              notes: `Helix Server ${tag}`,
+              platforms,
+            };
+            fs.writeFileSync("/tmp/helix-server-latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          gh release upload "$TAG" /tmp/helix-server-latest.json --clobber
+
       - name: Publish draft release once all platforms finish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

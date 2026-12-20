@@ -84,15 +84,27 @@ npm run tauri build
 
 ### Run Standalone Headless Server (`helix-server`)
 
-#### From GitHub Releases (no Rust/Node toolchain required)
-Download the `helix-server-<platform>` archive from the [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest) page (includes both the binary and pre-built `dist/` web UI, auto-detected automatically):
+#### Quick Install with Autostart Service (no Rust/Node toolchain required)
+Install `helix-server` + pre-built `dist/` web UI and configure automatic startup on reboot (`systemd` on Linux, `launchd` on macOS, Task Scheduler on Windows):
 
 ```bash
-# Example for headless Linux (x64):
-curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
-tar -xzf helix-server-linux-x64.tar.gz
-cd helix-server-linux-x64
-./helix-server --host 0.0.0.0 --port 7878
+# Linux & macOS (add `--auto-update` to enable idle-only automatic updates)
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
+```
+
+Manage the background service or update manually anytime:
+
+```bash
+helix-server service status     # Check service status
+helix-server service logs       # View pairing URL & QR code
+helix-server service restart    # Restart background service
+helix-server service uninstall  # Remove autostart service
+helix-server update             # Self-update binary + web UI (or update from Settings -> About)
 ```
 
 #### From Source

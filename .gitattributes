@@ -1,1 +1,2 @@
 crates/helix-core/migrations/*.sql text eol=lf
+*.sh text eol=lf

@@ -232,9 +232,70 @@ export const CAPABILITIES: CapabilityRow[] = [
   },
 ];
 
-export const QUICKSTART_SERVER_CMD = `curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
-tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
-./helix-server --host 0.0.0.0 --port 7878`;
+export type InstallMode = 'server' | 'desktop';
+export type InstallOs = 'macos' | 'linux' | 'windows';
+
+export interface InstallCommandEntry {
+  shellLabel: string;
+  prompt: string;
+  command: string;
+  autoUpdateCommand?: string;
+  note: string;
+}
+
+export const INSTALL_COMMANDS: Record<InstallMode, Record<InstallOs, InstallCommandEntry>> = {
+  server: {
+    linux: {
+      shellLabel: 'helix-server · Linux (systemd)',
+      prompt: '$ ',
+      command: 'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash',
+      autoUpdateCommand:
+        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --auto-update',
+      note: 'Installs helix-server + web UI and enables a systemd autostart service. Run `helix-server service logs` to view your pairing URL and QR code, or update anytime from Settings → About.',
+    },
+    macos: {
+      shellLabel: 'helix-server · macOS (launchd)',
+      prompt: '$ ',
+      command: 'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash',
+      autoUpdateCommand:
+        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --auto-update',
+      note: 'Installs helix-server + web UI (Apple Silicon or Intel) and enables a launchd autostart agent. Run `helix-server service logs` for your pairing URL and QR code.',
+    },
+    windows: {
+      shellLabel: 'helix-server · Windows (PowerShell)',
+      prompt: 'PS> ',
+      command: 'irm https://toolsmith-dev.github.io/helix/install.ps1 | iex',
+      autoUpdateCommand:
+        '& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -AutoUpdate',
+      note: 'Installs helix-server + web UI to %LOCALAPPDATA%\\helix-server, adds it to PATH, and configures a Windows autostart task.',
+    },
+  },
+  desktop: {
+    macos: {
+      shellLabel: 'Helix Desktop · macOS',
+      prompt: '$ ',
+      command:
+        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --desktop',
+      note: 'Downloads the latest macOS .dmg (Apple Silicon or Intel), installs Helix.app to /Applications, and launches it. Future releases auto-update in-app.',
+    },
+    linux: {
+      shellLabel: 'Helix Desktop · Linux',
+      prompt: '$ ',
+      command:
+        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --desktop',
+      note: 'Automatically installs the latest .deb (Debian/Ubuntu), .rpm (Fedora/RHEL), or .AppImage from GitHub Releases.',
+    },
+    windows: {
+      shellLabel: 'Helix Desktop · Windows (PowerShell)',
+      prompt: 'PS> ',
+      command:
+        '& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -Desktop',
+      note: 'Downloads and launches the latest Windows x64 installer from GitHub Releases. Future releases auto-update in-app.',
+    },
+  },
+};
+
+export const QUICKSTART_SERVER_CMD = INSTALL_COMMANDS.server.linux.command;
 
 export const QUICKSTART_DESKTOP_STEPS = [
   {

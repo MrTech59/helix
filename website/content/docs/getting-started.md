@@ -6,9 +6,23 @@ Helix is a local-first desktop and mobile/web harness for orchestrating **ACP (A
 
 ---
 
-## Download & Install the Desktop App
+## Quick Install (One Command)
 
-Download the latest precompiled desktop installer from [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest):
+### Desktop App
+
+**macOS & Linux** (installs `.dmg` on macOS, or `.deb` / `.rpm` / `.AppImage` on Linux):
+
+```bash
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --desktop
+```
+
+**Windows (PowerShell)**:
+
+```powershell
+& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -Desktop
+```
+
+Or download installers manually from [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest):
 
 - **macOS**: `Helix_<version>_aarch64.dmg` (Apple Silicon) or `Helix_<version>_x64.dmg` (Intel)
 - **Linux**: `Helix_<version>_amd64.deb`, `Helix_<version>_amd64.AppImage`, or `Helix-<version>-1.x86_64.rpm`
@@ -25,15 +39,23 @@ Future releases are delivered automatically through the built-in updater (**Sett
 If you want to access Helix from another browser or phone, you have two options:
 
 1. **Embedded Remote Access (zero CLI setup)**: Inside the desktop app, open **Backends & Paired Devices → Remote Access (This Machine)** and toggle **Enable remote access server** on.
-2. **Standalone `helix-server` Archive (no GUI or Rust toolchain required)**: Download the prebuilt archive for your platform (`helix-server-linux-x64.tar.gz`, `helix-server-macos-arm64.tar.gz`, `helix-server-macos-x64.tar.gz`, or `helix-server-windows-x64.zip`). It includes the `helix-server` binary and pre-built `dist/` web UI, which is auto-detected automatically:
+2. **Standalone `helix-server` (with autostart on reboot)**:
+
+**Linux & macOS** (installs `helix-server` + web UI and sets up a `systemd` / `launchd` autostart service):
 
 ```bash
-curl -LO https://github.com/toolsmith-dev/helix/releases/latest/download/helix-server-linux-x64.tar.gz
-tar -xzf helix-server-linux-x64.tar.gz && cd helix-server-linux-x64
-./helix-server --host 0.0.0.0 --port 7878
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
 ```
 
-See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for pairing instructions, environment variables, and PWA installation.
+**Windows (PowerShell)** (installs `helix-server` + web UI and registers a Windows autostart task):
+
+```powershell
+irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
+```
+
+> Add `--auto-update` (Unix) or `-AutoUpdate` (Windows) to automatically apply updates when the server is idle, or trigger updates anytime from **Settings → About** in the web UI.
+
+See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for pairing instructions, service commands, updates, environment variables, and PWA installation.
 
 ---
 

@@ -566,8 +566,12 @@ function App() {
   ]);
 
   useEffect(() => {
-    if (!isTauriEnv()) return;
+    if (!isTauriEnv() && !getActiveRemoteBackend()) {
+      setAvailableUpdate(null);
+      return;
+    }
     let active = true;
+    setAvailableUpdate(null);
     checkForAppUpdate()
       .then((info) => {
         if (active && info) setAvailableUpdate(info);
@@ -576,7 +580,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeBackendId]);
 
   const handleCheckForUpdates = async () => {
     const info = await checkForAppUpdate();
@@ -2133,7 +2137,9 @@ function App() {
           <div className="flex items-center gap-2 min-w-0">
             <Download className="h-3.5 w-3.5 text-primary shrink-0" />
             <span className="font-medium text-foreground truncate">
-              Helix v{availableUpdate.version} is available
+              {availableUpdate.target === "server"
+                ? `Helix Server v${availableUpdate.version} is available`
+                : `Helix v${availableUpdate.version} is available`}
             </span>
             {updateError && (
               <span className="text-destructive truncate">{updateError}</span>
