@@ -262,12 +262,18 @@ html[data-glass="true"] .border-border {
   }
 }
 
-@keyframes helix-dag-progress-indeterminate {
-  0% {
-    transform: translateX(-100%);
+@property --helix-beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes helix-dag-border-beam {
+  from {
+    --helix-beam-angle: 0deg;
   }
-  100% {
-    transform: translateX(300%);
+  to {
+    --helix-beam-angle: 360deg;
   }
 }
 
@@ -275,13 +281,31 @@ html[data-glass="true"] .border-border {
   animation: helix-dag-edge-flow 1.2s linear infinite;
 }
 
-.helix-dag-progress-indeterminate {
-  animation: helix-dag-progress-indeterminate 1.6s ease-in-out infinite;
+.helix-dag-border-beam {
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--helix-beam-angle),
+    transparent 0deg,
+    transparent 245deg,
+    color-mix(in srgb, var(--helix-beam-color, #38bdf8) 30%, transparent) 285deg,
+    var(--helix-beam-color, #38bdf8) 330deg,
+    color-mix(in srgb, var(--helix-beam-color, #38bdf8) 85%, white) 352deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: helix-dag-border-beam 5s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .helix-dag-edge-flow,
-  .helix-dag-progress-indeterminate {
+  .helix-dag-border-beam {
     animation: none;
   }
 }

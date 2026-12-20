@@ -629,7 +629,7 @@ describe("TeamworkDagGraph", () => {
     expect(failedEdge).toHaveAttribute("data-edge-state", "failed");
   });
 
-  it("renders full-width bottom progress bars matching task status states", () => {
+  it("renders an orbiting border beam only on active cards and omits bottom progress bars", () => {
     const tasks = [
       makeTask("1", "T1", "planner", [], "completed"),
       makeTask("2", "T2", "implementer", ["T1"], "in_progress"),
@@ -650,28 +650,36 @@ describe("TeamworkDagGraph", () => {
       />,
     );
 
-    const cardBar = (key: string) => {
-      const card = container.querySelector(`[data-task-key="${key}"]`)!;
-      return card.querySelector('[data-testid="task-progress-bar"]')!;
-    };
+    expect(
+      container.querySelectorAll('[data-testid="task-progress-bar"]'),
+    ).toHaveLength(0);
 
-    const t1Bar = cardBar("T1");
-    expect(t1Bar).toHaveAttribute("data-progress-state", "completed");
-    expect(t1Bar.firstElementChild?.className).toContain("bg-emerald-500");
+    const cardFor = (key: string) =>
+      container.querySelector(`[data-task-key="${key}"]`)!;
 
-    const t2Bar = cardBar("T2");
-    expect(t2Bar).toHaveAttribute("data-progress-state", "in_progress");
-    expect(t2Bar.firstElementChild?.className).toContain(
-      "helix-dag-progress-indeterminate",
+    expect(
+      cardFor("T1").querySelector('[data-testid="task-active-border-beam"]'),
+    ).toBeNull();
+    expect(cardFor("T1").className).toContain("border-emerald-500/45");
+
+    const t2Beam = cardFor("T2").querySelector(
+      '[data-testid="task-active-border-beam"]',
+    ) as HTMLElement | null;
+    expect(t2Beam).not.toBeNull();
+    expect(t2Beam?.className).toContain("helix-dag-border-beam");
+    expect(t2Beam?.style.getPropertyValue("--helix-beam-color")).toBe(
+      "#38bdf8",
     );
 
-    const t3Bar = cardBar("T3");
-    expect(t3Bar).toHaveAttribute("data-progress-state", "pending");
-    expect(t3Bar.childElementCount).toBe(0);
+    expect(
+      cardFor("T3").querySelector('[data-testid="task-active-border-beam"]'),
+    ).toBeNull();
+    expect(cardFor("T3").className).toContain("border-border/55");
 
-    const t4Bar = cardBar("T4");
-    expect(t4Bar).toHaveAttribute("data-progress-state", "failed");
-    expect(t4Bar.firstElementChild?.className).toContain("bg-red-500");
+    expect(
+      cardFor("T4").querySelector('[data-testid="task-active-border-beam"]'),
+    ).toBeNull();
+    expect(cardFor("T4").className).toContain("border-red-500/55");
   });
 
   it("renders solid task-key chips and monospace agent/model readouts on task cards", () => {

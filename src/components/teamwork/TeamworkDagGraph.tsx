@@ -1,4 +1,11 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -123,7 +130,6 @@ export function computeDagStages(tasks: TeamworkTask[]): TeamworkTask[][] {
 }
 
 type DagEdgeState = "active" | "completed" | "failed" | "pending";
-type CardProgressState = "completed" | "in_progress" | "failed" | "pending";
 
 interface DagEdge {
   id: string;
@@ -146,7 +152,7 @@ interface RolePromoAccent {
   keyChipClass: string;
   roleTextClass: string;
   activeCardClass: string;
-  progressBarClass: string;
+  beamColor: string;
   edgeStrokeHex: string;
 }
 
@@ -156,32 +162,32 @@ function getRolePromoAccent(roleKey: string): RolePromoAccent {
     keyChipClass: "bg-violet-400 text-slate-950",
     roleTextClass: "text-violet-400",
     activeCardClass:
-      "border-violet-400/65 shadow-[0_0_24px_-6px_rgba(167,139,250,0.45)]",
-    progressBarClass: "bg-violet-400",
+      "border-violet-400/30 shadow-[0_0_24px_-8px_rgba(167,139,250,0.35)]",
+    beamColor: "#a78bfa",
     edgeStrokeHex: "#a78bfa",
   };
   const implementer: RolePromoAccent = {
     keyChipClass: "bg-sky-400 text-slate-950",
     roleTextClass: "text-sky-400",
     activeCardClass:
-      "border-sky-400/65 shadow-[0_0_24px_-6px_rgba(56,189,248,0.45)]",
-    progressBarClass: "bg-sky-400",
+      "border-sky-400/30 shadow-[0_0_24px_-8px_rgba(56,189,248,0.35)]",
+    beamColor: "#38bdf8",
     edgeStrokeHex: "#38bdf8",
   };
   const tester: RolePromoAccent = {
     keyChipClass: "bg-emerald-400 text-slate-950",
     roleTextClass: "text-emerald-400",
     activeCardClass:
-      "border-emerald-400/65 shadow-[0_0_24px_-6px_rgba(52,211,153,0.45)]",
-    progressBarClass: "bg-emerald-400",
+      "border-emerald-400/30 shadow-[0_0_24px_-8px_rgba(52,211,153,0.35)]",
+    beamColor: "#34d399",
     edgeStrokeHex: "#34d399",
   };
   const reviewer: RolePromoAccent = {
     keyChipClass: "bg-amber-400 text-slate-950",
     roleTextClass: "text-amber-400",
     activeCardClass:
-      "border-amber-400/65 shadow-[0_0_24px_-6px_rgba(251,191,36,0.45)]",
-    progressBarClass: "bg-amber-400",
+      "border-amber-400/30 shadow-[0_0_24px_-8px_rgba(251,191,36,0.35)]",
+    beamColor: "#fbbf24",
     edgeStrokeHex: "#fbbf24",
   };
 
@@ -205,18 +211,11 @@ function getRolePromoAccent(roleKey: string): RolePromoAccent {
         keyChipClass: "bg-primary text-primary-foreground",
         roleTextClass: "text-primary",
         activeCardClass:
-          "border-primary/65 shadow-[0_0_24px_-6px_hsl(var(--primary)/0.45)]",
-        progressBarClass: "bg-primary",
+          "border-primary/30 shadow-[0_0_24px_-8px_hsl(var(--primary)/0.35)]",
+        beamColor: "hsl(var(--primary))",
         edgeStrokeHex: "#38bdf8",
       };
   }
-}
-
-function getCardProgressState(status: string): CardProgressState {
-  if (status === "completed" || status === "skipped") return "completed";
-  if (isTaskRunning(status)) return "in_progress";
-  if (status === "failed" || status === "blocked") return "failed";
-  return "pending";
 }
 
 function getCardFrameClass(status: string, accent: RolePromoAccent): string {
@@ -848,7 +847,6 @@ export default function TeamworkDagGraph({
                   const RoleIcon = roleMeta.Icon;
                   const isBlockedOrFailed =
                     task.status === "blocked" || task.status === "failed";
-                  const progressState = getCardProgressState(task.status);
                   const tStats = stats?.byTask?.[task.id];
                   const tMs = (tStats?.llmMs ?? 0) + (tStats?.toolMs ?? 0);
                   const execMeta = resolveTaskExecutionMeta(
@@ -889,10 +887,22 @@ export default function TeamworkDagGraph({
                         }
                       }}
                       className={cn(
-                        "w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
+                        "relative w-full sm:w-[340px] max-w-full flex flex-col justify-between rounded-2xl border bg-card/85 backdrop-blur-sm cursor-pointer hover:bg-card/95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60",
                         getCardFrameClass(task.status, roleAccent),
                       )}
                     >
+                      {isTaskRunning(task.status) && (
+                        <div
+                          aria-hidden="true"
+                          data-testid="task-active-border-beam"
+                          className="helix-dag-border-beam pointer-events-none absolute -inset-px rounded-2xl"
+                          style={
+                            {
+                              "--helix-beam-color": roleAccent.beamColor,
+                            } as CSSProperties
+                          }
+                        />
+                      )}
                       <div className="p-3.5 text-xs space-y-2.5 flex-1">
                         {/* Header row: solid task-key chip + role label (with tooltip) | status pill */}
                         <div className="flex items-center justify-between gap-2">
@@ -1404,31 +1414,6 @@ export default function TeamworkDagGraph({
                         </Button>
                       </div>
                     )}
-                      </div>
-
-                      {/* Full-width bottom progress bar */}
-                      <div
-                        data-testid="task-progress-bar"
-                        data-progress-state={progressState}
-                        className="relative h-1 w-full bg-muted/40 overflow-hidden rounded-b-[15px]"
-                      >
-                        {progressState === "completed" && (
-                          <div className="h-full w-full bg-emerald-500 transition-all duration-300" />
-                        )}
-                        {progressState === "in_progress" && (
-                          <div
-                            className={cn(
-                              "h-full w-2/5 rounded-full helix-dag-progress-indeterminate",
-                              task.status === "rework" ||
-                                task.status === "needs_rework"
-                                ? "bg-amber-400"
-                                : roleAccent.progressBarClass,
-                            )}
-                          />
-                        )}
-                        {progressState === "failed" && (
-                          <div className="h-full w-full bg-red-500/85" />
-                        )}
                       </div>
                     </div>
                   );
