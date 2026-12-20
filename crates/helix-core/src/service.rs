@@ -13456,6 +13456,23 @@ pub async fn probe_worker_node(
     crate::worker_nodes::probe_worker_node(db, &acp_manager.secret_store, &id).await
 }
 
+pub async fn probe_worker_agent_config_options(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    node_id: String,
+    agent_connection_id: String,
+    working_dir: Option<String>,
+) -> Result<Vec<SessionConfigOption>, String> {
+    crate::worker_nodes::probe_worker_agent_config_options(
+        db,
+        &acp_manager.secret_store,
+        &node_id,
+        &agent_connection_id,
+        working_dir.as_deref(),
+    )
+    .await
+}
+
 pub async fn list_project_node_mappings(
     db: &Db,
     project_id: Option<String>,

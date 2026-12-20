@@ -482,4 +482,32 @@ describe("WorkerNodesPanel", () => {
     },
     15000,
   );
+
+  it("displays worker version badge and updates it when probed", async () => {
+    const user = userEvent.setup();
+    const updatedNode: WorkerNode = { ...sampleNode, version: "0.2.4" };
+    vi.mocked(api.listWorkerNodes)
+      .mockResolvedValueOnce([sampleNode])
+      .mockResolvedValueOnce([updatedNode]);
+    vi.mocked(api.probeWorkerNode).mockResolvedValue({
+      node: updatedNode,
+      online: true,
+      capabilities: {
+        os: "macos",
+        arch: "aarch64",
+        version: "0.2.4",
+        gitAvailable: true,
+        agents: [],
+      },
+      error: null,
+    });
+
+    render(<WorkerNodesPanel />);
+
+    expect(await screen.findByText("v0.1.0")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /test/i }));
+
+    expect(await screen.findByText("v0.2.4")).toBeInTheDocument();
+  });
 });

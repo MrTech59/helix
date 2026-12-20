@@ -7,8 +7,8 @@ use helix_core::events::EventSink;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
     bridge_peer_worker_event, build_peer_events_ws_url, handle_worker_rework_or_failure,
-    resolve_effective_target_node_id, PeerStreamBridgeState, RemoteHelixWorkerExecutor,
-    WorkerExecContext, WorkerExecutor,
+    resolve_effective_target_node_id, resolve_remote_agent_connection_id, PeerStreamBridgeState,
+    RemoteHelixWorkerExecutor, WorkerExecContext, WorkerExecutor,
 };
 use helix_core::teamwork::{
     get_teamwork_run_stats, get_teamwork_task, update_teamwork_task, upsert_teamwork_tasks,
@@ -823,4 +823,85 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
     );
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn resolve_remote_agent_connection_id_follows_precedence() {
+    let db = init_memory_db().await.unwrap();
+    let role_with_agent = TeamRoleConfig {
+        role: "tester".to_string(),
+        label: "Tester".to_string(),
+        agent_connection_id: Some("role-agent".to_string()),
+        config_options: HashMap::new(),
+        instructions: String::new(),
+        enabled: true,
+        target_node_id: Some("node-1".to_string()),
+    };
+    let role_without_agent = TeamRoleConfig {
+        agent_connection_id: None,
+        ..role_with_agent.clone()
+    };
+    let cfg = TeamworkRunConfig {
+        roles: vec![role_with_agent.clone()],
+        ..Default::default()
+    };
+
+    let (_proj, _run, mut task) = seed_run_and_task(&db, &cfg, None).await;
+
+    // 1. Task agent_connection_id wins over role, mapping, and node default.
+    task.agent_connection_id = Some("  task-agent  ".to_string());
+    assert_eq!(
+        resolve_remote_agent_connection_id(
+            &task,
+            Some(&role_with_agent),
+            Some("mapping-agent"),
+            Some("node-default-agent"),
+        )
+        .as_deref(),
+        Some("task-agent")
+    );
+
+    // 2. Empty/whitespace task agent falls back to role agent_connection_id.
+    task.agent_connection_id = Some("   ".to_string());
+    assert_eq!(
+        resolve_remote_agent_connection_id(
+            &task,
+            Some(&role_with_agent),
+            Some("mapping-agent"),
+            Some("node-default-agent"),
+        )
+        .as_deref(),
+        Some("role-agent")
+    );
+
+    // 3. Missing task and role agent falls back to mapping.remote_agent_connection_id.
+    task.agent_connection_id = None;
+    assert_eq!(
+        resolve_remote_agent_connection_id(
+            &task,
+            Some(&role_without_agent),
+            Some("mapping-agent"),
+            Some("node-default-agent"),
+        )
+        .as_deref(),
+        Some("mapping-agent")
+    );
+
+    // 4. Empty mapping agent falls back to node.default_agent_connection_id.
+    assert_eq!(
+        resolve_remote_agent_connection_id(
+            &task,
+            Some(&role_without_agent),
+            Some("  "),
+            Some("node-default-agent"),
+        )
+        .as_deref(),
+        Some("node-default-agent")
+    );
+
+    // 5. All unset/blank returns None.
+    assert_eq!(
+        resolve_remote_agent_connection_id(&task, Some(&role_without_agent), None, Some("")),
+        None
+    );
 }

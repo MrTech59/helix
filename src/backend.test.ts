@@ -4,9 +4,12 @@ import {
   backendInvoke,
   backendListen,
   extractPairingParams,
+  formatVersionBadge,
   getActiveRemoteBackend,
   getDeviceId,
+  listRemoteBackends,
   pairRemoteBackend,
+  refreshRemoteBackendInfo,
   removeRemoteBackend,
 } from "./backend";
 
@@ -330,5 +333,51 @@ describe("backend transport & device pairing", () => {
 
     window.removeEventListener("helix-remote-auth-expired", listener);
     removeRemoteBackend(backend.id);
+  });
+
+  it("formats version badges and refreshes remote backend version from /api/health", async () => {
+    expect(formatVersionBadge("0.2.5")).toBe("v0.2.5");
+    expect(formatVersionBadge("v0.2.5")).toBe("v0.2.5");
+    expect(formatVersionBadge("  ")).toBeNull();
+    expect(formatVersionBadge(undefined)).toBeNull();
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-ver",
+        deviceId: getDeviceId(),
+        deviceName: "Laptop",
+        os: "linux",
+        version: "0.1.0",
+      }),
+    });
+
+    const paired = await pairRemoteBackend(
+      "http://100.64.0.20:7878",
+      "CODE-1111",
+      "Laptop",
+      "Worker Box",
+    );
+    expect(paired.version).toBe("0.1.0");
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        status: "ok",
+        os: "linux",
+        arch: "x86_64",
+        version: "0.2.0",
+      }),
+    });
+
+    const refreshed = await refreshRemoteBackendInfo(paired);
+    expect(refreshed?.version).toBe("0.2.0");
+    expect(listRemoteBackends()[0]?.version).toBe("0.2.0");
+
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    expect(await refreshRemoteBackendInfo(paired)).toBeNull();
   });
 });

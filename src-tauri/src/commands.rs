@@ -2910,6 +2910,24 @@ pub async fn probe_worker_node(
 }
 
 #[tauri::command]
+pub async fn probe_worker_agent_config_options(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    node_id: String,
+    agent_connection_id: String,
+    working_dir: Option<String>,
+) -> Result<Vec<SessionConfigOption>, String> {
+    service::probe_worker_agent_config_options(
+        &db,
+        &acp_manager,
+        node_id,
+        agent_connection_id,
+        working_dir,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn list_project_node_mappings(
     db: State<'_, Db>,
     project_id: Option<String>,

@@ -147,6 +147,66 @@ export async function pairRemoteBackend(
   return entry;
 }
 
+export function formatVersionBadge(version?: string | null): string | null {
+  const trimmed = version?.trim();
+  if (!trimmed) return null;
+  return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
+}
+
+export async function refreshRemoteBackendInfo(
+  backend: RemoteBackend,
+): Promise<RemoteBackend | null> {
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), 4000)
+    : null;
+  try {
+    const resp = await fetch(`${backend.url}/api/health`, {
+      signal: controller?.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json().catch(() => null)) as {
+      os?: unknown;
+      version?: unknown;
+    } | null;
+    if (!data || typeof data !== "object") return null;
+
+    const nextOs =
+      typeof data.os === "string" && data.os.trim()
+        ? data.os.trim()
+        : backend.os;
+    const nextVersion =
+      typeof data.version === "string" && data.version.trim()
+        ? data.version.trim()
+        : backend.version;
+
+    const updated: RemoteBackend = {
+      ...backend,
+      ...(nextOs ? { os: nextOs } : {}),
+      ...(nextVersion ? { version: nextVersion } : {}),
+    };
+
+    if (updated.os !== backend.os || updated.version !== backend.version) {
+      const stored = listRemoteBackends();
+      const idx = stored.findIndex((b) => b.id === backend.id);
+      if (idx >= 0) {
+        stored[idx] = {
+          ...stored[idx],
+          os: updated.os,
+          version: updated.version,
+        };
+        saveRemoteBackends(stored);
+      }
+    }
+    return updated;
+  } catch {
+    return null;
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
+}
+
 export async function generateRemotePairingCode(
   backend: RemoteBackend,
 ): Promise<PairingCodeResponse> {

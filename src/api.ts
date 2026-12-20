@@ -1689,6 +1689,17 @@ export const deleteWorkerNode = (id: string): Promise<void> =>
 export const probeWorkerNode = (id: string): Promise<WorkerNodeProbeResult> =>
   invoke("probe_worker_node", { id });
 
+export const probeWorkerAgentConfigOptions = (
+  nodeId: string,
+  agentConnectionId: string,
+  workingDir?: string | null,
+): Promise<SessionConfigOption[]> =>
+  invoke("probe_worker_agent_config_options", {
+    nodeId,
+    agentConnectionId,
+    workingDir: workingDir ?? null,
+  });
+
 export const listProjectNodeMappings = (
   projectId?: string | null,
   nodeId?: string | null,

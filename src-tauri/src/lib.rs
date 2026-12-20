@@ -584,6 +584,7 @@ pub fn run() {
             commands::update_worker_node,
             commands::delete_worker_node,
             commands::probe_worker_node,
+            commands::probe_worker_agent_config_options,
             commands::list_project_node_mappings,
             commands::upsert_project_node_mapping,
             commands::delete_project_node_mapping,

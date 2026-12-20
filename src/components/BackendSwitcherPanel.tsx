@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  formatVersionBadge,
   generateRemotePairingCode,
   getActiveBackendId,
   getActiveRemoteBackend,
@@ -20,6 +21,7 @@ import {
   listRemoteBackends,
   listRemoteDevices,
   pairRemoteBackend,
+  refreshRemoteBackendInfo,
   removeRemoteBackend,
   revokeRemoteDevice,
   setActiveBackendId,
@@ -27,6 +29,7 @@ import {
   type PairingCodeResponse,
   type RemoteBackend,
 } from "../backend";
+import { getAppVersion } from "../updater";
 import {
   generateEmbeddedPairingCode,
   getEmbeddedServerStatus,
@@ -56,6 +59,7 @@ export default function BackendSwitcherPanel({
     listRemoteBackends(),
   );
   const [activeId, setActiveId] = useState<string>(() => getActiveBackendId());
+  const [localVersion, setLocalVersion] = useState<string | null>(null);
 
   // Add / Pair Remote Server modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -166,6 +170,46 @@ export default function BackendSwitcherPanel({
 
   useEffect(() => {
     void refreshEmbeddedServer();
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let cancelled = false;
+    getAppVersion()
+      .then((ver) => {
+        if (!cancelled && ver) setLocalVersion(ver);
+      })
+      .catch(() => {
+        // ignore in non-Tauri or test environments
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const current = listRemoteBackends();
+    if (current.length === 0) return;
+    let cancelled = false;
+    Promise.all(current.map((b) => refreshRemoteBackendInfo(b)))
+      .then((results) => {
+        if (cancelled) return;
+        const anyChanged = results.some(
+          (updated, i) =>
+            updated !== null &&
+            (updated.version !== current[i].version ||
+              updated.os !== current[i].os),
+        );
+        if (anyChanged) {
+          setRemotes(listRemoteBackends());
+        }
+      })
+      .catch(() => {
+        // ignore health refresh failures
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const refresh = () => {
@@ -795,10 +839,18 @@ export default function BackendSwitcherPanel({
                       <Laptop className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-sm truncate">
                           Local (This machine)
                         </span>
+                        {formatVersionBadge(localVersion) && (
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] h-4.5 font-mono font-normal"
+                          >
+                            {formatVersionBadge(localVersion)}
+                          </Badge>
+                        )}
                         {activeId === "local" && (
                           <Badge variant="default" className="text-[10px] h-4.5">
                             Active
@@ -837,7 +889,7 @@ export default function BackendSwitcherPanel({
                       <Server className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-sm truncate">
                           {r.name}
                         </span>
@@ -847,6 +899,15 @@ export default function BackendSwitcherPanel({
                             className="text-[10px] h-4.5 font-normal"
                           >
                             {r.os}
+                          </Badge>
+                        )}
+                        {formatVersionBadge(r.version) && (
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] h-4.5 font-mono font-normal"
+                            title={`Helix Server ${formatVersionBadge(r.version)}`}
+                          >
+                            {formatVersionBadge(r.version)}
                           </Badge>
                         )}
                         {activeId === r.id && (

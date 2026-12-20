@@ -82,6 +82,28 @@ pub fn resolve_effective_target_node_id(
         .map(|s| s.to_string())
 }
 
+/// Resolve the effective remote `agent_connection_id` for a task dispatched to a remote worker node:
+/// 1. `task.agent_connection_id` (non-empty)
+/// 2. `role_cfg.agent_connection_id` (non-empty)
+/// 3. `mapping_remote_agent_connection_id` (non-empty)
+/// 4. `node_default_agent_connection_id` (non-empty)
+pub fn resolve_remote_agent_connection_id(
+    task: &TeamworkTask,
+    role_cfg: Option<&TeamRoleConfig>,
+    mapping_remote_agent_connection_id: Option<&str>,
+    node_default_agent_connection_id: Option<&str>,
+) -> Option<String> {
+    let clean = |opt: Option<&str>| {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+    };
+    clean(task.agent_connection_id.as_deref())
+        .or_else(|| clean(role_cfg.and_then(|r| r.agent_connection_id.as_deref())))
+        .or_else(|| clean(mapping_remote_agent_connection_id))
+        .or_else(|| clean(node_default_agent_connection_id))
+}
+
 /// Select the appropriate `WorkerExecutor` for a task (`LocalWorkerExecutor` or `RemoteHelixWorkerExecutor`).
 pub fn select_worker_executor(
     task: &TeamworkTask,
@@ -1318,10 +1340,12 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
         let role_cfg = cfg.roles.iter().find(|r| r.role == task.assigned_role);
         let prompt = build_worker_prompt(&db, &run, &task, role_cfg).await;
         let effective_config_options = resolve_effective_config_options(&task, role_cfg);
-        let remote_agent_id = mapping
-            .remote_agent_connection_id
-            .clone()
-            .or_else(|| node.default_agent_connection_id.clone());
+        let remote_agent_id = resolve_remote_agent_connection_id(
+            &task,
+            role_cfg,
+            mapping.remote_agent_connection_id.as_deref(),
+            node.default_agent_connection_id.as_deref(),
+        );
         let max_continuations = if task.max_retries < 0 {
             10
         } else {

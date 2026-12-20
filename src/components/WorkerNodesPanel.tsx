@@ -50,6 +50,12 @@ function formatOsBadge(node: WorkerNode): string | null {
   return node.arch ? `${node.os} / ${node.arch}` : node.os;
 }
 
+function formatVersionBadge(version?: string | null): string | null {
+  const trimmed = version?.trim();
+  if (!trimmed) return null;
+  return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
+}
+
 function parseContainerProfileConfig(
   configJson?: string | null,
 ): ContainerProfileConfig {
@@ -662,6 +668,9 @@ export default function WorkerNodesPanel() {
           {nodes.map((node) => {
             const probe = probeResults[node.id];
             const osLabel = formatOsBadge(node);
+            const versionLabel = formatVersionBadge(
+              probe?.capabilities?.version ?? node.version,
+            );
             const nodeMappings = mappingsByNode[node.id] ?? [];
             const isContainer = node.kind === "container_profile";
             const isSsh = node.kind === "ssh_remote";
@@ -692,6 +701,15 @@ export default function WorkerNodesPanel() {
                       {osLabel && (
                         <Badge variant="secondary" className="text-[10px]">
                           {osLabel}
+                        </Badge>
+                      )}
+                      {versionLabel && (
+                        <Badge
+                          variant="secondary"
+                          className="text-[10px] font-mono"
+                          title={`Helix Server ${versionLabel}`}
+                        >
+                          {versionLabel}
                         </Badge>
                       )}
                       {isContainer ? (

@@ -22,6 +22,7 @@ vi.mock("../backend", async (importOriginal) => {
     listRemoteDevices: vi.fn(),
     generateRemotePairingCode: vi.fn(),
     revokeRemoteDevice: vi.fn(),
+    refreshRemoteBackendInfo: vi.fn(),
   };
 });
 
@@ -30,6 +31,7 @@ describe("BackendSwitcherPanel", () => {
     localStorage.clear();
     vi.clearAllMocks();
     vi.mocked(backend.listRemoteDevices).mockResolvedValue([]);
+    vi.mocked(backend.refreshRemoteBackendInfo).mockResolvedValue(null);
     vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
       enabled: false,
       running: false,
@@ -185,5 +187,37 @@ describe("BackendSwitcherPanel", () => {
         screen.getByAltText("Embedded pairing QR code"),
       ).toBeInTheDocument();
     });
+  });
+
+  it("displays remote backend version badge and refreshes it from /api/health", async () => {
+    const initialRemote: backend.RemoteBackend = {
+      id: "remote-ver-1",
+      name: "Build Server",
+      url: "http://100.64.0.55:7878",
+      token: "tok",
+      os: "linux",
+      version: "0.1.30",
+    };
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([initialRemote]),
+    );
+    localStorage.setItem("helix_active_backend", "local");
+
+    vi.mocked(backend.refreshRemoteBackendInfo).mockImplementation(async (b) => {
+      const upgraded = { ...b, version: "0.2.1" };
+      localStorage.setItem("helix_remote_backends", JSON.stringify([upgraded]));
+      return upgraded;
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("v0.2.1")).toBeInTheDocument();
+    expect(backend.refreshRemoteBackendInfo).toHaveBeenCalledWith(initialRemote);
   });
 });

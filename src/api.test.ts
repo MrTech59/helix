@@ -970,4 +970,20 @@ describe("api Tauri invoke wrappers", () => {
       checkIntervalMinutes: 30,
     });
   });
+
+  it("uses camelCase keys for probeWorkerAgentConfigOptions", async () => {
+    await api.probeWorkerAgentConfigOptions("node-1", "remote-agent-1", "/srv/app");
+    expect(mockedInvoke).toHaveBeenCalledWith("probe_worker_agent_config_options", {
+      nodeId: "node-1",
+      agentConnectionId: "remote-agent-1",
+      workingDir: "/srv/app",
+    });
+
+    await api.probeWorkerAgentConfigOptions("node-1", "remote-agent-2");
+    expect(mockedInvoke).toHaveBeenCalledWith("probe_worker_agent_config_options", {
+      nodeId: "node-1",
+      agentConnectionId: "remote-agent-2",
+      workingDir: null,
+    });
+  });
 });

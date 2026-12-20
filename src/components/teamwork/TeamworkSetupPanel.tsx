@@ -24,15 +24,20 @@ import {
 import type {
   AgentConnection,
   ConfigOptionChoice,
+  ProjectNodeMapping,
   SessionConfigOption,
   TeamPreset,
   TeamPresetInput,
   TeamRoleConfig,
   WorkerNode,
+  WorkerNodeProbeResult,
 } from "../../types";
 import {
   generateTeamPreset,
+  listProjectNodeMappings,
   probeAgentConfigOptions,
+  probeWorkerAgentConfigOptions,
+  probeWorkerNode,
 } from "../../api";
 import { resolveConfigOptionForCommand } from "../../utils/slashCommands";
 import { cn } from "../../lib/utils";
@@ -48,6 +53,55 @@ const FALLBACK_THINKING_LEVELS: ConfigOptionChoice[] = [
   { value: "medium", name: "Medium" },
   { value: "high", name: "High" },
 ];
+
+function isLiveProbeableWorkerNode(
+  node?: WorkerNode | null,
+): node is WorkerNode {
+  return Boolean(
+    node && (node.kind === "remote_helix" || node.kind === "ssh_remote"),
+  );
+}
+
+function clearModelAndThinkingConfigOptions(
+  configOptions: Record<string, string> | undefined,
+  modelKey?: string,
+  thoughtKey?: string,
+): Record<string, string> {
+  const next = { ...(configOptions ?? {}) };
+  const keysToRemove = new Set<string>([
+    "model",
+    "thought_level",
+    "effort",
+    "reasoning_effort",
+    "thinking",
+  ]);
+  if (modelKey) keysToRemove.add(modelKey);
+  if (thoughtKey) keysToRemove.add(thoughtKey);
+  for (const k of keysToRemove) {
+    delete next[k];
+  }
+  return next;
+}
+
+function resolveEffectiveRemoteAgentId(
+  role: TeamRoleConfig,
+  targetNode: WorkerNode | undefined,
+  mapping: ProjectNodeMapping | undefined,
+  probeResult: WorkerNodeProbeResult | undefined,
+): string | null {
+  const candidates = [
+    role.agentConnectionId,
+    mapping?.remoteAgentConnectionId,
+    targetNode?.defaultAgentConnectionId,
+    probeResult?.capabilities?.agents.find((a) => a.isDefault)?.id,
+    probeResult?.capabilities?.agents[0]?.id,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed) return trimmed;
+  }
+  return null;
+}
 
 interface RoleVisualMeta {
   Icon: typeof Compass;
@@ -202,6 +256,44 @@ export default function TeamworkSetupPanel({
     {},
   );
   const inFlightProbesRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+
+  const [projectNodeMappings, setProjectNodeMappings] = useState<
+    Record<string, ProjectNodeMapping>
+  >({});
+  const [mappingsLoadedProjectId, setMappingsLoadedProjectId] = useState<
+    string | null
+  >(null);
+
+  const [remoteNodeProbes, setRemoteNodeProbes] = useState<
+    Record<string, WorkerNodeProbeResult>
+  >({});
+  const [probingNodes, setProbingNodes] = useState<Record<string, boolean>>({});
+  const [remoteNodeErrors, setRemoteNodeErrors] = useState<
+    Record<string, string>
+  >({});
+  const inFlightNodeProbesRef = useRef<Set<string>>(new Set());
+  const attemptedNodeProbesRef = useRef<Set<string>>(new Set());
+
+  const [remoteProbedByNodeAgent, setRemoteProbedByNodeAgent] = useState<
+    Record<string, SessionConfigOption[]>
+  >({});
+  const [probingRemoteAgents, setProbingRemoteAgents] = useState<
+    Record<string, boolean>
+  >({});
+  const [remoteAgentErrors, setRemoteAgentErrors] = useState<
+    Record<string, string>
+  >({});
+  const inFlightRemoteAgentProbesRef = useRef<Set<string>>(new Set());
+  const attemptedRemoteAgentProbesRef = useRef<Set<string>>(new Set());
+  const [remoteProbeNonce, setRemoteProbeNonce] = useState(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const teamworkSupportedAgents = useMemo(
     () => agents.filter((a) => a.transport !== "hermes-gateway"),
@@ -215,7 +307,9 @@ export default function TeamworkSetupPanel({
       );
     return (
       isUnsupported(defaultAgentId) ||
-      config.roles.some((r) => isUnsupported(r.agentConnectionId))
+      config.roles.some(
+        (r) => !r.targetNodeId && isUnsupported(r.agentConnectionId),
+      )
     );
   }, [agents, config.roles, defaultAgentId]);
 
@@ -277,6 +371,7 @@ export default function TeamworkSetupPanel({
     const neededIds = Array.from(
       new Set(
         config.roles
+          .filter((r) => !r.targetNodeId)
           .map((r) => r.agentConnectionId || defaultAgentId)
           .filter((id): id is string => Boolean(id)),
       ),
@@ -316,7 +411,263 @@ export default function TeamworkSetupPanel({
     };
   }, [config.roles, defaultAgentId, defaultAgentConfigOptions]);
 
+  useEffect(() => {
+    if (!projectId || workerNodes.length === 0) {
+      setProjectNodeMappings({});
+      setMappingsLoadedProjectId(projectId ?? null);
+      return;
+    }
+    if (typeof listProjectNodeMappings !== "function") {
+      setProjectNodeMappings({});
+      setMappingsLoadedProjectId(projectId);
+      return;
+    }
+    let stale = false;
+    Promise.resolve(listProjectNodeMappings(projectId))
+      .then((list) => {
+        if (stale || !isMountedRef.current) return;
+        const next: Record<string, ProjectNodeMapping> = {};
+        if (Array.isArray(list)) {
+          for (const mapping of list) {
+            if (mapping?.nodeId) {
+              next[mapping.nodeId] = mapping;
+            }
+          }
+        }
+        setProjectNodeMappings(next);
+        setMappingsLoadedProjectId(projectId);
+      })
+      .catch(() => {
+        if (stale || !isMountedRef.current) return;
+        setProjectNodeMappings({});
+        setMappingsLoadedProjectId(projectId);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [projectId, workerNodes.length]);
+
+  const mappingsReady =
+    !projectId ||
+    workerNodes.length === 0 ||
+    mappingsLoadedProjectId === projectId;
+
+  useEffect(() => {
+    const neededNodeIds = Array.from(
+      new Set(
+        config.roles
+          .map((r) => r.targetNodeId)
+          .filter((id): id is string => {
+            if (!id) return false;
+            const node = workerNodes.find((n) => n.id === id);
+            return isLiveProbeableWorkerNode(node);
+          }),
+      ),
+    );
+    if (neededNodeIds.length === 0) return;
+    if (typeof probeWorkerNode !== "function") return;
+
+    for (const nodeId of neededNodeIds) {
+      if (
+        remoteNodeProbes[nodeId] ||
+        attemptedNodeProbesRef.current.has(nodeId) ||
+        inFlightNodeProbesRef.current.has(nodeId)
+      ) {
+        continue;
+      }
+      inFlightNodeProbesRef.current.add(nodeId);
+      attemptedNodeProbesRef.current.add(nodeId);
+      setProbingNodes((prev) => ({ ...prev, [nodeId]: true }));
+      setRemoteNodeErrors((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      Promise.resolve(probeWorkerNode(nodeId))
+        .then((result) => {
+          if (!isMountedRef.current || !result) return;
+          setRemoteNodeProbes((prev) => ({ ...prev, [nodeId]: result }));
+          if (!result.online) {
+            setRemoteNodeErrors((prev) => ({
+              ...prev,
+              [nodeId]: result.error?.trim() || "Worker node is offline",
+            }));
+          }
+        })
+        .catch((err) => {
+          if (!isMountedRef.current) return;
+          setRemoteNodeErrors((prev) => ({
+            ...prev,
+            [nodeId]:
+              err instanceof Error
+                ? err.message
+                : String(err || "Failed to probe worker node"),
+          }));
+        })
+        .finally(() => {
+          inFlightNodeProbesRef.current.delete(nodeId);
+          if (isMountedRef.current) {
+            setProbingNodes((prev) => ({ ...prev, [nodeId]: false }));
+          }
+        });
+    }
+  }, [config.roles, workerNodes, remoteNodeProbes, remoteProbeNonce]);
+
+  useEffect(() => {
+    if (!mappingsReady) return;
+    const remoteRoles = config.roles.filter((role) => Boolean(role.targetNodeId));
+    if (remoteRoles.length === 0) return;
+    if (typeof probeWorkerAgentConfigOptions !== "function") return;
+
+    for (const role of remoteRoles) {
+      if (!role.targetNodeId) continue;
+      const targetNode = workerNodes.find((n) => n.id === role.targetNodeId);
+      if (!isLiveProbeableWorkerNode(targetNode)) continue;
+
+      const probeResult = remoteNodeProbes[targetNode.id];
+      if (!probeResult || !probeResult.online) continue;
+
+      const mapping = projectNodeMappings[targetNode.id];
+      const effectiveRemoteAgentId = resolveEffectiveRemoteAgentId(
+        role,
+        targetNode,
+        mapping,
+        probeResult,
+      );
+      if (!effectiveRemoteAgentId) continue;
+
+      const cacheKey = `${targetNode.id}::${effectiveRemoteAgentId}`;
+      if (
+        remoteProbedByNodeAgent[cacheKey] ||
+        attemptedRemoteAgentProbesRef.current.has(cacheKey) ||
+        inFlightRemoteAgentProbesRef.current.has(cacheKey)
+      ) {
+        continue;
+      }
+
+      inFlightRemoteAgentProbesRef.current.add(cacheKey);
+      attemptedRemoteAgentProbesRef.current.add(cacheKey);
+      setProbingRemoteAgents((prev) => ({ ...prev, [cacheKey]: true }));
+      setRemoteAgentErrors((prev) => {
+        if (!prev[cacheKey]) return prev;
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+
+      const remoteWorkingDir = mapping?.remoteWorkingDir?.trim() || undefined;
+      Promise.resolve(
+        probeWorkerAgentConfigOptions(
+          targetNode.id,
+          effectiveRemoteAgentId,
+          remoteWorkingDir,
+        ),
+      )
+        .then((opts) => {
+          if (!isMountedRef.current) return;
+          if (Array.isArray(opts)) {
+            setRemoteProbedByNodeAgent((prev) => ({
+              ...prev,
+              [cacheKey]: opts,
+            }));
+          }
+        })
+        .catch((err) => {
+          if (!isMountedRef.current) return;
+          setRemoteAgentErrors((prev) => ({
+            ...prev,
+            [cacheKey]:
+              err instanceof Error
+                ? err.message
+                : String(err || "Failed to load remote agent options"),
+          }));
+        })
+        .finally(() => {
+          inFlightRemoteAgentProbesRef.current.delete(cacheKey);
+          if (isMountedRef.current) {
+            setProbingRemoteAgents((prev) => ({ ...prev, [cacheKey]: false }));
+          }
+        });
+    }
+  }, [
+    config.roles,
+    workerNodes,
+    remoteNodeProbes,
+    projectNodeMappings,
+    mappingsReady,
+    remoteProbedByNodeAgent,
+    remoteProbeNonce,
+  ]);
+
+  const retryRemoteNodeProbe = (nodeId: string) => {
+    attemptedNodeProbesRef.current.delete(nodeId);
+    setRemoteNodeProbes((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+    setRemoteNodeErrors((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+    setRemoteProbeNonce((n) => n + 1);
+  };
+
+  const retryRemoteAgentProbe = (cacheKey: string) => {
+    attemptedRemoteAgentProbesRef.current.delete(cacheKey);
+    setRemoteProbedByNodeAgent((prev) => {
+      if (!prev[cacheKey]) return prev;
+      const next = { ...prev };
+      delete next[cacheKey];
+      return next;
+    });
+    setRemoteAgentErrors((prev) => {
+      if (!prev[cacheKey]) return prev;
+      const next = { ...prev };
+      delete next[cacheKey];
+      return next;
+    });
+    setRemoteProbeNonce((n) => n + 1);
+  };
+
   const getOptionsForRole = (role: TeamRoleConfig) => {
+    if (role.targetNodeId) {
+      const targetNode = workerNodes.find((n) => n.id === role.targetNodeId);
+      if (!isLiveProbeableWorkerNode(targetNode)) {
+        return {
+          modelOpt: undefined,
+          thoughtOpt: undefined,
+          isProbing: false,
+          remoteAgentCacheKey: null as string | null,
+        };
+      }
+      const probeResult = remoteNodeProbes[targetNode.id];
+      const mapping = projectNodeMappings[targetNode.id];
+      const effectiveRemoteAgentId = resolveEffectiveRemoteAgentId(
+        role,
+        targetNode,
+        mapping,
+        probeResult,
+      );
+      const cacheKey = effectiveRemoteAgentId
+        ? `${targetNode.id}::${effectiveRemoteAgentId}`
+        : null;
+      const opts =
+        (cacheKey ? remoteProbedByNodeAgent[cacheKey] : undefined) ??
+        EMPTY_CONFIG_OPTIONS;
+      const modelOpt = resolveConfigOptionForCommand("model", opts);
+      const thoughtOpt = resolveConfigOptionForCommand("effort", opts);
+      const isProbing = Boolean(
+        probingNodes[targetNode.id] ||
+          (cacheKey && probingRemoteAgents[cacheKey]),
+      );
+      return { modelOpt, thoughtOpt, isProbing, remoteAgentCacheKey: cacheKey };
+    }
+
     const effectiveAgentId = role.agentConnectionId || defaultAgentId;
     const opts =
       (effectiveAgentId ? probedByAgent[effectiveAgentId] : undefined) ??
@@ -329,7 +680,12 @@ export default function TeamworkSetupPanel({
     const isProbing = Boolean(
       effectiveAgentId && probingAgents[effectiveAgentId],
     );
-    return { modelOpt, thoughtOpt, isProbing };
+    return {
+      modelOpt,
+      thoughtOpt,
+      isProbing,
+      remoteAgentCacheKey: null as string | null,
+    };
   };
 
   const handleSelectPreset = (presetId: string) => {
@@ -888,7 +1244,12 @@ export default function TeamworkSetupPanel({
           {config.roles.map((role, idx) => {
             const { Icon, dotClass, iconBgClass, activeCardClass } =
               getRoleVisualMeta(role.role);
-            const { modelOpt, thoughtOpt, isProbing } = getOptionsForRole(role);
+            const {
+              modelOpt,
+              thoughtOpt,
+              isProbing,
+              remoteAgentCacheKey,
+            } = getOptionsForRole(role);
             const modelKey = modelOpt?.id ?? "model";
             const thoughtKey = thoughtOpt?.id ?? "thought_level";
             const modelValue =
@@ -906,16 +1267,67 @@ export default function TeamworkSetupPanel({
                 : FALLBACK_THINKING_LEVELS;
 
             const isExpanded = expandedRoleIdx === idx;
-            const agentObj = agents.find(
-              (a) => a.id === (role.agentConnectionId || defaultAgentId),
+            const isRemoteTarget = Boolean(role.targetNodeId);
+            const targetNode = role.targetNodeId
+              ? workerNodes.find((n) => n.id === role.targetNodeId)
+              : undefined;
+            const isLiveRemoteNode = isLiveProbeableWorkerNode(targetNode);
+            const isContainerProfile =
+              isRemoteTarget && targetNode?.kind === "container_profile";
+            const remoteProbeResult =
+              targetNode && isLiveRemoteNode
+                ? remoteNodeProbes[targetNode.id]
+                : undefined;
+            const remoteAgents =
+              remoteProbeResult?.online && remoteProbeResult.capabilities
+                ? remoteProbeResult.capabilities.agents
+                : [];
+            const isProbingNode = Boolean(
+              targetNode && isLiveRemoteNode && probingNodes[targetNode.id],
             );
-            const agentName = agentObj?.name ?? "Default agent";
-            const inheritModelLabel = sessionModelName
-              ? `Inherits (${sessionModelName})`
-              : "Inherits session model";
-            const inheritThoughtLabel = sessionThinkingName
-              ? `Inherits (${sessionThinkingName})`
-              : "Inherits thinking";
+            const nodeProbeError =
+              targetNode && isLiveRemoteNode
+                ? remoteNodeErrors[targetNode.id] ?? null
+                : null;
+            const remoteAgentError = remoteAgentCacheKey
+              ? remoteAgentErrors[remoteAgentCacheKey] ?? null
+              : null;
+
+            const agentName = isRemoteTarget
+              ? role.agentConnectionId
+                ? (remoteAgents.find((a) => a.id === role.agentConnectionId)
+                    ?.name ?? role.agentConnectionId)
+                : "Worker default agent"
+              : (agents.find(
+                  (a) => a.id === (role.agentConnectionId || defaultAgentId),
+                )?.name ?? "Default agent");
+
+            const remoteDefaultModelName =
+              modelOpt?.options.find((o) => o.value === modelOpt.currentValue)
+                ?.name ??
+              modelOpt?.currentValue ??
+              null;
+            const remoteDefaultThoughtName =
+              thoughtOpt?.options.find(
+                (o) => o.value === thoughtOpt.currentValue,
+              )?.name ??
+              thoughtOpt?.currentValue ??
+              null;
+
+            const inheritModelLabel = isRemoteTarget
+              ? remoteDefaultModelName
+                ? `Worker default (${remoteDefaultModelName})`
+                : "Worker default model"
+              : sessionModelName
+                ? `Inherits (${sessionModelName})`
+                : "Inherits session model";
+            const inheritThoughtLabel = isRemoteTarget
+              ? remoteDefaultThoughtName
+                ? `Worker default (${remoteDefaultThoughtName})`
+                : "Worker default thinking"
+              : sessionThinkingName
+                ? `Inherits (${sessionThinkingName})`
+                : "Inherits thinking";
 
             const modelLabel =
               modelOpt?.options.find((o) => o.value === modelValue)?.name ??
@@ -1109,54 +1521,204 @@ export default function TeamworkSetupPanel({
                   </button>
 
                   {/* Expanded Inline Editor (replaces read-only body seamlessly) */}
-                  {isExpanded && (
+                  {isExpanded && (() => {
+                    const showExecutionTarget =
+                      role.role !== "planner" && workerNodes.length > 0;
+                    const agentChoices = isRemoteTarget
+                      ? remoteAgents.map((a) => ({
+                          value: a.id,
+                          name: a.name,
+                        }))
+                      : teamworkSupportedAgents.map((a) => ({
+                          value: a.id,
+                          name: a.name,
+                        }));
+                    const agentSelectValue = isRemoteTarget
+                      ? (role.agentConnectionId ?? "")
+                      : teamworkSupportedAgents.some(
+                            (a) => a.id === role.agentConnectionId,
+                          )
+                        ? (role.agentConnectionId ?? "")
+                        : "";
+                    const agentEmptyOptionLabel = isRemoteTarget
+                      ? "Worker default agent"
+                      : defaultAgentId &&
+                          !teamworkSupportedAgents.some(
+                            (a) => a.id === defaultAgentId,
+                          )
+                        ? "Select a supported agent…"
+                        : "Session default agent";
+
+                    const handleAgentChange = (val: string) => {
+                      const nextAgentId = val || null;
+                      if (isRemoteTarget) {
+                        if (nextAgentId !== (role.agentConnectionId || null)) {
+                          updateRole(idx, {
+                            agentConnectionId: nextAgentId,
+                            configOptions: clearModelAndThinkingConfigOptions(
+                              role.configOptions,
+                              modelKey,
+                              thoughtKey,
+                            ),
+                          });
+                        }
+                      } else {
+                        updateRole(idx, {
+                          agentConnectionId: nextAgentId,
+                        });
+                      }
+                    };
+
+                    const handleExecutionTargetChange = (val: string) => {
+                      const nextTargetNodeId = val || null;
+                      const prevTargetNodeId = role.targetNodeId || null;
+                      if (nextTargetNodeId !== prevTargetNodeId) {
+                        updateRole(idx, {
+                          targetNodeId: nextTargetNodeId,
+                          agentConnectionId: null,
+                          configOptions: clearModelAndThinkingConfigOptions(
+                            role.configOptions,
+                            modelKey,
+                            thoughtKey,
+                          ),
+                        });
+                      }
+                    };
+
+                    const agentSelectControl = (
+                      <SearchableConfigSelect
+                        ariaLabel={`Agent for ${role.label}`}
+                        optionName="Agent"
+                        choices={agentChoices}
+                        value={agentSelectValue}
+                        emptyOptionLabel={agentEmptyOptionLabel}
+                        variant="compact"
+                        triggerClassName="min-w-0 w-full h-7 px-2 text-xs"
+                        onChange={handleAgentChange}
+                      />
+                    );
+
+                    const roleNameInput = (
+                      <input
+                        type="text"
+                        aria-label={`Role name ${idx + 1}`}
+                        value={role.label}
+                        onChange={(e) =>
+                          updateRole(idx, {
+                            label: e.target.value,
+                            role: e.target.value
+                              .toLowerCase()
+                              .replace(/[^a-z0-9_]+/g, "_"),
+                          })
+                        }
+                        className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-xs font-medium"
+                      />
+                    );
+
+                    return (
                     <div className="px-2.5 pb-2.5 pt-2 border-t border-border/60 space-y-2">
-                      <div className="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-center gap-1.5">
-                        <input
-                          type="text"
-                          aria-label={`Role name ${idx + 1}`}
-                          value={role.label}
-                          onChange={(e) =>
-                            updateRole(idx, {
-                              label: e.target.value,
-                              role: e.target.value
-                                .toLowerCase()
-                                .replace(/[^a-z0-9_]+/g, "_"),
-                            })
-                          }
-                          className="min-w-0 w-full h-7 px-2 rounded border border-input bg-background text-xs font-medium"
-                        />
-                        <SearchableConfigSelect
-                          ariaLabel={`Agent for ${role.label}`}
-                          optionName="Agent"
-                          choices={teamworkSupportedAgents.map((a) => ({
-                            value: a.id,
-                            name: a.name,
-                          }))}
-                          value={
-                            teamworkSupportedAgents.some(
-                              (a) => a.id === role.agentConnectionId,
-                            )
-                              ? (role.agentConnectionId ?? "")
-                              : ""
-                          }
-                          emptyOptionLabel={
-                            defaultAgentId &&
-                            !teamworkSupportedAgents.some(
-                              (a) => a.id === defaultAgentId,
-                            )
-                              ? "Select a supported agent…"
-                              : "Session default agent"
-                          }
-                          variant="compact"
-                          triggerClassName="min-w-0 w-full h-7 px-2 text-xs"
-                          onChange={(val) =>
-                            updateRole(idx, {
-                              agentConnectionId: val || null,
-                            })
-                          }
-                        />
-                      </div>
+                      {showExecutionTarget ? (
+                        <>
+                          {roleNameInput}
+
+                          <SearchableConfigSelect
+                            ariaLabel={`Execution target for ${role.label}`}
+                            optionName="Execution Target"
+                            choices={workerNodes
+                              .filter((n) => n.enabled)
+                              .map((n) => ({
+                                value: n.id,
+                                name: n.os
+                                  ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
+                                  : n.name,
+                              }))}
+                            value={role.targetNodeId ?? ""}
+                            emptyOptionLabel="Execution Target: Local"
+                            variant="compact"
+                            triggerClassName="w-full h-7 px-2 text-[11px]"
+                            onChange={handleExecutionTargetChange}
+                          />
+
+                          {agentSelectControl}
+
+                          {isRemoteTarget && !targetNode && (
+                            <div
+                              data-testid="remote-node-probe-error"
+                              className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300"
+                            >
+                              Selected worker node is no longer available.
+                            </div>
+                          )}
+
+                          {isContainerProfile && (
+                            <div
+                              data-testid="remote-container-note"
+                              className="text-[10px] text-muted-foreground"
+                            >
+                              Container worker uses its default agent; enter a
+                              model override below if needed.
+                            </div>
+                          )}
+
+                          {isProbingNode && (
+                            <div
+                              data-testid="remote-node-probing"
+                              className="inline-flex items-center gap-1.5 text-[10px] text-muted-foreground"
+                            >
+                              <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                              <span>Probing worker node capabilities…</span>
+                            </div>
+                          )}
+
+                          {!isProbingNode && nodeProbeError && targetNode && (
+                            <div
+                              data-testid="remote-node-probe-error"
+                              role="status"
+                              className="flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300"
+                            >
+                              <span className="min-w-0 break-words">
+                                Worker unavailable: {nodeProbeError}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => retryRemoteNodeProbe(targetNode.id)}
+                                className="shrink-0 underline font-medium hover:text-amber-200"
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          )}
+
+                          {!isProbingNode &&
+                            !nodeProbeError &&
+                            remoteAgentError &&
+                            remoteAgentCacheKey && (
+                              <div
+                                data-testid="remote-agent-probe-error"
+                                role="status"
+                                className="flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300"
+                              >
+                                <span className="min-w-0 break-words">
+                                  Could not load remote models: {remoteAgentError}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    retryRemoteAgentProbe(remoteAgentCacheKey)
+                                  }
+                                  className="shrink-0 underline font-medium hover:text-amber-200"
+                                >
+                                  Retry
+                                </button>
+                              </div>
+                            )}
+                        </>
+                      ) : (
+                        <div className="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-center gap-1.5">
+                          {roleNameInput}
+                          {agentSelectControl}
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] items-center gap-1.5">
                         {modelOpt && modelOpt.options.length > 0 ? (
@@ -1200,30 +1762,6 @@ export default function TeamworkSetupPanel({
                           onChange={(val) => setConfigOpt(thoughtKey, val)}
                         />
                       </div>
-
-                      {role.role !== "planner" && workerNodes.length > 0 && (
-                        <SearchableConfigSelect
-                          ariaLabel={`Execution target for ${role.label}`}
-                          optionName="Execution Target"
-                          choices={workerNodes
-                            .filter((n) => n.enabled)
-                            .map((n) => ({
-                              value: n.id,
-                              name: n.os
-                                ? `${n.name} (${n.os}${n.arch ? `/${n.arch}` : ""})`
-                                : n.name,
-                            }))}
-                          value={role.targetNodeId ?? ""}
-                          emptyOptionLabel="Execution Target: Local"
-                          variant="compact"
-                          triggerClassName="w-full h-7 px-2 text-[11px]"
-                          onChange={(val) =>
-                            updateRole(idx, {
-                              targetNodeId: val || null,
-                            })
-                          }
-                        />
-                      )}
 
                       <textarea
                         rows={2}
@@ -1311,7 +1849,8 @@ export default function TeamworkSetupPanel({
                         </div>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             );

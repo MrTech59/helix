@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import TeamworkSetupPanel from "./TeamworkSetupPanel";
-import { buildDefaultTeamRoles } from "./TeamworkComposerControl";
+import {
+  buildDefaultTeamRoles,
+  type TeamworkDraftConfig,
+} from "./TeamworkComposerControl";
+import type { WorkerNode, WorkerNodeProbeResult } from "../../types";
 
 import * as api from "../../api";
 
@@ -37,9 +42,20 @@ vi.mock("../../api", () => ({
   probeAgentConfigOptions: vi.fn().mockResolvedValue(probedOpts),
   checkAgentSupportsMcpHttp: vi.fn().mockResolvedValue(true),
   generateTeamPreset: vi.fn(),
+  probeWorkerNode: vi.fn(),
+  probeWorkerAgentConfigOptions: vi.fn(),
+  listProjectNodeMappings: vi.fn().mockResolvedValue([]),
 }));
 
 describe("TeamworkSetupPanel", () => {
+  beforeEach(() => {
+    vi.mocked(api.probeAgentConfigOptions).mockClear();
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue(probedOpts);
+    vi.mocked(api.probeWorkerNode).mockReset();
+    vi.mocked(api.probeWorkerAgentConfigOptions).mockReset();
+    vi.mocked(api.listProjectNodeMappings).mockReset();
+    vi.mocked(api.listProjectNodeMappings).mockResolvedValue([]);
+  });
   it("renders inheritance labels, hides duplicate summary when expanded, shows token badge, and updates role options", async () => {
     const onChangeConfig = vi.fn();
     const roles = buildDefaultTeamRoles("a1");
@@ -650,6 +666,624 @@ describe("TeamworkSetupPanel", () => {
           expect.objectContaining({
             role: "implementer",
             targetNodeId: "node-linux",
+            agentConnectionId: null,
+          }),
+        ]),
+      }),
+    );
+  });
+
+  it("places Execution Target above Agent, Model, and Thinking for non-planner roles", () => {
+    const roles = buildDefaultTeamRoles("a1");
+    const workerNodes: WorkerNode[] = [
+      {
+        id: "node-linux",
+        name: "Ubuntu Runner",
+        kind: "remote_helix",
+        url: "http://192.168.1.189:7878",
+        hasToken: true,
+        os: "linux",
+        arch: "x86_64",
+        version: "0.1.60",
+        labels: ["linux"],
+        defaultAgentConnectionId: null,
+        configJson: "{}",
+        enabled: true,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles,
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Claude Local",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        workerNodes={workerNodes}
+        defaultAgentId="a1"
+        defaultAgentConfigOptions={probedOpts}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Planner should not show Execution Target
+    fireEvent.click(screen.getByLabelText("Configure Planner role"));
+    expect(screen.queryByLabelText("Execution target for Planner")).toBeNull();
+
+    // Implementer should show Execution Target strictly before Agent, Model, and Thinking
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+    const targetEl = screen.getByLabelText("Execution target for Implementer");
+    const agentEl = screen.getByLabelText("Agent for Implementer");
+    const modelEl = screen.getByLabelText("Model for Implementer");
+    const thinkingEl = screen.getByLabelText("Thinking level for Implementer");
+
+    expect(
+      targetEl.compareDocumentPosition(agentEl) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      targetEl.compareDocumentPosition(modelEl) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      targetEl.compareDocumentPosition(thinkingEl) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("probes remote worker capabilities and remote agent config options (cached per node & node+agent) and passes mapped remoteWorkingDir", async () => {
+    const linuxNode: WorkerNode = {
+      id: "node-linux",
+      name: "Ubuntu Runner",
+      kind: "remote_helix",
+      url: "http://192.168.1.189:7878",
+      hasToken: true,
+      os: "linux",
+      arch: "x86_64",
+      version: "0.1.60",
+      labels: ["linux"],
+      defaultAgentConnectionId: "rem-claude",
+      configJson: "{}",
+      enabled: true,
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    vi.mocked(api.listProjectNodeMappings).mockResolvedValue([
+      {
+        id: "map-1",
+        projectId: "proj-1",
+        nodeId: "node-linux",
+        remoteWorkingDir: "/srv/helix-repo",
+        syncStrategy: "git_remote",
+        remoteAgentConnectionId: null,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ]);
+
+    vi.mocked(api.probeWorkerNode).mockResolvedValue({
+      node: linuxNode,
+      online: true,
+      capabilities: {
+        os: "linux",
+        arch: "x86_64",
+        version: "0.1.60",
+        gitAvailable: true,
+        agents: [
+          {
+            id: "rem-claude",
+            name: "Remote Claude",
+            transport: "stdio",
+            isDefault: true,
+          },
+          {
+            id: "rem-codex",
+            name: "Remote Codex",
+            transport: "stdio",
+            isDefault: false,
+          },
+        ],
+      },
+      error: null,
+    });
+
+    vi.mocked(api.probeWorkerAgentConfigOptions).mockImplementation(
+      async (_nodeId, agentId) => {
+        if (agentId === "rem-codex") {
+          return [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "gpt-5-codex",
+              options: [
+                { value: "gpt-5-codex", name: "GPT-5 Codex" },
+                { value: "o4-mini", name: "o4-mini" },
+              ],
+            },
+            {
+              id: "effort",
+              name: "Reasoning Effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "xhigh", name: "Extra High" },
+              ],
+            },
+          ];
+        }
+        return [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "remote-opus",
+            options: [
+              { value: "remote-opus", name: "Remote Opus" },
+              { value: "remote-sonnet", name: "Remote Sonnet" },
+            ],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            category: "thought_level",
+            type: "select",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      },
+    );
+
+    const initialRoles = buildDefaultTeamRoles("local-a1");
+    initialRoles[1] = {
+      ...initialRoles[1],
+      agentConnectionId: "local-a1",
+      configOptions: {
+        model: "claude-sonnet-4-6",
+        thought_level: "high",
+        custom_flag: "keep-me",
+      },
+    };
+
+    let latestConfig: TeamworkDraftConfig = {
+      presetId: null,
+      roles: initialRoles,
+      maxParallelWorkers: 3,
+      maxRetries: 2,
+      autoRunPlan: false,
+      autoApproveWorkers: true,
+    };
+
+    function StatefulHarness() {
+      const [cfg, setCfg] = useState<TeamworkDraftConfig>(latestConfig);
+      return (
+        <TeamworkSetupPanel
+          config={cfg}
+          onChangeConfig={(next) => {
+            latestConfig = next;
+            setCfg(next);
+          }}
+          presets={[]}
+          agents={[
+            {
+              id: "local-a1",
+              name: "Local Claude",
+              transport: "stdio",
+              config: "{}",
+              is_default: true,
+              default_config_options: "{}",
+              created_at: "",
+            },
+          ]}
+          workerNodes={[linuxNode]}
+          projectId="proj-1"
+          defaultAgentId="local-a1"
+          defaultAgentConfigOptions={probedOpts}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    render(<StatefulHarness />);
+
+    // Expand Implementer and switch Execution Target from Local -> Ubuntu Runner
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+    fireEvent.click(screen.getByLabelText("Execution target for Implementer"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Ubuntu Runner (linux/x86_64)" }),
+    );
+
+    // Incompatible local agent & model/thinking config options are cleared; unrelated keys stay
+    expect(latestConfig.roles[1].targetNodeId).toBe("node-linux");
+    expect(latestConfig.roles[1].agentConnectionId).toBeNull();
+    expect(latestConfig.roles[1].configOptions).toEqual({
+      custom_flag: "keep-me",
+    });
+
+    // Probed worker node & remote default agent config with remoteWorkingDir
+    await waitFor(() => {
+      expect(api.probeWorkerNode).toHaveBeenCalledTimes(1);
+      expect(api.probeWorkerNode).toHaveBeenCalledWith("node-linux");
+    });
+
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledWith(
+        "node-linux",
+        "rem-claude",
+        "/srv/helix-repo",
+      );
+    });
+
+    // Remote Agent dropdown lists remote agents + "Worker default agent"
+    fireEvent.click(screen.getByLabelText("Agent for Implementer"));
+    expect(
+      screen.getByRole("option", { name: "Worker default agent" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Remote Claude" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Remote Codex" }),
+    ).toBeInTheDocument();
+
+    // Select Remote Codex -> probes rem-codex config options
+    fireEvent.click(screen.getByRole("option", { name: "Remote Codex" }));
+    await waitFor(() => {
+      expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledWith(
+        "node-linux",
+        "rem-codex",
+        "/srv/helix-repo",
+      );
+    });
+
+    // Model dropdown now shows Remote Codex models
+    const modelTrigger = await screen.findByRole("button", {
+      name: "Model for Implementer",
+    });
+    fireEvent.click(modelTrigger);
+    fireEvent.click(screen.getByRole("option", { name: "o4-mini" }));
+    expect(latestConfig.roles[1].configOptions?.model).toBe("o4-mini");
+
+    // Thinking dropdown shows Remote Codex thinking levels
+    fireEvent.click(screen.getByLabelText("Thinking level for Implementer"));
+    fireEvent.click(screen.getByRole("option", { name: "Thinking: Extra High" }));
+    expect(latestConfig.roles[1].configOptions?.effort).toBe("xhigh");
+
+    // Assigning a second role (Tester) to the same remote node reuses cached probes (no duplicate calls)
+    fireEvent.click(screen.getByLabelText("Configure Tester role"));
+    fireEvent.click(screen.getByLabelText("Execution target for Tester"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Ubuntu Runner (linux/x86_64)" }),
+    );
+    await waitFor(() => {
+      expect(latestConfig.roles[2].targetNodeId).toBe("node-linux");
+    });
+    expect(api.probeWorkerNode).toHaveBeenCalledTimes(1);
+    expect(api.probeWorkerAgentConfigOptions).toHaveBeenCalledTimes(2);
+
+    // Switching Implementer back to Local clears remote agentConnectionId and model/thinking options
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+    fireEvent.click(screen.getByLabelText("Execution target for Implementer"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Execution Target: Local" }),
+    );
+    expect(latestConfig.roles[1].targetNodeId).toBeNull();
+    expect(latestConfig.roles[1].agentConnectionId).toBeNull();
+    expect(latestConfig.roles[1].configOptions).toEqual({
+      custom_flag: "keep-me",
+    });
+  });
+
+  it("skips live probing for container_profile nodes and falls back to Worker default agent + manual model input", async () => {
+    const containerNode: WorkerNode = {
+      id: "node-docker",
+      name: "Docker Sandbox",
+      kind: "container_profile",
+      url: "",
+      hasToken: false,
+      os: "linux",
+      arch: "x86_64",
+      version: null,
+      labels: ["docker"],
+      defaultAgentConnectionId: null,
+      configJson: '{"runtime":"docker","image":"helix-worker:latest"}',
+      enabled: true,
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const roles = buildDefaultTeamRoles("a1");
+    roles[1] = {
+      ...roles[1],
+      targetNodeId: "node-docker",
+      agentConnectionId: null,
+      configOptions: {},
+    };
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles,
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Local Claude",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        workerNodes={[containerNode]}
+        defaultAgentId="a1"
+        defaultAgentConfigOptions={probedOpts}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+
+    expect(api.probeWorkerNode).not.toHaveBeenCalled();
+    expect(api.probeWorkerAgentConfigOptions).not.toHaveBeenCalled();
+    expect(screen.getByTestId("remote-container-note")).toBeInTheDocument();
+    expect(screen.getByLabelText("Agent for Implementer")).toHaveTextContent(
+      "Worker default agent",
+    );
+    // Manual text input for model (not a select button)
+    const modelInput = screen.getByLabelText("Model for Implementer");
+    expect(modelInput.tagName).toBe("INPUT");
+  });
+
+  it("shows loading and offline/error feedback cleanly when probing an ssh_remote or remote_helix worker", async () => {
+    const sshNode: WorkerNode = {
+      id: "node-ssh",
+      name: "Mac Mini SSH",
+      kind: "ssh_remote",
+      url: "",
+      hasToken: false,
+      os: "macos",
+      arch: "arm64",
+      version: null,
+      labels: ["macos"],
+      defaultAgentConnectionId: null,
+      configJson: '{"destination":"dev@mac-mini"}',
+      enabled: true,
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    let resolveProbe!: (val: WorkerNodeProbeResult) => void;
+    vi.mocked(api.probeWorkerNode).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve as (val: WorkerNodeProbeResult) => void;
+        }),
+    );
+
+    const roles = buildDefaultTeamRoles("a1");
+    roles[1] = {
+      ...roles[1],
+      targetNodeId: "node-ssh",
+      agentConnectionId: null,
+      configOptions: {},
+    };
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles,
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={vi.fn()}
+        presets={[]}
+        agents={[
+          {
+            id: "a1",
+            name: "Local Claude",
+            transport: "stdio",
+            config: "{}",
+            is_default: true,
+            default_config_options: "{}",
+            created_at: "",
+          },
+        ]}
+        workerNodes={[sshNode]}
+        defaultAgentId="a1"
+        defaultAgentConfigOptions={probedOpts}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+
+    // Loading state while probeWorkerNode is pending
+    expect(screen.getByTestId("remote-node-probing")).toHaveTextContent(
+      /probing worker node capabilities/i,
+    );
+
+    // Resolve as offline
+    resolveProbe({
+      node: sshNode,
+      online: false,
+      capabilities: null,
+      error: "Connection refused",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("remote-node-probe-error")).toHaveTextContent(
+        /connection refused/i,
+      );
+    });
+    expect(api.probeWorkerAgentConfigOptions).not.toHaveBeenCalled();
+
+    // Clicking Retry re-triggers probeWorkerNode
+    vi.mocked(api.probeWorkerNode).mockResolvedValueOnce({
+      node: sshNode,
+      online: true,
+      capabilities: {
+        os: "macos",
+        arch: "arm64",
+        version: "0.1.60",
+        gitAvailable: true,
+        agents: [
+          {
+            id: "mac-claude",
+            name: "Mac Claude",
+            transport: "stdio",
+            isDefault: true,
+          },
+        ],
+      },
+      error: null,
+    });
+    vi.mocked(api.probeWorkerAgentConfigOptions).mockResolvedValueOnce([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(api.probeWorkerNode).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("remote-node-probe-error")).toBeNull();
+    });
+  });
+
+  it("clears incompatible agentConnectionId and model/thinking options when switching between two remote nodes", () => {
+    const onChangeConfig = vi.fn();
+    const roles = buildDefaultTeamRoles("a1");
+    roles[1] = {
+      ...roles[1],
+      targetNodeId: "node-linux",
+      agentConnectionId: "rem-linux-agent",
+      configOptions: {
+        model: "linux-model-1",
+        thought_level: "high",
+        effort: "high",
+        keep_key: "preserved",
+      },
+    };
+
+    const workerNodes: WorkerNode[] = [
+      {
+        id: "node-linux",
+        name: "Linux Runner",
+        kind: "remote_helix",
+        url: "http://10.0.0.1:7878",
+        hasToken: true,
+        os: "linux",
+        arch: "x86_64",
+        version: "0.1.60",
+        labels: [],
+        defaultAgentConnectionId: null,
+        configJson: "{}",
+        enabled: true,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "node-mac",
+        name: "Mac Runner",
+        kind: "ssh_remote",
+        url: "",
+        hasToken: false,
+        os: "macos",
+        arch: "arm64",
+        version: "0.1.60",
+        labels: [],
+        defaultAgentConnectionId: null,
+        configJson: '{"destination":"dev@mac"}',
+        enabled: true,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+
+    vi.mocked(api.probeWorkerNode).mockResolvedValue({
+      node: workerNodes[0],
+      online: true,
+      capabilities: {
+        os: "linux",
+        arch: "x86_64",
+        version: "0.1.60",
+        gitAvailable: true,
+        agents: [],
+      },
+      error: null,
+    });
+
+    render(
+      <TeamworkSetupPanel
+        config={{
+          presetId: null,
+          roles,
+          maxParallelWorkers: 3,
+          maxRetries: 2,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+        }}
+        onChangeConfig={onChangeConfig}
+        presets={[]}
+        agents={[]}
+        workerNodes={workerNodes}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText("Configure Implementer role"));
+    fireEvent.click(screen.getByLabelText("Execution target for Implementer"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "Mac Runner (macos/arm64)" }),
+    );
+
+    expect(onChangeConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roles: expect.arrayContaining([
+          expect.objectContaining({
+            role: "implementer",
+            targetNodeId: "node-mac",
+            agentConnectionId: null,
+            configOptions: { keep_key: "preserved" },
           }),
         ]),
       }),

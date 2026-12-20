@@ -1,12 +1,23 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
 use helix_core::db::init_memory_db;
 use helix_core::secrets::SecretStore;
 use helix_core::service;
+use helix_core::worker::{SshTransport, SshTunnelManager, SshWorkerConfig};
 use helix_core::worker_nodes::{
     create_worker_node, delete_project_node_mapping, delete_worker_node,
     get_local_worker_capabilities, get_worker_node, get_worker_node_token,
-    list_project_node_mappings, list_worker_nodes, update_worker_node,
+    list_project_node_mappings, list_worker_nodes, probe_worker_agent_config_options,
+    probe_worker_agent_config_options_with_ssh_manager, update_worker_node,
     upsert_project_node_mapping, UpsertProjectNodeMappingInput, UpsertWorkerNodeInput,
+    WORKER_KIND_CONTAINER_PROFILE, WORKER_KIND_REMOTE_HELIX, WORKER_KIND_SSH_REMOTE,
 };
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn worker_node_crud_and_encrypted_token_lifecycle() {
@@ -188,4 +199,387 @@ async fn local_worker_capabilities_reports_os_and_agents() {
     assert_eq!(caps.arch, std::env::consts::ARCH);
     assert_eq!(caps.agents.len(), 1);
     assert_eq!(caps.agents[0].name, "Claude Code");
+}
+
+#[derive(Default)]
+struct CapturedHttpRequest {
+    request_line: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> CapturedHttpRequest {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+
+    loop {
+        let n = stream.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let header_str = String::from_utf8_lossy(&buf[..pos]);
+                for line in header_str.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(end) = header_end {
+            if buf.len() >= end + content_length {
+                break;
+            }
+        }
+    }
+
+    let end = header_end.unwrap_or(buf.len());
+    let header_str = String::from_utf8_lossy(&buf[..end]);
+    let mut lines = header_str.lines();
+    let request_line = lines.next().unwrap_or_default().to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    let body = String::from_utf8_lossy(&buf[end..]).to_string();
+
+    CapturedHttpRequest {
+        request_line,
+        headers,
+        body,
+    }
+}
+
+#[tokio::test]
+async fn probe_worker_agent_config_options_proxies_rpc_with_auth_headers() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::ephemeral();
+
+    let captured = Arc::new(Mutex::new(None::<CapturedHttpRequest>));
+    let captured_srv = captured.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let req = read_http_request(&mut stream).await;
+        *captured_srv.lock().unwrap() = Some(req);
+        let body = json!([
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-sonnet-4",
+                "options": [
+                    { "value": "claude-sonnet-4", "name": "Claude Sonnet 4" },
+                    { "value": "claude-opus-4", "name": "Claude Opus 4" }
+                ]
+            }
+        ])
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+
+    let node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "Linux Remote".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: format!("http://127.0.0.1:{}/", port),
+            auth_token: Some("tok-probe-secret".to_string()),
+            device_id: Some("dev-probe-1".to_string()),
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let options = probe_worker_agent_config_options(
+        &db,
+        &store,
+        &node.id,
+        "remote-claude-1",
+        Some("/srv/repo"),
+    )
+    .await
+    .unwrap();
+
+    server.await.unwrap();
+
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].id, "model");
+    assert_eq!(options[0].current_value, "claude-sonnet-4");
+    assert_eq!(options[0].options.len(), 2);
+
+    let req = captured.lock().unwrap().take().expect("request captured");
+    assert!(req
+        .request_line
+        .starts_with("POST /api/rpc/probe_agent_config_options "));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "authorization" && v == "Bearer tok-probe-secret"));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "x-helix-device-id" && v == "dev-probe-1"));
+
+    let parsed_body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(parsed_body["agentConnectionId"], "remote-claude-1");
+    assert_eq!(parsed_body["workingDir"], "/srv/repo");
+}
+
+#[tokio::test]
+async fn probe_worker_agent_config_options_rejects_container_profile_and_reports_errors() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::ephemeral();
+
+    let container_node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "Ephemeral Docker".to_string(),
+            kind: WORKER_KIND_CONTAINER_PROFILE.to_string(),
+            url: String::new(),
+            auth_token: None,
+            device_id: None,
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let err = probe_worker_agent_config_options(
+        &db,
+        &store,
+        &container_node.id,
+        "ag-1",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("remote_helix"));
+    assert!(err.contains("ssh_remote"));
+    assert!(err.contains("container_profile"));
+
+    // Remote HTTP 400 error returns clear error message from peer payload.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = read_http_request(&mut stream).await;
+        let body = json!({ "error": "Agent connection not found" }).to_string();
+        let resp = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+
+    let remote_node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "Error Peer".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: format!("http://127.0.0.1:{}", port),
+            auth_token: Some("tok-1".to_string()),
+            device_id: None,
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let http_err = probe_worker_agent_config_options(
+        &db,
+        &store,
+        &remote_node.id,
+        "missing-agent",
+        None,
+    )
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert!(http_err.contains("400"));
+    assert!(http_err.contains("Agent connection not found"));
+
+    // Empty agent_connection_id is rejected before contacting peer.
+    let empty_err = probe_worker_agent_config_options(&db, &store, &remote_node.id, "   ", None)
+        .await
+        .unwrap_err();
+    assert!(empty_err.contains("Agent connection ID cannot be empty"));
+}
+
+#[derive(Default)]
+struct MockProbeSshTransport {
+    opened: Mutex<Vec<u16>>,
+    closed: Mutex<Vec<String>>,
+    next_id: AtomicUsize,
+}
+
+#[async_trait]
+impl SshTransport for MockProbeSshTransport {
+    async fn open_tunnel(&self, _cfg: &SshWorkerConfig, local_port: u16) -> Result<String, String> {
+        self.opened.lock().unwrap().push(local_port);
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(format!("mock-ssh-tunnel-{}", id))
+    }
+
+    async fn launch_remote_server(
+        &self,
+        _cfg: &SshWorkerConfig,
+        _worker_token: &str,
+        _device_id: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn close_tunnel(&self, tunnel_id: &str) -> Result<(), String> {
+        self.closed.lock().unwrap().push(tunnel_id.to_string());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn probe_worker_agent_config_options_ssh_remote_opens_and_closes_tunnel() {
+    let db = init_memory_db().await.unwrap();
+    let store = SecretStore::ephemeral();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let req = read_http_request(&mut stream).await;
+                let (status, body) = if req.request_line.starts_with("GET /api/health") {
+                    ("200 OK", json!({ "ok": true }).to_string())
+                } else if req
+                    .request_line
+                    .starts_with("POST /api/rpc/probe_agent_config_options")
+                {
+                    (
+                        "200 OK",
+                        json!([
+                            {
+                                "id": "reasoning_effort",
+                                "name": "Reasoning Effort",
+                                "type": "select",
+                                "currentValue": "medium",
+                                "options": [
+                                    { "value": "low", "name": "Low" },
+                                    { "value": "medium", "name": "Medium" },
+                                    { "value": "high", "name": "High" }
+                                ]
+                            }
+                        ])
+                        .to_string(),
+                    )
+                } else {
+                    ("404 Not Found", json!({ "error": "not found" }).to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let node = create_worker_node(
+        &db,
+        &store,
+        UpsertWorkerNodeInput {
+            name: "SSH Dev Box".to_string(),
+            kind: WORKER_KIND_SSH_REMOTE.to_string(),
+            url: String::new(),
+            auth_token: Some("tok-ssh-1".to_string()),
+            device_id: Some("dev-ssh-1".to_string()),
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: json!({
+                "destination": "ubuntu@devbox.internal",
+                "remotePort": 7878
+            })
+            .to_string(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let transport = Arc::new(MockProbeSshTransport::default());
+    let ssh_manager = SshTunnelManager::with_transport(
+        transport.clone(),
+        Duration::from_millis(20),
+        Duration::from_secs(2),
+        Duration::from_millis(300),
+    )
+    .with_local_port_override(port);
+
+    let options = probe_worker_agent_config_options_with_ssh_manager(
+        &db,
+        &store,
+        &node.id,
+        "ssh-agent-1",
+        None,
+        &ssh_manager,
+    )
+    .await
+    .unwrap();
+
+    server.abort();
+
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].id, "reasoning_effort");
+    assert_eq!(options[0].current_value, "medium");
+    assert_eq!(transport.opened.lock().unwrap().len(), 1);
+    assert_eq!(transport.closed.lock().unwrap().len(), 1);
 }

@@ -2996,6 +2996,17 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::probe_worker_node(db, acp, str_arg(args, "id")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "probe_worker_agent_config_options" => {
+            let res = service::probe_worker_agent_config_options(
+                db,
+                acp,
+                str_arg(args, "nodeId")?,
+                str_arg(args, "agentConnectionId")?,
+                opt_str_arg(args, "workingDir"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_project_node_mappings" => {
             let res = service::list_project_node_mappings(
                 db,

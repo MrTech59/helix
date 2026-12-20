@@ -4,6 +4,7 @@ use serde_json::json;
 use sqlx::{query, query_as};
 use uuid::Uuid;
 
+use crate::acp::protocol::SessionConfigOption;
 use crate::db::Db;
 use crate::models::AgentConnection;
 use crate::secrets::SecretStore;
@@ -992,6 +993,153 @@ async fn probe_http_worker_endpoint(
             error: Some(format!("Failed to connect to peer: {}", e)),
         }),
     }
+}
+
+pub async fn probe_worker_agent_config_options(
+    db: &Db,
+    secret_store: &SecretStore,
+    node_id: &str,
+    agent_connection_id: &str,
+    working_dir: Option<&str>,
+) -> Result<Vec<SessionConfigOption>, String> {
+    let ssh_manager = crate::worker::SshTunnelManager::default();
+    probe_worker_agent_config_options_with_ssh_manager(
+        db,
+        secret_store,
+        node_id,
+        agent_connection_id,
+        working_dir,
+        &ssh_manager,
+    )
+    .await
+}
+
+pub async fn probe_worker_agent_config_options_with_ssh_manager(
+    db: &Db,
+    secret_store: &SecretStore,
+    node_id: &str,
+    agent_connection_id: &str,
+    working_dir: Option<&str>,
+    ssh_manager: &crate::worker::SshTunnelManager,
+) -> Result<Vec<SessionConfigOption>, String> {
+    let clean_agent_id = agent_connection_id.trim();
+    if clean_agent_id.is_empty() {
+        return Err("Agent connection ID cannot be empty".to_string());
+    }
+
+    let node = get_worker_node(db, node_id).await?;
+    if node.kind == WORKER_KIND_SSH_REMOTE {
+        let cfg = crate::worker::SshWorkerConfig::from_json(&node.config_json)?;
+        let stored_token = get_worker_node_token(db, secret_store, node_id).await?;
+        let tunnel_key = format!("probe-agent-{}-{}", node.id, Uuid::new_v4());
+        let handle = ssh_manager
+            .ensure_tunnel(&tunnel_key, &cfg, stored_token, node.device_id.clone())
+            .await?;
+
+        let result = probe_http_worker_agent_config_options(
+            &node,
+            &handle.base_url,
+            Some(handle.token.as_str()),
+            Some(handle.device_id.as_str()),
+            clean_agent_id,
+            working_dir,
+        )
+        .await;
+        let _ = ssh_manager.close_tunnel(&tunnel_key).await;
+        return result;
+    }
+
+    if node.kind != WORKER_KIND_REMOTE_HELIX {
+        return Err(format!(
+            "Probing remote agent config options is only supported for {} and {} nodes (node '{}' has kind '{}')",
+            WORKER_KIND_REMOTE_HELIX, WORKER_KIND_SSH_REMOTE, node.name, node.kind
+        ));
+    }
+
+    let token = get_worker_node_token(db, secret_store, node_id).await?;
+    probe_http_worker_agent_config_options(
+        &node,
+        &node.url,
+        token.as_deref(),
+        node.device_id.as_deref(),
+        clean_agent_id,
+        working_dir,
+    )
+    .await
+}
+
+async fn probe_http_worker_agent_config_options(
+    node: &WorkerNode,
+    base_url: &str,
+    token: Option<&str>,
+    device_id: Option<&str>,
+    agent_connection_id: &str,
+    working_dir: Option<&str>,
+) -> Result<Vec<SessionConfigOption>, String> {
+    let clean_base = base_url.trim().trim_end_matches('/');
+    if clean_base.is_empty() {
+        return Err(format!("Worker node '{}' has an empty URL", node.name));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(35))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let endpoint = format!("{}/api/rpc/probe_agent_config_options", clean_base);
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "agentConnectionId".to_string(),
+        serde_json::Value::String(agent_connection_id.to_string()),
+    );
+    if let Some(wd) = working_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        payload.insert(
+            "workingDir".to_string(),
+            serde_json::Value::String(wd.to_string()),
+        );
+    }
+
+    let mut req = client
+        .post(&endpoint)
+        .json(&serde_json::Value::Object(payload));
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {}", tok));
+    }
+    if let Some(dev_id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "Failed to connect to worker node '{}' at {}: {}",
+            node.name, endpoint, e
+        )
+    })?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.as_str())
+                    .map(|s| s.to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or(body);
+        return Err(format!(
+            "Worker node '{}' failed to probe agent config options (HTTP {}): {}",
+            node.name, status, detail
+        ));
+    }
+
+    resp.json::<Vec<SessionConfigOption>>().await.map_err(|e| {
+        format!(
+            "Invalid agent config options payload from worker '{}': {}",
+            node.name, e
+        )
+    })
 }
 
 pub async fn list_project_node_mappings(
