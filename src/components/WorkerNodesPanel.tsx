@@ -44,6 +44,35 @@ import {
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import SearchableConfigSelect, {
+  type SelectChoice,
+} from "./SearchableConfigSelect";
+
+const WORKER_NODE_KIND_CHOICES: SelectChoice[] = [
+  {
+    value: "remote_helix",
+    name: "Remote Helix Server (Windows / macOS / Linux)",
+  },
+  {
+    value: "ssh_remote",
+    name: "SSH Remote Tunnel (Auto-Tunnel)",
+  },
+  {
+    value: "container_profile",
+    name: "Ephemeral Container Profile (Docker / Podman)",
+  },
+];
+
+const CONTAINER_RUNTIME_CHOICES: SelectChoice[] = [
+  { value: "docker", name: "Docker" },
+  { value: "podman", name: "Podman" },
+];
+
+const SYNC_STRATEGY_CHOICES: SelectChoice[] = [
+  { value: "git_remote", name: "Git Remote Branch" },
+  { value: "git_bundle", name: "Coordinator Git Bundle" },
+  { value: "none", name: "None (Shared FS)" },
+];
 
 function formatOsBadge(node: WorkerNode): string | null {
   if (!node.os) return null;
@@ -371,6 +400,9 @@ export default function WorkerNodesPanel() {
     if (!isNodeModalOpen && !mappingNode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
+        if (document.querySelector('[data-searchable-select-popover="true"]')) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         if (mappingNode) setMappingNode(null);
@@ -869,7 +901,7 @@ export default function WorkerNodesPanel() {
       {isNodeModalOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-label={editingNode ? "Edit Worker Node" : "Add Worker Node"}
@@ -915,22 +947,15 @@ export default function WorkerNodesPanel() {
                   <label className="text-xs font-medium" htmlFor="wn-kind">
                     Node Type
                   </label>
-                  <select
+                  <SearchableConfigSelect
                     id="wn-kind"
+                    ariaLabel="Node Type"
+                    optionName="Node Type"
+                    choices={WORKER_NODE_KIND_CHOICES}
                     value={kind}
-                    onChange={(e) => setKind(e.target.value as WorkerNodeKind)}
-                    className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
-                  >
-                    <option value="remote_helix">
-                      Remote Helix Server (Windows / macOS / Linux)
-                    </option>
-                    <option value="ssh_remote">
-                      SSH Remote Tunnel (Auto-Tunnel)
-                    </option>
-                    <option value="container_profile">
-                      Ephemeral Container Profile (Docker / Podman)
-                    </option>
-                  </select>
+                    variant="form"
+                    onChange={(val) => setKind(val as WorkerNodeKind)}
+                  />
                 </div>
 
                 {kind === "ssh_remote" && (
@@ -1072,19 +1097,17 @@ export default function WorkerNodesPanel() {
                         >
                           Container Runtime
                         </label>
-                        <select
+                        <SearchableConfigSelect
                           id="wn-container-runtime"
+                          ariaLabel="Container Runtime"
+                          optionName="Container Runtime"
+                          choices={CONTAINER_RUNTIME_CHOICES}
                           value={containerRuntime}
-                          onChange={(e) =>
-                            setContainerRuntime(
-                              e.target.value as ContainerRuntimeKind,
-                            )
+                          variant="form"
+                          onChange={(val) =>
+                            setContainerRuntime(val as ContainerRuntimeKind)
                           }
-                          className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
-                        >
-                          <option value="docker">Docker</option>
-                          <option value="podman">Podman</option>
-                        </select>
+                        />
                       </div>
                       <div className="space-y-1">
                         <label
@@ -1338,7 +1361,7 @@ export default function WorkerNodesPanel() {
       {mappingNode &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-label={`Project Paths for ${mappingNode.name}`}
@@ -1420,40 +1443,38 @@ export default function WorkerNodesPanel() {
                       >
                         Project
                       </label>
-                      <select
+                      <SearchableConfigSelect
                         id="pm-project"
+                        ariaLabel="Project"
+                        optionName="Project"
+                        choices={projects.map((p) => ({
+                          value: p.id,
+                          name: p.name,
+                        }))}
                         value={mapProjectId}
-                        onChange={(e) => setMapProjectId(e.target.value)}
-                        className="w-full h-9 rounded-md border border-input bg-background px-2 text-xs"
-                      >
-                        {projects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="No projects available"
+                        disabled={projects.length === 0}
+                        variant="form"
+                        onChange={setMapProjectId}
+                      />
                     </div>
                     <div className="space-y-1">
                       <label className="text-xs font-medium" htmlFor="pm-sync">
                         Sync Strategy
                       </label>
-                      <select
+                      <SearchableConfigSelect
                         id="pm-sync"
+                        ariaLabel="Sync Strategy"
+                        optionName="Sync Strategy"
+                        choices={SYNC_STRATEGY_CHOICES}
                         value={mapSyncStrategy}
-                        onChange={(e) =>
+                        variant="form"
+                        onChange={(val) =>
                           setMapSyncStrategy(
-                            e.target.value as
-                              | "git_remote"
-                              | "git_bundle"
-                              | "none",
+                            val as "git_remote" | "git_bundle" | "none",
                           )
                         }
-                        className="w-full h-9 rounded-md border border-input bg-background px-2 text-xs"
-                      >
-                        <option value="git_remote">Git Remote Branch</option>
-                        <option value="git_bundle">Coordinator Git Bundle</option>
-                        <option value="none">None (Shared FS)</option>
-                      </select>
+                      />
                     </div>
                   </div>
                   <div className="space-y-1">

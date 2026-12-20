@@ -214,18 +214,18 @@ describe("WorkerNodesPanel", () => {
     render(<WorkerNodesPanel />);
     await screen.findByText("No worker nodes configured");
 
-    // Open Add Node modal and select container_profile
+    // Open Add Node modal and select container_profile via SearchableConfigSelect
     await user.click(screen.getByRole("button", { name: /add node/i }));
     await user.type(screen.getByLabelText("Name"), "Linux Docker Worker");
-    await user.selectOptions(
-      screen.getByLabelText("Node Type"),
-      "container_profile",
+    await user.click(screen.getByRole("button", { name: "Node Type" }));
+    await user.click(
+      screen.getByRole("option", {
+        name: "Ephemeral Container Profile (Docker / Podman)",
+      }),
     );
 
-    await user.selectOptions(
-      screen.getByLabelText("Container Runtime"),
-      "podman",
-    );
+    await user.click(screen.getByRole("button", { name: "Container Runtime" }));
+    await user.click(screen.getByRole("option", { name: "Podman" }));
     await user.clear(screen.getByLabelText("Container Port"));
     await user.type(screen.getByLabelText("Container Port"), "7900");
     await user.type(
@@ -278,7 +278,9 @@ describe("WorkerNodesPanel", () => {
     await user.click(
       screen.getByRole("button", { name: "Edit Linux Docker Worker" }),
     );
-    expect(screen.getByLabelText("Container Runtime")).toHaveValue("podman");
+    expect(
+      screen.getByRole("button", { name: "Container Runtime" }),
+    ).toHaveTextContent("Podman");
     expect(screen.getByLabelText("Container Image")).toHaveValue(
       "helix-worker:latest",
     );
@@ -372,7 +374,10 @@ describe("WorkerNodesPanel", () => {
 
     await user.click(screen.getByRole("button", { name: /add node/i }));
     await user.type(screen.getByLabelText("Name"), "Proxmox Linux Runner");
-    await user.selectOptions(screen.getByLabelText("Node Type"), "ssh_remote");
+    await user.click(screen.getByRole("button", { name: "Node Type" }));
+    await user.click(
+      screen.getByRole("option", { name: "SSH Remote Tunnel (Auto-Tunnel)" }),
+    );
 
     await user.type(
       screen.getByLabelText("SSH Destination"),
@@ -509,5 +514,60 @@ describe("WorkerNodesPanel", () => {
     await user.click(screen.getByRole("button", { name: /test/i }));
 
     expect(await screen.findByText("v0.2.4")).toBeInTheDocument();
+  });
+
+  it("uses SearchableConfigSelect for Project Paths modal dropdowns and saves mapping", async () => {
+    const user = userEvent.setup({ delay: null });
+    const secondProject: Project = {
+      ...sampleProject,
+      id: "proj-2",
+      name: "Sproutshield",
+    };
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode]);
+    vi.mocked(api.listProjects).mockResolvedValue([
+      sampleProject,
+      secondProject,
+    ]);
+    vi.mocked(api.upsertProjectNodeMapping).mockResolvedValue({
+      id: "map-1",
+      projectId: "proj-2",
+      nodeId: sampleNode.id,
+      remoteWorkingDir: "~/projects/sproutshield",
+      syncStrategy: "git_bundle",
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+    });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    await user.click(screen.getByRole("button", { name: /paths/i }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Project Paths for Mac Mini",
+    });
+    expect(dialog.querySelector("select")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Project" }));
+    await user.click(screen.getByRole("option", { name: "Sproutshield" }));
+
+    await user.click(screen.getByRole("button", { name: "Sync Strategy" }));
+    await user.click(
+      screen.getByRole("option", { name: "Coordinator Git Bundle" }),
+    );
+
+    await user.type(
+      screen.getByLabelText("Remote Repository Path"),
+      "~/projects/sproutshield",
+    );
+    await user.click(screen.getByRole("button", { name: "Save Mapping" }));
+
+    await waitFor(() => {
+      expect(api.upsertProjectNodeMapping).toHaveBeenCalledWith({
+        projectId: "proj-2",
+        nodeId: sampleNode.id,
+        remoteWorkingDir: "~/projects/sproutshield",
+        syncStrategy: "git_bundle",
+      });
+    });
   });
 });
