@@ -14,6 +14,7 @@ describe("AgentIcon", () => {
     expect(resolveAgentBrand(null, "opencode")).toBe("opencode");
     expect(resolveAgentBrand(null, "hermes-gateway")).toBe("hermes");
     expect(resolveAgentBrand(null, "omp")).toBe("generic");
+    expect(resolveAgentBrand(null, "jcode")).toBe("generic");
     expect(resolveAgentBrand(null, "custom")).toBe("generic");
   });
 

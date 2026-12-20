@@ -128,6 +128,12 @@ const ACP_PRESETS: AcpPreset[] = [
     config: { command: "omp", args: ["acp"] },
   },
   {
+    id: "jcode",
+    label: "Jcode",
+    transport: "stdio",
+    config: { command: "jcode", args: ["acp"] },
+  },
+  {
     id: "devin-cloud",
     label: "Devin Cloud",
     transport: "devin-cloud",
