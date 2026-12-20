@@ -4,6 +4,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import App from "./App";
+import {
+  clearNativeBrowserCacheForTest,
+  hasPendingBrowserAutoOpen,
+} from "./components/BrowserPanel";
 import * as api from "./api";
 import * as backend from "./backend";
 import * as updater from "./updater";
@@ -201,6 +205,12 @@ vi.mock("./api", () => ({
   browserManualLogin: vi.fn(),
   browserClose: vi.fn(),
   browserPopoutWindow: vi.fn(),
+  nativeBrowserOpen: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserSetBounds: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserHide: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserGetUrl: vi.fn().mockResolvedValue(null),
+  nativeBrowserNav: vi.fn().mockResolvedValue(undefined),
+  nativeBrowserClose: vi.fn().mockResolvedValue(undefined),
   listAgentConnections: vi.fn(),
   listPermissionRules: vi.fn(),
   createAgentConnection: vi.fn(),
@@ -2911,6 +2921,136 @@ describe("App", () => {
       expect(
         latestTabBarProps?.sessionActivity?.["tab-b"]?.completionState,
       ).toBeNull();
+    });
+  });
+
+  it("closes native WebView on idle tab close and session delete, keeps busy tab WebView alive until idle, and defers background visible:true opens", async () => {
+    clearNativeBrowserCacheForTest();
+    const user = userEvent.setup();
+    const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      let set = listeners.get(eventName);
+      if (!set) {
+        set = new Set();
+        listeners.set(eventName, set);
+      }
+      const wrapped = cb as (event: { payload: unknown }) => void;
+      set.add(wrapped);
+      return () => {
+        set?.delete(wrapped);
+      };
+    });
+    const emit = (eventName: string, payload: unknown) => {
+      act(() => {
+        listeners.get(eventName)?.forEach((fn) => fn({ payload }));
+      });
+    };
+
+    const sIdle = {
+      id: "sess-idle",
+      project_id: null,
+      title: "Idle Browser Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sBusy = {
+      id: "sess-busy",
+      project_id: null,
+      title: "Busy Browser Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const sDelete = {
+      id: "sess-delete",
+      project_id: null,
+      title: "Delete Browser Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+      sIdle,
+      sBusy,
+      sDelete,
+    ]);
+    vi.mocked(api.deleteSession).mockResolvedValue(undefined);
+
+    render(<App />);
+
+    // Open all 3 sessions in single-tab mode (sDelete is focused, sIdle & sBusy are background tabs)
+    await user.click(await screen.findByText("Idle Browser Chat"));
+    await user.click(screen.getByText("Busy Browser Chat"));
+    await user.click(screen.getByText("Delete Browser Chat"));
+
+    // Background tab receives native-browser-agent-open with visible:true -> deferred via pending flag
+    emit("native-browser-agent-open", {
+      sessionId: "sess-idle",
+      url: "https://deferred.example",
+      visible: true,
+    });
+    expect(hasPendingBrowserAutoOpen("sess-idle")).toBe(true);
+
+    // Background tab receives visible:false -> NOT marked pending
+    emit("native-browser-agent-open", {
+      sessionId: "sess-busy",
+      url: "https://silent.example",
+      visible: false,
+    });
+    expect(hasPendingBrowserAutoOpen("sess-busy")).toBe(false);
+
+    // Mark sBusy as actively running via prompt-update delta
+    emit("prompt-update", {
+      session_id: "sess-busy",
+      type: "delta",
+      delta: "working...",
+    });
+    await waitFor(() => {
+      expect(latestTabBarProps?.sessionActivity?.["sess-busy"]?.isLoading).toBe(
+        true,
+      );
+    });
+
+    vi.mocked(api.nativeBrowserClose).mockClear();
+    vi.mocked(api.nativeBrowserHide).mockClear();
+
+    // Closing IDLE tab calls nativeBrowserClose immediately and clears pending state
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Idle Browser Chat" }),
+    );
+    expect(api.nativeBrowserClose).toHaveBeenCalledWith("sess-idle");
+    expect(hasPendingBrowserAutoOpen("sess-idle")).toBe(false);
+
+    // Closing BUSY tab hides WebView and keeps it alive (does NOT call nativeBrowserClose yet)
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Busy Browser Chat" }),
+    );
+    expect(api.nativeBrowserClose).not.toHaveBeenCalledWith("sess-busy");
+    expect(api.nativeBrowserHide).toHaveBeenCalledWith("sess-busy");
+
+    // Once the busy agent finishes while the tab is still closed, nativeBrowserClose is called
+    emit("prompt-update", {
+      session_id: "sess-busy",
+      type: "stop",
+      stop_reason: "end_turn",
+    });
+    await waitFor(() => {
+      expect(api.nativeBrowserClose).toHaveBeenCalledWith("sess-busy");
+    });
+
+    // Deleting a session always calls nativeBrowserClose
+    await user.click(
+      screen.getByRole("button", { name: "Delete Delete Browser Chat" }),
+    );
+    await waitFor(() => {
+      expect(api.deleteSession).toHaveBeenCalledWith("sess-delete");
+      expect(api.nativeBrowserClose).toHaveBeenCalledWith("sess-delete");
     });
   });
 });

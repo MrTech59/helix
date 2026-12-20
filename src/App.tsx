@@ -28,6 +28,8 @@ import {
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
+  nativeBrowserClose,
+  nativeBrowserHide,
   openSessionWindow,
   respondAppControl,
   saveCustomThemes,
@@ -50,6 +52,7 @@ import {
 import type {
   AgentConnection,
   AppControlRequestEvent,
+  NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
   Project,
   Session,
@@ -99,8 +102,16 @@ import ProjectSidebar, {
 } from "./components/ProjectSidebar";
 import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
+import {
+  clearNativeBrowserCacheForSession,
+  isNativeBrowserPanelVisibleForSession,
+  markPendingBrowserAutoOpen,
+  markPendingBrowserTransferOpen,
+  notifyNativeBrowserLayoutChanged,
+} from "./components/BrowserPanel";
 import { clearSessionDraft } from "./utils/sessionDrafts";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
+import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
 import { playSoundAlert, type SoundAlertEvent } from "./utils/soundAlerts";
 import { showSessionNotification } from "./utils/desktopNotifications";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
@@ -194,6 +205,8 @@ function App() {
   );
   const [openSessions, setOpenSessions] = useState<Session[]>([]);
   const detachedSessionIdsRef = useRef<Set<string>>(new Set());
+  const pendingIdleCloseNativeBrowserIdsRef = useRef<Set<string>>(new Set());
+  const visibleSessionIdsRef = useRef<Set<string>>(new Set());
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(
     null,
   );
@@ -845,6 +858,7 @@ function App() {
       return changed ? next : prev;
     });
     for (const id of doomed) {
+      cleanupSessionNativeBrowser(id);
       void deleteSession(id).catch(() => {});
     }
   };
@@ -1783,6 +1797,9 @@ function App() {
 
   const detachSessionToWindow = (session: Session) => {
     markQuickChatActive(session.id);
+    if (isNativeBrowserPanelVisibleForSession(session.id)) {
+      markPendingBrowserTransferOpen(session.id);
+    }
     detachedSessionIdsRef.current.add(session.id);
     void openSessionWindow(session.id, session.title).catch((err) => {
       detachedSessionIdsRef.current.delete(session.id);
@@ -1813,6 +1830,11 @@ function App() {
       requestComposerFocus(target.id);
       if (isMobile) {
         setSidebarOpen(false);
+      }
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          notifyNativeBrowserLayoutChanged({ force: true });
+        }, 0);
       }
     };
     const localMatch =
@@ -2052,11 +2074,71 @@ function App() {
     }
   };
 
+  const isSessionBusyForBrowser = useCallback(
+    (sessionId: string): boolean => {
+      const activity = sessionActivity[sessionId];
+      return Boolean(
+        activity?.isLoading ||
+          activity?.isPromptLoading ||
+          activity?.isTeamworkRunning ||
+          activity?.hasPendingPermission,
+      );
+    },
+    [sessionActivity],
+  );
+
+  const cleanupSessionNativeBrowser = useCallback((sessionId: string) => {
+    clearNativeBrowserCacheForSession(sessionId);
+    clearSessionSidePanelState(sessionId);
+    pendingIdleCloseNativeBrowserIdsRef.current.delete(sessionId);
+    if (typeof nativeBrowserClose === "function") {
+      void nativeBrowserClose(sessionId).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (pendingIdleCloseNativeBrowserIdsRef.current.size === 0) return;
+    const openIds = new Set(openSessions.map((s) => s.id));
+    for (const sid of Array.from(pendingIdleCloseNativeBrowserIdsRef.current)) {
+      if (openIds.has(sid) || detachedSessionIdsRef.current.has(sid)) {
+        pendingIdleCloseNativeBrowserIdsRef.current.delete(sid);
+      } else if (!isSessionBusyForBrowser(sid)) {
+        cleanupSessionNativeBrowser(sid);
+      }
+    }
+  }, [sessionActivity, openSessions, isSessionBusyForBrowser, cleanupSessionNativeBrowser]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void backendListen<NativeBrowserAgentOpenPayload>(
+      "native-browser-agent-open",
+      ({ payload }) => {
+        if (!active || !payload?.sessionId) return;
+        if (
+          payload.visible === true &&
+          !visibleSessionIdsRef.current.has(payload.sessionId) &&
+          !detachedSessionIdsRef.current.has(payload.sessionId)
+        ) {
+          markPendingBrowserAutoOpen(payload.sessionId);
+        }
+      },
+    ).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   const handleDeleteSession = async (session: Session) => {
     await deleteSession(session.id);
     clearSessionDraft(session.id);
     clearSessionScrollState(session.id);
     clearSessionCompletion(session.id);
+    cleanupSessionNativeBrowser(session.id);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== session.id);
       if (focusedSessionId === session.id) {
@@ -2081,6 +2163,14 @@ function App() {
     lastSessionCreatedAtRef.current = 0;
     discardEphemeralQuickChats([sessionId]);
     clearSessionCompletion(sessionId);
+    if (isSessionBusyForBrowser(sessionId)) {
+      pendingIdleCloseNativeBrowserIdsRef.current.add(sessionId);
+      if (typeof nativeBrowserHide === "function") {
+        void nativeBrowserHide(sessionId).catch(() => {});
+      }
+    } else {
+      cleanupSessionNativeBrowser(sessionId);
+    }
     if (typeof disconnectSessionAcp === "function") {
       void disconnectSessionAcp(sessionId).catch(() => {});
     }
@@ -2100,6 +2190,16 @@ function App() {
     if (sessionIds.length === 0) return;
     discardEphemeralQuickChats(sessionIds);
     clearSessionCompletion(sessionIds);
+    for (const sid of sessionIds) {
+      if (isSessionBusyForBrowser(sid)) {
+        pendingIdleCloseNativeBrowserIdsRef.current.add(sid);
+        if (typeof nativeBrowserHide === "function") {
+          void nativeBrowserHide(sid).catch(() => {});
+        }
+      } else {
+        cleanupSessionNativeBrowser(sid);
+      }
+    }
     if (typeof disconnectSessionAcp === "function") {
       for (const sid of sessionIds) {
         void disconnectSessionAcp(sid).catch(() => {});
@@ -2180,6 +2280,23 @@ function App() {
     if (!focused) return base;
     return [...base.slice(0, maxTiles - 1), focused];
   })();
+  visibleSessionIdsRef.current = new Set(visibleSessions.map((s) => s.id));
+  const visibleSessionLayoutKey = visibleSessions.map((s) => s.id).join(",");
+
+  useEffect(() => {
+    notifyNativeBrowserLayoutChanged({ animateMs: 420 });
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    notifyNativeBrowserLayoutChanged({ force: true });
+  }, [
+    sidebarWidth,
+    layoutMode,
+    splitColRatio,
+    splitRowRatio,
+    draggedTileId,
+    visibleSessionLayoutKey,
+  ]);
 
   const showProjectDetail =
     Boolean(selectedProject) &&
@@ -2642,6 +2759,7 @@ function App() {
                 clearSessionDraft(id);
                 clearSessionScrollState(id);
                 clearSessionCompletion(id);
+                cleanupSessionNativeBrowser(id);
                 setOpenSessions((prev) => prev.filter((s) => s.id !== id));
                 if (focusedSessionId === id) {
                   setFocusedSessionId(null);
@@ -2735,6 +2853,7 @@ function App() {
                     }}
                     compact={visibleSessions.length > 1}
                     isFocused={isFocused}
+                    isVisible={true}
                     focusRequestToken={
                       isFocused && focusRequest?.sessionId === sess.id
                         ? focusRequest.token
@@ -2930,6 +3049,7 @@ function App() {
                 {draggedTileId && tileDragCursor && (
                   <div
                     aria-hidden="true"
+                    data-native-browser-occlude="true"
                     style={{
                       left: tileDragCursor.x + 12,
                       top: tileDragCursor.y + 12,

@@ -30,14 +30,171 @@ import {
   openExternalBrowserUrl,
 } from "../api";
 import { backendListen, isTauriEnv } from "../backend";
-import type { BrowserState, PromptAttachment } from "../types";
+import type {
+  BrowserState,
+  NativeBrowserAgentOpenPayload,
+  PromptAttachment,
+} from "../types";
 import type { BrowserElementComment } from "../utils/browserComments";
 import { Button } from "./ui/button";
 
 const nativeSessionCache = new Map<string, { open: boolean; url: string }>();
+const pendingBrowserAutoOpen = new Set<string>();
+const mountedVisibleBrowserSessions = new Set<string>();
+const BROWSER_TRANSFER_STORAGE_PREFIX = "helix_reopen_browser_after_transfer:";
+const BROWSER_TRANSFER_TTL_MS = 30_000;
+
+export const NATIVE_BROWSER_SYNC_EVENT = "helix:native-browser-sync";
+
+export interface NativeBrowserSyncEventDetail {
+  animateMs?: number;
+  force?: boolean;
+}
+
+export function notifyNativeBrowserLayoutChanged(
+  detail?: NativeBrowserSyncEventDetail,
+) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(NATIVE_BROWSER_SYNC_EVENT, { detail }));
+}
+
+export function markPendingBrowserAutoOpen(sessionId: string) {
+  if (!sessionId) return;
+  pendingBrowserAutoOpen.add(sessionId);
+}
+
+export function hasPendingBrowserAutoOpen(sessionId: string): boolean {
+  return pendingBrowserAutoOpen.has(sessionId);
+}
+
+export function consumePendingBrowserAutoOpen(sessionId: string): boolean {
+  if (!pendingBrowserAutoOpen.has(sessionId)) return false;
+  pendingBrowserAutoOpen.delete(sessionId);
+  return true;
+}
+
+export function clearPendingBrowserAutoOpen(sessionId: string) {
+  pendingBrowserAutoOpen.delete(sessionId);
+}
+
+export function markPendingBrowserTransferOpen(sessionId: string) {
+  if (!sessionId || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${BROWSER_TRANSFER_STORAGE_PREFIX}${sessionId}`,
+      String(Date.now()),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumePendingBrowserTransferOpen(sessionId: string): boolean {
+  if (!sessionId || typeof window === "undefined") return false;
+  const key = `${BROWSER_TRANSFER_STORAGE_PREFIX}${sessionId}`;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return false;
+    window.localStorage.removeItem(key);
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts <= BROWSER_TRANSFER_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingBrowserTransferOpen(sessionId: string) {
+  if (!sessionId || typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(
+      `${BROWSER_TRANSFER_STORAGE_PREFIX}${sessionId}`,
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isNativeBrowserPanelVisibleForSession(
+  sessionId: string,
+): boolean {
+  return mountedVisibleBrowserSessions.has(sessionId);
+}
+
+export function clearNativeBrowserCacheForSession(sessionId: string) {
+  nativeSessionCache.delete(sessionId);
+  pendingBrowserAutoOpen.delete(sessionId);
+  mountedVisibleBrowserSessions.delete(sessionId);
+  clearPendingBrowserTransferOpen(sessionId);
+}
 
 export function clearNativeBrowserCacheForTest() {
   nativeSessionCache.clear();
+  pendingBrowserAutoOpen.clear();
+  mountedVisibleBrowserSessions.clear();
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith(BROWSER_TRANSFER_STORAGE_PREFIX)) {
+          toRemove.push(key);
+        }
+      }
+      for (const key of toRemove) {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
+interface RectLike {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function rectsOverlap(a: RectLike, b: RectLike): boolean {
+  const aRight = a.left + a.width;
+  const aBottom = a.top + a.height;
+  const bRight = b.left + b.width;
+  const bBottom = b.top + b.height;
+  return a.left < bRight && aRight > b.left && a.top < bBottom && aBottom > b.top;
+}
+
+export function isOccludedByDomOverlay(containerRect: RectLike): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.hidden) return true;
+  if (
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [data-native-browser-occlude="true"]',
+    )
+  ) {
+    return true;
+  }
+  const popovers = document.querySelectorAll('[role="menu"], [role="listbox"]');
+  for (const el of Array.from(popovers)) {
+    if (
+      el.getAttribute("aria-hidden") === "true" ||
+      el.closest('[aria-hidden="true"]')
+    ) {
+      continue;
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      if (rectsOverlap(containerRect, r)) {
+        return true;
+      }
+    } else if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const style = window.getComputedStyle(el);
+      if (style.display !== "none" && style.visibility !== "hidden") {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function normalizeBrowserUrlInput(rawUrl: string): string {
@@ -87,6 +244,7 @@ export function formatDisplayUrl(rawUrl: string): string {
 interface BrowserPanelProps {
   sessionId?: string;
   state: BrowserState;
+  isVisible?: boolean;
   onStateChange: (next: BrowserState) => void;
   onAttachScreenshot?: (attachment: PromptAttachment) => void;
   onInspectElement?: (comment: BrowserElementComment) => void;
@@ -95,6 +253,7 @@ interface BrowserPanelProps {
 export default function BrowserPanel({
   sessionId,
   state,
+  isVisible = true,
   onStateChange,
   onAttachScreenshot,
   onInspectElement,
@@ -116,6 +275,15 @@ export default function BrowserPanel({
   const [cursorMode, setCursorMode] = useState<"acting" | "thinking">("acting");
   const [cursorBurstKey, setCursorBurstKey] = useState(0);
   const nativeContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastSentBoundsRef = useRef<{
+    sessionId: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    visible: boolean;
+  } | null>(null);
+  const syncBoundsRef = useRef<((force?: boolean) => void) | null>(null);
   const scrollBusyRef = useRef(false);
   const keyQueueRef = useRef<Array<{ key: string; text?: string }>>([]);
   const keyFlushingRef = useRef(false);
@@ -243,7 +411,7 @@ export default function BrowserPanel({
       if (cancelled) fn();
       else unlistenNav = fn;
     });
-    void backendListen<{ sessionId?: string; url?: string }>(
+    void backendListen<NativeBrowserAgentOpenPayload>(
       "native-browser-agent-open",
       (event) => {
         if (cancelled) return;
@@ -258,6 +426,9 @@ export default function BrowserPanel({
           if (nextUrl) {
             setUrlInput(nextUrl);
           }
+          // Force a bounds sync so if the WebView was just created/reparented hidden
+          // while this BrowserPanel was already mounted and visible, it shows immediately.
+          syncBoundsRef.current?.(true);
         }
       },
     ).then((fn) => {
@@ -272,52 +443,158 @@ export default function BrowserPanel({
   }, [useNativeWebview, sessionId]);
 
   useEffect(() => {
-    if (!useNativeWebview || !sessionId || !isNativeOpen) return;
+    if (!useNativeWebview || !sessionId || !isVisible) return;
+    mountedVisibleBrowserSessions.add(sessionId);
+    return () => {
+      mountedVisibleBrowserSessions.delete(sessionId);
+    };
+  }, [useNativeWebview, sessionId, isVisible]);
 
-    const syncBounds = () => {
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId || !isNativeOpen) {
+      syncBoundsRef.current = null;
+      return;
+    }
+
+    let rafId: number | null = null;
+
+    const syncBounds = (force = false) => {
       const el = nativeContainerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const hasModalOpen =
-        document.hidden || Boolean(document.querySelector('[role="dialog"]'));
+      const shouldShow = Boolean(
+        isVisible &&
+          !isOccludedByDomOverlay(rect) &&
+          rect.width >= 2 &&
+          rect.height >= 2,
+      );
+      const next = {
+        sessionId,
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+        visible: shouldShow,
+      };
+      const prev = lastSentBoundsRef.current;
+      if (
+        !force &&
+        prev &&
+        prev.sessionId === next.sessionId &&
+        prev.visible === next.visible &&
+        Math.abs(prev.x - next.x) < 0.5 &&
+        Math.abs(prev.y - next.y) < 0.5 &&
+        Math.abs(prev.width - next.width) < 0.5 &&
+        Math.abs(prev.height - next.height) < 0.5
+      ) {
+        return;
+      }
+      lastSentBoundsRef.current = next;
       void nativeBrowserSetBounds(
         sessionId,
         {
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
+          x: next.x,
+          y: next.y,
+          width: next.width,
+          height: next.height,
         },
-        !hasModalOpen && rect.width >= 2 && rect.height >= 2,
+        shouldShow,
       );
     };
 
-    syncBounds();
+    const startAnimatedSync = (durationMs: number, forceFirst = false) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      const endAt = performance.now() + durationMs;
+      let first = forceFirst;
+      const tick = () => {
+        syncBounds(first);
+        first = false;
+        if (performance.now() < endAt) {
+          rafId = window.requestAnimationFrame(tick);
+        } else {
+          rafId = null;
+        }
+      };
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    syncBoundsRef.current = syncBounds;
+    syncBounds(true);
+
+    const handleSync = () => syncBounds(false);
+    const handleCustomSync = (event: Event) => {
+      const detail = (event as CustomEvent<NativeBrowserSyncEventDetail>)
+        .detail;
+      syncBounds(Boolean(detail?.force));
+      if (detail?.animateMs && detail.animateMs > 0) {
+        startAnimatedSync(detail.animateMs, false);
+      }
+    };
+
     const ro =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(syncBounds)
+        ? new ResizeObserver(handleSync)
         : null;
     if (ro && nativeContainerRef.current) {
       ro.observe(nativeContainerRef.current);
+      const tileEl = nativeContainerRef.current.closest(
+        "[data-tile-session-id]",
+      );
+      if (tileEl && tileEl !== nativeContainerRef.current) {
+        ro.observe(tileEl);
+      }
+      if (document.body) {
+        ro.observe(document.body);
+      }
     }
     const mo =
       typeof MutationObserver !== "undefined"
-        ? new MutationObserver(syncBounds)
+        ? new MutationObserver(handleSync)
         : null;
     mo?.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["role"],
+      attributeFilter: [
+        "role",
+        "aria-hidden",
+        "data-native-browser-occlude",
+        "data-state",
+      ],
     });
-    window.addEventListener("resize", syncBounds);
-    document.addEventListener("visibilitychange", syncBounds);
+    window.addEventListener("resize", handleSync);
+    window.addEventListener("focus", handleSync);
+    window.addEventListener("transitionend", handleSync);
+    window.addEventListener("scroll", handleSync, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener(NATIVE_BROWSER_SYNC_EVENT, handleCustomSync);
+    document.addEventListener("visibilitychange", handleSync);
 
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      syncBoundsRef.current = null;
       ro?.disconnect();
       mo?.disconnect();
-      window.removeEventListener("resize", syncBounds);
-      document.removeEventListener("visibilitychange", syncBounds);
+      window.removeEventListener("resize", handleSync);
+      window.removeEventListener("focus", handleSync);
+      window.removeEventListener("transitionend", handleSync);
+      window.removeEventListener("scroll", handleSync, true);
+      window.removeEventListener(NATIVE_BROWSER_SYNC_EVENT, handleCustomSync);
+      document.removeEventListener("visibilitychange", handleSync);
+    };
+  }, [useNativeWebview, sessionId, isNativeOpen, isVisible]);
+
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId || !isNativeOpen) return;
+    return () => {
+      lastSentBoundsRef.current = null;
       void nativeBrowserHide(sessionId);
     };
   }, [useNativeWebview, sessionId, isNativeOpen]);

@@ -32,7 +32,7 @@ pub fn build_shared_event_sink(app: AppHandle, event_hub: Arc<EventHub>) -> Arc<
     ]))
 }
 
-fn sink_for(app: &AppHandle) -> Arc<dyn EventSink> {
+pub(crate) fn sink_for(app: &AppHandle) -> Arc<dyn EventSink> {
     if let Some(shared) = app.try_state::<Arc<dyn EventSink>>() {
         return shared.inner().clone();
     }
@@ -1351,6 +1351,7 @@ pub fn open_external_browser_url(app: AppHandle, url: String) -> Result<(), Stri
 #[tauri::command]
 pub async fn native_browser_open(
     app: tauri::AppHandle,
+    window: tauri::Window,
     session_id: String,
     url: String,
     x: f64,
@@ -1361,48 +1362,59 @@ pub async fn native_browser_open(
     use tauri::{LogicalPosition, LogicalSize, Manager, Rect};
 
     let parsed = parse_native_browser_url(&url)?;
-
     let label = native_browser_webview_label(&session_id);
-    let safe_w = width.max(1.0);
-    let safe_h = height.max(1.0);
+    let should_show =
+        crate::native_browser::should_show_native_browser_bounds(true, width, height);
 
     if let Some(webview) = app.get_webview(&label) {
-        let _ = webview.set_bounds(Rect {
-            position: LogicalPosition::new(x, y).into(),
-            size: LogicalSize::new(safe_w, safe_h).into(),
-        });
-        let _ = webview.show();
+        if crate::native_browser::needs_reparent(webview.window().label(), window.label()) {
+            let existing_url = webview.url().ok().map(|u| u.to_string());
+            let reparent_target = crate::native_browser::resolve_reparent_url(
+                existing_url.as_deref(),
+                Some(parsed.as_str()),
+            );
+            let reparent_parsed = parse_native_browser_url(&reparent_target)?;
+            let _ = webview.close();
+            crate::native_browser::spawn_child_webview(
+                &app,
+                &window,
+                &session_id,
+                reparent_parsed,
+                x,
+                y,
+                width,
+                height,
+                should_show,
+            )?;
+            return Ok(());
+        }
+
+        if should_show {
+            let _ = webview.set_bounds(Rect {
+                position: LogicalPosition::new(x, y).into(),
+                size: LogicalSize::new(width, height).into(),
+            });
+            let _ = webview.show();
+        } else {
+            let _ = webview.hide();
+        }
         webview
             .navigate(parsed)
             .map_err(|e| format!("Failed to navigate browser webview: {}", e))?;
         return Ok(());
     }
 
-    let window = app
-        .get_window("main")
-        .ok_or_else(|| "Main window not found".to_string())?;
-    let nav_sink = sink_for(&app);
-    let nav_session_id = session_id.clone();
-
-    let builder = tauri::webview::WebviewBuilder::new(&label, tauri::WebviewUrl::External(parsed))
-        .on_navigation(move |nav_url| {
-            nav_sink.emit(
-                "native-browser-navigated",
-                serde_json::json!({
-                    "sessionId": nav_session_id,
-                    "url": nav_url.as_str(),
-                }),
-            );
-            true
-        });
-
-    window
-        .add_child(
-            builder,
-            LogicalPosition::new(x, y),
-            LogicalSize::new(safe_w, safe_h),
-        )
-        .map_err(|e| format!("Failed to create native browser webview: {}", e))?;
+    crate::native_browser::spawn_child_webview(
+        &app,
+        &window,
+        &session_id,
+        parsed,
+        x,
+        y,
+        width,
+        height,
+        should_show,
+    )?;
 
     Ok(())
 }
@@ -1410,6 +1422,7 @@ pub async fn native_browser_open(
 #[tauri::command]
 pub async fn native_browser_set_bounds(
     app: tauri::AppHandle,
+    window: tauri::Window,
     session_id: String,
     x: f64,
     y: f64,
@@ -1421,7 +1434,33 @@ pub async fn native_browser_set_bounds(
 
     let label = native_browser_webview_label(&session_id);
     if let Some(webview) = app.get_webview(&label) {
-        if !visible || width < 2.0 || height < 2.0 {
+        let should_show =
+            crate::native_browser::should_show_native_browser_bounds(visible, width, height);
+        if crate::native_browser::needs_reparent(webview.window().label(), window.label()) {
+            if !should_show {
+                // Do not steal or hide a child WebView owned by another OS window.
+                return Ok(());
+            }
+            let existing_url = webview.url().ok().map(|u| u.to_string());
+            let reparent_target =
+                crate::native_browser::resolve_reparent_url(existing_url.as_deref(), None);
+            let reparent_parsed = parse_native_browser_url(&reparent_target)?;
+            let _ = webview.close();
+            crate::native_browser::spawn_child_webview(
+                &app,
+                &window,
+                &session_id,
+                reparent_parsed,
+                x,
+                y,
+                width,
+                height,
+                true,
+            )?;
+            return Ok(());
+        }
+
+        if !should_show {
             let _ = webview.hide();
         } else {
             let _ = webview.set_bounds(Rect {
@@ -1437,13 +1476,16 @@ pub async fn native_browser_set_bounds(
 #[tauri::command]
 pub async fn native_browser_hide(
     app: tauri::AppHandle,
+    window: tauri::Window,
     session_id: String,
 ) -> Result<(), String> {
     use tauri::Manager;
 
     let label = native_browser_webview_label(&session_id);
     if let Some(webview) = app.get_webview(&label) {
-        let _ = webview.hide();
+        if !crate::native_browser::needs_reparent(webview.window().label(), window.label()) {
+            let _ = webview.hide();
+        }
     }
     Ok(())
 }
@@ -2901,6 +2943,33 @@ pub async fn reattach_session_window(
 ) -> Result<(), String> {
     use tauri::Emitter;
     let label = session_window_label(&session_id);
+    let browser_label = native_browser_webview_label(&session_id);
+    if let Some(webview) = app.get_webview(&browser_label) {
+        if webview.window().label() == label {
+            let existing_url = webview.url().ok().map(|u| u.to_string());
+            let target_url =
+                crate::native_browser::resolve_reparent_url(existing_url.as_deref(), None);
+            let _ = webview.close();
+            if let (Ok(parsed), Some(main_win)) = (
+                parse_native_browser_url(&target_url),
+                app.get_window(crate::native_browser::MAIN_WINDOW_LABEL),
+            ) {
+                let (init_x, init_y, init_w, init_h) =
+                    crate::native_browser::default_hidden_bounds(&main_win);
+                let _ = crate::native_browser::spawn_child_webview(
+                    &app,
+                    &main_win,
+                    &session_id,
+                    parsed,
+                    init_x,
+                    init_y,
+                    init_w,
+                    init_h,
+                    false,
+                );
+            }
+        }
+    }
     if let Some(detached) = app.get_webview_window(&label) {
         let _ = detached.close();
     }

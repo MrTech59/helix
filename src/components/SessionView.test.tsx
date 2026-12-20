@@ -3,8 +3,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
+import { clearNativeBrowserCacheForTest } from "./BrowserPanel";
 import { clearAllSessionDrafts } from "../utils/sessionDrafts";
 import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
+import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import * as backend from "../backend";
@@ -168,6 +170,7 @@ describe("SessionView", () => {
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     clearAllSessionDrafts();
     clearAllSessionScrollStates();
+    clearAllSessionSidePanelStates();
     vi.mocked(api.listMcpServers).mockResolvedValue([]);
     vi.mocked(api.browserGetState).mockResolvedValue({
       url: "",
@@ -2054,6 +2057,7 @@ describe("SessionView", () => {
     vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
     clearAllSessionDrafts();
     clearAllSessionScrollStates();
+    clearAllSessionSidePanelStates();
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-side",
       session_id: "s1",
@@ -6937,5 +6941,176 @@ describe("SessionView", () => {
       screen.queryByText(/Run service_and_updater_tests/),
     ).not.toBeInTheDocument();
     expect(await screen.findByText("10 passed; 0 failed")).toBeInTheDocument();
+  });
+
+  it("handles native-browser-agent-open visible:false silently and visible:true with background-tab deferral", async () => {
+    clearNativeBrowserCacheForTest();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    const { rerender } = render(
+      <SessionView session={baseSession} isVisible={true} onBack={vi.fn()} />,
+    );
+
+    await screen.findByRole("button", { name: "Toggle side panel" });
+
+    // visible: false (silent agent research) must NOT auto-open the Browser panel
+    act(() => {
+      listeners.get("native-browser-agent-open")?.({
+        payload: {
+          sessionId: baseSession.id,
+          url: "https://docs.example.com",
+          visible: false,
+        },
+      });
+    });
+    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+
+    // omitted visible (default false) must also NOT auto-open
+    act(() => {
+      listeners.get("native-browser-agent-open")?.({
+        payload: {
+          sessionId: baseSession.id,
+          url: "https://docs.example.com/api",
+        },
+      });
+    });
+    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+
+    // When the session is in a background tab (isVisible={false}) and visible:true arrives,
+    // keep the Browser panel closed until the user switches to that tab
+    rerender(
+      <SessionView session={baseSession} isVisible={false} onBack={vi.fn()} />,
+    );
+    act(() => {
+      listeners.get("native-browser-agent-open")?.({
+        payload: {
+          sessionId: baseSession.id,
+          url: "https://preview.example.com",
+          visible: true,
+        },
+      });
+    });
+    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+
+    // Switching back to this tab (isVisible={true}) consumes the pending flag and opens Browser
+    rerender(
+      <SessionView session={baseSession} isVisible={true} onBack={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    });
+  });
+
+  it("auto-opens Browser panel immediately when visible:true arrives on an active SessionView and transfers open state on detach", async () => {
+    clearNativeBrowserCacheForTest();
+    const user = userEvent.setup();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    const onDetachWindow = vi.fn();
+    const { unmount } = render(
+      <SessionView
+        session={baseSession}
+        isVisible={true}
+        onDetachWindow={onDetachWindow}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Toggle side panel" });
+
+    act(() => {
+      listeners.get("native-browser-agent-open")?.({
+        payload: {
+          sessionId: baseSession.id,
+          url: "https://preview.helix.dev",
+          visible: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    });
+
+    // Clicking Pop out to window preserves open Browser panel state for the detached window
+    await user.click(screen.getByRole("button", { name: "Pop out to window" }));
+    expect(onDetachWindow).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Mounting the detached SessionView consumes the transfer flag and re-opens the Browser panel
+    render(
+      <SessionView
+        session={baseSession}
+        isVisible={true}
+        onDockToMainWindow={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    });
+  });
+
+  it("remembers open Browser panel state when switching away to another tab and switching back", async () => {
+    clearNativeBrowserCacheForTest();
+    clearAllSessionSidePanelStates();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    const otherSession = {
+      ...baseSession,
+      id: "s2",
+      title: "Other Chat",
+    };
+
+    // Mount Tab 1 and open its Browser panel
+    const firstRender = render(
+      <SessionView session={baseSession} isVisible={true} onBack={vi.fn()} />,
+    );
+    await screen.findByRole("button", { name: "Toggle side panel" });
+
+    act(() => {
+      listeners.get("native-browser-agent-open")?.({
+        payload: {
+          sessionId: baseSession.id,
+          url: "https://keep-open.helix.dev",
+          visible: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    });
+
+    // Switch to Tab 2 (Tab 1 unmounts, Tab 2 mounts without Browser open)
+    firstRender.unmount();
+    const secondRender = render(
+      <SessionView session={otherSession} isVisible={true} onBack={vi.fn()} />,
+    );
+    await screen.findByRole("button", { name: "Toggle side panel" });
+    expect(screen.queryByLabelText("Browser URL")).not.toBeInTheDocument();
+
+    // Switch back to Tab 1 (Tab 2 unmounts, Tab 1 remounts with Browser panel still open)
+    secondRender.unmount();
+    render(
+      <SessionView session={baseSession} isVisible={true} onBack={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
+    });
   });
 });

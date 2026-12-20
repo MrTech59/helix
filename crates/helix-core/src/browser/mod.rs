@@ -259,6 +259,8 @@ pub struct BrowserState {
     pub cursor: Option<BrowserCursor>,
     pub is_open: bool,
     pub headless: bool,
+    #[serde(default)]
+    pub visible: bool,
 }
 
 pub async fn load_browser_config(db: &Db) -> BrowserConfig {
@@ -882,11 +884,20 @@ impl BrowserManager {
     }
 
     pub async fn open_url(&self, db: &Db, url: &str) -> Result<Value, String> {
+        self.open_url_with_visibility(db, url, false).await
+    }
+
+    pub async fn open_url_with_visibility(
+        &self,
+        db: &Db,
+        url: &str,
+        visible: bool,
+    ) -> Result<Value, String> {
         let cfg = load_browser_config(db).await;
         let target_url = normalize_browser_url(url);
         is_url_allowed(&target_url, &cfg.allowed_domains)?;
         let cdp = self.ensure_connected(db).await?;
-        if let Err(err) = cdp.navigate(&target_url).await {
+        if let Err(err) = cdp.navigate_with_visibility(&target_url, visible).await {
             let mut guard = self.inner.lock().await;
             guard.cdp = None;
             if let Some(mut child) = guard.child.take() {
@@ -894,6 +905,7 @@ impl BrowserManager {
                 let _ = child.wait();
             }
             guard.state.is_open = false;
+            guard.state.visible = false;
             return Err(err);
         }
         cdp.wait_for_document_ready(&target_url, Duration::from_secs(3))
@@ -901,6 +913,7 @@ impl BrowserManager {
         {
             let mut guard = self.inner.lock().await;
             guard.state.cursor = None;
+            guard.state.visible = visible;
         }
         self.refresh_snapshot_and_screenshot(&cdp, "open", &target_url)
             .await
@@ -1146,6 +1159,7 @@ impl BrowserManager {
             };
             guard.cdp_port = None;
             guard.state.is_open = false;
+            guard.state.visible = false;
             Self::push_log(&mut guard, "close", "Browser closed");
             Self::emit_state(&guard);
             (has_child, close_url, native_close)
@@ -1202,11 +1216,12 @@ impl BrowserManager {
             }
         };
         if let Some((driver, sid)) = native_pair {
-            driver.ensure_open(sid, target.clone()).await?;
+            driver.ensure_open(sid, target.clone(), true).await?;
             {
                 let mut guard = self.inner.lock().await;
                 guard.state.is_open = true;
                 guard.state.headless = false;
+                guard.state.visible = true;
                 if target != "about:blank" {
                     guard.state.url = target.clone();
                 }

@@ -18,6 +18,7 @@ pub trait NativeBrowserDriver: Send + Sync {
         &self,
         session_id: String,
         url: String,
+        visible: bool,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
     fn cdp_call(
@@ -139,9 +140,19 @@ impl CdpClient {
     }
 
     pub async fn navigate(&self, url: &str) -> Result<Value, String> {
+        self.navigate_with_visibility(url, false).await
+    }
+
+    pub async fn navigate_with_visibility(
+        &self,
+        url: &str,
+        visible: bool,
+    ) -> Result<Value, String> {
         match &self.backend {
             CdpClientBackend::Native { driver, session_id } => {
-                driver.ensure_open(session_id.clone(), url.to_string()).await?;
+                driver
+                    .ensure_open(session_id.clone(), url.to_string(), visible)
+                    .await?;
                 Ok(json!({ "url": url }))
             }
             CdpClientBackend::WebSocket { .. } => {

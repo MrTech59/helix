@@ -82,6 +82,7 @@ import type {
   FileChangeEntry,
   McpServer,
   Message,
+  NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
   PermissionScope,
   PlanEntry,
@@ -120,7 +121,13 @@ import TeamworkSetupPanel, {
 } from "./teamwork/TeamworkSetupPanel";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
-import BrowserPanel from "./BrowserPanel";
+import BrowserPanel, {
+  consumePendingBrowserAutoOpen,
+  consumePendingBrowserTransferOpen,
+  markPendingBrowserAutoOpen,
+  markPendingBrowserTransferOpen,
+  notifyNativeBrowserLayoutChanged,
+} from "./BrowserPanel";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
 import RemoteWorkersBadge from "./RemoteWorkersBadge";
 import {
@@ -193,6 +200,11 @@ import {
 } from "./ToolCallGroup";
 import { cn } from "../lib/utils";
 import { useAnimatedPresence } from "../utils/useAnimatedPresence";
+import {
+  getSessionSidePanelState,
+  setSessionSidePanelState,
+  type SidePanelTabId,
+} from "../utils/sessionSidePanelState";
 import {
   computeMessageDurationMs,
   formatElapsedDuration,
@@ -415,6 +427,7 @@ interface SessionViewProps {
   }) => void;
   compact?: boolean;
   isFocused?: boolean;
+  isVisible?: boolean;
   focusRequestToken?: number;
   onExpandTile?: () => void;
   onDetachWindow?: () => void;
@@ -699,6 +712,7 @@ export default function SessionView({
   onActivityChange,
   compact = false,
   isFocused = true,
+  isVisible = true,
   focusRequestToken = 0,
   onExpandTile,
   onDetachWindow,
@@ -724,6 +738,8 @@ export default function SessionView({
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInputState] = useState(() => getSessionDraft(session.id));
   const sessionIdRef = useRef(session.id);
@@ -1134,7 +1150,11 @@ export default function SessionView({
   const autoLoginTriggeredRef = useRef<string | null>(null);
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
   const [consoleEntries, setConsoleEntries] = useState<AcpConsoleEntry[]>([]);
-  const [showSidePanel, setShowSidePanel] = useState(false);
+  const initialSidePanelState = getSessionSidePanelState(session.id);
+  const sidePanelSessionIdRef = useRef(session.id);
+  const [showSidePanel, setShowSidePanel] = useState(
+    () => initialSidePanelState?.showSidePanel ?? false,
+  );
   const [isResizingSidePanel, setIsResizingSidePanel] = useState(false);
   const sidePanelPresence = useAnimatedPresence(showSidePanel, 400);
   const teamworkSetupPresence = useAnimatedPresence(
@@ -1146,19 +1166,20 @@ export default function SessionView({
     const saved = Number(localStorage.getItem("helix_side_panel_width"));
     return Number.isFinite(saved) && saved >= 300 && saved <= 960 ? saved : 420;
   });
-  type SidePanelTabId =
-    | "console"
-    | "log"
-    | "changes"
-    | "subagents"
-    | "browser"
-    | "files";
   const [openSidePanelTabs, setOpenSidePanelTabs] = useState<SidePanelTabId[]>(
-    [],
+    () => initialSidePanelState?.openSidePanelTabs ?? [],
   );
   const [sidePanelTab, setSidePanelTab] = useState<
     SidePanelTabId | "launcher"
-  >("launcher");
+  >(() => initialSidePanelState?.sidePanelTab ?? "launcher");
+  useEffect(() => {
+    if (sidePanelSessionIdRef.current !== session.id) return;
+    setSessionSidePanelState(session.id, {
+      showSidePanel,
+      openSidePanelTabs,
+      sidePanelTab,
+    });
+  }, [session.id, showSidePanel, openSidePanelTabs, sidePanelTab]);
   const openSidePanelTab = useCallback((tab: SidePanelTabId) => {
     if (tab === "files") {
       setHasOpenedFilesView(true);
@@ -1169,6 +1190,12 @@ export default function SessionView({
     setSidePanelTab(tab);
     setShowSidePanel(true);
   }, []);
+
+  useEffect(() => {
+    if (isVisible && showSidePanel && sidePanelTab === "browser") {
+      notifyNativeBrowserLayoutChanged({ animateMs: 420, force: true });
+    }
+  }, [isVisible, showSidePanel, sidePanelTab]);
   const closeSidePanelTab = (tab: SidePanelTabId) => {
     setOpenSidePanelTabs((prev) => {
       const idx = prev.indexOf(tab);
@@ -2035,9 +2062,14 @@ export default function SessionView({
         if (
           autoOpenBrowserRef.current &&
           event.payload.isOpen &&
+          event.payload.visible !== false &&
           (event.payload.url || event.payload.screenshotBase64)
         ) {
-          openSidePanelTab("browser");
+          if (isVisibleRef.current) {
+            openSidePanelTab("browser");
+          } else {
+            markPendingBrowserAutoOpen(session.id);
+          }
         }
       }
     }).then((fn) => {
@@ -2048,20 +2080,26 @@ export default function SessionView({
       }
     });
 
-    listen<{ sessionId?: string; url?: string }>(
+    listen<NativeBrowserAgentOpenPayload>(
       "native-browser-agent-open",
       (event) => {
         if (!event.payload || event.payload.sessionId !== session.id) return;
         const navUrl = event.payload.url || "";
+        const shouldAutoOpen = event.payload.visible === true;
         setBrowserState((prev) => ({
           ...prev,
           sessionId: session.id,
           url: navUrl && navUrl !== "about:blank" ? navUrl : prev.url,
           isOpen: true,
           headless: false,
+          visible: shouldAutoOpen ? true : (prev.visible ?? false),
         }));
-        if (autoOpenBrowserRef.current) {
-          openSidePanelTab("browser");
+        if (shouldAutoOpen && autoOpenBrowserRef.current) {
+          if (isVisibleRef.current) {
+            openSidePanelTab("browser");
+          } else {
+            markPendingBrowserAutoOpen(session.id);
+          }
         }
       },
     ).then((fn) => {
@@ -4689,9 +4727,28 @@ export default function SessionView({
     setAttachedSkill(null);
     setAttachedSlashCommand(null);
     setPendingParentContext(null);
-    setOpenSidePanelTabs([]);
-    setSidePanelTab("launcher");
+    if (sidePanelSessionIdRef.current !== session.id) {
+      const savedSidePanel = getSessionSidePanelState(session.id);
+      setShowSidePanel(savedSidePanel?.showSidePanel ?? false);
+      setOpenSidePanelTabs(savedSidePanel?.openSidePanelTabs ?? []);
+      setSidePanelTab(savedSidePanel?.sidePanelTab ?? "launcher");
+      sidePanelSessionIdRef.current = session.id;
+    }
   }, [session.id]);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    if (consumePendingBrowserTransferOpen(session.id)) {
+      openSidePanelTab("browser");
+      return;
+    }
+    if (
+      autoOpenBrowserRef.current &&
+      consumePendingBrowserAutoOpen(session.id)
+    ) {
+      openSidePanelTab("browser");
+    }
+  }, [session.id, isVisible, openSidePanelTab]);
 
   useEffect(() => {
     if (
@@ -5385,6 +5442,9 @@ export default function SessionView({
               title="Pop out to new window"
               onClick={(e) => {
                 e.stopPropagation();
+                if (showSidePanel && sidePanelTab === "browser") {
+                  markPendingBrowserTransferOpen(session.id);
+                }
                 onDetachWindow();
               }}
               className={cn(
@@ -5404,6 +5464,9 @@ export default function SessionView({
               title="Dock back into main window"
               onClick={(e) => {
                 e.stopPropagation();
+                if (showSidePanel && sidePanelTab === "browser") {
+                  markPendingBrowserTransferOpen(session.id);
+                }
                 onDockToMainWindow();
               }}
               className="h-9 w-9 md:h-7 md:w-7 text-muted-foreground hover:text-foreground"
@@ -9091,6 +9154,12 @@ export default function SessionView({
               <BrowserPanel
                 sessionId={session.id}
                 state={browserState}
+                isVisible={
+                  isVisible &&
+                  showSidePanel &&
+                  sidePanelPresence.isVisible &&
+                  sidePanelTab === "browser"
+                }
                 onStateChange={setBrowserState}
                 onAttachScreenshot={(att) => {
                   setAttachments((prev) => [...prev, att]);

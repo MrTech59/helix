@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BrowserPanel, {
+  clearNativeBrowserCacheForSession,
   clearNativeBrowserCacheForTest,
   formatDisplayUrl,
+  isOccludedByDomOverlay,
   normalizeBrowserUrlInput,
+  notifyNativeBrowserLayoutChanged,
 } from "./BrowserPanel";
 import * as api from "../api";
 import * as backend from "../backend";
@@ -439,5 +442,233 @@ describe("BrowserPanel", () => {
     expect(api.openExternalBrowserUrl).toHaveBeenCalledWith(
       "file:///C:/dev/flappbird2/index.html",
     );
+  });
+
+  it("scopes native WebView visibility to isVisible and hides on collapse without destroying state", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue("https://helix.dev");
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        x: 600,
+        y: 80,
+        left: 600,
+        top: 80,
+        right: 1020,
+        bottom: 680,
+        width: 420,
+        height: 600,
+        toJSON: () => ({}),
+      });
+
+    try {
+      const { rerender, unmount } = render(
+        <BrowserPanel
+          sessionId="chat-vis"
+          isVisible={true}
+          state={{
+            ...initialState,
+            url: "https://helix.dev",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.nativeBrowserSetBounds).toHaveBeenCalledWith(
+          "chat-vis",
+          { x: 600, y: 80, width: 420, height: 600 },
+          true,
+        );
+      });
+
+      vi.mocked(api.nativeBrowserSetBounds).mockClear();
+
+      // Collapsing the panel sets isVisible=false -> hides WebView via bounds without closing it
+      rerender(
+        <BrowserPanel
+          sessionId="chat-vis"
+          isVisible={false}
+          state={{
+            ...initialState,
+            url: "https://helix.dev",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.nativeBrowserSetBounds).toHaveBeenCalledWith(
+          "chat-vis",
+          { x: 600, y: 80, width: 420, height: 600 },
+          false,
+        );
+      });
+      expect(api.nativeBrowserClose).not.toHaveBeenCalled();
+
+      unmount();
+      expect(api.nativeBrowserHide).toHaveBeenCalledWith("chat-vis");
+      expect(api.nativeBrowserClose).not.toHaveBeenCalled();
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("independently shows and resyncs multiple tiled BrowserPanel panes across layout swaps", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue("https://example.com");
+
+    let swapped = false;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        const tile = this.closest("[data-tile-session-id]");
+        const sid = tile?.getAttribute("data-tile-session-id");
+        const isLeft = swapped ? sid === "tile-b" : sid === "tile-a";
+        const left = isLeft ? 200 : 800;
+        return {
+          x: left,
+          y: 60,
+          left,
+          top: 60,
+          right: left + 380,
+          bottom: 660,
+          width: 380,
+          height: 600,
+          toJSON: () => ({}),
+        };
+      });
+
+    try {
+      render(
+        <div>
+          <div data-tile-session-id="tile-a">
+            <BrowserPanel
+              sessionId="tile-a"
+              isVisible={true}
+              state={{
+                ...initialState,
+                url: "https://a.example",
+                isOpen: true,
+                screenshotBase64: null,
+              }}
+              onStateChange={vi.fn()}
+            />
+          </div>
+          <div data-tile-session-id="tile-b">
+            <BrowserPanel
+              sessionId="tile-b"
+              isVisible={true}
+              state={{
+                ...initialState,
+                url: "https://b.example",
+                isOpen: true,
+                screenshotBase64: null,
+              }}
+              onStateChange={vi.fn()}
+            />
+          </div>
+        </div>,
+      );
+
+      await waitFor(() => {
+        expect(api.nativeBrowserSetBounds).toHaveBeenCalledWith(
+          "tile-a",
+          { x: 200, y: 60, width: 380, height: 600 },
+          true,
+        );
+        expect(api.nativeBrowserSetBounds).toHaveBeenCalledWith(
+          "tile-b",
+          { x: 800, y: 60, width: 380, height: 600 },
+          true,
+        );
+      });
+
+      vi.mocked(api.nativeBrowserSetBounds).mockClear();
+      swapped = true;
+      act(() => {
+        notifyNativeBrowserLayoutChanged({ force: true });
+      });
+
+      await waitFor(() => {
+        expect(api.nativeBrowserSetBounds).toHaveBeenCalledWith(
+          "tile-a",
+          { x: 800, y: 60, width: 380, height: 600 },
+          true,
+        );
+        expect(api.nativeBrowserSetBounds).toHaveBeenCalledWith(
+          "tile-b",
+          { x: 200, y: 60, width: 380, height: 600 },
+          true,
+        );
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("hides native WebView when occluded by dialogs, tile drag overlays, or overlapping menus", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue("https://example.com");
+
+    const containerRect = {
+      left: 500,
+      top: 100,
+      width: 400,
+      height: 500,
+    };
+
+    // Non-overlapping menu on the left should not occlude
+    const farMenu = document.createElement("div");
+    farMenu.setAttribute("role", "menu");
+    farMenu.getBoundingClientRect = () => ({
+      x: 20,
+      y: 20,
+      left: 20,
+      top: 20,
+      right: 180,
+      bottom: 200,
+      width: 160,
+      height: 180,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(farMenu);
+    expect(isOccludedByDomOverlay(containerRect)).toBe(false);
+
+    // Overlapping menu should occlude
+    const overlappingMenu = document.createElement("div");
+    overlappingMenu.setAttribute("role", "menu");
+    overlappingMenu.getBoundingClientRect = () => ({
+      x: 480,
+      y: 120,
+      left: 480,
+      top: 120,
+      right: 620,
+      bottom: 300,
+      width: 140,
+      height: 180,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(overlappingMenu);
+    expect(isOccludedByDomOverlay(containerRect)).toBe(true);
+    overlappingMenu.remove();
+    farMenu.remove();
+
+    // Tile drag occlusion marker should occlude
+    const dragOverlay = document.createElement("div");
+    dragOverlay.setAttribute("data-native-browser-occlude", "true");
+    document.body.appendChild(dragOverlay);
+    expect(isOccludedByDomOverlay(containerRect)).toBe(true);
+    dragOverlay.remove();
+
+    expect(isOccludedByDomOverlay(containerRect)).toBe(false);
+
+    // Clearing a single session cache leaves other sessions intact
+    clearNativeBrowserCacheForSession("chat-nonexistent");
   });
 });

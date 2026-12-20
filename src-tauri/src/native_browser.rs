@@ -6,7 +6,131 @@ use helix_core::browser::NativeBrowserDriver;
 use serde_json::Value;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
 
-use crate::commands::{native_browser_webview_label, parse_native_browser_url};
+use crate::commands::{
+    native_browser_webview_label, parse_native_browser_url, session_window_label, sink_for,
+};
+
+pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// Resolves the host window label for an agent-initiated native browser operation.
+/// Prefers the detached session window (`session-<sanitized_id>`) when present,
+/// falling back to `"main"`.
+pub fn resolve_session_host_window_label<F>(session_id: &str, window_exists: F) -> Option<String>
+where
+    F: Fn(&str) -> bool,
+{
+    if !session_id.trim().is_empty() {
+        let detached = session_window_label(session_id);
+        if window_exists(&detached) {
+            return Some(detached);
+        }
+    }
+    if window_exists(MAIN_WINDOW_LABEL) {
+        return Some(MAIN_WINDOW_LABEL.to_string());
+    }
+    None
+}
+
+/// Returns true when an existing child WebView is attached to a different parent
+/// OS window than the target host window and must be recreated on the target window.
+pub fn needs_reparent(current_window_label: &str, target_window_label: &str) -> bool {
+    current_window_label != target_window_label
+}
+
+/// Picks the URL to load when recreating a child WebView on a new parent window.
+/// Prefers a non-blank `requested_url`, then falls back to the WebView's `existing_url`,
+/// and finally `"about:blank"`.
+pub fn resolve_reparent_url(existing_url: Option<&str>, requested_url: Option<&str>) -> String {
+    if let Some(req) = requested_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("about:blank"))
+    {
+        return req.to_string();
+    }
+    if let Some(cur) = existing_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("about:blank"))
+    {
+        return cur.to_string();
+    }
+    "about:blank".to_string()
+}
+
+/// Returns true iff the child WebView should be shown at the given bounds.
+/// Hides when `!visible` or when width/height are non-finite or smaller than 2px.
+pub fn should_show_native_browser_bounds(visible: bool, width: f64, height: f64) -> bool {
+    visible && width.is_finite() && height.is_finite() && width >= 2.0 && height >= 2.0
+}
+
+pub fn resolve_session_host_window(
+    app: &tauri::AppHandle,
+    session_id: &str,
+) -> Result<tauri::Window, String> {
+    let label = resolve_session_host_window_label(session_id, |l| app.get_window(l).is_some())
+        .ok_or_else(|| format!("Host window not found for session {}", session_id))?;
+    app.get_window(&label)
+        .ok_or_else(|| format!("Host window '{}' not found", label))
+}
+
+pub fn default_hidden_bounds(window: &tauri::Window) -> (f64, f64, f64, f64) {
+    let win_w = window
+        .inner_size()
+        .ok()
+        .map(|s| s.width as f64)
+        .unwrap_or(1200.0);
+    let init_w = 420.0_f64.min((win_w - 40.0).max(200.0));
+    let init_x = (win_w - init_w).max(0.0);
+    (init_x, 110.0, init_w, 520.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_child_webview(
+    app: &tauri::AppHandle,
+    target_window: &tauri::Window,
+    session_id: &str,
+    url: tauri::Url,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<tauri::Webview, String> {
+    let label = native_browser_webview_label(session_id);
+    let safe_w = if width.is_finite() { width.max(1.0) } else { 1.0 };
+    let safe_h = if height.is_finite() { height.max(1.0) } else { 1.0 };
+    let safe_x = if x.is_finite() { x } else { 0.0 };
+    let safe_y = if y.is_finite() { y } else { 0.0 };
+    let nav_sink = sink_for(app);
+    let nav_session_id = session_id.to_string();
+
+    let builder = tauri::webview::WebviewBuilder::new(&label, tauri::WebviewUrl::External(url))
+        .on_navigation(move |nav_url| {
+            nav_sink.emit(
+                "native-browser-navigated",
+                serde_json::json!({
+                    "sessionId": nav_session_id,
+                    "url": nav_url.as_str(),
+                }),
+            );
+            true
+        });
+
+    let webview = target_window
+        .add_child(
+            builder,
+            LogicalPosition::new(safe_x, safe_y),
+            LogicalSize::new(safe_w, safe_h),
+        )
+        .map_err(|e| format!("Failed to create native browser webview: {}", e))?;
+
+    if should_show_native_browser_bounds(visible, width, height) {
+        let _ = webview.show();
+    } else {
+        let _ = webview.hide();
+    }
+
+    Ok(webview)
+}
 
 pub struct TauriNativeBrowserDriver {
     app: tauri::AppHandle,
@@ -17,7 +141,12 @@ impl TauriNativeBrowserDriver {
         Self { app }
     }
 
-    fn ensure_child_webview(app: &tauri::AppHandle, session_id: &str, url: &str) -> Result<(), String> {
+    fn ensure_child_webview(
+        app: &tauri::AppHandle,
+        session_id: &str,
+        url: &str,
+        visible: bool,
+    ) -> Result<(), String> {
         let parsed = parse_native_browser_url(url)?;
         let target = parsed.as_str().to_string();
 
@@ -27,11 +156,34 @@ impl TauriNativeBrowserDriver {
             serde_json::json!({
                 "sessionId": session_id,
                 "url": target,
+                "visible": visible,
             }),
         );
 
+        let target_window = resolve_session_host_window(app, session_id)?;
+
         if let Some(webview) = app.get_webview(&label) {
-            let _ = webview.show();
+            if needs_reparent(webview.window().label(), target_window.label()) {
+                let existing_url = webview.url().ok().map(|u| u.to_string());
+                let reparent_target =
+                    resolve_reparent_url(existing_url.as_deref(), Some(&target));
+                let reparent_parsed = parse_native_browser_url(&reparent_target)?;
+                let _ = webview.close();
+                let (init_x, init_y, init_w, init_h) = default_hidden_bounds(&target_window);
+                spawn_child_webview(
+                    app,
+                    &target_window,
+                    session_id,
+                    reparent_parsed,
+                    init_x,
+                    init_y,
+                    init_w,
+                    init_h,
+                    false,
+                )?;
+                return Ok(());
+            }
+
             if target != "about:blank" {
                 webview
                     .navigate(parsed)
@@ -40,41 +192,18 @@ impl TauriNativeBrowserDriver {
             return Ok(());
         }
 
-        let window = app
-            .get_window("main")
-            .ok_or_else(|| "Main window not found".to_string())?;
-        let win_w = window
-            .inner_size()
-            .ok()
-            .map(|s| s.width as f64)
-            .unwrap_or(1200.0);
-        let init_w = 420.0_f64.min((win_w - 40.0).max(200.0));
-        let init_x = (win_w - init_w).max(0.0);
-
-        let app_handle = app.clone();
-        let nav_session_id = session_id.to_string();
-        let builder = tauri::webview::WebviewBuilder::new(
-            &label,
-            tauri::WebviewUrl::External(parsed),
-        )
-        .on_navigation(move |nav_url| {
-            let _ = app_handle.emit(
-                "native-browser-navigated",
-                serde_json::json!({
-                    "sessionId": nav_session_id,
-                    "url": nav_url.as_str(),
-                }),
-            );
-            true
-        });
-
-        window
-            .add_child(
-                builder,
-                LogicalPosition::new(init_x, 110.0),
-                LogicalSize::new(init_w, 520.0),
-            )
-            .map_err(|e| format!("Failed to create native browser webview: {}", e))?;
+        let (init_x, init_y, init_w, init_h) = default_hidden_bounds(&target_window);
+        spawn_child_webview(
+            app,
+            &target_window,
+            session_id,
+            parsed,
+            init_x,
+            init_y,
+            init_w,
+            init_h,
+            false,
+        )?;
 
         Ok(())
     }
@@ -83,11 +212,12 @@ impl TauriNativeBrowserDriver {
         app: &tauri::AppHandle,
         session_id: String,
         url: String,
+        visible: bool,
     ) -> Result<(), String> {
         let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         let app_clone = app.clone();
         app.run_on_main_thread(move || {
-            let res = Self::ensure_child_webview(&app_clone, &session_id, &url);
+            let res = Self::ensure_child_webview(&app_clone, &session_id, &url, visible);
             let _ = tx.send(res);
         })
         .map_err(|e| format!("Failed to dispatch to main thread: {}", e))?;
@@ -101,9 +231,10 @@ impl NativeBrowserDriver for TauriNativeBrowserDriver {
         &self,
         session_id: String,
         url: String,
+        visible: bool,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
         let app = self.app.clone();
-        Box::pin(async move { Self::ensure_open_on_app(&app, session_id, url).await })
+        Box::pin(async move { Self::ensure_open_on_app(&app, session_id, url, visible).await })
     }
 
     fn cdp_call(
@@ -118,8 +249,13 @@ impl NativeBrowserDriver for TauriNativeBrowserDriver {
             {
                 let label = native_browser_webview_label(&session_id);
                 if app.get_webview(&label).is_none() {
-                    Self::ensure_open_on_app(&app, session_id.clone(), "about:blank".to_string())
-                        .await?;
+                    Self::ensure_open_on_app(
+                        &app,
+                        session_id.clone(),
+                        "about:blank".to_string(),
+                        false,
+                    )
+                    .await?;
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
 

@@ -114,7 +114,7 @@ async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> Strin
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "helix-browser", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Helix integrated browser MCP server. Start with browser_open or browser_snapshot to inspect interactive element refs (@e1, @e2, ...), then use browser_click, browser_type, browser_scroll, or browser_screenshot."
+                "instructions": "Helix integrated browser MCP server. Start with browser_open or browser_snapshot to inspect interactive element refs (@e1, @e2, ...), then use browser_click, browser_type, browser_scroll, or browser_screenshot. By default, browser_open runs silently in the background (visible: false); omit visible or pass false for silent research/information lookup, and only pass visible: true when the user asks to view, preview, open, or interact with the page."
             }
         })
         .to_string(),
@@ -128,10 +128,20 @@ async fn handle_jsonrpc(db: &Db, manager: &BrowserManager, body: &[u8]) -> Strin
                 "tools": [
                     {
                         "name": "browser_open",
-                        "description": "Navigate the integrated browser to a URL (http://, https://, or file:// local HTML/file path) and return the page title, URL, and interactive element refs (@e1, @e2, ...).",
+                        "description": "Navigate the integrated browser to a URL (http://, https://, or file:// local HTML/file path) and return the page title, URL, and interactive element refs (@e1, @e2, ...). Runs hidden in the background by default; omit 'visible' or pass false for silent research/information lookup, and only pass visible: true when the user asks to view, preview, open, or interact with the page.",
                         "inputSchema": {
                             "type": "object",
-                            "properties": { "url": { "type": "string" } },
+                            "properties": {
+                                "url": {
+                                    "type": "string",
+                                    "description": "URL to navigate to (http://, https://, or file://)."
+                                },
+                                "visible": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Whether to open and display the integrated Browser panel for the user. Defaults to false (hidden). Omit or pass false for silent research/information lookup; only pass true when the user asks to view, preview, open, or interact with the page."
+                                }
+                            },
                             "required": ["url"]
                         }
                     },
@@ -277,7 +287,11 @@ async fn call_tool(
                 .get("url")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Missing 'url'".to_string())?;
-            let snap = manager.open_url(db, url).await?;
+            let visible = args
+                .get("visible")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let snap = manager.open_url_with_visibility(db, url, visible).await?;
             Ok(serde_json::to_string_pretty(&snap).unwrap_or_else(|_| snap.to_string()))
         }
         "browser_snapshot" => {

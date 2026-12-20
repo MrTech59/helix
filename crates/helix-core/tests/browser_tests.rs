@@ -532,7 +532,7 @@ fn manual_login_args_include_cdp_port_and_persistent_profile() {
 #[tokio::test]
 async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login() {
     struct MockNativeDriver {
-        opened: Mutex<Vec<(String, String)>>,
+        opened: Mutex<Vec<(String, String, bool)>>,
         cdp_calls: Mutex<Vec<(String, String)>>,
         closed: Mutex<Vec<String>>,
     }
@@ -542,8 +542,9 @@ async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login()
             &self,
             session_id: String,
             url: String,
+            visible: bool,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
-            self.opened.lock().unwrap().push((session_id, url));
+            self.opened.lock().unwrap().push((session_id, url, visible));
             Box::pin(async { Ok(()) })
         }
 
@@ -611,18 +612,35 @@ async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login()
     assert_eq!(state.screenshot_base64, None);
     assert!(state.is_open);
     assert!(!state.headless);
+    assert!(!state.visible);
 
     let login_msg = mgr
         .open_manual_login(&db, Some("https://partner.steamgames.com/"))
         .await
         .unwrap();
     assert!(login_msg.contains("live Browser panel"));
+    assert!(mgr.get_state().await.visible);
 
     let picked = mgr.pick_element(&db).await.unwrap();
     assert_eq!(picked["title"], "Steamworks");
 
     mgr.close().await.unwrap();
-    assert_eq!(driver.opened.lock().unwrap().len(), 2);
+    assert!(!mgr.get_state().await.visible);
+    assert_eq!(
+        driver.opened.lock().unwrap().as_slice(),
+        &[
+            (
+                "steam-chat".to_string(),
+                "https://partner.steamgames.com/dashboard".to_string(),
+                false,
+            ),
+            (
+                "steam-chat".to_string(),
+                "https://partner.steamgames.com/".to_string(),
+                true,
+            ),
+        ]
+    );
     assert!(driver
         .cdp_calls
         .lock()
@@ -645,6 +663,7 @@ async fn browser_pool_mark_headless_only_skips_native_driver_for_worker_sessions
             &self,
             session_id: String,
             _url: String,
+            _visible: bool,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
         {
             self.opened.lock().unwrap().push(session_id);
@@ -714,4 +733,207 @@ fn parse_ps_output_for_profile_matches_posix_main_browser_processes() {
     assert_eq!(procs[1].pid, 2345);
     assert_eq!(procs[1].cdp_port, None);
     assert!(!procs[1].is_headless);
+}
+
+#[tokio::test]
+async fn browser_open_mcp_schema_and_visible_propagation_to_native_driver() {
+    #[derive(Default)]
+    struct VisibilityRecordingDriver {
+        opened: Mutex<Vec<(String, String, bool)>>,
+    }
+
+    impl NativeBrowserDriver for VisibilityRecordingDriver {
+        fn ensure_open(
+            &self,
+            session_id: String,
+            url: String,
+            visible: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            self.opened.lock().unwrap().push((session_id, url, visible));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cdp_call(
+            &self,
+            _session_id: String,
+            _method: String,
+            _params: Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>> {
+            Box::pin(async {
+                Ok(json!({
+                    "result": {
+                        "value": {
+                            "url": "https://example.com",
+                            "title": "Example Domain",
+                            "textExcerpt": "Example",
+                            "elements": []
+                        }
+                    }
+                }))
+            })
+        }
+
+        fn close(
+            &self,
+            _session_id: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-browser-visible-mcp-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
+
+    let driver = Arc::new(VisibilityRecordingDriver::default());
+    let sink = Arc::new(RecordingSink::new());
+    let pool = Arc::new(BrowserManagerPool::new());
+    pool.set_native_driver(driver.clone()).await;
+
+    let mcp = BrowserMcpServer::start_with_pool(db.clone(), pool.clone(), Some(sink.clone()))
+        .await
+        .unwrap();
+    let token = mcp.bearer_token();
+
+    // 1. Verify MCP initialize instructions and browser_open schema
+    let init = post_jsonrpc(
+        mcp.port,
+        token,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+    )
+    .await;
+    let instructions = init["result"]["instructions"].as_str().unwrap_or("");
+    assert!(instructions.contains("visible"));
+
+    let list = post_jsonrpc(
+        mcp.port,
+        token,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    )
+    .await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let open_tool = tools
+        .iter()
+        .find(|t| t["name"] == "browser_open")
+        .expect("browser_open tool present");
+    let open_desc = open_tool["description"].as_str().unwrap_or("");
+    assert!(open_desc.contains("visible"));
+
+    let schema = &open_tool["inputSchema"];
+    let required = schema["required"].as_array().unwrap();
+    assert_eq!(required, &vec![json!("url")]);
+
+    let visible_prop = &schema["properties"]["visible"];
+    assert_eq!(visible_prop["type"], "boolean");
+    assert_eq!(visible_prop["default"], false);
+    let visible_desc = visible_prop["description"].as_str().unwrap_or("");
+    assert!(visible_desc.to_ascii_lowercase().contains("false"));
+    assert!(visible_desc.to_ascii_lowercase().contains("true"));
+
+    // Helper to POST to a session-scoped MCP endpoint
+    let http = reqwest::Client::new();
+    let session_url = mcp.url_for_session("vis-session");
+
+    // 2. Omitting `visible` defaults to false
+    let res_default: Value = http
+        .post(&session_url)
+        .header("Authorization", format!("Bearer {}", token))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "browser_open", "arguments": { "url": "https://example.com/research" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res_default["result"]["isError"].is_null());
+
+    // 3. Explicit `visible: false`
+    let res_false: Value = http
+        .post(&session_url)
+        .header("Authorization", format!("Bearer {}", token))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_open",
+                "arguments": { "url": "https://example.com/silent", "visible": false }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res_false["result"]["isError"].is_null());
+    assert!(!pool.for_session(Some("vis-session")).await.get_state().await.visible);
+
+    // 4. Explicit `visible: true`
+    let res_true: Value = http
+        .post(&session_url)
+        .header("Authorization", format!("Bearer {}", token))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_open",
+                "arguments": { "url": "https://example.com/preview", "visible": true }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res_true["result"]["isError"].is_null());
+    assert!(pool.for_session(Some("vis-session")).await.get_state().await.visible);
+
+    // Verify driver recorded exact visibility values in order
+    assert_eq!(
+        driver.opened.lock().unwrap().as_slice(),
+        &[
+            (
+                "vis-session".to_string(),
+                "https://example.com/research".to_string(),
+                false,
+            ),
+            (
+                "vis-session".to_string(),
+                "https://example.com/silent".to_string(),
+                false,
+            ),
+            (
+                "vis-session".to_string(),
+                "https://example.com/preview".to_string(),
+                true,
+            ),
+        ]
+    );
+
+    // Verify browser-update events included `visible` field matching each call
+    let events = sink.events.lock().unwrap();
+    let update_visibilities: Vec<bool> = events
+        .iter()
+        .filter(|(ev, payload)| {
+            ev == "browser-update"
+                && payload.get("sessionId").and_then(|v| v.as_str()) == Some("vis-session")
+                && payload.get("url").and_then(|v| v.as_str()) == Some("https://example.com")
+        })
+        .filter_map(|(_, payload)| payload.get("visible").and_then(|v| v.as_bool()))
+        .collect();
+    assert_eq!(update_visibilities, vec![false, false, true]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

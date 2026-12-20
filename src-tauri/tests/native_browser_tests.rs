@@ -1,6 +1,10 @@
 use helix_acp_harness_lib::commands::{
     native_browser_webview_label, parse_native_browser_url, resolve_external_browser_target,
-    ExternalBrowserTarget,
+    session_window_label, ExternalBrowserTarget,
+};
+use helix_acp_harness_lib::native_browser::{
+    needs_reparent, resolve_reparent_url, resolve_session_host_window_label,
+    should_show_native_browser_bounds, MAIN_WINDOW_LABEL,
 };
 
 #[test]
@@ -103,4 +107,88 @@ fn resolve_external_browser_target_handles_web_urls_and_local_files() {
     assert!(resolve_external_browser_target("file://evil/share/payload.exe").is_err());
     assert!(resolve_external_browser_target("").is_err());
     assert!(resolve_external_browser_target("javascript:alert(1)").is_err());
+}
+
+#[test]
+fn resolve_session_host_window_label_prefers_detached_window_then_main() {
+    let detached = session_window_label("sess-123");
+    assert_eq!(detached, "session-sess-123");
+
+    // Prefers detached session window when both exist
+    let resolved = resolve_session_host_window_label("sess-123", |label| {
+        label == detached || label == MAIN_WINDOW_LABEL
+    });
+    assert_eq!(resolved.as_deref(), Some("session-sess-123"));
+
+    // Falls back to "main" when detached window is not present
+    let fallback =
+        resolve_session_host_window_label("sess-123", |label| label == MAIN_WINDOW_LABEL);
+    assert_eq!(fallback.as_deref(), Some("main"));
+
+    // Returns None when neither window exists
+    let missing = resolve_session_host_window_label("sess-123", |_| false);
+    assert_eq!(missing, None);
+
+    // Sanitizes special characters to match session_window_label
+    let sanitized_resolved = resolve_session_host_window_label("a/b:c", |label| {
+        label == "session-a_b_c" || label == MAIN_WINDOW_LABEL
+    });
+    assert_eq!(sanitized_resolved.as_deref(), Some("session-a_b_c"));
+
+    // Empty or whitespace-only session IDs fall back directly to "main"
+    let empty_resolved = resolve_session_host_window_label("   ", |label| {
+        label == "session-" || label == MAIN_WINDOW_LABEL
+    });
+    assert_eq!(empty_resolved.as_deref(), Some("main"));
+}
+
+#[test]
+fn needs_reparent_detects_parent_window_changes() {
+    assert!(!needs_reparent("main", "main"));
+    assert!(!needs_reparent("session-abc", "session-abc"));
+    assert!(needs_reparent("main", "session-abc"));
+    assert!(needs_reparent("session-abc", "main"));
+    assert!(needs_reparent("session-abc", "session-def"));
+}
+
+#[test]
+fn resolve_reparent_url_preserves_existing_url_unless_explicit_target_given() {
+    assert_eq!(
+        resolve_reparent_url(Some("https://old.example.com"), Some("https://new.example.com")),
+        "https://new.example.com"
+    );
+    assert_eq!(
+        resolve_reparent_url(Some("https://old.example.com/page"), None),
+        "https://old.example.com/page"
+    );
+    assert_eq!(
+        resolve_reparent_url(Some("https://old.example.com/page"), Some("about:blank")),
+        "https://old.example.com/page"
+    );
+    assert_eq!(
+        resolve_reparent_url(Some("https://old.example.com/page"), Some("  ABOUT:BLANK  ")),
+        "https://old.example.com/page"
+    );
+    assert_eq!(
+        resolve_reparent_url(Some("https://old.example.com/page"), Some("   ")),
+        "https://old.example.com/page"
+    );
+    assert_eq!(resolve_reparent_url(None, None), "about:blank");
+    assert_eq!(
+        resolve_reparent_url(Some("about:blank"), Some("")),
+        "about:blank"
+    );
+}
+
+#[test]
+fn should_show_native_browser_bounds_enforces_visibility_and_min_dimensions() {
+    assert!(should_show_native_browser_bounds(true, 2.0, 2.0));
+    assert!(should_show_native_browser_bounds(true, 800.0, 600.0));
+    assert!(!should_show_native_browser_bounds(false, 800.0, 600.0));
+    assert!(!should_show_native_browser_bounds(true, 1.99, 600.0));
+    assert!(!should_show_native_browser_bounds(true, 800.0, 1.99));
+    assert!(!should_show_native_browser_bounds(true, 0.0, 0.0));
+    assert!(!should_show_native_browser_bounds(true, -10.0, 400.0));
+    assert!(!should_show_native_browser_bounds(true, f64::NAN, 400.0));
+    assert!(!should_show_native_browser_bounds(true, 400.0, f64::INFINITY));
 }

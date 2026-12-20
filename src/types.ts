@@ -145,6 +145,13 @@ export interface BrowserState {
   cursor?: BrowserCursor | null;
   isOpen: boolean;
   headless: boolean;
+  visible?: boolean;
+}
+
+export interface NativeBrowserAgentOpenPayload {
+  sessionId?: string;
+  url?: string;
+  visible?: boolean;
 }
 
 export interface PlanEntry {
