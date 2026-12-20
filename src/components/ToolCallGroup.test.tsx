@@ -492,4 +492,37 @@ describe("ToolCallGroup", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("... [truncated]")).not.toBeInTheDocument();
   });
+
+  it("caps the expanded group list height and scrolls internally while keeping the toggle header outside", async () => {
+    const user = userEvent.setup();
+    const items: ToolCallGroupItem[] = Array.from({ length: 15 }, (_, idx) => ({
+      key: `tc-${idx + 1}`,
+      toolCall: {
+        toolCallId: `tc-${idx + 1}`,
+        name: "read_file",
+        title: `src/file-${idx + 1}.ts`,
+        kind: "read",
+        status: "completed",
+      },
+    }));
+
+    render(<StatefulToolCallGroup items={items} />);
+
+    const headerBtn = screen.getByRole("button", { name: /Used 15 tools/i });
+    expect(screen.queryByTestId("tool-call-group-list")).not.toBeInTheDocument();
+
+    await user.click(headerBtn);
+
+    const listContainer = screen.getByTestId("tool-call-group-list");
+    expect(listContainer.className).toContain("max-h-[21rem]");
+    expect(listContainer.className).toContain("overflow-y-auto");
+    expect(listContainer.contains(headerBtn)).toBe(false);
+    expect(
+      screen.getByRole("button", { name: /read_file: src\/file-15\.ts/i }),
+    ).toBeInTheDocument();
+
+    // Header remains directly clickable to collapse the group
+    await user.click(headerBtn);
+    expect(screen.queryByTestId("tool-call-group-list")).not.toBeInTheDocument();
+  });
 });

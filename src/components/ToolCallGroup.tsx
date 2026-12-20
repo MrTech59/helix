@@ -500,7 +500,10 @@ export function ToolCallGroup({
         </span>
       </button>
       {isGroupExpanded && (
-        <div className="border-t border-border/60 divide-y divide-border/50 bg-background/30">
+        <div
+          data-testid="tool-call-group-list"
+          className="border-t border-border/60 divide-y divide-border/50 bg-background/30 max-h-[21rem] overflow-y-auto overscroll-contain"
+        >
           {items.map((item) => (
             <ToolCallRow
               key={item.key}
