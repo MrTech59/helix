@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::service::{self, AcpSessionManager};
+use crate::service::{self, AcpSessionManager, ActiveTurnEntry, PersistedToolCall};
 use crate::teamwork::executor::{build_peer_events_ws_url, build_peer_events_ws_url_with_ticket};
 use crate::worker_nodes::{
     self, clamp_permission_mode, pin_worker_node_environment_id, verify_environment_id,
@@ -456,6 +456,7 @@ pub struct WorkerDelegationContext {
     pub active_worker_containers:
         Arc<tokio::sync::Mutex<HashMap<String, ActiveWorkerContainer>>>,
     pub remote_delegations: Arc<RemoteDelegationTracker>,
+    pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
 }
 
 impl From<&AcpSessionManager> for WorkerDelegationContext {
@@ -465,7 +466,124 @@ impl From<&AcpSessionManager> for WorkerDelegationContext {
             ssh_tunnels: Arc::clone(&mgr.ssh_tunnels),
             active_worker_containers: Arc::clone(&mgr.active_worker_containers),
             remote_delegations: Arc::clone(&mgr.remote_delegations),
+            active_turns: Arc::clone(&mgr.active_turns),
         }
+    }
+}
+
+struct RemoteActiveTurnGuard {
+    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    session_id: String,
+    streaming_text_ptr: *const StdMutex<String>,
+}
+
+// SAFETY: `streaming_text_ptr` is only compared for pointer identity in `Drop`, never dereferenced.
+unsafe impl Send for RemoteActiveTurnGuard {}
+unsafe impl Sync for RemoteActiveTurnGuard {}
+
+impl Drop for RemoteActiveTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.active_turns.lock() {
+            let should_remove = map
+                .get(&self.session_id)
+                .map(|entry| {
+                    std::ptr::eq(Arc::as_ptr(&entry.streaming_text), self.streaming_text_ptr)
+                })
+                .unwrap_or(false);
+            if should_remove {
+                map.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+fn upsert_live_tool_call(tool_calls: &Arc<StdMutex<Vec<PersistedToolCall>>>, payload: &Value) {
+    let Some(call_id) = payload
+        .get("toolCallId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+
+    let incoming_title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let incoming_name = payload
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let incoming_status = payload
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let incoming_kind = payload
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let incoming_command = payload
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let incoming_output = payload
+        .get("output")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+
+    let Ok(mut guard) = tool_calls.lock() else {
+        return;
+    };
+
+    if let Some(existing) = guard.iter_mut().find(|tc| tc.tool_call_id == call_id) {
+        if let Some(t) = incoming_title {
+            if t != "Tool call" || existing.title.is_empty() {
+                existing.title = t.to_string();
+            }
+        }
+        if let Some(n) = incoming_name {
+            existing.name = Some(n.to_string());
+        }
+        if let Some(st) = incoming_status {
+            let existing_terminal = matches!(
+                existing.status.to_lowercase().as_str(),
+                "completed" | "failed" | "error" | "cancelled" | "canceled" | "killed" | "stopped"
+            );
+            let incoming_non_terminal =
+                matches!(st.to_lowercase().as_str(), "pending" | "in_progress" | "running");
+            if !(existing_terminal && incoming_non_terminal) {
+                existing.status = st.to_string();
+            }
+        }
+        if let Some(k) = incoming_kind {
+            existing.kind = Some(k.to_string());
+        }
+        if let Some(c) = incoming_command {
+            existing.command = Some(c.to_string());
+        }
+        if let Some(o) = incoming_output {
+            existing.output = Some(o.to_string());
+        }
+    } else {
+        guard.push(PersistedToolCall {
+            tool_call_id: call_id.to_string(),
+            title: incoming_title
+                .or(incoming_name)
+                .unwrap_or("Tool call")
+                .to_string(),
+            name: incoming_name.map(|s| s.to_string()),
+            status: incoming_status.unwrap_or("pending").to_string(),
+            kind: incoming_kind.map(|s| s.to_string()),
+            command: incoming_command.map(|s| s.to_string()),
+            output: incoming_output.map(|s| s.to_string()),
+            pruned: None,
+        });
     }
 }
 
@@ -813,6 +931,7 @@ pub async fn delegate_remote_task_with_context(
         sink,
         db,
         ctx.remote_delegations.clone(),
+        ctx.active_turns.clone(),
         &parent_session,
         &node,
         &remote_task_id,
@@ -862,6 +981,8 @@ async fn stream_remote_delegation_events(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
     tracker: Arc<RemoteDelegationTracker>,
+    active_turn: ActiveTurnEntry,
+    active_turn_guard: RemoteActiveTurnGuard,
     parent_session_id: String,
     child_session_id: String,
     title: String,
@@ -907,6 +1028,9 @@ async fn stream_remote_delegation_events(
                         let delta = payload.get("delta").and_then(|v| v.as_str()).unwrap_or("");
                         if !delta.is_empty() {
                             if kind == "thought" {
+                                if let Ok(mut thought) = active_turn.streaming_thought.lock() {
+                                    thought.push_str(delta);
+                                }
                                 if let Some(ref s) = sink {
                                     s.emit(
                                         "prompt-update",
@@ -919,6 +1043,9 @@ async fn stream_remote_delegation_events(
                                 }
                             } else {
                                 accumulated_text.push_str(delta);
+                                if let Ok(mut stream_text) = active_turn.streaming_text.lock() {
+                                    stream_text.push_str(delta);
+                                }
                                 if let Some(ref s) = sink {
                                     s.emit(
                                         "prompt-update",
@@ -933,6 +1060,7 @@ async fn stream_remote_delegation_events(
                         }
                     }
                     "worker:tool_call" => {
+                        upsert_live_tool_call(&active_turn.tool_calls, &payload);
                         if let Some(ref s) = sink {
                             s.emit(
                                 "prompt-update",
@@ -982,6 +1110,9 @@ async fn stream_remote_delegation_events(
                                     note.push_str(&format!("\n- Remote Working Dir: `{}`", rwd));
                                 }
                                 accumulated_text.push_str(&note);
+                                if let Ok(mut stream_text) = active_turn.streaming_text.lock() {
+                                    stream_text.push_str(&note);
+                                }
                                 if let Some(ref s) = sink {
                                     s.emit(
                                         "prompt-update",
@@ -995,28 +1126,6 @@ async fn stream_remote_delegation_events(
                             }
                         }
 
-                        if let Some(ref err) = finished_error {
-                            if let Some(ref s) = sink {
-                                s.emit(
-                                    "prompt-update",
-                                    json!({
-                                        "session_id": child_session_id,
-                                        "type": "error",
-                                        "message": err,
-                                    }),
-                                );
-                            }
-                        }
-
-                        if let Some(ref s) = sink {
-                            s.emit(
-                                "prompt-update",
-                                json!({
-                                    "session_id": child_session_id,
-                                    "type": "done",
-                                }),
-                            );
-                        }
                         break;
                     }
                     _ => {}
@@ -1030,28 +1139,20 @@ async fn stream_remote_delegation_events(
                         "Lost connection to peer '{}' events stream: {}",
                         node.name, e
                     );
-                    finished_error = Some(msg.clone());
-                    if let Some(ref s) = sink {
-                        s.emit(
-                            "prompt-update",
-                            json!({
-                                "session_id": child_session_id,
-                                "type": "error",
-                                "message": msg,
-                            }),
-                        );
-                        s.emit(
-                            "prompt-update",
-                            json!({
-                                "session_id": child_session_id,
-                                "type": "done",
-                            }),
-                        );
-                    }
+                    finished_error = Some(msg);
                 }
                 break;
             }
         }
+    }
+
+    let recorded_tool_calls = active_turn
+        .tool_calls
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !recorded_tool_calls.is_empty() {
+        service::persist_turn_tool_calls(&db, &child_session_id, &recorded_tool_calls).await;
     }
 
     if !accumulated_text.trim().is_empty() {
@@ -1063,6 +1164,33 @@ async fn stream_remote_delegation_events(
             None,
         )
         .await;
+    }
+
+    // Clear the live active turn before signaling completion so `getSessionLiveState`
+    // and `listActiveSessions` immediately reflect `isRunning: false`.
+    drop(active_turn_guard);
+
+    if let Some(ref err) = finished_error {
+        if let Some(ref s) = sink {
+            s.emit(
+                "prompt-update",
+                json!({
+                    "session_id": child_session_id,
+                    "type": "error",
+                    "message": err,
+                }),
+            );
+        }
+    }
+
+    if let Some(ref s) = sink {
+        s.emit(
+            "prompt-update",
+            json!({
+                "session_id": child_session_id,
+                "type": "stop",
+            }),
+        );
     }
 
     finish_delegation_guards(
@@ -1113,6 +1241,7 @@ async fn execute_remote_delegation(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
     tracker: Arc<RemoteDelegationTracker>,
+    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     parent_session: &crate::models::Session,
     node: &worker_nodes::WorkerNode,
     remote_task_id: &str,
@@ -1353,6 +1482,24 @@ async fn execute_remote_delegation(
     tracker.upsert(initial_snapshot.clone()).await;
     emit_remote_worker_update(&sink, &initial_snapshot);
 
+    let active_turn_entry = ActiveTurnEntry {
+        started_at_ms: Utc::now().timestamp_millis(),
+        streaming_text: Arc::new(StdMutex::new(String::new())),
+        streaming_thought: Arc::new(StdMutex::new(String::new())),
+        tool_calls: Arc::new(StdMutex::new(Vec::new())),
+        plan: Arc::new(StdMutex::new(Vec::new())),
+        subagents: Arc::new(StdMutex::new(Vec::new())),
+        compactions: Arc::new(StdMutex::new(Vec::new())),
+    };
+    let active_turn_guard = RemoteActiveTurnGuard {
+        active_turns: Arc::clone(&active_turns),
+        session_id: child_session.id.clone(),
+        streaming_text_ptr: Arc::as_ptr(&active_turn_entry.streaming_text),
+    };
+    if let Ok(mut active) = active_turns.lock() {
+        active.insert(child_session.id.clone(), active_turn_entry.clone());
+    }
+
     if input.detach {
         let session_id_ret = child_session.id.clone();
         let node_id_ret = node.id.clone();
@@ -1370,6 +1517,8 @@ async fn execute_remote_delegation(
                 sink,
                 db_bg,
                 tracker,
+                active_turn_entry,
+                active_turn_guard,
                 parent_session_id_bg,
                 child_session.id,
                 base_title,
@@ -1405,6 +1554,8 @@ async fn execute_remote_delegation(
         sink,
         db.clone(),
         tracker,
+        active_turn_entry,
+        active_turn_guard,
         parent_session.id.clone(),
         child_session.id,
         base_title,

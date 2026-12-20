@@ -915,24 +915,40 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
     assert_eq!(res.status, "running");
     assert!(!res.session_id.is_empty());
 
-    // Wait for background task to finish streaming and persist the assistant message
+    // Wait for background task to finish streaming, persist the assistant message,
+    // and emit the canonical prompt-update "stop" event.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let msgs = service::list_messages_for_session(&db, res.session_id.clone())
-            .await
-            .unwrap();
-        if msgs.len() >= 2 {
-            assert_eq!(msgs[1].role, "assistant");
-            assert!(msgs[1].content.contains("Remote delegation complete!"));
-            assert!(msgs[1].content.contains("remote-sess-keep-42"));
+        let has_stop = sink.events.lock().unwrap().iter().any(|(name, payload)| {
+            name == "prompt-update"
+                && payload.get("session_id").and_then(|v| v.as_str()) == Some(res.session_id.as_str())
+                && payload.get("type").and_then(|v| v.as_str()) == Some("stop")
+        });
+        if has_stop {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "Timed out waiting for background remote delegation to persist assistant message"
+            "Timed out waiting for background remote delegation to emit prompt-update stop"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+
+    // By the time "stop" is emitted, the assistant message must already be persisted
+    // and live state must be cleared.
+    let msgs = service::list_messages_for_session(&db, res.session_id.clone())
+        .await
+        .unwrap();
+    assert!(msgs.len() >= 2);
+    assert_eq!(msgs[1].role, "assistant");
+    assert!(msgs[1].content.contains("Remote delegation complete!"));
+    assert!(msgs[1].content.contains("remote-sess-keep-42"));
+    assert!(
+        service::get_session_live_state(&acp, res.session_id.clone())
+            .await
+            .is_none(),
+        "Live state should be cleared once prompt-update stop is emitted"
+    );
 
     let events = sink.events.lock().unwrap();
     assert!(events.iter().any(|(name, payload)| {
@@ -943,6 +959,347 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
     assert!(events.iter().any(|(name, payload)| {
         name == "prompt-update"
             && payload.get("session_id").and_then(|v| v.as_str()) == Some(res.session_id.as_str())
-            && payload.get("type").and_then(|v| v.as_str()) == Some("done")
+            && payload.get("type").and_then(|v| v.as_str()) == Some("stop")
     }));
+}
+
+#[tokio::test]
+async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before_stop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Notify;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer_url = format!("http://127.0.0.1:{}", port);
+
+    let (ws_tx, _) = tokio::sync::broadcast::channel::<String>(32);
+    let release_finish = Arc::new(Notify::new());
+    let release_finish_srv = Arc::clone(&release_finish);
+    let ws_tx_srv = ws_tx.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let ws_tx = ws_tx_srv.clone();
+            let release_finish = Arc::clone(&release_finish_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let raw = &buf[..n];
+                let header_end = raw
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|p| p + 4)
+                    .unwrap_or(n);
+                let headers_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let req_line = headers_str.lines().next().unwrap_or("");
+                let body_bytes = &raw[header_end..];
+
+                if req_line.starts_with("GET /api/events") {
+                    let ws_key = headers_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.eq_ignore_ascii_case("sec-websocket-key") {
+                                Some(v.trim().to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_default();
+                    let accept =
+                        tokio_tungstenite::tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
+                    let resp = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                        accept
+                    );
+                    if stream.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                        stream,
+                        tokio_tungstenite::tungstenite::protocol::Role::Server,
+                        None,
+                    )
+                    .await;
+                    let mut rx = ws_tx.subscribe();
+                    while let Ok(msg) = rx.recv().await {
+                        if ws
+                            .send(tokio_tungstenite::tungstenite::Message::Text(msg.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                } else if req_line.starts_with("GET /api/health") {
+                    let body = json!({ "status": "ok" }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if req_line.starts_with("GET /api/worker/info") {
+                    let body = json!({
+                        "environmentId": "env-live-1",
+                        "capabilities": ["rust"]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if req_line.starts_with("POST /api/auth/ws-ticket") {
+                    let body = json!({ "ticket": "hwt_live_ticket" }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if req_line.starts_with("POST /api/worker/tasks") {
+                    let spec: RemoteTaskSpec = serde_json::from_slice(body_bytes).unwrap();
+                    let rtid = spec.remote_task_id.clone();
+                    let resp_body = json!({
+                        "remoteTaskId": rtid,
+                        "status": "accepted"
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+
+                    let ws_tx_bg = ws_tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        let _ = ws_tx_bg.send(
+                            json!({
+                                "event": "worker:chunk",
+                                "payload": {
+                                    "remoteTaskId": rtid,
+                                    "kind": "thought",
+                                    "delta": "Checking tests..."
+                                }
+                            })
+                            .to_string(),
+                        );
+                        let _ = ws_tx_bg.send(
+                            json!({
+                                "event": "worker:tool_call",
+                                "payload": {
+                                    "remoteTaskId": rtid,
+                                    "toolCallId": "tc-1",
+                                    "title": "Run cargo test",
+                                    "name": "run_command",
+                                    "status": "running",
+                                    "kind": "execute",
+                                    "command": "cargo test"
+                                }
+                            })
+                            .to_string(),
+                        );
+                        let _ = ws_tx_bg.send(
+                            json!({
+                                "event": "worker:tool_call",
+                                "payload": {
+                                    "remoteTaskId": rtid,
+                                    "toolCallId": "tc-1",
+                                    "title": "Run cargo test",
+                                    "name": "run_command",
+                                    "status": "completed",
+                                    "kind": "execute",
+                                    "command": "cargo test",
+                                    "output": "10 passed"
+                                }
+                            })
+                            .to_string(),
+                        );
+                        let _ = ws_tx_bg.send(
+                            json!({
+                                "event": "worker:chunk",
+                                "payload": {
+                                    "remoteTaskId": rtid,
+                                    "kind": "text",
+                                    "delta": "All 10 tests passed."
+                                }
+                            })
+                            .to_string(),
+                        );
+                        release_finish.notified().await;
+                        let _ = ws_tx_bg.send(
+                            json!({
+                                "event": "worker:finished",
+                                "payload": {
+                                    "remoteTaskId": rtid,
+                                    "status": "completed",
+                                    "error": null,
+                                    "durationMs": 50
+                                }
+                            })
+                            .to_string(),
+                        );
+                    });
+                }
+            });
+        }
+    });
+
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let sink = Arc::new(RecordingEventSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+
+    let project = service::create_project(
+        &db,
+        "Live Hydration Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let parent = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Parent".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let node = create_worker_node(
+        &db,
+        &acp.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Linux Worker".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: peer_url,
+            auth_token: Some("tok-live-123".to_string()),
+            pairing_code: None,
+            device_id: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".to_string(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    upsert_project_node_mapping(
+        &db,
+        UpsertProjectNodeMappingInput {
+            project_id: project.id.clone(),
+            node_id: node.id.clone(),
+            remote_working_dir: "/srv/live-repo".to_string(),
+            sync_strategy: SYNC_STRATEGY_NONE.to_string(),
+            remote_agent_connection_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let res = delegate_remote_task(
+        Some(sink_dyn),
+        &db,
+        &acp,
+        DelegateRemoteTaskInput {
+            parent_session_id: parent.id.clone(),
+            target_node_id: node.id.clone(),
+            prompt: "Run tests".to_string(),
+            title: Some("Run tests".to_string()),
+            agent_connection_id: None,
+            use_worktree: false,
+            keep_alive: false,
+            auto_approve: true,
+            config_options: HashMap::new(),
+            detach: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Wait until mid-flight chunks and tool calls have been ingested into live state.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(live) = service::get_session_live_state(&acp, res.session_id.clone()).await {
+            if live.is_running
+                && live.streaming_text == "All 10 tests passed."
+                && live.streaming_thought == "Checking tests..."
+                && live.tool_calls.len() == 1
+                && live.tool_calls[0].status == "completed"
+            {
+                assert_eq!(live.tool_calls[0].tool_call_id, "tc-1");
+                assert_eq!(live.tool_calls[0].command.as_deref(), Some("cargo test"));
+                assert_eq!(live.tool_calls[0].output.as_deref(), Some("10 passed"));
+                break;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Timed out waiting for mid-flight remote live state hydration"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Release worker:finished and wait for prompt-update "stop".
+    release_finish.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let has_stop = sink.events.lock().unwrap().iter().any(|(name, payload)| {
+            name == "prompt-update"
+                && payload.get("session_id").and_then(|v| v.as_str()) == Some(res.session_id.as_str())
+                && payload.get("type").and_then(|v| v.as_str()) == Some("stop")
+        });
+        if has_stop {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Timed out waiting for prompt-update stop"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Immediately after "stop", live state must be cleared and both tool + assistant messages persisted.
+    assert!(
+        service::get_session_live_state(&acp, res.session_id.clone())
+            .await
+            .is_none()
+    );
+    let msgs = service::list_messages_for_session(&db, res.session_id.clone())
+        .await
+        .unwrap();
+    assert!(
+        msgs.iter()
+            .any(|m| m.role == "tool" && m.content.contains("tc-1")),
+        "Expected persisted tool call message before stop; msgs={:?}",
+        msgs
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.role == "assistant" && m.content == "All 10 tests passed."),
+        "Expected persisted assistant message before stop; msgs={:?}",
+        msgs
+    );
 }

@@ -6867,4 +6867,89 @@ describe("SessionView", () => {
       expect(await screen.findByText("diagram.png")).toBeInTheDocument();
     });
   });
+
+  it("clears Responding state and live tool calls on prompt-update stop and legacy done events", async () => {
+    let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "prompt-update") {
+        promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+      }
+      return () => {};
+    });
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-user-remote",
+        session_id: "s1",
+        role: "user",
+        content: "Run cargo test",
+        created_at: "2026-12-20T14:00:00Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await screen.findByText("Run cargo test");
+
+    // Stream remote worker tool call + response delta
+    act(() => {
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "toolCall",
+          toolCallId: "remote-tc-1",
+          title: "Run service_and_updater_tests",
+          name: "run_command",
+          status: "completed",
+          kind: "execute",
+        },
+      });
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "delta",
+          delta: "10 passed; 0 failed",
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Responding…/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Run service_and_updater_tests/),
+    ).toBeInTheDocument();
+
+    // Legacy "done" event also clears Responding state and live tool calls cleanly
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-user-remote",
+        session_id: "s1",
+        role: "user",
+        content: "Run cargo test",
+        created_at: "2026-12-20T14:00:00Z",
+      },
+      {
+        id: "m-asst-remote",
+        session_id: "s1",
+        role: "assistant",
+        content: "10 passed; 0 failed",
+        created_at: "2026-12-20T14:00:25Z",
+      },
+    ]);
+
+    act(() => {
+      promptUpdateHandler?.({
+        payload: {
+          session_id: "s1",
+          type: "done",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Responding…/)).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText(/Run service_and_updater_tests/),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText("10 passed; 0 failed")).toBeInTheDocument();
+  });
 });

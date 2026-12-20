@@ -461,6 +461,7 @@ interface PromptUpdatePayload {
     | "usage"
     | "compactionUpdate"
     | "stop"
+    | "done"
     | "error";
   delta?: string;
   commands?: AvailableCommand[];
@@ -1894,7 +1895,7 @@ export default function SessionView({
             setPendingQueuePaused(session.id, true);
           }
         }
-      } else if (event.payload.type === "stop") {
+      } else if (event.payload.type === "stop" || event.payload.type === "done") {
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null) {
           const now = Date.now();

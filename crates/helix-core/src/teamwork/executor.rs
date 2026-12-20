@@ -805,7 +805,7 @@ pub async fn bridge_peer_worker_event(
                     "prompt-update",
                     json!({
                         "session_id": child_session_id,
-                        "type": "done",
+                        "type": "stop",
                     }),
                 );
             }
