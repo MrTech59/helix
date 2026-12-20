@@ -1605,6 +1605,21 @@ function App() {
     return updated;
   };
 
+  const handleMoveSessionToProject = async (
+    session: Session,
+    projectId: string | null,
+  ) => {
+    if ((session.project_id ?? null) === projectId) return;
+    const applyDefaultAgent = ephemeralQuickChatIds.includes(session.id);
+    try {
+      await handleChangeSessionProject(session.id, projectId, {
+        applyDefaultAgent,
+      });
+    } catch (err) {
+      console.error("Failed to move chat to project:", err);
+    }
+  };
+
   const handleQuickCreateSession = async (projectId: string) => {
     writeLastNewChatProjectId(projectId);
     await runGuardedSessionCreate(async () => {
@@ -2108,6 +2123,7 @@ function App() {
         const updated = await updateSessionTitle(sess.id, newTitle);
         handleSessionUpdated(updated);
       }}
+      onMoveSessionToProject={handleMoveSessionToProject}
       onOpenAgents={() => {
         closeSidebarOnMobile();
         openSettings("agents");
@@ -2931,12 +2947,18 @@ function App() {
           projects={projects}
           sessionsByProject={sessionsByProject}
           standaloneSessions={visibleStandaloneSessions}
+          activeSession={
+            openSessions.find(
+              (s) => s.id === focusedSessionId && !s.parent_session_id,
+            ) ?? null
+          }
           onSelectProject={(id) => {
             setSelectedProjectId(id);
             setFocusedSessionId(null);
             refreshProjectSessions(id);
           }}
           onSelectSession={(sess) => openSession(sess, "focus")}
+          onMoveSessionToProject={handleMoveSessionToProject}
           onNewQuickChat={handleCreateStandaloneSession}
           onOpenAgents={() => openSettings("agents")}
           onOpenBackends={() => setShowBackends(true)}

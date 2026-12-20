@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar, { formatRelativeTime } from "./ProjectSidebar";
 import type { AgentConnection, Project, Session } from "../types";
@@ -1231,5 +1231,203 @@ describe("ProjectSidebar", () => {
     expect(
       screen.queryByRole("button", { name: /Collapse all|Expand all/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("supports dragging quick chats to projects, chats between projects, and project chats to Quick Chats", async () => {
+    const user = userEvent.setup();
+    const onMoveSessionToProject = vi.fn();
+    const projects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "p2",
+        name: "Beta",
+        description: "Second project",
+        instructions: "",
+        working_dir: "C:\\beta",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const quickChat: Session = {
+      id: "sq1",
+      project_id: null,
+      title: "Quick Note",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const { container } = render(
+      <ProjectSidebar
+        projects={projects}
+        sessionsByProject={{ p1: sampleSessions.p1, p2: [] }}
+        standaloneSessions={[quickChat]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onMoveSessionToProject={onMoveSessionToProject}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Expand Quick Chats and Alpha
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+
+    const quickRow = container.querySelector('[data-session-id="sq1"]')!;
+    const alphaRow = container.querySelector('[data-session-id="s1"]')!;
+    const alphaDropZone = screen.getByTestId("drop-zone-project-p1");
+    const betaDropZone = screen.getByTestId("drop-zone-project-p2");
+    const quickDropZone = screen.getByTestId("drop-zone-quick-chats");
+
+    expect(quickRow).toHaveAttribute("draggable", "true");
+    expect(alphaRow).toHaveAttribute("draggable", "true");
+
+    // 1. Drag Quick Chat -> Project Beta
+    fireEvent.dragStart(quickRow, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+    fireEvent.dragOver(betaDropZone, {
+      dataTransfer: { dropEffect: "" },
+    });
+    expect(screen.getByText("Move here")).toBeInTheDocument();
+    fireEvent.drop(betaDropZone);
+    expect(onMoveSessionToProject).toHaveBeenCalledWith(quickChat, "p2");
+
+    // 2. Drag Project Alpha chat -> Project Alpha (no-op)
+    onMoveSessionToProject.mockClear();
+    fireEvent.dragStart(alphaRow, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+    fireEvent.dragOver(alphaDropZone, {
+      dataTransfer: { dropEffect: "" },
+    });
+    expect(screen.queryByText("Move here")).not.toBeInTheDocument();
+    fireEvent.drop(alphaDropZone);
+    expect(onMoveSessionToProject).not.toHaveBeenCalled();
+
+    // 3. Drag Project Alpha chat -> Project Beta
+    fireEvent.dragStart(alphaRow, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+    fireEvent.dragOver(betaDropZone, {
+      dataTransfer: { dropEffect: "" },
+    });
+    fireEvent.drop(betaDropZone);
+    expect(onMoveSessionToProject).toHaveBeenCalledWith(
+      sampleSessions.p1[0],
+      "p2",
+    );
+
+    // 4. Drag Project Alpha chat -> Quick Chats
+    onMoveSessionToProject.mockClear();
+    fireEvent.dragStart(alphaRow, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+    fireEvent.dragOver(quickDropZone, {
+      dataTransfer: { dropEffect: "" },
+    });
+    expect(screen.getByText("Move here")).toBeInTheDocument();
+    fireEvent.drop(quickDropZone);
+    expect(onMoveSessionToProject).toHaveBeenCalledWith(
+      sampleSessions.p1[0],
+      null,
+    );
+  });
+
+  it("opens right-click context menu on sidebar chats to move between projects and Quick Chats", async () => {
+    const user = userEvent.setup();
+    const onMoveSessionToProject = vi.fn();
+    const projects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "p2",
+        name: "Beta",
+        description: "Second project",
+        instructions: "",
+        working_dir: "C:\\beta",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const { container } = render(
+      <ProjectSidebar
+        projects={projects}
+        sessionsByProject={{ p1: sampleSessions.p1, p2: [] }}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onMoveSessionToProject={onMoveSessionToProject}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+    const alphaRow = container.querySelector('[data-session-id="s1"]')!;
+    fireEvent.contextMenu(alphaRow, { clientX: 120, clientY: 140 });
+
+    const menu = screen.getByRole("menu", {
+      name: "Chat actions for Chat Alpha",
+    });
+    expect(menu).toBeInTheDocument();
+
+    // Current project (Alpha) is disabled; Beta and Quick Chats are enabled
+    const alphaMenuItem = screen.getByRole("menuitem", { name: /Alpha/i });
+    const betaMenuItem = screen.getByRole("menuitem", { name: /Beta/i });
+    const quickMenuItem = screen.getByRole("menuitem", {
+      name: /Quick Chats/i,
+    });
+    expect(alphaMenuItem).toBeDisabled();
+    expect(betaMenuItem).toBeEnabled();
+    expect(quickMenuItem).toBeEnabled();
+
+    await user.click(betaMenuItem);
+    expect(onMoveSessionToProject).toHaveBeenCalledWith(
+      sampleSessions.p1[0],
+      "p2",
+    );
+    expect(
+      screen.queryByRole("menu", { name: "Chat actions for Chat Alpha" }),
+    ).not.toBeInTheDocument();
+
+    // Re-open context menu and move to Quick Chats
+    onMoveSessionToProject.mockClear();
+    fireEvent.contextMenu(alphaRow, { clientX: 120, clientY: 140 });
+    await user.click(screen.getByRole("menuitem", { name: /Quick Chats/i }));
+    expect(onMoveSessionToProject).toHaveBeenCalledWith(
+      sampleSessions.p1[0],
+      null,
+    );
   });
 });

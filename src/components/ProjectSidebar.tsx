@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BarChart3,
   Brain,
@@ -8,11 +9,13 @@ import {
   Clock,
   Columns2,
   FoldVertical,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   GitBranch,
   Layers,
   Loader2,
+  MessageSquare,
   Moon,
   Pencil,
   Pin,
@@ -53,6 +56,8 @@ type SidebarViewMode = "grouped" | "recent";
 const DEFAULT_SECTION_CAP = 5;
 const EXPANDED_PROJECTS_STORAGE_KEY = "helix_sidebar_expanded_projects";
 const QUICK_CHATS_EXPANDED_STORAGE_KEY = "helix_sidebar_quick_chats_expanded";
+const SESSION_DRAG_MIME = "application/x-helix-session-id";
+const DRAG_HOVER_EXPAND_MS = 450;
 
 const MONOGRAM_PALETTE = [
   "bg-rose-500/20 text-rose-400 border-rose-500/30",
@@ -120,6 +125,10 @@ interface ProjectSidebarProps {
   onDeleteSession: (session: Session) => void;
   onOpenSession: (session: Session, mode: "focus" | "tile") => void;
   onRenameSession: (session: Session, newTitle: string) => void;
+  onMoveSessionToProject?: (
+    session: Session,
+    projectId: string | null,
+  ) => Promise<void> | void;
   onOpenAgents?: () => void;
   onOpenBackends: () => void;
   onOpenMcpServers?: () => void;
@@ -151,6 +160,7 @@ export default function ProjectSidebar({
   onDeleteSession,
   onOpenSession,
   onRenameSession,
+  onMoveSessionToProject,
   onOpenBackends,
   onOpenMcpServers,
   onOpenMemory,
@@ -222,6 +232,20 @@ export default function ProjectSidebar({
   const [showAllBySection, setShowAllBySection] = useState<
     Record<string, boolean>
   >({});
+  const [draggingSessionId, setDraggingSessionId] = useState<string | null>(
+    null,
+  );
+  const [dragOverTarget, setDragOverTarget] = useState<
+    { type: "project"; projectId: string } | { type: "quick" } | null
+  >(null);
+  const hoverExpandTimerRef = useRef<number | null>(null);
+  const hoverExpandKeyRef = useRef<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    session: Session;
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     localStorage.setItem("helix_sidebar_view", viewMode);
@@ -271,6 +295,131 @@ export default function ProjectSidebar({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [statusMenuOpen]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        contextMenuRef.current &&
+        !contextMenuRef.current.contains(event.target as Node)
+      ) {
+        setContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setContextMenu(null);
+      }
+    };
+    const handleScroll = (event: Event) => {
+      if (
+        contextMenuRef.current &&
+        event.target instanceof Node &&
+        contextMenuRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverExpandTimerRef.current !== null) {
+        window.clearTimeout(hoverExpandTimerRef.current);
+      }
+    };
+  }, []);
+
+  const allSessionsById = useMemo(() => {
+    const map = new Map<string, Session>();
+    for (const s of standaloneSessions) {
+      map.set(s.id, s);
+    }
+    for (const project of projects) {
+      for (const s of sessionsByProject[project.id] ?? []) {
+        map.set(s.id, s);
+      }
+    }
+    return map;
+  }, [standaloneSessions, projects, sessionsByProject]);
+
+  const draggingSession = draggingSessionId
+    ? (allSessionsById.get(draggingSessionId) ?? null)
+    : null;
+
+  const clearHoverExpandTimer = () => {
+    if (hoverExpandTimerRef.current !== null) {
+      window.clearTimeout(hoverExpandTimerRef.current);
+      hoverExpandTimerRef.current = null;
+    }
+    hoverExpandKeyRef.current = null;
+  };
+
+  const scheduleHoverExpand = (key: string, expand: () => void) => {
+    if (hoverExpandKeyRef.current === key) return;
+    clearHoverExpandTimer();
+    hoverExpandKeyRef.current = key;
+    hoverExpandTimerRef.current = window.setTimeout(() => {
+      hoverExpandTimerRef.current = null;
+      hoverExpandKeyRef.current = null;
+      expand();
+    }, DRAG_HOVER_EXPAND_MS);
+  };
+
+  const clearDragState = () => {
+    clearHoverExpandTimer();
+    setDraggingSessionId(null);
+    setDragOverTarget(null);
+  };
+
+  const resolveDraggedSession = (
+    e?: React.DragEvent,
+  ): Session | null => {
+    if (draggingSession) return draggingSession;
+    const rawId = e?.dataTransfer?.getData(SESSION_DRAG_MIME);
+    if (rawId) {
+      return allSessionsById.get(rawId) ?? null;
+    }
+    return null;
+  };
+
+  const canMoveSessionToTarget = (
+    session: Session | null,
+    targetProjectId: string | null,
+  ): session is Session => {
+    if (!session || !onMoveSessionToProject) return false;
+    if (session.parent_session_id) return false;
+    return (session.project_id ?? null) !== targetProjectId;
+  };
+
+  const handleDropOnTarget = (
+    e: React.DragEvent,
+    targetProjectId: string | null,
+  ) => {
+    const session = resolveDraggedSession(e);
+    if (!canMoveSessionToTarget(session, targetProjectId)) {
+      clearDragState();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    clearDragState();
+    if (targetProjectId === null) {
+      setQuickChatsExpanded(true);
+    } else {
+      setExpandedProjects((prev) => ({ ...prev, [targetProjectId]: true }));
+    }
+    void onMoveSessionToProject?.(session, targetProjectId);
+  };
 
   const togglePin = (sessionId: string) => {
     setPinnedIds((prev) =>
@@ -538,10 +687,50 @@ export default function ProjectSidebar({
     const agentName = resolveAgentName(session, project);
     const relativeTime = formatRelativeTime(session.updated_at);
     const scopeBadge = project ? projectMonogram(project.name) : null;
+    const isTopLevelSession = !isNestedChild(session);
+    const isDraggable =
+      Boolean(onMoveSessionToProject) &&
+      renamingSessionId !== session.id &&
+      isTopLevelSession;
+    const isDragging = draggingSessionId === session.id;
 
     return (
       <div
         key={`${options?.keyPrefix ?? ""}${session.id}`}
+        draggable={isDraggable}
+        data-session-id={session.id}
+        onDragStart={(e) => {
+          if (!isDraggable) {
+            e.preventDefault();
+            return;
+          }
+          setContextMenu(null);
+          setDraggingSessionId(session.id);
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData(SESSION_DRAG_MIME, session.id);
+            e.dataTransfer.setData("text/plain", session.title);
+          }
+        }}
+        onDragEnd={() => {
+          clearDragState();
+        }}
+        onContextMenu={(e) => {
+          if (renamingSessionId === session.id || !isTopLevelSession) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const menuWidth = 224;
+          const menuHeight = 280;
+          const x = Math.min(
+            e.clientX,
+            Math.max(8, window.innerWidth - menuWidth - 8),
+          );
+          const y = Math.min(
+            e.clientY,
+            Math.max(8, window.innerHeight - menuHeight - 8),
+          );
+          setContextMenu({ session, x, y });
+        }}
         onClick={() => {
           if (renamingSessionId !== session.id) {
             onOpenSession(session, "focus");
@@ -550,6 +739,7 @@ export default function ProjectSidebar({
         className={cn(
           "group relative rounded-lg px-2.5 py-1.5 transition-colors border-l-2",
           renamingSessionId !== session.id && "cursor-pointer",
+          isDragging && "opacity-50",
           isFocused
             ? "bg-primary/10 border-l-primary text-foreground"
             : isOpen
@@ -1215,7 +1405,43 @@ export default function ProjectSidebar({
         ) : (
           <>
             {(!isFiltering || filteredStandalone.length > 0) && (
-              <div className="space-y-1 pb-2 border-b border-border/50">
+              <div
+                data-testid="drop-zone-quick-chats"
+                onDragOver={(e) => {
+                  const session = resolveDraggedSession(e);
+                  if (!canMoveSessionToTarget(session, null)) return;
+                  e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                  if (dragOverTarget?.type !== "quick") {
+                    setDragOverTarget({ type: "quick" });
+                  }
+                  if (!isFiltering && !quickChatsExpanded) {
+                    scheduleHoverExpand("quick", () =>
+                      setQuickChatsExpanded(true),
+                    );
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (
+                    e.relatedTarget instanceof Node &&
+                    e.currentTarget.contains(e.relatedTarget)
+                  ) {
+                    return;
+                  }
+                  if (dragOverTarget?.type === "quick") {
+                    setDragOverTarget(null);
+                  }
+                  if (hoverExpandKeyRef.current === "quick") {
+                    clearHoverExpandTimer();
+                  }
+                }}
+                onDrop={(e) => handleDropOnTarget(e, null)}
+                className={cn(
+                  "space-y-1 pb-2 border-b border-border/50 rounded-lg transition-colors",
+                  dragOverTarget?.type === "quick" &&
+                    "ring-2 ring-primary/60 bg-primary/10 px-1 py-1",
+                )}
+              >
                 <button
                   type="button"
                   aria-label="Toggle Quick Chats"
@@ -1230,10 +1456,16 @@ export default function ProjectSidebar({
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Quick Chats
                   </span>
-                  {filteredStandalone.length > 0 && (
-                    <span className="ml-auto text-[10px] text-muted-foreground/75 tabular-nums">
-                      {filteredStandalone.length}
+                  {dragOverTarget?.type === "quick" ? (
+                    <span className="ml-auto text-[10px] font-medium text-primary px-1.5 py-0.5 rounded bg-primary/15">
+                      Move here
                     </span>
+                  ) : (
+                    filteredStandalone.length > 0 && (
+                      <span className="ml-auto text-[10px] text-muted-foreground/75 tabular-nums">
+                        {filteredStandalone.length}
+                      </span>
+                    )
                   )}
                 </button>
                 {(isFiltering || quickChatsExpanded) &&
@@ -1340,8 +1572,57 @@ export default function ProjectSidebar({
                     ? sessions
                     : sessions.slice(0, DEFAULT_SECTION_CAP);
 
+                const isDropTarget =
+                  dragOverTarget?.type === "project" &&
+                  dragOverTarget.projectId === project.id;
+
                 return (
-                  <div key={project.id} className="space-y-1">
+                  <div
+                    key={project.id}
+                    data-testid={`drop-zone-project-${project.id}`}
+                    onDragOver={(e) => {
+                      const session = resolveDraggedSession(e);
+                      if (!canMoveSessionToTarget(session, project.id)) return;
+                      e.preventDefault();
+                      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                      if (!isDropTarget) {
+                        setDragOverTarget({
+                          type: "project",
+                          projectId: project.id,
+                        });
+                      }
+                      if (!isExpanded) {
+                        scheduleHoverExpand(`project:${project.id}`, () =>
+                          setExpandedProjects((prev) => ({
+                            ...prev,
+                            [project.id]: true,
+                          })),
+                        );
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (
+                        e.relatedTarget instanceof Node &&
+                        e.currentTarget.contains(e.relatedTarget)
+                      ) {
+                        return;
+                      }
+                      if (isDropTarget) {
+                        setDragOverTarget(null);
+                      }
+                      if (
+                        hoverExpandKeyRef.current === `project:${project.id}`
+                      ) {
+                        clearHoverExpandTimer();
+                      }
+                    }}
+                    onDrop={(e) => handleDropOnTarget(e, project.id)}
+                    className={cn(
+                      "space-y-1 rounded-lg transition-colors",
+                      isDropTarget &&
+                        "ring-2 ring-primary/60 bg-primary/10 p-0.5",
+                    )}
+                  >
                     <div
                       className={cn(
                         "group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors",
@@ -1379,16 +1660,22 @@ export default function ProjectSidebar({
                           {project.name}
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`New chat in ${project.name}`}
-                        title={`New chat in ${project.name}`}
-                        disabled={isCreatingSession}
-                        onClick={() => onCreateSession(project.id)}
-                        className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
+                      {isDropTarget ? (
+                        <span className="text-[10px] font-medium text-primary px-1.5 py-0.5 rounded bg-primary/15 shrink-0">
+                          Move here
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`New chat in ${project.name}`}
+                          title={`New chat in ${project.name}`}
+                          disabled={isCreatingSession}
+                          onClick={() => onCreateSession(project.id)}
+                          className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
 
                     {isExpanded && (
@@ -1557,6 +1844,156 @@ export default function ProjectSidebar({
           onClose={() => setShowRemoteDirPicker(false)}
         />
       )}
+      {contextMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={contextMenuRef}
+            role="menu"
+            aria-label={`Chat actions for ${contextMenu.session.title}`}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="fixed z-[80] w-56 rounded-lg border border-border bg-popover p-1 shadow-xl text-popover-foreground text-xs"
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {onMoveSessionToProject && (
+              <>
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                  <FolderInput className="h-3 w-3 shrink-0" />
+                  <span>Move to project</span>
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-0.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={contextMenu.session.project_id === null}
+                    onClick={() => {
+                      const targetSession = contextMenu.session;
+                      setContextMenu(null);
+                      setQuickChatsExpanded(true);
+                      void onMoveSessionToProject(targetSession, null);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+                      contextMenu.session.project_id === null
+                        ? "text-muted-foreground/60 cursor-default"
+                        : "hover:bg-accent hover:text-accent-foreground cursor-pointer",
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <span className="truncate">Quick Chats</span>
+                    </span>
+                    {contextMenu.session.project_id === null && (
+                      <Check className="h-3 w-3 text-primary shrink-0" />
+                    )}
+                  </button>
+                  {projects.map((proj) => {
+                    const isCurrent = contextMenu.session.project_id === proj.id;
+                    const badge = projectMonogram(proj.name);
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={isCurrent}
+                        onClick={() => {
+                          const targetSession = contextMenu.session;
+                          setContextMenu(null);
+                          setExpandedProjects((prev) => ({
+                            ...prev,
+                            [proj.id]: true,
+                          }));
+                          void onMoveSessionToProject(targetSession, proj.id);
+                        }}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+                          isCurrent
+                            ? "text-muted-foreground/60 cursor-default"
+                            : "hover:bg-accent hover:text-accent-foreground cursor-pointer",
+                        )}
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <span
+                            className={cn(
+                              "h-3.5 w-3.5 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                              badge.colorClass,
+                            )}
+                          >
+                            {badge.initials}
+                          </span>
+                          <span className="truncate">{proj.name}</span>
+                        </span>
+                        {isCurrent && (
+                          <Check className="h-3 w-3 text-primary shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="my-1 border-t border-border/70" />
+              </>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const sid = contextMenu.session.id;
+                setContextMenu(null);
+                togglePin(sid);
+              }}
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+            >
+              <Pin className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>
+                {pinnedSet.has(contextMenu.session.id)
+                  ? "Unpin chat"
+                  : "Pin chat"}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetSession = contextMenu.session;
+                setContextMenu(null);
+                setRenamingSessionId(targetSession.id);
+                setDraftSessionTitle(targetSession.title);
+              }}
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>Rename chat</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetSession = contextMenu.session;
+                setContextMenu(null);
+                onOpenSession(targetSession, "tile");
+              }}
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+            >
+              <Columns2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>Open in side-by-side tile</span>
+            </button>
+            <div className="my-1 border-t border-border/70" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetSession = contextMenu.session;
+                setContextMenu(null);
+                onDeleteSession(targetSession);
+              }}
+              className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-destructive hover:bg-destructive/15 transition-colors cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Delete chat</span>
+            </button>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

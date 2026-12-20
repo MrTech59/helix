@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Bot,
+  FolderInput,
   FolderKanban,
   MessageSquare,
   Palette,
@@ -29,8 +31,13 @@ interface CommandPaletteProps {
   projects: Project[];
   sessionsByProject: Record<string, Session[]>;
   standaloneSessions: Session[];
+  activeSession?: Session | null;
   onSelectProject: (projectId: string) => void;
   onSelectSession: (session: Session) => void;
+  onMoveSessionToProject?: (
+    session: Session,
+    projectId: string | null,
+  ) => Promise<void> | void;
   onNewQuickChat: () => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
@@ -48,10 +55,16 @@ interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  group: "Actions" | "Projects" | "Quick Chats" | "Project Chats" | "Appearance";
+  group:
+    | "Actions"
+    | "Projects"
+    | "Quick Chats"
+    | "Project Chats"
+    | "Appearance"
+    | "Move to";
   label: string;
   subtitle?: string;
-  icon: "action" | "project" | "chat" | "theme";
+  icon: "action" | "project" | "chat" | "theme" | "move";
   keywords?: string[];
   onSelect: () => void;
 }
@@ -60,8 +73,10 @@ export default function CommandPalette({
   projects,
   sessionsByProject,
   standaloneSessions,
+  activeSession,
   onSelectProject,
   onSelectSession,
+  onMoveSessionToProject,
   onNewQuickChat,
   onOpenAgents,
   onOpenBackends,
@@ -77,9 +92,80 @@ export default function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [mode, setMode] = useState<"default" | "move-session">("default");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const canMoveActiveSession = Boolean(
+    activeSession && !activeSession.parent_session_id && onMoveSessionToProject,
+  );
 
   const items = useMemo<PaletteItem[]>(() => {
+    if (mode === "move-session" && activeSession && onMoveSessionToProject) {
+      const destinations: PaletteItem[] = [];
+      if (activeSession.project_id !== null) {
+        destinations.push({
+          id: "move-to-quick-chats",
+          group: "Move to",
+          label: "Quick Chats",
+          subtitle: "Detach from project",
+          icon: "chat",
+          keywords: ["quick", "standalone", "detach", "no project"],
+          onSelect: () => {
+            void onMoveSessionToProject(activeSession, null);
+            onClose();
+          },
+        });
+      }
+      for (const project of projects) {
+        if (project.id === activeSession.project_id) continue;
+        destinations.push({
+          id: `move-to-project-${project.id}`,
+          group: "Move to",
+          label: project.name,
+          subtitle: project.working_dir || project.description || undefined,
+          icon: "project",
+          keywords: ["project", "folder", project.name.toLowerCase()],
+          onSelect: () => {
+            void onMoveSessionToProject(activeSession, project.id);
+            onClose();
+          },
+        });
+      }
+      const q = query.trim().toLowerCase();
+      if (!q) return destinations;
+      return destinations.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          (item.subtitle?.toLowerCase().includes(q) ?? false) ||
+          (item.keywords ?? []).some((keyword) => keyword.includes(q)),
+      );
+    }
+
     const list: PaletteItem[] = [
+      ...(canMoveActiveSession && activeSession
+        ? [
+            {
+              id: "action-move-session",
+              group: "Actions" as const,
+              label: "Move current chat to project...",
+              subtitle: activeSession.title,
+              icon: "move" as const,
+              keywords: [
+                "move",
+                "project",
+                "folder",
+                "quick chat",
+                "transfer",
+                "change project",
+              ],
+              onSelect: () => {
+                setMode("move-session");
+                setQuery("");
+                setActiveIndex(0);
+              },
+            },
+          ]
+        : []),
       {
         id: "action-quick-chat",
         group: "Actions",
@@ -332,6 +418,10 @@ export default function CommandPalette({
         (item.keywords ?? []).some((keyword) => keyword.includes(q)),
     );
   }, [
+    mode,
+    activeSession,
+    canMoveActiveSession,
+    onMoveSessionToProject,
     projects,
     sessionsByProject,
     standaloneSessions,
@@ -351,12 +441,24 @@ export default function CommandPalette({
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query]);
+  }, [query, mode]);
+
+  useEffect(() => {
+    searchInputRef.current?.focus();
+  }, [mode]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      onClose();
+      if (mode === "move-session") {
+        setMode("default");
+        setQuery("");
+      } else {
+        onClose();
+      }
+    } else if (e.key === "Backspace" && mode === "move-session" && !query) {
+      e.preventDefault();
+      setMode("default");
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActiveIndex((i) => (items.length ? (i + 1) % items.length : 0));
@@ -386,11 +488,34 @@ export default function CommandPalette({
         onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border shrink-0">
-          <Search className="h-4 w-4 text-muted-foreground shrink-0" />
+          {mode === "move-session" ? (
+            <button
+              type="button"
+              aria-label="Back to commands"
+              onClick={() => {
+                setMode("default");
+                setQuery("");
+              }}
+              className="p-1 -ml-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          ) : (
+            <Search className="h-4 w-4 text-muted-foreground shrink-0" />
+          )}
           <Input
+            ref={searchInputRef}
             autoFocus
-            aria-label="Search commands, projects, and chats"
-            placeholder="Jump to project, chat, or action..."
+            aria-label={
+              mode === "move-session"
+                ? "Search destination project"
+                : "Search commands, projects, and chats"
+            }
+            placeholder={
+              mode === "move-session" && activeSession
+                ? `Move "${activeSession.title}" to...`
+                : "Jump to project, chat, or action..."
+            }
             className="border-0 shadow-none focus-visible:ring-0 h-9 sm:h-8 px-1 text-base sm:text-sm"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -411,7 +536,9 @@ export default function CommandPalette({
         <div className="max-h-[70dvh] sm:max-h-80 overflow-auto p-1.5 space-y-0.5">
           {items.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
-              No matching projects, chats, or actions.
+              {mode === "move-session"
+                ? "No other projects available."
+                : "No matching projects, chats, or actions."}
             </p>
           ) : (
             items.map((item, idx) => {
@@ -442,6 +569,8 @@ export default function CommandPalette({
                         <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.icon === "theme" ? (
                         <Palette className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      ) : item.icon === "move" ? (
+                        <FolderInput className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.id === "action-agents" ? (
                         <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.id === "action-backends" ? (

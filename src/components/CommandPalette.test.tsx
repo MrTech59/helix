@@ -269,4 +269,68 @@ describe("CommandPalette", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("moves the active chat to another project or Quick Chats via command palette", async () => {
+    const user = userEvent.setup();
+    const onMoveSessionToProject = vi.fn();
+    const onClose = vi.fn();
+    const secondProject: Project = {
+      ...project,
+      id: "p2",
+      name: "Mobile App",
+      working_dir: "C:\\dev\\mobile",
+    };
+    const activeProjectSession: Session = {
+      id: "s1",
+      project_id: "p1",
+      title: "Fix login bug",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    render(
+      <CommandPalette
+        projects={[project, secondProject]}
+        sessionsByProject={{ p1: [activeProjectSession], p2: [] }}
+        standaloneSessions={[quickSession]}
+        activeSession={activeProjectSession}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onMoveSessionToProject={onMoveSessionToProject}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(search, "move");
+    await user.click(screen.getByText("Move current chat to project..."));
+
+    // Now in move-session picker mode: current project (Helix Core) is excluded
+    const destSearch = screen.getByLabelText("Search destination project");
+    expect(destSearch).toBeInTheDocument();
+    expect(screen.queryByText("Helix Core")).not.toBeInTheDocument();
+    expect(screen.getByText("Quick Chats")).toBeInTheDocument();
+    expect(screen.getByText("Mobile App")).toBeInTheDocument();
+
+    // Pressing Escape returns to main command palette instead of closing
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByLabelText("Search commands, projects, and chats"),
+    ).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Re-enter move mode and select Mobile App
+    await user.click(screen.getByText("Move current chat to project..."));
+    await user.click(screen.getByText("Mobile App"));
+    expect(onMoveSessionToProject).toHaveBeenCalledWith(
+      activeProjectSession,
+      "p2",
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
