@@ -774,6 +774,13 @@ async fn run_remote_task(
                 .and_then(|list| list.into_iter().next().map(|a| a.id)),
         };
 
+        let Some(agent_id) = agent_id else {
+            return Err(
+                "No ACP agent is configured on this remote worker. Open this server's Settings → ACP Agents to add an agent, then retry."
+                    .to_string(),
+            );
+        };
+
         let proj_name = format!("__helix_remote_worker_{}", &remote_task_id[..8.min(remote_task_id.len())]);
         let server_ceiling = resolve_local_worker_max_permission_mode(&db).await;
         let effective_perm_mode = resolve_effective_permission_mode(
@@ -790,7 +797,7 @@ async fn run_remote_task(
             "Ephemeral remote worker project".to_string(),
             String::new(),
             effective_working_dir,
-            agent_id.clone(),
+            Some(agent_id.clone()),
             None,
             perm_policy,
         )
@@ -806,7 +813,7 @@ async fn run_remote_task(
             &db,
             Some(project.id.clone()),
             sess_title,
-            agent_id,
+            Some(agent_id),
         )
         .await?;
         created_session_id = Some(session.id.clone());

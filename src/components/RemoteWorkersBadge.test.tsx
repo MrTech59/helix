@@ -71,4 +71,21 @@ describe("RemoteWorkersBadge", () => {
       screen.queryByTestId("remote-workers-popover"),
     ).not.toBeInTheDocument();
   });
+
+  it("displays failure error message in popover for failed worker runs", async () => {
+    const user = userEvent.setup();
+    const failedRun: RemoteDelegationSnapshot = {
+      ...sampleRuns[0],
+      remoteTaskId: "rt-fail-1",
+      status: "failed",
+      error: "No ACP agent is configured on this remote worker.",
+    };
+
+    render(<RemoteWorkersBadge runs={[failedRun]} onOpenSession={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: /1 Remote Worker/i }));
+    expect(
+      screen.getByText("No ACP agent is configured on this remote worker."),
+    ).toBeInTheDocument();
+  });
 });

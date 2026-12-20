@@ -1481,6 +1481,42 @@ function App() {
     openSessionInMainWindow(session, mode);
   };
 
+  const handleOpenSessionById = async (
+    sessionId: string,
+    hintProjectId?: string | null,
+  ) => {
+    const existing = allSessions.find((s) => s.id === sessionId);
+    if (existing) {
+      openSession(existing, isMobile ? "focus" : "tile");
+      return;
+    }
+    try {
+      let found: Session | undefined;
+      if (hintProjectId) {
+        const list = await listSessionsForProject(hintProjectId);
+        found = list.find((s) => s.id === sessionId);
+        if (found) {
+          setSessionsByProject((prev) => ({
+            ...prev,
+            [hintProjectId]: list,
+          }));
+        }
+      }
+      if (!found) {
+        const standalone = await listStandaloneSessions();
+        found = standalone.find((s) => s.id === sessionId);
+        if (found) {
+          setStandaloneSessions(standalone);
+        }
+      }
+      if (found) {
+        openSession(found, isMobile ? "focus" : "tile");
+      }
+    } catch {
+      // Ignore transient fetch errors
+    }
+  };
+
   const detachSessionToWindow = (session: Session) => {
     markQuickChatActive(session.id);
     detachedSessionIdsRef.current.add(session.id);
@@ -2368,6 +2404,9 @@ function App() {
                         : undefined
                     }
                     onSessionUpdated={handleSessionUpdated}
+                    onOpenSession={(sid) =>
+                      void handleOpenSessionById(sid, sess.project_id)
+                    }
                     onTeamworkStarted={() => {
                       markQuickChatActive(sess.id);
                       setSidebarOpen(false);

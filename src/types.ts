@@ -1326,6 +1326,7 @@ export interface UpsertWorkerNodeInput {
   kind?: WorkerNodeKind | string;
   url?: string;
   authToken?: string | null;
+  deviceId?: string | null;
   pairingCode?: string | null;
   environmentId?: string | null;
   maxPermissionMode?: WorkerPermissionMode | string | null;

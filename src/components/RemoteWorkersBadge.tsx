@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Loader2, Server } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Loader2,
+  Server,
+} from "lucide-react";
 import type { RemoteDelegationSnapshot } from "../types";
 import { cn } from "../lib/utils";
 
@@ -66,11 +72,12 @@ export default function RemoteWorkersBadge({
               <button
                 key={run.remoteTaskId}
                 type="button"
+                title={run.error ?? `Open ${run.nodeName} worker session`}
                 onClick={() => {
                   onOpenSession?.(run.sessionId);
                   setOpen(false);
                 }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
+                className="group w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Server className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -81,10 +88,18 @@ export default function RemoteWorkersBadge({
                     <span className="block truncate text-[10px] text-muted-foreground">
                       {run.title}
                     </span>
+                    {run.error && (
+                      <span className="block truncate text-[10px] text-red-400 mt-0.5">
+                        {run.error}
+                      </span>
+                    )}
                   </span>
                 </span>
-                <span className={cn("text-[10px] shrink-0", statusTone)}>
-                  {run.status}
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  <span className={cn("text-[10px]", statusTone)}>
+                    {run.status}
+                  </span>
+                  <ExternalLink className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
                 </span>
               </button>
             );

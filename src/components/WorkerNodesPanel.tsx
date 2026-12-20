@@ -36,6 +36,11 @@ import type {
   WorkerNodeKind,
   WorkerNodeProbeResult,
 } from "../types";
+import {
+  getDeviceId,
+  listRemoteBackends,
+  type RemoteBackend,
+} from "../backend";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -186,6 +191,8 @@ export default function WorkerNodesPanel() {
   const [authMode, setAuthMode] = useState<"pairing" | "token">("pairing");
   const [pairingCode, setPairingCode] = useState("");
   const [authToken, setAuthToken] = useState("");
+  const [importedDeviceId, setImportedDeviceId] = useState<string | null>(null);
+  const [pairedBackends, setPairedBackends] = useState<RemoteBackend[]>([]);
   const [containerRuntime, setContainerRuntime] =
     useState<ContainerRuntimeKind>("docker");
   const [containerImage, setContainerImage] = useState("");
@@ -250,6 +257,8 @@ export default function WorkerNodesPanel() {
     setAuthMode("pairing");
     setPairingCode("");
     setAuthToken("");
+    setImportedDeviceId(null);
+    setPairedBackends(listRemoteBackends());
     setContainerRuntime("docker");
     setContainerImage("");
     setContainerNetwork("");
@@ -288,6 +297,8 @@ export default function WorkerNodesPanel() {
     setAuthMode("pairing");
     setPairingCode("");
     setAuthToken("");
+    setImportedDeviceId(null);
+    setPairedBackends(listRemoteBackends());
     if (resolvedKind === "container_profile") {
       const cfg = parseContainerProfileConfig(node.configJson);
       setContainerRuntime(cfg.runtime);
@@ -456,6 +467,9 @@ export default function WorkerNodesPanel() {
           authToken.trim()
             ? authToken.trim()
             : null,
+        ...(kind === "remote_helix" && authMode === "token" && importedDeviceId
+          ? { deviceId: importedDeviceId }
+          : {}),
         labels,
         ...(configJson !== undefined ? { configJson } : {}),
         enabled,
@@ -1160,6 +1174,40 @@ export default function WorkerNodesPanel() {
 
                 {kind === "remote_helix" && (
                   <>
+                    {!editingNode && pairedBackends.length > 0 && (
+                      <div className="rounded-lg border border-border/70 bg-muted/30 p-2.5 space-y-1.5">
+                        <p className="text-[11px] font-medium text-foreground">
+                          Import from Paired Backends
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Already paired this server under Backends &amp; Paired
+                          Devices? Click to prefill URL &amp; credentials:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {pairedBackends.map((b) => (
+                            <button
+                              key={b.id}
+                              type="button"
+                              onClick={() => {
+                                if (!name.trim()) setName(b.name);
+                                setUrl(b.url);
+                                setAuthMode("token");
+                                setAuthToken(b.token);
+                                setImportedDeviceId(getDeviceId());
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-medium text-foreground cursor-pointer transition-colors"
+                            >
+                              <Server className="h-3 w-3 text-primary" />
+                              <span>{b.name}</span>
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                {b.url}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-1">
                       <label className="text-xs font-medium" htmlFor="wn-url">
                         Server URL
