@@ -2,7 +2,7 @@ import landingRaw from '../../content/landing.md?raw';
 
 export const REPO_URL = 'https://github.com/toolsmith-dev/helix';
 export const RELEASES_URL = 'https://github.com/toolsmith-dev/helix/releases/latest';
-export const SITE_TITLE = 'Helix — One Unified Workspace for Every Coding Agent';
+export const SITE_TITLE = 'Helix: One Unified Workspace for Every Coding Agent';
 export const SITE_DESCRIPTION =
   'Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP coding agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from anywhere.';
 
@@ -80,7 +80,7 @@ export const WHY_HELIX_ITEMS: WhyHelixItem[] = [
   {
     title: 'Fragmented Interfaces & Context Loss',
     description:
-      'One agent lives in a CLI, another in an IDE fork, another behind SSH—forcing you to re-configure MCP servers, memory, and copy-paste context across every handoff.',
+      'One agent lives in a CLI, another in an IDE fork, another behind SSH, forcing you to re-configure MCP servers, memory, and copy-paste context across every handoff.',
     icon: 'terminal',
   },
   {
@@ -92,7 +92,7 @@ export const WHY_HELIX_ITEMS: WhyHelixItem[] = [
   {
     title: 'Fragile, Machine-Tethered Sessions',
     description:
-      'Close a laptop lid or drop SSH and long-running refactors vanish—leaving you to reconstruct state and restart work from scratch.',
+      'Close a laptop lid or drop SSH and long-running refactors vanish, leaving you to reconstruct state and restart work from scratch.',
     icon: 'wifi-off',
   },
 ];
@@ -107,7 +107,7 @@ export const SOLUTION_PILLARS: PillarItem[] = [
     bullets: [
       {
         label: 'Five ACP Transports',
-        text: 'Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (HTTP/REST v3 + ACP v2)—local, remote, or cloud.',
+        text: 'Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (HTTP/REST v3 + ACP v2), local, remote, or cloud.',
       },
       {
         label: '14 Built-in Presets & Auto-Detect',
@@ -136,7 +136,7 @@ export const SOLUTION_PILLARS: PillarItem[] = [
     bullets: [
       {
         label: 'Auto Team & Role-Based Routing',
-        text: 'Start instantly with single-pass Auto Team role & plan generation—or route Planner, Implementer, Tester, and Reviewer roles to distinct ACP agents, models, and saved presets.',
+        text: 'Start instantly with single-pass Auto Team role & plan generation, or route Planner, Implementer, Tester, and Reviewer roles to distinct ACP agents, models, and saved presets.',
       },
       {
         label: 'Visual Execution Graph (DAG)',
@@ -144,7 +144,7 @@ export const SOLUTION_PILLARS: PillarItem[] = [
       },
       {
         label: 'Worktree Isolation & Distributed Workers',
-        text: 'Run parallel workers in isolated git worktrees locally—or pin roles to remote Linux, macOS, and Docker worker nodes over SSH or Remote Helix.',
+        text: 'Run parallel workers in isolated git worktrees locally, or pin roles to remote Linux, macOS, and Docker worker nodes over SSH or Remote Helix.',
       },
     ],
     videoFilename: 'demo-agent-teamwork.mp4',
@@ -169,7 +169,7 @@ export const SOLUTION_PILLARS: PillarItem[] = [
       },
       {
         label: 'Disconnect-Resilient Reconnect',
-        text: 'Runs persist to SQLite on the server—reopen your browser or phone to hydrate live streams, Thinking blocks, plans, and pending approvals.',
+        text: 'Runs persist to SQLite on the server; reopen your browser or phone to hydrate live streams, Thinking blocks, plans, and pending approvals.',
       },
       {
         label: 'Installable Mobile PWA',
@@ -332,7 +332,7 @@ export const FAQS: FaqItem[] = [
   {
     question: 'What happens if I close my browser, laptop, or restart during a long run?',
     answer:
-      'When connected to `helix-server` (or the desktop app’s embedded remote server), prompts and Agent Teamwork runs keep executing on the server and persist to SQLite. Reconnecting automatically hydrates live output, tool calls, plans, and pending approvals—and Teamwork includes crash/restart reconciliation with an idempotent Resume UI.',
+      'When connected to `helix-server` (or the desktop app’s embedded remote server), prompts and Agent Teamwork runs keep executing on the server and persist to SQLite. Reconnecting automatically hydrates live output, tool calls, plans, and pending approvals, and Teamwork includes crash/restart reconciliation with an idempotent Resume UI.',
   },
   {
     question: 'Does Helix require a cloud account?',
@@ -340,7 +340,7 @@ export const FAQS: FaqItem[] = [
       'No. Helix is local-first. Your projects, sessions, SQLite database, encrypted secrets vault, offline voice dictation, and local memory stay on your machine or your own headless server.',
   },
   {
-    question: 'Which memory backend should I use—SQLite or Hindsight?',
+    question: 'Which memory backend should I use: SQLite or Hindsight?',
     answer:
       'By default, Helix uses Local SQLite for zero-setup cross-session memory on a single machine. If you use Remote Workers across multiple machines and want your local Helix instance and remote workers to share memory, switch to Hindsight under Settings → Memory and point each machine to the same Hindsight server and memory bank.',
   },

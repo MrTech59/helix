@@ -23,8 +23,8 @@ Each **Project** in Helix includes:
 Configure how Helix remembers facts and context across sessions under **Settings → Memory**:
 
 ### Memory Providers
-- **Local SQLite (built-in, default)**: Zero-setup local memory stored in Helix's SQLite database—ideal when working on a single machine.
-- **Hindsight (Vectorize — recommended for Remote Workers)**: Connect to a Hindsight server (default `http://localhost:8888`) with an optional API key and selectable memory bank (default `helix-global`).
+- **Local SQLite (built-in, default)**: Zero-setup local memory stored in Helix's SQLite database, ideal when working on a single machine.
+- **Hindsight (Vectorize, recommended for Remote Workers)**: Connect to a Hindsight server (default `http://localhost:8888`) with an optional API key and selectable memory bank (default `helix-global`).
 - **Disabled**: Turn off cross-session memory.
 
 > **Using Remote Workers?** By default, Helix stores memory in **Local SQLite** on each machine separately. If you plan to use [Remote Workers](docs/remote-workers) and want your local machine and remote workers to share memories across sessions, switch to **Hindsight** and point all nodes to the same Hindsight server and memory bank.
@@ -59,7 +59,7 @@ Manage **Model Context Protocol (MCP)** servers globally, per project, or per se
 
 ![Settings Browser panel](media/shot-browser-permissions.png)
 
-Under **Settings → Browser**, Helix provides a built-in browser powered by your installed Edge, Chrome, or Chromium via Chrome DevTools Protocol (CDP)—no bundled browser binary required.
+Under **Settings → Browser**, Helix provides a built-in browser powered by your installed Edge, Chrome, or Chromium via Chrome DevTools Protocol (CDP), with no bundled browser binary required.
 
 - **Auto-open Browser panel**: Automatically opens the right-hand **Browser** panel when an agent browses.
 - **Enable Browser MCP tools**: Exposes `helix-browser` tools (`browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_scroll`, `browser_screenshot`, `browser_back`, `browser_forward`, `browser_wait`, `browser_eval`, `browser_upload`, and `browser_manual_login` for OAuth/2FA flows) to ACP agents in new sessions.

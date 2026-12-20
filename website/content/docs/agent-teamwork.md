@@ -1,6 +1,6 @@
 # Agent Teamwork Setup & Workflows
 
-**Agent Teamwork** lets you orchestrate multiple specialized AI agents on a single goal—routing planning, implementation, testing, and code review to the models and ACP harnesses best suited for each role.
+**Agent Teamwork** lets you orchestrate multiple specialized AI agents on a single goal, routing planning, implementation, testing, and code review to the models and ACP harnesses best suited for each role.
 
 ![Teamwork Setup panel](media/shot-teamwork-setup.png)
 
@@ -71,11 +71,11 @@ If your desktop app or `helix-server` restarts mid-run, Helix automatically reco
 ## How Workers Coordinate (MCP Tools & Git Worktrees)
 
 Helix exposes a built-in Teamwork MCP server to participating agents with tools including:
-- `teamwork_get_board` — Read the current run, task DAG, and board notes.
-- `teamwork_upsert_tasks` — Create or update tasks and dependencies.
-- `teamwork_post_note` — Post handoff notes and findings to the shared board.
-- `teamwork_update_task_progress` — Report incremental progress.
-- `teamwork_report_task_result` — Mark a task `completed`, `needs_rework` (targeting a specific task with feedback), or `failed`.
+- `teamwork_get_board`: Read the current run, task DAG, and board notes.
+- `teamwork_upsert_tasks`: Create or update tasks and dependencies.
+- `teamwork_post_note`: Post handoff notes and findings to the shared board.
+- `teamwork_update_task_progress`: Report incremental progress.
+- `teamwork_report_task_result`: Mark a task `completed`, `needs_rework` (targeting a specific task with feedback), or `failed`.
 - `teamwork_retry_task`, `teamwork_skip_task`, `teamwork_cancel_run`, `teamwork_update_run_config`, and `teamwork_get_worker_messages`.
 
 When git worktrees are enabled for tasks, each worker operates in its own isolated worktree branch so parallel edits never collide, and you can merge completed worktrees from the **Board** or review diffs in the **Changes** panel.

@@ -7,7 +7,7 @@ Start helix-server or enable Remote Access in the desktop app to generate a one-
 Pair your phone or browser with a device-scoped Bearer token and launch a prompt or Teamwork run.
 
 00:15.500 --> 00:22.500
-Close your browser or step away—execution continues on the server and persists every event to SQLite.
+Close your browser or step away. Execution continues on the server and persists every event to SQLite.
 
 00:22.500 --> 00:29.130
 Reconnect from any device to automatically hydrate live streams, Thinking blocks, and pending permission prompts.

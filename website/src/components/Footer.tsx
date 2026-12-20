@@ -117,7 +117,7 @@ export function Footer({ onNavigate }: FooterProps) {
 
         <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/[0.06] pt-6 font-mono text-[11px] text-zinc-400">
           <p>Tauri v2 · React 19 · TypeScript · Rust · SQLite</p>
-          <p>Helix — Local-First ACP Agent Harness</p>
+          <p>Helix: Local-First ACP Agent Harness</p>
         </div>
       </div>
     </footer>

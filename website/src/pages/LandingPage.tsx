@@ -180,7 +180,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               videoFilename={HERO_DATA.videoFilename}
               posterFilename={HERO_DATA.posterFilename}
               caption={HERO_DATA.caption}
-              title="helix — launch-promo.mp4"
+              title="helix / launch-promo.mp4"
               muted={false}
             />
           </div>
@@ -188,7 +188,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           {/* Supported ACP Agents Strip */}
           <div className="mx-auto mt-12 max-w-4xl text-center sm:mt-14">
             <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-zinc-400">
-              Works with any ACP agent — 14 built-in presets
+              Works with any ACP agent: 14 built-in presets
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               {ACP_AGENTS.map((agent) => (
@@ -250,7 +250,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Three pillars. One local-first harness.
             </h2>
             <p className="mt-3.5 text-base leading-[1.65] text-zinc-400">
-              SQLite-backed, ACP-native, and built for real engineering workflows—from solo edits to
+              SQLite-backed, ACP-native, and built for real engineering workflows, from solo edits to
               autonomous teams.
             </p>
           </div>
@@ -335,7 +335,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Built for deep engineering workflows.
             </h2>
             <p className="mt-3.5 text-base leading-[1.65] text-zinc-400">
-              Projects, memory, MCP servers, browser automation, and granular permissions—unified
+              Projects, memory, MCP servers, browser automation, and granular permissions, unified
               out of the box.
             </p>
           </div>
@@ -569,7 +569,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             {quickstartTab === 'server' && (
               <div className="surface-card mt-4 rounded-2xl p-5">
                 <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-brand-400">
-                  Next Steps — Pair Your Browser, Phone, or Desktop App
+                  Next Steps: Pair Your Browser, Phone, or Desktop App
                 </p>
                 <div className="mt-3.5 grid gap-3 sm:grid-cols-3">
                   <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">

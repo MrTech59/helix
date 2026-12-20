@@ -26,7 +26,7 @@
 
 ### Why CDP + Live Viewport Panel (instead of an `<iframe>`)
 Most real websites (`github.com`, `google.com`, authenticated apps) block `<iframe>` embedding via `X-Frame-Options` / `CSP frame-ancestors`.
-Instead, Helix will drive a real Chromium/Edge/Chrome instance via **Chrome DevTools Protocol (CDP)** over WebSocket (`tokio-tungstenite`, already in `helix-core`) and stream a live interactive viewport into Helix's right-hand **Browser** tab — with a **"Pop out / Interactive window"** toggle for manual login or CAPTCHA completion.
+Instead, Helix will drive a real Chromium/Edge/Chrome instance via **Chrome DevTools Protocol (CDP)** over WebSocket (`tokio-tungstenite`, already in `helix-core`) and stream a live interactive viewport into Helix's right-hand **Browser** tab, with a **"Pop out / Interactive window"** toggle for manual login or CAPTCHA completion.
 
 ### Architecture
 
@@ -40,14 +40,14 @@ Instead, Helix will drive a real Chromium/Edge/Chrome instance via **Chrome DevT
    - Lightweight local HTTP JSON-RPC server (`http://127.0.0.1:<port>/mcp`), automatically passed in ACP `session/new.mcpServers` alongside `helix-memory` when enabled.
    - Works uniformly across all ACP agents (Antigravity, Claude Code, Codex, OMP, DeepSeek, Devin).
    - **Tools exposed**:
-     - `browser_open(url)` — navigate and return title, URL, and compact interactive element snapshot
-     - `browser_snapshot()` — list visible interactive elements (`@e1`, `@e2`, …) and page text
-     - `browser_click(target)` — click by `@ref` or CSS selector
-     - `browser_type(target, text, submit?)` — fill input and optionally press Enter
-     - `browser_scroll(direction, amount?)` — scroll page
-     - `browser_screenshot()` — capture viewport PNG (updates UI panel & returns image/path)
+     - `browser_open(url)`: navigate and return title, URL, and compact interactive element snapshot
+     - `browser_snapshot()`: list visible interactive elements (`@e1`, `@e2`, …) and page text
+     - `browser_click(target)`: click by `@ref` or CSS selector
+     - `browser_type(target, text, submit?)`: fill input and optionally press Enter
+     - `browser_scroll(direction, amount?)`: scroll page
+     - `browser_screenshot()`: capture viewport PNG (updates UI panel & returns image/path)
      - `browser_back()` / `browser_forward()` / `browser_wait(ms_or_selector)`
-     - `browser_eval(script)` — evaluate JS expression
+     - `browser_eval(script)`: evaluate JS expression
 
 3. **Frontend UI (`src/components/BrowserPanel.tsx`, `src/components/SettingsModal.tsx`, `src/components/SessionView.tsx`)**
    - **Right-hand `Browser` tab** in `SessionView`:

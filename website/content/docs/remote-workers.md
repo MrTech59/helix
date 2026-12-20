@@ -1,6 +1,6 @@
 # Remote Workers & Multi-Machine Execution
 
-Helix lets you run coding and testing agents on **remote Linux, macOS, or Windows machines**—or inside **ephemeral Docker/Podman containers**—directly from your main desktop workspace.
+Helix lets you run coding and testing agents on **remote Linux, macOS, or Windows machines**, or inside **ephemeral Docker/Podman containers**, directly from your main desktop workspace.
 
 Whether you develop on Windows and want to verify a branch on Linux and macOS, or offload heavy builds to a beefy Proxmox/Linux server, Helix automatically syncs your local branch (including uncommitted edits), isolates execution in a git worktree, and streams live output and tool calls right back into your chat UI.
 
@@ -8,7 +8,7 @@ Whether you develop on Windows and want to verify a branch on Linux and macOS, o
 
 ## How It Works
 
-1. **One-way outbound connection**: Only your main machine (the **Coordinator**) needs to reach the remote worker—over LAN/VPN/Tailscale HTTP or just **SSH** (`ssh_remote`). Remote workers do **not** need inbound firewall rules or port forwarding back to your laptop.
+1. **One-way outbound connection**: Only your main machine (the **Coordinator**) needs to reach the remote worker over LAN/VPN/Tailscale HTTP or **SSH** (`ssh_remote`). Remote workers do **not** need inbound firewall rules or port forwarding back to your laptop.
 2. **Safe Git snapshots**: Before dispatching, Helix snapshots your current branch and any staged, unstaged, or untracked edits using an isolated temporary `GIT_INDEX_FILE`. Your local working tree, index, and `HEAD` are never modified.
 3. **Push-based Git bundles & worktree isolation**: Helix packs the snapshot into a `.bundle`, pushes it to the worker, auto-initializes the remote folder if empty, and checks it out into an isolated detached worktree (`.helix-worktrees/remote-<task_id>`).
 4. **Live streaming**: Assistant text, reasoning/thinking blocks, tool calls, and Teamwork MCP callbacks stream in real time over the single WebSocket connection back into a local mirror session.
@@ -40,7 +40,7 @@ By default, **you do not need to configure per-project paths** to get started:
 
 - **Zero-config default**: When no explicit mapping exists for a project on a worker node, Helix automatically syncs into `~/helix-workspaces/<project-name>` using `git_bundle` push and runs `git init` on the remote host if the directory doesn't exist yet.
 - **Custom project mappings (*Settings → Worker Nodes → Paths*)**: Add a mapping when you want to target a specific existing checkout (for example, `/srv/helix-acp` with warm build caches), override the remote default ACP agent, or switch the sync strategy:
-  - **`git_bundle`** *(Default)*: Pushes your local branch + uncommitted edits directly over HTTP/SSH—no shared git remote required.
+  - **`git_bundle`** *(Default)*: Pushes your local branch + uncommitted edits directly over HTTP/SSH, with no shared git remote required.
   - **`git_remote`**: Pushes an ephemeral branch to `origin` and fetches it on the worker.
   - **`none`**: Skips git sync and uses the remote directory as-is (ideal for NFS/shared mounts).
 

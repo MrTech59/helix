@@ -13,8 +13,8 @@ If you already run the Helix desktop app and want to check in from your phone or
 1. Open **Backends & Paired Devices**.
 2. Under **Remote Access (This Machine)**, toggle **Enable remote access server** on.
 3. Choose the **Bind address**:
-   - `127.0.0.1` — Localhost only
-   - `0.0.0.0` — All interfaces / LAN (use with Tailscale or a trusted local network)
+   - `127.0.0.1`: Localhost only
+   - `0.0.0.0`: All interfaces / LAN (use with Tailscale or a trusted local network)
 4. Set the **Port** (default: `7878`) and click **Apply bind & port**.
 5. Click **Generate pairing code** to get a one-time pairing URL and QR code, or copy the **Local URL**.
 
@@ -27,12 +27,12 @@ You can view and revoke **Paired devices** at any time from the same panel.
 For headless Linux boxes, home servers, macOS minis, or Windows machines (no GUI libraries, Rust, or Node toolchain required), run the one-line installer. It downloads the binary + pre-built `dist/` web UI and installs an OS autostart service so `helix-server` automatically starts on reboot:
 
 ```bash
-# Linux (systemd) & macOS (launchd) — includes autostart + idle-only auto-updates
+# Linux (systemd) & macOS (launchd): includes autostart + idle-only auto-updates
 curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
 ```
 
 ```powershell
-# Windows (PowerShell) — includes Task Scheduler autostart + idle-only auto-updates
+# Windows (PowerShell): includes Task Scheduler autostart + idle-only auto-updates
 irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
 ```
 
@@ -85,8 +85,8 @@ Standalone `helix-server` supports three update workflows (preserving your SQLit
 | `--db` | `HELIX_DB` | `~/.local/share/helix-server/helix-server.db` | SQLite database path |
 | `--static-dir` | `HELIX_STATIC_DIR` | *(auto-detects `dist/`)* | Path to built web UI directory (`dist`) |
 | `--auto-update` | `HELIX_AUTO_UPDATE` | `false` | Automatically install updates when the server is idle |
-| `-h`, `--help` | — | — | Print CLI help |
-| `-V`, `--version` | — | — | Print `helix-server` version |
+| `-h`, `--help` | - | - | Print CLI help |
+| `-V`, `--version` | - | - | Print `helix-server` version |
 
 ---
 

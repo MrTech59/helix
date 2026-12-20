@@ -43,7 +43,7 @@ export function resolveRoute(routePath: string): {
     return {
       type: 'doc',
       slug: first.slug,
-      title: `${first.title} — Helix Docs`,
+      title: `${first.title} | Helix Docs`,
       description: first.description,
     };
   }
@@ -55,14 +55,14 @@ export function resolveRoute(routePath: string): {
       return {
         type: 'doc',
         slug: doc.slug,
-        title: `${doc.title} — Helix Docs`,
+        title: `${doc.title} | Helix Docs`,
         description: doc.description,
       };
     }
     return {
       type: 'doc',
       slug,
-      title: 'Page Not Found — Helix Docs',
+      title: 'Page Not Found | Helix Docs',
       description: SITE_DESCRIPTION,
     };
   }

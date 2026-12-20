@@ -64,9 +64,9 @@ After configuring an agent:
 
 ### Dynamic `configOptions`
 During an active session, Helix reads the agent's advertised `configOptions` and exposes them both in the UI and as slash commands:
-- `/model [model]` — Switch models mid-conversation without restarting the session.
-- `/effort [level]` or `/thinking [level]` — Adjust reasoning effort.
-- `/mode [mode]` — Switch agent modes when supported.
+- `/model [model]`: Switch models mid-conversation without restarting the session.
+- `/effort [level]` or `/thinking [level]`: Adjust reasoning effort.
+- `/mode [mode]`: Switch agent modes when supported.
 
 ### Mid-Session Agent Switching & Context Transfer
 Switch to a different ACP agent mid-conversation without losing momentum. Helix prompts you to choose how context is handed off (**Recent turns**, **Full transcript**, **Compacted summary**, or **Fresh start**) and inserts a clear handoff divider in the chat timeline.

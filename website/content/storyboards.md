@@ -1,4 +1,4 @@
-# Helix GitHub Pages — Video & Screenshot Storyboards
+# Helix GitHub Pages: Video & Screenshot Storyboards
 
 > **Target Output Directory**: `website/public/media/`
 > **Manifest Target**: `website/content/media-manifest.json`
@@ -56,9 +56,9 @@
 
 | Scene | Time | Visual / UI Action | On-Screen Caption |
 |---|---|---|---|
-| 1. Start Headless / Remote | 0:00–0:10 | Show terminal running `helix-server --host 0.0.0.0 --port 7878 --static-dir dist` printing the pairing URL & terminal QR code (or desktop **Backends & Paired Devices → Remote Access (This Machine)**). | "Run `helix-server` headless—or enable Remote Access right inside desktop Helix." |
+| 1. Start Headless / Remote | 0:00–0:10 | Show terminal running `helix-server --host 0.0.0.0 --port 7878 --static-dir dist` printing the pairing URL & terminal QR code (or desktop **Backends & Paired Devices → Remote Access (This Machine)**). | "Run `helix-server` headless, or enable Remote Access right inside desktop Helix." |
 | 2. Pair Phone / Browser | 0:10–0:20 | Open `http://<host>:7878/?pair=<CODE>` on a mobile viewport (390×844), showing device pairing and landing in the full Helix UI. | "Pair any browser or phone in seconds with a one-time code or QR." |
-| 3. Kick Off & Disconnect | 0:20–0:32 | Start a prompt or Teamwork run (sidebar shows `Working` indicator). Close/refresh the browser tab to simulate stepping away. | "Close your laptop or step away—execution continues on the server in SQLite." |
+| 3. Kick Off & Disconnect | 0:20–0:32 | Start a prompt or Teamwork run (sidebar shows `Working` indicator). Close/refresh the browser tab to simulate stepping away. | "Close your laptop or step away; execution continues on the server in SQLite." |
 | 4. Reconnect & Hydrate | 0:32–0:48 | Reopen the Mobile PWA view. Show automatic WebSocket reconnect hydrating in-progress streaming text, **Thinking** block, tool calls, and a pending permission approval prompt. | "Reconnect from desktop or Mobile PWA with full live-state hydration." |
 
 **Acceptance Notes**:

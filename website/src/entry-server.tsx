@@ -25,7 +25,7 @@ export function render(routePath: string) {
     routePath === '/' ? withBase('') : withBase(routePath.replace(/^\/+/, ''));
   const canonicalUrl = `${SITE_ORIGIN}${canonicalPath}`;
   const ogImageUrl = `${SITE_ORIGIN}${withBase('media/demo-unified-harness-poster.png')}`;
-  const ogImageAlt = `${route.title} — Helix preview`;
+  const ogImageAlt = `${route.title} | Helix preview`;
 
   const head = [
     `<link rel="canonical" href="${escapeAttr(canonicalUrl)}" />`,

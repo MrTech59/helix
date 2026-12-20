@@ -36,7 +36,7 @@ Keep each PR focused on a single bug fix or feature, including the tests and doc
 
 Explain how you reproduced the issue (or exercised the new feature), what checks you ran, and what you observed. **"Tests pass" alone is not enough.**
 
-- For **UI changes**, include before/after screenshots (or a short recording for motion, layout, or interaction changes). Upload them directly to the PR description — do not commit PR-only assets to the repo.
+- For **UI changes**, include before/after screenshots (or a short recording for motion, layout, or interaction changes). Upload them directly to the PR description; do not commit PR-only assets to the repo.
 
 ### AI-assisted contributions
 

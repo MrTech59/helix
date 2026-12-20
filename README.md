@@ -17,12 +17,12 @@
 </p>
 
 <p align="center">
-  <img src="website/public/media/helix-promo-poster.png" alt="Helix — One Harness. Every AI Agent." width="100%" />
+  <img src="website/public/media/helix-promo-poster.png" alt="Helix: One Harness. Every AI Agent." width="100%" />
 </p>
 
 ## Core Features at a Glance
 
-- **Unified Multi-Agent Harness**: Run 14 built-in ACP presets (Claude Code, Codex, Antigravity, Devin Cloud/CLI, Hermes, OpenCode, Gemini CLI, Jcode, OMP, DeepSeek Harness, and custom ACP agents) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` — with live `/model` & `/effort` switching and mid-session agent handoff.
+- **Unified Multi-Agent Harness**: Run 14 built-in ACP presets (Claude Code, Codex, Antigravity, Devin Cloud/CLI, Hermes, OpenCode, Gemini CLI, Jcode, OMP, DeepSeek Harness, and custom ACP agents) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud`, with live `/model` & `/effort` switching and mid-session agent handoff.
 - **Multi-Model Agent Teamwork**: Orchestrate Planner, Implementer, Tester, and Reviewer roles across different models and agents in parallel with an interactive **Execution Graph (DAG)**, isolated git worktrees, and crash-resilient resume.
 - **Remote Workers & Multi-OS Fleet**: Dispatch builds, tests, and Teamwork roles to peer `helix-server` machines (Linux, macOS, Windows), SSH tunnels, or Docker/Podman containers with automatic git bundle sync.
 - **Headless Server & Mobile PWA**: Run `helix-server` standalone or toggle Remote Access inside the desktop app; pair any browser or phone via one-click URL or QR code with disconnect-resilient background execution and live-state reconnect.
@@ -57,7 +57,7 @@
 
 ### Multi-Model Agent Teamwork & Remote Workers
 - **Auto Team & Role-Based Routing**: Enable Teamwork in the composer (or run `/team [goal]`) for single-pass Auto Team role & plan generation, or route Planner, Implementer, Tester, Reviewer, and custom roles to distinct ACP agents, models, reasoning efforts, and saved presets.
-- **Visual Execution Graph (DAG) & Crash Resume**: Monitor stage lanes, live task cards, and `completed` / `needs_rework` / `failed` feedback loops — with automatic crash/restart reconciliation and an idempotent Resume UI.
+- **Visual Execution Graph (DAG) & Crash Resume**: Monitor stage lanes, live task cards, and `completed` / `needs_rework` / `failed` feedback loops, with automatic crash/restart reconciliation and an idempotent Resume UI.
 - **Remote Worker Nodes**: Connect Linux, macOS, and Windows peer `helix-server` nodes, SSH tunnels, or ephemeral Docker/Podman containers (`Dockerfile.worker`) under **Settings → Worker Nodes**. Supports zero-config git bundle sync, multi-target fan-out, remote ACP/model probing, and the `helix-workers` MCP server.
 
 ### Rich Chat & Workspace Experience
@@ -129,12 +129,12 @@ helix-server update             # Self-update binary + web UI (or update from Se
 
 Built with **Tauri v2**, **React 19 + TypeScript**, **Tailwind CSS**, **Rust**, and **SQLite**:
 
-- [`src/`](src/) — React 19 + TypeScript + Vite + Tailwind CSS frontend (`src/backend.ts` abstracts Tauri IPC vs. remote HTTP/WebSocket transport; `src/api.ts` wraps RPC calls; `src/components/` holds UI panels).
-- [`crates/helix-core/`](crates/helix-core/) — Shared Rust library (ACP client & transports, Teamwork DAG engine, Remote Worker orchestration, SQLite DB & migrations, auth/pairing, memory providers, internal MCP servers, CDP browser/terminal managers, and session services).
-- [`crates/helix-server/`](crates/helix-server/) — Multi-OS Axum HTTP/WebSocket server library & headless binary (`--host`, `--port`, `--db`, `--static-dir`, `--auto-update`).
-- [`src-tauri/`](src-tauri/) — Tauri v2 desktop wrapper (tray, single-instance, autostart, updater, and embedded remote server).
-- [`website/`](website/) — Documentation & landing site deployed to [GitHub Pages](https://toolsmith-dev.github.io/helix/).
-- [`Dockerfile.worker`](Dockerfile.worker) — Container image definition for ephemeral Docker/Podman Remote Worker nodes.
+- [`src/`](src/): React 19 + TypeScript + Vite + Tailwind CSS frontend (`src/backend.ts` abstracts Tauri IPC vs. remote HTTP/WebSocket transport; `src/api.ts` wraps RPC calls; `src/components/` holds UI panels).
+- [`crates/helix-core/`](crates/helix-core/): Shared Rust library (ACP client & transports, Teamwork DAG engine, Remote Worker orchestration, SQLite DB & migrations, auth/pairing, memory providers, internal MCP servers, CDP browser/terminal managers, and session services).
+- [`crates/helix-server/`](crates/helix-server/): Multi-OS Axum HTTP/WebSocket server library & headless binary (`--host`, `--port`, `--db`, `--static-dir`, `--auto-update`).
+- [`src-tauri/`](src-tauri/): Tauri v2 desktop wrapper (tray, single-instance, autostart, updater, and embedded remote server).
+- [`website/`](website/): Documentation & landing site deployed to [GitHub Pages](https://toolsmith-dev.github.io/helix/).
+- [`Dockerfile.worker`](Dockerfile.worker): Container image definition for ephemeral Docker/Podman Remote Worker nodes.
 
 ---
 

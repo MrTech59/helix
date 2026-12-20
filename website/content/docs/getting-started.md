@@ -76,7 +76,7 @@ Helix organizes sessions in two ways from the left sidebar:
    - **Instructions**: Project-wide system instructions injected into sessions.
    - **Skills**: Reusable prompt/instruction snippets scoped to the project.
    - **Default Agent & Config Options**: Default ACP agent connection, model, and permission policy.
-2. **Quick Chats**: Standalone sessions not tied to a project—great for one-off questions or quick experiments. Configure their default approval policy under **Settings → Chat → Quick Chats → Quick chat tool permissions**.
+2. **Quick Chats**: Standalone sessions not tied to a project, great for one-off questions or quick experiments. Configure their default approval policy under **Settings → Chat → Quick Chats → Quick chat tool permissions**.
 
 ### Sidebar Navigation & Filtering
 - Toggle between **Grouped** and **Recent** views.
@@ -118,7 +118,7 @@ Agent-advertised ACP commands also appear automatically in the `/` menu.
 ### Quotes, Side Questions, Tiled Layouts & Pop-Out Windows
 - **Quote to Composer (`Ctrl+L`)**: Highlight any text in a reply to quote it into your next prompt.
 - **Side Question (`Ctrl+E` or `/btw`)**: Ask a quick follow-up in a separate session without interrupting the main thread.
-- **Tiled Layouts & Pop-Out Windows**: Switch between **Single**, **Split** (2 panes), and **Grid** (up to 4 panes) with draggable splitters—or pop any chat session out into its own native window and dock it back anytime.
+- **Tiled Layouts & Pop-Out Windows**: Switch between **Single**, **Split** (2 panes), and **Grid** (up to 4 panes) with draggable splitters, or pop any chat session out into its own native window and dock it back anytime.
 
 ---
 
