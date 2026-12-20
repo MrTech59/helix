@@ -5,57 +5,136 @@
 <h1 align="center">Helix</h1>
 
 <p align="center">
-  A local-first desktop and mobile/web workspace for orchestrating coding agents (Claude Code, Codex, Antigravity, Gemini CLI, Hermes, and any Agent Client Protocol compatible agent). Built with <strong>Tauri v2</strong>, <strong>React + TypeScript</strong>, <strong>Tailwind CSS</strong>, <strong>Rust</strong> (<code>helix-core</code> / <code>helix-server</code>), and <strong>SQLite</strong>.
+  <strong>One local-first workspace for every AI coding agent.</strong><br />
+  Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, OpenCode, Jcode, and any Agent Client Protocol (ACP) agent in a native desktop app or self-hosted headless server &amp; mobile PWA.
 </p>
+
+<p align="center">
+  <a href="https://toolsmith-dev.github.io/helix/">Website &amp; Docs</a> •
+  <a href="https://github.com/toolsmith-dev/helix/releases/latest">Download Latest Release</a> •
+  <a href="#quick-install">Quick Install</a> •
+  <a href="https://github.com/toolsmith-dev/helix/discussions">Discussions</a>
+</p>
+
+<p align="center">
+  <img src="website/public/media/helix-promo-poster.png" alt="Helix — One Harness. Every AI Agent." width="100%" />
+</p>
+
+## Core Features at a Glance
+
+- **Unified Multi-Agent Harness**: Run 14 built-in ACP presets (Claude Code, Codex, Antigravity, Devin Cloud/CLI, Hermes, OpenCode, Gemini CLI, Jcode, OMP, DeepSeek Harness, and custom ACP agents) over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` — with live `/model` & `/effort` switching and mid-session agent handoff.
+- **Multi-Model Agent Teamwork**: Orchestrate Planner, Implementer, Tester, and Reviewer roles across different models and agents in parallel with an interactive **Execution Graph (DAG)**, isolated git worktrees, and crash-resilient resume.
+- **Remote Workers & Multi-OS Fleet**: Dispatch builds, tests, and Teamwork roles to peer `helix-server` machines (Linux, macOS, Windows), SSH tunnels, or Docker/Podman containers with automatic git bundle sync.
+- **Headless Server & Mobile PWA**: Run `helix-server` standalone or toggle Remote Access inside the desktop app; pair any browser or phone via one-click URL or QR code with disconnect-resilient background execution and live-state reconnect.
+- **Rich Local-First Workspace**: Tiled panes, pop-out windows, `$` ACP Skills, `!` macros, `@file` mentions, `/btw` side questions, offline Parakeet v3 voice dictation, custom & AI-generated themes, and per-session TPS/TTFT/context stats.
+- **Built-in Developer Tooling**: Cross-session memory (Local SQLite or shared Hindsight), MCP server management, encrypted Secrets vault, CDP Integrated Browser (`browser_manual_login` for OAuth/2FA), and GitHub / Azure DevOps PR & Issue workflows.
 
 ---
 
-## Features
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="website/public/media/shot-getting-started-workspace.png" alt="Helix Workspace" />
+      <p align="center"><sub>Unified multi-agent workspace with projects, Quick Chats, and live stats</sub></p>
+    </td>
+    <td width="50%">
+      <img src="website/public/media/shot-teamwork-drawer-dag.png" alt="Agent Teamwork Execution Graph (DAG)" />
+      <p align="center"><sub>Multi-model Agent Teamwork with live Execution Graph (DAG) and worktree branches</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Feature Details
 
 ### Multi-Agent ACP Orchestration
-- **Multiple Transports**: Connect to any ACP-compatible agent over `stdio` (local subprocess or SSH), `WebSocket`, `HTTP + SSE`, or `Hermes Gateway` (HTTP/WS with login/token support).
-- **Built-in Presets & Testing**: Configure agents under **Settings → ACP Agents** with presets (Antigravity, Claude Code, OMP, Hermes Local/SSH/Gateway, or custom JSON), test connections, and set default models/options.
-- **Live Session Controls**: Switch models, reasoning effort, and modes dynamically via ACP `configOptions`, and browse or resume external agent sessions via `/resume` (`session/list`, `session/resume`, `session/load`).
+- **Five ACP Transports**: Connect to any ACP-compatible agent over `stdio` (local subprocess or SSH), `http` (HTTP + SSE), `websocket`, `hermes-gateway` (HTTP/WS with login/token support), or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2).
+- **14 Built-in Presets & Auto-Detect**: Configure agents under **Settings → ACP Agents** with one-click Auto-Detect, in-app authentication flows, live connection tests, and presets for Antigravity, Claude Code, Codex, Devin Cloud, Devin CLI, Devin Desktop, Hermes (Local / Remote HTTP Gateway / Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Gemini CLI, DeepSeek Harness, or custom JSON.
+- **Live Session Controls & Context Transfer**: Switch models, reasoning effort, and modes dynamically via ACP `configOptions`, switch agents mid-session with automatic context handoff, and browse or resume external sessions via `/resume` (`session/list`, `session/resume`, `session/load`).
 
-### Rich Chat Experience
-- **Streaming & Tool Feedback**: Live Markdown rendering, collapsible **Thinking** blocks, expandable tool call cards with terminal stdout/stderr, and live **ACP `plan` task checklists** (`Tasks x/y completed`) persisted in chat history.
-- **Any-File Attachments**: Upload, paste, or drag-and-drop images, code/text files, audio, PDFs, and binaries (up to 20 MB per file). Native image/audio blocks are sent when supported by the agent, with automatic staged file / embedded resource fallbacks.
-- **Mentions, Quotes & Side Questions**:
-  - `@file` workspace file autocomplete.
+### Multi-Model Agent Teamwork & Remote Workers
+- **Auto Team & Role-Based Routing**: Enable Teamwork in the composer (or run `/team [goal]`) for single-pass Auto Team role & plan generation, or route Planner, Implementer, Tester, Reviewer, and custom roles to distinct ACP agents, models, reasoning efforts, and saved presets.
+- **Visual Execution Graph (DAG) & Crash Resume**: Monitor stage lanes, live task cards, and `completed` / `needs_rework` / `failed` feedback loops — with automatic crash/restart reconciliation and an idempotent Resume UI.
+- **Remote Worker Nodes**: Connect Linux, macOS, and Windows peer `helix-server` nodes, SSH tunnels, or ephemeral Docker/Podman containers (`Dockerfile.worker`) under **Settings → Worker Nodes**. Supports zero-config git bundle sync, multi-target fan-out, remote ACP/model probing, and the `helix-workers` MCP server.
+
+### Rich Chat & Workspace Experience
+- **Streaming & Tool Feedback**: Live Markdown rendering, collapsible **Thinking** blocks, expandable scrollable tool call cards with terminal stdout/stderr, and live **ACP `plan` task checklists** (`Tasks x/y completed`) persisted in chat history.
+- **Any-File Attachments**: Upload, paste, or drag-and-drop images, code/text files, audio, PDFs, and binaries (up to 20 MB per file), with native image/audio blocks and staged/embedded resource fallbacks.
+- **Mentions, Quotes, Skills & Macros**:
+  - `@file` workspace autocomplete, `$` ACP Agent Skills, and global `!` prompt macros.
   - Highlight any text to **Quote** (`Ctrl+L`) into the composer or open a tiled **Side Question** (`Ctrl+E` or `/btw`) with parent conversation context.
-- **Slash Commands**: `/model`, `/effort`, `/resume`, `/btw`, `/browse`, `/rename`, `/new`, `/copy`, plus agent-advertised ACP commands.
-- **Git Worktrees, Diffs & Delegation**: Create per-session git worktrees, review & commit file changes from the **Changes** panel, and delegate tasks to another agent.
+  - Slash commands including `/team`, `/model`, `/effort`, `/resume`, `/btw`, `/browse`, `/pr`, `/link`, `/rename`, `/new`, `/copy`, plus agent-advertised ACP commands.
+- **Projects, Tiled Layouts & Pop-Out Windows**: Organize sessions under projects with dedicated `working_dir`, custom instructions, and skills, or start standalone **Quick Chats**. View chats in **Single**, **Split** (2 panes), **Grid** (up to 4 panes), or detached pop-out windows, and jump anywhere with the **Command Palette** (`Ctrl+K`).
+- **Offline Voice & Themes**: Built-in offline **Parakeet v3** voice dictation, Tron Grid default theme, dark/light modes, glassmorphism, custom user themes, and an **AI Theme Designer**.
 
-### Workspace & Navigation
-- **Projects & Quick Chats**: Organize sessions under projects with dedicated working directories, custom instructions, and reusable skills, or spin up standalone **Quick Chats**.
-- **Tiled Layouts**: View sessions in **Single**, **Split** (2 panes), or **Grid** (up to 4 panes) mode with draggable resize splitters.
-- **Sidebar & Command Palette**: Switch between **Grouped** and **Recent** views, pin chats, filter by status (`All`, `Working`, `Needs approval`), search across projects/chats, or jump anywhere with **Command Palette** (`Ctrl+K`).
-- **Dark & Light Themes**: Full theme toggle with responsive desktop and mobile layouts.
-
-### Memory, MCP, Browser & Permissions
-- **Cross-Session Memory**: Built-in **Local (SQLite)** memory or **Hindsight** integration with auto-recall, auto-retain, MCP memory server, and a **Memory Explorer** modal.
-- **MCP Servers**: Manage global, per-project, and per-session MCP servers.
-- **Integrated Browser**: Built-in headless/popout browser panel exposing `helix-browser` MCP tools to agents, plus `/browse <url>` support.
-- **Granular Permissions & Shell**: Approve tool calls once, per session, per project, or globally; configure default Quick Chat policies and preferred host shell in **Settings**.
-
-### Usage & Performance Statistics
-- **Per-Session Stats Bar**: Persistent turns, steps, tokens/sec (TPS), time-to-first-token (TTFT), token counts, cache hit %, and context window % — retained across chat switches and restarts.
-- **Global Usage Report**: Breakdown by timeframe (`24h`, `7d`, `30d`, `All`), daily activity, agent/model averages, and top sessions.
+### Git, Source Control, Memory, MCP, Browser & Security
+- **Git Worktrees & Source Control**: Create per-session git worktrees, review & commit diffs from the **Changes** panel, and work with GitHub / Azure DevOps PRs and Issues via the built-in `helix-source-control` MCP server.
+- **Cross-Session Memory**: Built-in **Local (SQLite)** memory or **Hindsight** (for shared memory across Remote Workers) with auto-recall, auto-retain, `helix-memory` MCP server, and a **Memory Explorer** modal.
+- **MCP Servers & Encrypted Secrets Vault**: Manage global, per-project, and per-session MCP servers (`stdio` / `http`) alongside an encrypted Secrets vault with opt-in agent runtime access.
+- **Integrated Browser (CDP)**: Built-in CDP-powered browser panel with `/browse <url>`, headless viewport streaming, `helix-browser` MCP tools, and `browser_manual_login` for OAuth/2FA flows.
+- **Granular Permissions, Stats & Storage**: Approve tool calls once, per session, per project, or globally; track persistent per-session & global usage stats (turns, steps, TPS, TTFT, cache hit %, context %); and manage SQLite storage with preventive caps and auto-retention.
 
 ### Desktop, Remote Access & Mobile PWA
-- **Desktop Integration**: Windows auto-start (**Settings → Chat → Start with Windows**), single-instance window focus, close-to-tray with double-click / right-click **Open Helix** & **Quit**, and built-in GitHub Releases auto-updater.
-- **Embedded Remote Access Server**: Toggle the HTTP/WebSocket server directly inside the desktop app under **Backends & Paired Devices → Remote Access (This Machine)**, configure bind address (`0.0.0.0` / `127.0.0.1`) and port (`7878`), and pair browsers or phones via a one-click link or QR code.
-- **Headless Server (`helix-server`)**: Run Helix standalone on Linux, macOS, or Windows for remote desktop or mobile access, with disconnect-resilient background execution and automatic live-state reconnect.
-- **Installable Mobile PWA**: Includes a web app manifest, service worker, and icons so phones/tablets can install Helix to the home screen with a sticky header and compact mobile composer.
+- **Native Desktop App**: Built with Tauri v2 for macOS, Linux, and Windows with auto-start, single-instance focus, close-to-tray, and built-in GitHub Releases auto-updater.
+- **Embedded Remote Access Server**: Toggle the HTTP/WebSocket server directly inside the desktop app under **Backends & Paired Devices → Remote Access (This Machine)**, configure bind address and port (`7878`), and pair browsers or phones via a one-click link or QR code.
+- **Headless Server (`helix-server`) & Installable PWA**: Deploy standalone on Linux, macOS, or Windows with disconnect-resilient background execution, live-state reconnect hydration, and an installable mobile PWA with a sticky header and compact composer.
+
+---
+
+## Quick Install
+
+### Desktop App (macOS, Linux, Windows)
+Download the latest installer (`.dmg`, `.deb`, `.rpm`, `.AppImage`, `.exe`, `.msi`) from [GitHub Releases](https://github.com/toolsmith-dev/helix/releases/latest), or install via one-liner:
+
+```bash
+# macOS & Linux
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --desktop
+```
+
+```powershell
+# Windows (PowerShell)
+& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -Desktop
+```
+
+### Standalone Headless Server (`helix-server`)
+Installs `helix-server` + pre-built `dist/` web UI and configures automatic startup on reboot (`systemd` on Linux, `launchd` on macOS, Task Scheduler on Windows) with idle-only auto-updates enabled by default:
+
+```bash
+# Linux & macOS
+curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
+```
+
+The installer automatically prints your **Pairing code**, clickable **Pairing URL**, and **QR code** when finished. Pair another device or manage the background service anytime:
+
+```bash
+helix-server pair               # Mint & print a fresh pairing code + QR code (no restart needed)
+helix-server service status     # Check service status
+helix-server service logs       # View recent service logs
+helix-server service restart    # Restart background service
+helix-server service uninstall  # Remove autostart service
+helix-server update             # Self-update binary + web UI (or update from Settings -> About)
+```
 
 ---
 
 ## Architecture
 
+Built with **Tauri v2**, **React 19 + TypeScript**, **Tailwind CSS**, **Rust**, and **SQLite**:
+
 - [`src/`](src/) — React 19 + TypeScript + Vite + Tailwind CSS frontend (`src/backend.ts` abstracts Tauri IPC vs. remote HTTP/WebSocket transport; `src/api.ts` wraps RPC calls; `src/components/` holds UI panels).
-- [`crates/helix-core/`](crates/helix-core/) — Shared Rust library (ACP client & transports, SQLite DB & migrations, auth/pairing, memory providers, browser/terminal managers, and session services).
-- [`crates/helix-server/`](crates/helix-server/) — Multi-OS Axum HTTP/WebSocket server library & headless binary (`--host`, `--port`, `--db`, `--static-dir`).
+- [`crates/helix-core/`](crates/helix-core/) — Shared Rust library (ACP client & transports, Teamwork DAG engine, Remote Worker orchestration, SQLite DB & migrations, auth/pairing, memory providers, internal MCP servers, CDP browser/terminal managers, and session services).
+- [`crates/helix-server/`](crates/helix-server/) — Multi-OS Axum HTTP/WebSocket server library & headless binary (`--host`, `--port`, `--db`, `--static-dir`, `--auto-update`).
 - [`src-tauri/`](src-tauri/) — Tauri v2 desktop wrapper (tray, single-instance, autostart, updater, and embedded remote server).
+- [`website/`](website/) — Documentation & landing site deployed to [GitHub Pages](https://toolsmith-dev.github.io/helix/).
+- [`Dockerfile.worker`](Dockerfile.worker) — Container image definition for ephemeral Docker/Podman Remote Worker nodes.
 
 ---
 
@@ -82,33 +161,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-### Run Standalone Headless Server (`helix-server`)
-
-#### Quick Install with Autostart Service (no Rust/Node toolchain required)
-Install `helix-server` + pre-built `dist/` web UI and configure automatic startup on reboot (`systemd` on Linux, `launchd` on macOS, Task Scheduler on Windows):
-
-```bash
-# Linux & macOS (includes autostart + idle-only auto-updates by default)
-curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
-```
-
-```powershell
-# Windows (PowerShell — includes autostart + idle-only auto-updates by default)
-irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
-```
-
-The installer automatically prints your **Pairing code**, clickable **Pairing URL**, and **QR code** when finished. Pair another device or manage the background service anytime:
-
-```bash
-helix-server pair               # Mint & print a fresh pairing code + QR code (no restart needed)
-helix-server service status     # Check service status
-helix-server service logs       # View recent service logs
-helix-server service restart    # Restart background service
-helix-server service uninstall  # Remove autostart service
-helix-server update             # Self-update binary + web UI (or update from Settings -> About)
-```
-
-#### From Source
+### Run Headless Server (`helix-server`) From Source
 Build the web UI once and start the standalone HTTP/WebSocket server:
 
 ```bash
@@ -133,12 +186,13 @@ Open the printed pairing URL (`http://<host>:7878/?pair=<CODE>`) or scan the ter
 | `--port` | `HELIX_PORT` | `7878` | HTTP & WebSocket server port |
 | `--db` | `HELIX_DB` | `helix-server.db` | SQLite database path |
 | `--static-dir` | `HELIX_STATIC_DIR` | *(auto-detects `dist/`)* | Path to built web UI directory (`dist`) |
+| `--auto-update` | `HELIX_AUTO_UPDATE` | `false` | Automatically install updates when idle (`1`/`true`) |
 
 #### What Headless Mode Supports
 - **Disconnect-Resilient Background Execution**: Chat prompts and Agent Teamwork runs continue executing on the server even if you close the browser tab or put your laptop to sleep, persisting all messages, tool calls, plans, subagent outputs, and Teamwork runs to SQLite.
 - **Automatic Reconnect & Live-State Hydration**: Reopening the browser or waking from sleep automatically reconnects the WebSocket and restores in-progress streaming text, **Thinking** blocks, tool calls, subagents, plan checklists, Teamwork board snapshots, sidebar `Working` indicators, and any pending permission approval prompts.
 - **Device Pairing & Scoped Auth**: Issues one-time pairing codes and QR URLs; paired browsers and phones authenticate over HTTP/WebSocket using device-scoped Bearer tokens.
-- **Full Web/PWA Feature Parity**: Serves the complete React UI and PWA from `--static-dir`, including Projects, Quick Chats, Agent Teamwork orchestration, ACP/tool subagent inspection, workspace file viewer, Git worktrees/diffs, Memory, MCP servers, and the encrypted Secrets vault.
+- **Full Web/PWA Feature Parity**: Serves the complete React UI and PWA from `--static-dir`, including Projects, Quick Chats, Agent Teamwork orchestration, Remote Workers, ACP/tool subagent inspection, workspace file viewer, Git worktrees/diffs, Memory, MCP servers, and the encrypted Secrets vault.
 
 ---
 
@@ -161,6 +215,7 @@ cargo test --workspace
 
 - **CI (`.github/workflows/ci.yml`)**: Runs frontend tests/build and `cargo test --workspace` on pull requests and `main`.
 - **Release Builds (`.github/workflows/build.yml`)**: Triggered on `v*` tags (or manual `workflow_dispatch`), building macOS, Linux, and Windows desktop installers, standalone `helix-server` archives, and updater artifacts on GitHub Releases.
+- **Docs & Website (`.github/workflows/pages.yml`)**: Builds and deploys [`website/`](website/) to GitHub Pages.
 
 ---
 
