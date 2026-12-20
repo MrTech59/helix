@@ -82,7 +82,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [quickstartTab, setQuickstartTab] = useState<InstallMode>('server');
   const [installOs, setInstallOs] = useState<InstallOs>('linux');
-  const [serverAutoUpdate, setServerAutoUpdate] = useState(false);
+  const [serverAutoUpdate, setServerAutoUpdate] = useState(true);
 
   useEffect(() => {
     if (typeof navigator === 'undefined') return;
@@ -98,8 +98,8 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
   const activeInstall = INSTALL_COMMANDS[quickstartTab][installOs];
   const activeCommand =
-    quickstartTab === 'server' && serverAutoUpdate && activeInstall.autoUpdateCommand
-      ? activeInstall.autoUpdateCommand
+    quickstartTab === 'server' && !serverAutoUpdate && activeInstall.noAutoUpdateCommand
+      ? activeInstall.noAutoUpdateCommand
       : activeInstall.command;
 
   const handleNav = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {

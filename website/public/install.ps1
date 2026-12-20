@@ -16,6 +16,7 @@ param(
   [string]$HostAddr = "0.0.0.0",
   [int]$Port = 7878,
   [switch]$AutoUpdate,
+  [switch]$NoAutoUpdate,
   [switch]$NoService
 )
 
@@ -95,7 +96,7 @@ try {
 
   if (-not $NoService) {
     $svcArgs = @("service", "install", "--host", $HostAddr, "--port", "$Port")
-    if ($AutoUpdate) {
+    if (-not $NoAutoUpdate) {
       $svcArgs += "--auto-update"
     }
     Write-Host "==> Installing Windows autostart Scheduled Task..." -ForegroundColor Cyan

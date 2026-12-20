@@ -27,20 +27,16 @@ You can view and revoke **Paired devices** at any time from the same panel.
 For headless Linux boxes, home servers, macOS minis, or Windows machines (no GUI libraries, Rust, or Node toolchain required), run the one-line installer. It downloads the binary + pre-built `dist/` web UI and installs an OS autostart service so `helix-server` automatically starts on reboot:
 
 ```bash
-# Linux (systemd) & macOS (launchd)
+# Linux (systemd) & macOS (launchd) — includes autostart + idle-only auto-updates
 curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
-
-# Enable idle-only automatic updates during install:
-curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --auto-update
 ```
 
 ```powershell
-# Windows (PowerShell — installs Windows Task Scheduler autostart)
+# Windows (PowerShell) — includes Task Scheduler autostart + idle-only auto-updates
 irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
-
-# Enable idle-only automatic updates during install:
-& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -AutoUpdate
 ```
+
+> Prefer manual updates only? Pass `--no-auto-update` (Unix: `curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --no-auto-update`) or `-NoAutoUpdate` (Windows).
 
 On startup, `helix-server` prints the listening URL, database path, secret store backend, a one-time **Pairing code**, a **Pairing URL** (`http://<host>:7878/?pair=<CODE>`), and a **terminal QR code**. When running as a background service, view your pairing code anytime with:
 

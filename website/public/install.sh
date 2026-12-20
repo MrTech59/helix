@@ -6,7 +6,7 @@ MODE="server"
 HOST="0.0.0.0"
 PORT="7878"
 INSTALL_SERVICE=1
-AUTO_UPDATE=0
+AUTO_UPDATE=1
 SYSTEM_SERVICE=0
 TMP_DIR=""
 
@@ -30,7 +30,8 @@ Options:
   --desktop        Install the Helix Desktop app (.dmg / .deb / .rpm / .AppImage)
   --host <ADDR>    Server bind address (default: 0.0.0.0)
   --port <PORT>    Server HTTP/WS port (default: 7878)
-  --auto-update    Enable idle-only automatic updates for helix-server
+  --auto-update    Enable idle-only automatic updates for helix-server (default)
+  --no-auto-update Disable automatic updates for helix-server
   --no-service     Do not install/start the autostart background service
   --system         (Linux) Install systemd service system-wide (uses sudo)
   -h, --help       Show this help
@@ -44,6 +45,7 @@ while [ "$#" -gt 0 ]; do
     --host) HOST="${2:?--host requires a value}"; shift 2 ;;
     --port) PORT="${2:?--port requires a value}"; shift 2 ;;
     --auto-update) AUTO_UPDATE=1; shift ;;
+    --no-auto-update) AUTO_UPDATE=0; shift ;;
     --no-service) INSTALL_SERVICE=0; shift ;;
     --system) SYSTEM_SERVICE=1; shift ;;
     -h|--help) usage; exit 0 ;;

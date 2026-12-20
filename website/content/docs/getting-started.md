@@ -53,7 +53,7 @@ curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
 irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
 ```
 
-> Add `--auto-update` (Unix) or `-AutoUpdate` (Windows) to automatically apply updates when the server is idle, or trigger updates anytime from **Settings → About** in the web UI.
+> Idle-only automatic updates and autostart on reboot are enabled by default (pass `--no-auto-update` on Linux/macOS or `-NoAutoUpdate` on Windows to opt out). You can also trigger updates anytime from **Settings → About** in the web UI.
 
 See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for pairing instructions, service commands, updates, environment variables, and PWA installation.
 

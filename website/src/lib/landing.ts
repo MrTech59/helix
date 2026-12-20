@@ -239,7 +239,7 @@ export interface InstallCommandEntry {
   shellLabel: string;
   prompt: string;
   command: string;
-  autoUpdateCommand?: string;
+  noAutoUpdateCommand?: string;
   note: string;
 }
 
@@ -249,25 +249,25 @@ export const INSTALL_COMMANDS: Record<InstallMode, Record<InstallOs, InstallComm
       shellLabel: 'helix-server · Linux (systemd)',
       prompt: '$ ',
       command: 'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash',
-      autoUpdateCommand:
-        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --auto-update',
-      note: 'Installs helix-server + web UI and enables a systemd autostart service. Run `helix-server service logs` to view your pairing URL and QR code, or update anytime from Settings → About.',
+      noAutoUpdateCommand:
+        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --no-auto-update',
+      note: 'Installs helix-server + web UI, enables a systemd autostart service, and enables idle-only auto-updates by default. Run `helix-server service logs` for your pairing URL and QR code.',
     },
     macos: {
       shellLabel: 'helix-server · macOS (launchd)',
       prompt: '$ ',
       command: 'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash',
-      autoUpdateCommand:
-        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --auto-update',
-      note: 'Installs helix-server + web UI (Apple Silicon or Intel) and enables a launchd autostart agent. Run `helix-server service logs` for your pairing URL and QR code.',
+      noAutoUpdateCommand:
+        'curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --no-auto-update',
+      note: 'Installs helix-server + web UI (Apple Silicon or Intel), enables a launchd autostart agent, and enables idle-only auto-updates by default. Run `helix-server service logs` for your pairing URL and QR code.',
     },
     windows: {
       shellLabel: 'helix-server · Windows (PowerShell)',
       prompt: 'PS> ',
       command: 'irm https://toolsmith-dev.github.io/helix/install.ps1 | iex',
-      autoUpdateCommand:
-        '& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -AutoUpdate',
-      note: 'Installs helix-server + web UI to %LOCALAPPDATA%\\helix-server, adds it to PATH, and configures a Windows autostart task.',
+      noAutoUpdateCommand:
+        '& ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -NoAutoUpdate',
+      note: 'Installs helix-server + web UI to %LOCALAPPDATA%\\helix-server, adds it to PATH, configures a Windows autostart task, and enables idle-only auto-updates by default.',
     },
   },
   desktop: {

@@ -88,12 +88,12 @@ npm run tauri build
 Install `helix-server` + pre-built `dist/` web UI and configure automatic startup on reboot (`systemd` on Linux, `launchd` on macOS, Task Scheduler on Windows):
 
 ```bash
-# Linux & macOS (add `--auto-update` to enable idle-only automatic updates)
+# Linux & macOS (includes autostart + idle-only auto-updates by default)
 curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
 ```
 
 ```powershell
-# Windows (PowerShell)
+# Windows (PowerShell — includes autostart + idle-only auto-updates by default)
 irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
 ```
 
