@@ -8,6 +8,14 @@ PORT="7878"
 INSTALL_SERVICE=1
 AUTO_UPDATE=0
 SYSTEM_SERVICE=0
+TMP_DIR=""
+
+cleanup() {
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
 
 usage() {
   cat <<'EOF'
@@ -75,18 +83,16 @@ install_server() {
   local archive_url="https://github.com/${REPO}/releases/latest/download/helix-server-${PLATFORM}.tar.gz"
   local install_root="${XDG_DATA_HOME:-$HOME/.local/share}/helix-server/app"
   local bin_dir="$HOME/.local/bin"
-  local tmp_dir
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' EXIT
+  TMP_DIR="$(mktemp -d)"
 
   echo "==> Downloading helix-server (${PLATFORM})..."
-  curl -fL --progress-bar "$archive_url" -o "$tmp_dir/helix-server.tar.gz"
+  curl -fL --progress-bar "$archive_url" -o "$TMP_DIR/helix-server.tar.gz"
 
   echo "==> Extracting to ${install_root}..."
-  tar -xzf "$tmp_dir/helix-server.tar.gz" -C "$tmp_dir"
+  tar -xzf "$TMP_DIR/helix-server.tar.gz" -C "$TMP_DIR"
 
   local extracted_dir
-  extracted_dir="$(find "$tmp_dir" -maxdepth 2 -type f -name 'helix-server' -exec dirname {} \; | head -n 1)"
+  extracted_dir="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'helix-server' -exec dirname {} \; | head -n 1)"
   if [ -z "$extracted_dir" ]; then
     echo "Error: could not find helix-server binary inside downloaded archive." >&2
     exit 1
@@ -137,9 +143,7 @@ install_desktop() {
   echo "==> Checking latest Helix Desktop release..."
   release_json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api_url")"
 
-  local tmp_dir
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' EXIT
+  TMP_DIR="$(mktemp -d)"
 
   if [ "$OS" = "Darwin" ]; then
     local dmg_suffix="x64.dmg"
@@ -153,10 +157,10 @@ install_desktop() {
       exit 1
     fi
     echo "==> Downloading ${download_url}..."
-    curl -fL --progress-bar "$download_url" -o "$tmp_dir/Helix.dmg"
-    local mount_point="$tmp_dir/mnt"
+    curl -fL --progress-bar "$download_url" -o "$TMP_DIR/Helix.dmg"
+    local mount_point="$TMP_DIR/mnt"
     mkdir -p "$mount_point"
-    hdiutil attach "$tmp_dir/Helix.dmg" -mountpoint "$mount_point" -nobrowse -quiet
+    hdiutil attach "$TMP_DIR/Helix.dmg" -mountpoint "$mount_point" -nobrowse -quiet
     local app_dest="/Applications/Helix.app"
     if [ ! -w "/Applications" ]; then
       mkdir -p "$HOME/Applications"
@@ -175,9 +179,9 @@ install_desktop() {
       deb_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+_amd64\.deb' | head -n 1)"
       if [ -n "$deb_url" ]; then
         echo "==> Downloading ${deb_url}..."
-        curl -fL --progress-bar "$deb_url" -o "$tmp_dir/helix.deb"
+        curl -fL --progress-bar "$deb_url" -o "$TMP_DIR/helix.deb"
         echo "==> Installing .deb package (sudo)..."
-        sudo apt-get install -y "$tmp_dir/helix.deb"
+        sudo apt-get install -y "$TMP_DIR/helix.deb"
         echo "==> Helix Desktop installed!"
         return
       fi
@@ -186,11 +190,11 @@ install_desktop() {
       rpm_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+\.x86_64\.rpm' | head -n 1)"
       if [ -n "$rpm_url" ]; then
         echo "==> Downloading ${rpm_url}..."
-        curl -fL --progress-bar "$rpm_url" -o "$tmp_dir/helix.rpm"
+        curl -fL --progress-bar "$rpm_url" -o "$TMP_DIR/helix.rpm"
         if command -v dnf >/dev/null 2>&1; then
-          sudo dnf install -y "$tmp_dir/helix.rpm"
+          sudo dnf install -y "$TMP_DIR/helix.rpm"
         else
-          sudo rpm -Uvh "$tmp_dir/helix.rpm"
+          sudo rpm -Uvh "$TMP_DIR/helix.rpm"
         fi
         echo "==> Helix Desktop installed!"
         return
