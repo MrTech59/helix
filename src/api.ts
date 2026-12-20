@@ -525,6 +525,15 @@ export const listSessionWorkspaceFiles = (
     query: query ?? null,
   });
 
+export const listSessionRemoteDirectory = (
+  sessionId: string,
+  path?: string,
+): Promise<import("./types").SessionRemoteDirectoryListing> =>
+  invoke("list_session_remote_directory", {
+    sessionId,
+    path: path ?? null,
+  });
+
 export const readSessionWorkspaceFile = (
   sessionId: string,
   path: string,

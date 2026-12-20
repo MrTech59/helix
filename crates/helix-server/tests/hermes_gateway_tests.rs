@@ -1707,3 +1707,344 @@ async fn hermes_remote_fs_local_first_fallback_and_session_switching() {
 
     let _ = std::fs::remove_dir_all(&tmp_root);
 }
+
+#[tokio::test]
+async fn hermes_remote_file_retries_without_session_id_on_session_not_found() {
+    use axum::extract::Query;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    let hits: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits_text = hits.clone();
+    let hits_img = hits.clone();
+    let hits_dl = hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/fs/read-text",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let hits = hits_text.clone();
+                async move {
+                    let sid = q.get("session_id").cloned();
+                    hits.lock().unwrap().push(("read-text".to_string(), sid.clone()));
+                    if sid.is_some() {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({ "detail": "Session not found" })),
+                        )
+                            .into_response();
+                    }
+                    let path = q.get("path").cloned().unwrap_or_default();
+                    Json(serde_json::json!({
+                        "binary": false,
+                        "byteSize": 18,
+                        "language": "text",
+                        "path": path,
+                        "text": "sk-litellm-secret\n",
+                        "truncated": false
+                    }))
+                    .into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/fs/read-data-url",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let hits = hits_img.clone();
+                async move {
+                    let sid = q.get("session_id").cloned();
+                    hits.lock()
+                        .unwrap()
+                        .push(("read-data-url".to_string(), sid.clone()));
+                    if sid.is_some() {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({ "detail": "Session not found" })),
+                        )
+                            .into_response();
+                    }
+                    let path = q.get("path").cloned().unwrap_or_default();
+                    Json(serde_json::json!({
+                        "path": path,
+                        "byteSize": 8,
+                        "dataUrl": "data:image/png;base64,iVBORw0KGgo="
+                    }))
+                    .into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/fs/download",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let hits = hits_dl.clone();
+                async move {
+                    let sid = q.get("session_id").cloned();
+                    hits.lock()
+                        .unwrap()
+                        .push(("download".to_string(), sid.clone()));
+                    if sid.is_some() {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({ "detail": "Session not found" })),
+                        )
+                            .into_response();
+                    }
+                    let mut headers = HeaderMap::new();
+                    headers.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        axum::http::HeaderValue::from_static("text/plain"),
+                    );
+                    headers.insert(
+                        axum::http::header::CONTENT_DISPOSITION,
+                        axum::http::HeaderValue::from_static(
+                            "attachment; filename=\"hindsight_litellm_key.txt\"",
+                        ),
+                    );
+                    (headers, b"sk-litellm-secret\n".to_vec()).into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_root = std::env::temp_dir().join(format!(
+        "helix-hermes-retry-test-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let workspace_dir = tmp_root.join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    let db = helix_core::db::init_memory_db().await.unwrap();
+    let secret_store = helix_core::secrets::SecretStore::ephemeral();
+
+    let hermes_conn = helix_core::service::create_agent_connection(
+        &db,
+        "Hermes Remote".to_string(),
+        "hermes-gateway".to_string(),
+        serde_json::json!({
+            "url": format!("http://{}", addr),
+            "token": "test-bearer-token"
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let project = helix_core::service::create_project(
+        &db,
+        "Test Project".to_string(),
+        String::new(),
+        String::new(),
+        workspace_dir.to_string_lossy().to_string(),
+        Some(hermes_conn.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let session = helix_core::service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Hermes Session".to_string(),
+        Some(hermes_conn.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("ephemeral-missing-sid")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let txt = helix_core::service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/home/justim/.hermes/cache/scratch/hindsight_litellm_key.txt".to_string(),
+    )
+    .await
+    .expect("read-text should succeed after retrying without session_id");
+    assert_eq!(txt.content, "sk-litellm-secret\n");
+
+    let img = helix_core::service::read_session_workspace_file_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/home/justim/screenshot.png".to_string(),
+    )
+    .await
+    .expect("read-data-url should succeed after retrying without session_id");
+    assert_eq!(
+        img.image_data_url.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgo=")
+    );
+
+    let dl = helix_core::service::read_session_workspace_file_for_download_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        "/home/justim/.hermes/cache/scratch/hindsight_litellm_key.txt".to_string(),
+    )
+    .await
+    .expect("download should succeed after retrying without session_id");
+    assert_eq!(dl.name, "hindsight_litellm_key.txt");
+
+    {
+        let recorded = hits.lock().unwrap();
+        assert_eq!(
+            recorded.as_slice(),
+            &[
+                ("read-text".to_string(), Some("ephemeral-missing-sid".to_string())),
+                ("read-text".to_string(), None),
+                ("read-data-url".to_string(), Some("ephemeral-missing-sid".to_string())),
+                ("read-data-url".to_string(), None),
+                ("download".to_string(), Some("ephemeral-missing-sid".to_string())),
+                ("download".to_string(), None),
+            ]
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[tokio::test]
+async fn hermes_remote_directory_browsing_lists_default_cwd_and_subdirectories() {
+    use axum::extract::Query;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+
+    let app = Router::new()
+        .route(
+            "/api/fs/default-cwd",
+            get(|| async {
+                Json(serde_json::json!({
+                    "cwd": "/home/justim",
+                    "branch": null
+                }))
+            }),
+        )
+        .route(
+            "/api/fs/list",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let path = q.get("path").cloned().unwrap_or_default();
+                match path.as_str() {
+                    "/home/justim" => Json(serde_json::json!({
+                        "entries": [
+                            { "name": "notes.md", "path": "/home/justim/notes.md", "isDirectory": false },
+                            { "name": ".hermes", "path": "/home/justim/.hermes", "isDirectory": true }
+                        ]
+                    })),
+                    "/home/justim/.hermes/cache/scratch" => Json(serde_json::json!({
+                        "entries": [
+                            {
+                                "name": "hindsight_litellm_key.txt",
+                                "path": "/home/justim/.hermes/cache/scratch/hindsight_litellm_key.txt",
+                                "isDirectory": false
+                            }
+                        ]
+                    })),
+                    _ => Json(serde_json::json!({
+                        "entries": [],
+                        "error": "not-found"
+                    })),
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let db = helix_core::db::init_memory_db().await.unwrap();
+    let secret_store = helix_core::secrets::SecretStore::ephemeral();
+
+    let hermes_conn = helix_core::service::create_agent_connection(
+        &db,
+        "Hermes Remote".to_string(),
+        "hermes-gateway".to_string(),
+        serde_json::json!({
+            "url": format!("http://{}", addr),
+            "token": "test-bearer-token"
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Project has a local Windows path, so default remote cwd must come from `/api/fs/default-cwd`.
+    let project = helix_core::service::create_project(
+        &db,
+        "Local Windows Project".to_string(),
+        String::new(),
+        String::new(),
+        r"C:\dev\helix-acp".to_string(),
+        Some(hermes_conn.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let session = helix_core::service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Hermes Session".to_string(),
+        Some(hermes_conn.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let root_listing = helix_core::service::list_session_remote_directory_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        None,
+    )
+    .await
+    .expect("default remote directory listing should succeed");
+    assert_eq!(root_listing.path, "/home/justim");
+    assert_eq!(root_listing.parent_path.as_deref(), Some("/home"));
+    assert_eq!(root_listing.default_path, "/home/justim");
+    assert_eq!(root_listing.entries.len(), 2);
+    // Directories sorted before files
+    assert_eq!(root_listing.entries[0].name, ".hermes");
+    assert!(root_listing.entries[0].is_directory);
+    assert_eq!(root_listing.entries[1].name, "notes.md");
+    assert!(!root_listing.entries[1].is_directory);
+
+    let scratch_listing = helix_core::service::list_session_remote_directory_with_secrets(
+        &db,
+        Some(&secret_store),
+        session.id.clone(),
+        Some("/home/justim/.hermes/cache/scratch".to_string()),
+    )
+    .await
+    .expect("subdirectory listing should succeed");
+    assert_eq!(scratch_listing.path, "/home/justim/.hermes/cache/scratch");
+    assert_eq!(
+        scratch_listing.parent_path.as_deref(),
+        Some("/home/justim/.hermes/cache")
+    );
+    assert_eq!(scratch_listing.entries.len(), 1);
+    assert_eq!(scratch_listing.entries[0].name, "hindsight_litellm_key.txt");
+}

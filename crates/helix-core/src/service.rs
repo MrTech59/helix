@@ -7323,6 +7323,94 @@ pub async fn list_session_workspace_files(
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SessionRemoteDirectoryListing {
+    pub path: String,
+    pub parent_path: Option<String>,
+    pub default_path: String,
+    pub entries: Vec<crate::acp::hermes_gateway::HermesRemoteDirectoryEntry>,
+}
+
+fn posix_parent_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return None;
+    }
+    let without_trailing = trimmed.trim_end_matches('/');
+    if without_trailing.is_empty() {
+        return None;
+    }
+    match without_trailing.rfind('/') {
+        Some(0) => Some("/".to_string()),
+        Some(idx) => Some(without_trailing[..idx].to_string()),
+        None => None,
+    }
+}
+
+pub async fn list_session_remote_directory(
+    db: &Db,
+    session_id: String,
+    path: Option<String>,
+) -> Result<SessionRemoteDirectoryListing, String> {
+    list_session_remote_directory_with_secrets(db, None, session_id, path).await
+}
+
+pub async fn list_session_remote_directory_with_secrets(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: Option<String>,
+) -> Result<SessionRemoteDirectoryListing, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+
+    let targets = resolve_hermes_fallback_targets(db, secret_store, &session).await;
+    let target = targets
+        .into_iter()
+        .find(|t| t.is_current_agent)
+        .ok_or_else(|| "Current session agent is not a Hermes Gateway connection".to_string())?;
+
+    let default_path = match resolve_remote_unix_cwd(&session, project.as_ref()) {
+        Some(cwd) => cwd,
+        None => crate::acp::hermes_gateway::get_remote_default_cwd(&target.config)
+            .await
+            .unwrap_or_else(|_| "/".to_string()),
+    };
+
+    let requested = path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| default_path.clone());
+
+    let normalized_path = if requested == "/" {
+        "/".to_string()
+    } else {
+        let stripped = requested.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/".to_string()
+        } else {
+            stripped.to_string()
+        }
+    };
+
+    let entries =
+        crate::acp::hermes_gateway::list_remote_directory(&target.config, &normalized_path).await?;
+    let parent_path = posix_parent_path(&normalized_path);
+
+    Ok(SessionRemoteDirectoryListing {
+        path: normalized_path,
+        parent_path,
+        default_path,
+        entries,
+    })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileContent {
     pub path: String,
     pub relative_path: String,

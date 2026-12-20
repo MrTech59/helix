@@ -1666,6 +1666,22 @@ pub async fn list_session_workspace_files(
 }
 
 #[tauri::command]
+pub async fn list_session_remote_directory(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    path: Option<String>,
+) -> Result<helix_core::service::SessionRemoteDirectoryListing, String> {
+    service::list_session_remote_directory_with_secrets(
+        &db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn read_session_workspace_file(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

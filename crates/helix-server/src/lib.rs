@@ -1782,6 +1782,16 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_session_remote_directory" => {
+            let res = service::list_session_remote_directory_with_secrets(
+                db,
+                Some(&state.acp_manager.secret_store),
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "path"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "read_session_workspace_file" => {
             let res = service::read_session_workspace_file_with_secrets(
                 db,

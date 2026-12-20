@@ -16,6 +16,15 @@ vi.mock("../backend", async (importOriginal) => {
 });
 
 vi.mock("../api", () => ({
+  listSessionRemoteDirectory: vi.fn().mockResolvedValue({
+    path: "/home/justim",
+    parentPath: "/home",
+    defaultPath: "/home/justim",
+    entries: [
+      { name: ".hermes", path: "/home/justim/.hermes", isDirectory: true },
+      { name: "notes.txt", path: "/home/justim/notes.txt", isDirectory: false },
+    ],
+  }),
   listSessionWorkspaceFiles: vi.fn().mockResolvedValue([
     "README.md",
     "src/main.ts",
@@ -719,5 +728,80 @@ describe("WorkspaceFilesView", () => {
     expect(
       screen.queryByRole("button", { name: "Open in external browser" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("browses the remote Hermes filesystem by default when isRemoteHermes is true and allows navigating & switching to Local", async () => {
+    vi.mocked(api.listSessionRemoteDirectory)
+      .mockResolvedValueOnce({
+        path: "/home/justim",
+        parentPath: "/home",
+        defaultPath: "/home/justim",
+        entries: [
+          { name: ".hermes", path: "/home/justim/.hermes", isDirectory: true },
+          { name: "notes.txt", path: "/home/justim/notes.txt", isDirectory: false },
+        ],
+      })
+      .mockResolvedValueOnce({
+        path: "/home/justim/.hermes",
+        parentPath: "/home/justim",
+        defaultPath: "/home/justim",
+        entries: [
+          {
+            name: "hindsight_litellm_key.txt",
+            path: "/home/justim/.hermes/hindsight_litellm_key.txt",
+            isDirectory: false,
+          },
+        ],
+      });
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: "/home/justim/.hermes/hindsight_litellm_key.txt",
+      relativePath: "/home/justim/.hermes/hindsight_litellm_key.txt",
+      content: "sk-test-key",
+      sizeBytes: 11,
+      truncated: false,
+      isBinary: false,
+      language: "text",
+      imageDataUrl: null,
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s-hermes"
+        workspaceDir="C:\dev\helix-acp"
+        isRemoteHermes={true}
+        isVisible={true}
+      />,
+    );
+
+    await screen.findByText(".hermes");
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(api.listSessionRemoteDirectory).toHaveBeenCalledWith(
+      "s-hermes",
+      undefined,
+    );
+    expect(api.listSessionWorkspaceFiles).not.toHaveBeenCalled();
+
+    // Navigate into `.hermes`
+    fireEvent.click(screen.getByText(".hermes"));
+    await screen.findByText("hindsight_litellm_key.txt");
+    expect(api.listSessionRemoteDirectory).toHaveBeenCalledWith(
+      "s-hermes",
+      "/home/justim/.hermes",
+    );
+
+    // Click remote file to open it
+    fireEvent.click(screen.getByText("hindsight_litellm_key.txt"));
+    await screen.findByText("sk-test-key");
+    expect(api.readSessionWorkspaceFile).toHaveBeenCalledWith(
+      "s-hermes",
+      "/home/justim/.hermes/hindsight_litellm_key.txt",
+    );
+
+    // Switch back to Files tab and toggle to Local workspace
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Local" }));
+    await waitFor(() => {
+      expect(api.listSessionWorkspaceFiles).toHaveBeenCalledWith("s-hermes");
+    });
   });
 });

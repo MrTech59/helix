@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -16,16 +17,19 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Home,
   Image as ImageIcon,
   Loader2,
   MoreVertical,
   Quote,
   RefreshCw,
   Search,
+  Server,
   Table2,
   X,
 } from "lucide-react";
 import {
+  listSessionRemoteDirectory,
   listSessionWorkspaceFiles,
   openExternalBrowserUrl,
   readSessionWorkspaceFile,
@@ -34,7 +38,10 @@ import {
 import { isLocalBackend } from "../backend";
 import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
-import type { WorkspaceFileContent } from "../types";
+import type {
+  SessionRemoteDirectoryEntry,
+  WorkspaceFileContent,
+} from "../types";
 import { cn } from "../lib/utils";
 import { highlightCodeToLines } from "../utils/highlightCode";
 import {
@@ -209,6 +216,7 @@ export interface ModifiedFileBadge {
 interface WorkspaceFilesViewProps {
   sessionId: string;
   workspaceDir?: string | null;
+  isRemoteHermes?: boolean;
   requestedFile?: {
     path: string;
     startLine?: number;
@@ -378,13 +386,24 @@ function ShikiCodeBlock({
 export default function WorkspaceFilesView({
   sessionId,
   workspaceDir,
+  isRemoteHermes = false,
   requestedFile,
   isVisible = true,
   modifiedFiles,
   onConsumeRequestedFile,
   onQuoteSelection,
 }: WorkspaceFilesViewProps) {
+  const [browseMode, setBrowseMode] = useState<"remote" | "local">(
+    isRemoteHermes ? "remote" : "local",
+  );
   const [files, setFiles] = useState<string[]>([]);
+  const [remotePath, setRemotePath] = useState<string | null>(null);
+  const [remotePathInput, setRemotePathInput] = useState("");
+  const [remoteParentPath, setRemoteParentPath] = useState<string | null>(null);
+  const [remoteDefaultPath, setRemoteDefaultPath] = useState<string | null>(null);
+  const [remoteEntries, setRemoteEntries] = useState<
+    SessionRemoteDirectoryEntry[]
+  >([]);
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -426,6 +445,18 @@ export default function WorkspaceFilesView({
     fileLabel: string;
   } | null>(null);
 
+  const effectiveRemoteMode = isRemoteHermes && browseMode === "remote";
+
+  useEffect(() => {
+    setBrowseMode(isRemoteHermes ? "remote" : "local");
+    setRemotePath(null);
+    setRemotePathInput("");
+    setRemoteParentPath(null);
+    setRemoteDefaultPath(null);
+    setRemoteEntries([]);
+    setListError(null);
+  }, [sessionId, isRemoteHermes]);
+
   const loadFiles = useCallback(async () => {
     setLoadingList(true);
     setListError(null);
@@ -441,9 +472,40 @@ export default function WorkspaceFilesView({
     }
   }, [sessionId]);
 
+  const loadRemoteDirectory = useCallback(
+    async (targetPath?: string | null) => {
+      setLoadingList(true);
+      setListError(null);
+      try {
+        const res = await listSessionRemoteDirectory(
+          sessionId,
+          targetPath ?? undefined,
+        );
+        setRemotePath(res.path);
+        setRemotePathInput(res.path);
+        setRemoteParentPath(res.parentPath ?? null);
+        setRemoteDefaultPath(res.defaultPath);
+        setRemoteEntries(Array.isArray(res.entries) ? res.entries : []);
+      } catch (err) {
+        setListError(
+          err instanceof Error
+            ? err.message
+            : String(err || "Failed to list remote directory"),
+        );
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [sessionId],
+  );
+
   useEffect(() => {
-    void loadFiles();
-  }, [loadFiles]);
+    if (effectiveRemoteMode) {
+      void loadRemoteDirectory();
+    } else {
+      void loadFiles();
+    }
+  }, [effectiveRemoteMode, loadFiles, loadRemoteDirectory]);
 
   const openFile = useCallback(
     async (
@@ -692,6 +754,16 @@ export default function WorkspaceFilesView({
     if (!q) return files;
     return files.filter((f) => f.toLowerCase().includes(q));
   }, [files, searchQuery]);
+
+  const filteredRemoteEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return remoteEntries;
+    return remoteEntries.filter(
+      (entry) =>
+        entry.name.toLowerCase().includes(q) ||
+        entry.path.toLowerCase().includes(q),
+    );
+  }, [remoteEntries, searchQuery]);
 
   const tree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
 
@@ -1103,72 +1175,237 @@ export default function WorkspaceFilesView({
       {activeTab === "__files__" ? (
         <div className="flex-1 flex flex-col min-h-0">
           {/* Explorer Toolbar */}
-          <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-border/60 bg-card/20 text-xs">
-            {workspaceDir && (
-              <span
-                title={workspaceDir}
-                className="hidden sm:inline-block font-mono text-[11px] text-muted-foreground truncate max-w-[240px]"
-              >
-                {workspaceDir}
-              </span>
-            )}
-            {modifiedFiles && Object.keys(modifiedFiles).length > 0 && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium shrink-0 whitespace-nowrap">
-                {Object.keys(modifiedFiles).length} modified by team
-              </span>
-            )}
-            <div className="relative flex-1 min-w-0">
-              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                aria-label="Filter workspace files"
-                placeholder="Filter files by path..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full h-9 md:h-7 pl-7 pr-2 rounded-md border border-input bg-background text-base md:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-              />
+          {effectiveRemoteMode ? (
+            <div className="shrink-0 flex flex-col gap-1.5 px-3 py-2 border-b border-border/60 bg-card/20 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/25 text-[10px] font-medium shrink-0">
+                  <Server className="h-3 w-3" />
+                  Hermes
+                </span>
+                {workspaceDir && (
+                  <div
+                    role="group"
+                    aria-label="Filesystem source"
+                    className="inline-flex rounded-md border border-border/70 overflow-hidden shrink-0"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={true}
+                      onClick={() => setBrowseMode("remote")}
+                      className="px-2 py-0.5 text-[10px] bg-primary/15 text-primary font-medium"
+                    >
+                      Remote
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={false}
+                      onClick={() => {
+                        setSearchQuery("");
+                        setBrowseMode("local");
+                      }}
+                      className="px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+                    >
+                      Local
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  aria-label="Parent directory"
+                  title={remoteParentPath ? `Up to ${remoteParentPath}` : "At root"}
+                  disabled={!remoteParentPath || loadingList}
+                  onClick={() => {
+                    if (remoteParentPath) {
+                      setSearchQuery("");
+                      void loadRemoteDirectory(remoteParentPath);
+                    }
+                  }}
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 shrink-0"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Remote home directory"
+                  title={remoteDefaultPath ? `Go to ${remoteDefaultPath}` : "Default directory"}
+                  disabled={!remoteDefaultPath || loadingList}
+                  onClick={() => {
+                    if (remoteDefaultPath) {
+                      setSearchQuery("");
+                      void loadRemoteDirectory(remoteDefaultPath);
+                    }
+                  }}
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 shrink-0"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                </button>
+                <form
+                  className="flex-1 min-w-0"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = remotePathInput.trim();
+                    if (trimmed) {
+                      setSearchQuery("");
+                      void loadRemoteDirectory(trimmed);
+                    }
+                  }}
+                >
+                  <input
+                    type="text"
+                    aria-label="Remote directory path"
+                    placeholder="/home/user"
+                    value={remotePathInput}
+                    onChange={(e) => setRemotePathInput(e.target.value)}
+                    className="w-full h-7 px-2 rounded-md border border-input bg-background font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-ring"
+                  />
+                </form>
+                <button
+                  type="button"
+                  aria-label="Refresh remote files"
+                  onClick={() => void loadRemoteDirectory(remotePath)}
+                  disabled={loadingList}
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw
+                    className={cn("h-3.5 w-3.5", loadingList && "animate-spin")}
+                  />
+                </button>
+              </div>
+              <div className="relative flex-1 min-w-0">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  aria-label="Filter remote directory"
+                  placeholder="Filter current folder..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full h-8 md:h-7 pl-7 pr-2 rounded-md border border-input bg-background text-base md:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </div>
             </div>
-            <button
-              type="button"
-              aria-label="Refresh workspace files"
-              onClick={() => void loadFiles()}
-              disabled={loadingList}
-              className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
-            >
-              <RefreshCw
-                className={cn("h-3.5 w-3.5", loadingList && "animate-spin")}
-              />
-            </button>
-          </div>
+          ) : (
+            <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-border/60 bg-card/20 text-xs">
+              {isRemoteHermes && (
+                <div
+                  role="group"
+                  aria-label="Filesystem source"
+                  className="inline-flex rounded-md border border-border/70 overflow-hidden shrink-0"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={false}
+                    onClick={() => {
+                      setSearchQuery("");
+                      setBrowseMode("remote");
+                    }}
+                    className="px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    Remote
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={true}
+                    onClick={() => setBrowseMode("local")}
+                    className="px-2 py-0.5 text-[10px] bg-primary/15 text-primary font-medium"
+                  >
+                    Local
+                  </button>
+                </div>
+              )}
+              {workspaceDir && (
+                <span
+                  title={workspaceDir}
+                  className="hidden sm:inline-block font-mono text-[11px] text-muted-foreground truncate max-w-[240px]"
+                >
+                  {workspaceDir}
+                </span>
+              )}
+              {modifiedFiles && Object.keys(modifiedFiles).length > 0 && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium shrink-0 whitespace-nowrap">
+                  {Object.keys(modifiedFiles).length} modified by team
+                </span>
+              )}
+              <div className="relative flex-1 min-w-0">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  aria-label="Filter workspace files"
+                  placeholder="Filter files by path..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full h-9 md:h-7 pl-7 pr-2 rounded-md border border-input bg-background text-base md:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="Refresh workspace files"
+                onClick={() => void loadFiles()}
+                disabled={loadingList}
+                className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw
+                  className={cn("h-3.5 w-3.5", loadingList && "animate-spin")}
+                />
+              </button>
+            </div>
+          )}
 
-          {/* File Tree / Filtered List */}
+          {/* File Tree / Remote Directory / Filtered List */}
           <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
             {listError && (
               <div className="p-2 rounded border border-destructive/40 bg-destructive/10 text-destructive text-xs">
                 {listError}
               </div>
             )}
-            {!loadingList && filteredFiles.length === 0 && !listError && (
-              <div className="text-center text-muted-foreground text-xs py-10">
-                {searchQuery.trim()
-                  ? "No matching workspace files."
-                  : "No files found in this workspace."}
-              </div>
-            )}
-            {searchQuery.trim()
-              ? filteredFiles.map((filePath) => {
-                  const { Icon, colorClass } = getFileIconMeta(filePath);
+            {effectiveRemoteMode ? (
+              <>
+                {!loadingList &&
+                  filteredRemoteEntries.length === 0 &&
+                  !listError && (
+                    <div className="text-center text-muted-foreground text-xs py-10">
+                      {searchQuery.trim()
+                        ? "No matching entries in this folder."
+                        : "This remote directory is empty."}
+                    </div>
+                  )}
+                {filteredRemoteEntries.map((entry) => {
+                  if (entry.isDirectory) {
+                    return (
+                      <div
+                        key={entry.path}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          setSearchQuery("");
+                          void loadRemoteDirectory(entry.path);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSearchQuery("");
+                            void loadRemoteDirectory(entry.path);
+                          }
+                        }}
+                        className="group w-full flex items-center gap-2 px-2.5 py-2 md:py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90 cursor-pointer"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        <Folder className="h-3.5 w-3.5 text-amber-400/90 shrink-0" />
+                        <span className="truncate">{entry.name}</span>
+                      </div>
+                    );
+                  }
+                  const { Icon, colorClass } = getFileIconMeta(entry.name);
                   return (
                     <div
-                      key={filePath}
+                      key={entry.path}
                       role="button"
                       tabIndex={0}
-                      onClick={() => void openFile(filePath)}
+                      onClick={() => void openFile(entry.path)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         setFileContextMenu({
-                          path: filePath,
+                          path: entry.path,
                           isDir: false,
                           inViewer: false,
                           x: Math.min(e.clientX, window.innerWidth - 210),
@@ -1178,18 +1415,65 @@ export default function WorkspaceFilesView({
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          void openFile(filePath);
+                          void openFile(entry.path);
                         }
                       }}
                       className="group w-full flex items-center gap-2 px-2.5 py-2 md:py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90 cursor-pointer"
                     >
+                      <span className="w-3.5 shrink-0" />
                       <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
-                      <span className="truncate">{filePath}</span>
-                      {renderFileRowActions(filePath)}
+                      <span className="truncate">{entry.name}</span>
+                      {renderFileRowActions(entry.path)}
                     </div>
                   );
-                })
-              : renderTreeNodes(tree)}
+                })}
+              </>
+            ) : (
+              <>
+                {!loadingList && filteredFiles.length === 0 && !listError && (
+                  <div className="text-center text-muted-foreground text-xs py-10">
+                    {searchQuery.trim()
+                      ? "No matching workspace files."
+                      : "No files found in this workspace."}
+                  </div>
+                )}
+                {searchQuery.trim()
+                  ? filteredFiles.map((filePath) => {
+                      const { Icon, colorClass } = getFileIconMeta(filePath);
+                      return (
+                        <div
+                          key={filePath}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => void openFile(filePath)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setFileContextMenu({
+                              path: filePath,
+                              isDir: false,
+                              inViewer: false,
+                              x: Math.min(e.clientX, window.innerWidth - 210),
+                              y: Math.min(e.clientY, window.innerHeight - 210),
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              void openFile(filePath);
+                            }
+                          }}
+                          className="group w-full flex items-center gap-2 px-2.5 py-2 md:py-1 rounded hover:bg-accent/60 text-left text-xs font-mono text-foreground/90 cursor-pointer"
+                        >
+                          <Icon className={cn("h-3.5 w-3.5 shrink-0", colorClass)} />
+                          <span className="truncate">{filePath}</span>
+                          {renderFileRowActions(filePath)}
+                        </div>
+                      );
+                    })
+                  : renderTreeNodes(tree)}
+              </>
+            )}
           </div>
         </div>
       ) : activeFileTab ? (

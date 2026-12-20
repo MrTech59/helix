@@ -572,6 +572,19 @@ export interface WorkspaceFileContent {
   imageDataUrl?: string | null;
 }
 
+export interface SessionRemoteDirectoryEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+}
+
+export interface SessionRemoteDirectoryListing {
+  path: string;
+  parentPath?: string | null;
+  defaultPath: string;
+  entries: SessionRemoteDirectoryEntry[];
+}
+
 export interface WorkspaceFileDownload {
   name: string;
   mimeType: string;

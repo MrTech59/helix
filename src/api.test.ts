@@ -250,6 +250,12 @@ describe("api Tauri invoke wrappers", () => {
       query: "App",
     });
 
+    await api.listSessionRemoteDirectory("s1", "/home/justim");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_session_remote_directory", {
+      sessionId: "s1",
+      path: "/home/justim",
+    });
+
     await api.sendPrompt("s1", "look", [
       { kind: "image", data: "AQID", mimeType: "image/png", name: "a.png" },
       { kind: "file", data: "SGVsbG8=", mimeType: "text/plain", name: "notes.txt", size: 5 },

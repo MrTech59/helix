@@ -8954,6 +8954,7 @@ export default function SessionView({
                 <WorkspaceFilesView
                   sessionId={session.id}
                   workspaceDir={projectWorkingDir}
+                  isRemoteHermes={activeAgent?.transport === "hermes-gateway"}
                   requestedFile={workspaceFileRequest}
                   isVisible={showSidePanel && sidePanelTab === "files"}
                   modifiedFiles={modifiedFilesByPath}
