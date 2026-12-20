@@ -55,7 +55,15 @@ irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
 
 > Idle-only automatic updates and autostart on reboot are enabled by default (pass `--no-auto-update` on Linux/macOS or `-NoAutoUpdate` on Windows to opt out). You can also trigger updates anytime from **Settings → About** in the web UI.
 
-See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for pairing instructions, service commands, updates, environment variables, and PWA installation.
+### Next Steps: Pair Your Browser, Phone, or Desktop App
+
+At the end of the install, the script automatically prints your **Server URL**, one-time **Pairing code**, clickable **Pairing URL**, and a **terminal QR code**:
+
+1. **Connect from a Browser or Phone**: Open the printed `http://<server-ip>:7878/?pair=<CODE>` URL or scan the QR code with your phone camera.
+2. **Connect from the Helix Desktop App**: Open **Backends & Paired Devices → Pair a remote Helix server**, paste the **Server URL** (`http://<server-ip>:7878`) and **Pairing code** (e.g. `ABCD-1234`), and click **Pair & Connect**.
+3. **Pair another device anytime later**: Run `helix-server pair` on the server to mint a fresh 10-minute pairing code and QR code without restarting the server (or `helix-server pair --url http://<tailscale-ip>:7878` to customize the URL).
+
+See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for service commands, updates, environment variables, and PWA installation.
 
 ---
 

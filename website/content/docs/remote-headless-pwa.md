@@ -38,11 +38,22 @@ irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
 
 > Prefer manual updates only? Pass `--no-auto-update` (Unix: `curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --no-auto-update`) or `-NoAutoUpdate` (Windows).
 
-On startup, `helix-server` prints the listening URL, database path, secret store backend, a one-time **Pairing code**, a **Pairing URL** (`http://<host>:7878/?pair=<CODE>`), and a **terminal QR code**. When running as a background service, view your pairing code anytime with:
+### Next Steps: Get Your Pairing Code & Connect
+
+The installer automatically prints a **Pairing code**, clickable **Pairing URL** (`http://<server-ip>:7878/?pair=<CODE>`), and **terminal QR code** as soon as the server boots.
+
+To pair a new browser, phone, or desktop app at any time later (without restarting the server), run:
 
 ```bash
-helix-server service logs
+helix-server pair
+
+# Optional: specify a Tailscale IP or custom domain for the Pairing URL & QR code
+helix-server pair --url http://100.x.y.z:7878
 ```
+
+Then connect from your client:
+- **Browser or Phone**: Open the printed Pairing URL or scan the QR code.
+- **Helix Desktop App**: Open **Backends & Paired Devices → Pair a remote Helix server**, enter the **Server URL** and **Pairing code**, and click **Pair & Connect**.
 
 ### Managing the Autostart Service
 
@@ -50,9 +61,10 @@ helix-server service logs
 
 | Command | Description |
 |---|---|
+| `helix-server pair [--url <BASE_URL>]` | Generate and print a fresh pairing code, URL, and QR code from the running server |
 | `helix-server service install [--host 0.0.0.0] [--port 7878] [--auto-update]` | Install and start the autostart background service (add `--system` on Linux for system-wide `systemd`) |
 | `helix-server service status` | Show current service status |
-| `helix-server service logs` | View recent logs, pairing URL, and QR code |
+| `helix-server service logs` | View recent service logs |
 | `helix-server service restart` | Restart the background service |
 | `helix-server service uninstall` | Stop and remove the autostart service |
 

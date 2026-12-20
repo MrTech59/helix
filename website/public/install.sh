@@ -129,9 +129,29 @@ install_server() {
     fi
     echo ""
     echo "Helix Server is running and will automatically start on reboot!"
-    echo "  Web UI:       http://<this-host>:${PORT}"
-    echo "  Pairing logs: $bin_dir/helix-server service logs"
-    echo "  Update later: $bin_dir/helix-server update  (or click Update in Settings -> About)"
+
+    # Wait briefly for helix-server to bind and write runtime.json, then print pairing info
+    local ready=0
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+      if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 0.5
+    done
+
+    echo ""
+    if [ "$ready" -eq 1 ] && "$install_root/helix-server" pair 2>/dev/null; then
+      echo ""
+      echo "Useful commands:"
+      echo "  Pair another device anytime: $bin_dir/helix-server pair"
+      echo "  View service status/logs:    $bin_dir/helix-server service status | logs"
+      echo "  Update manually:             $bin_dir/helix-server update  (or Settings -> About)"
+    else
+      echo "View your pairing code & QR code with:"
+      echo "  $bin_dir/helix-server pair"
+      echo "  $bin_dir/helix-server service logs"
+    fi
   else
     echo ""
     echo "Run manually with:"

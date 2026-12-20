@@ -97,11 +97,12 @@ curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash
 irm https://toolsmith-dev.github.io/helix/install.ps1 | iex
 ```
 
-Manage the background service or update manually anytime:
+The installer automatically prints your **Pairing code**, clickable **Pairing URL**, and **QR code** when finished. Pair another device or manage the background service anytime:
 
 ```bash
+helix-server pair               # Mint & print a fresh pairing code + QR code (no restart needed)
 helix-server service status     # Check service status
-helix-server service logs       # View pairing URL & QR code
+helix-server service logs       # View recent service logs
 helix-server service restart    # Restart background service
 helix-server service uninstall  # Remove autostart service
 helix-server update             # Self-update binary + web UI (or update from Settings -> About)

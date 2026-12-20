@@ -15,7 +15,10 @@ use helix_server::service_mgr::{
 use helix_server::updater::{
     current_platform_key, extract_and_install_archive, is_newer_version, verify_sha256,
 };
-use helix_server::{build_router, ServerState};
+use helix_server::{
+    build_router, display_server_base_url, generate_local_admin_token, read_runtime_info,
+    write_runtime_info, LocalRuntimeInfo, ServerState, LOCAL_ADMIN_HEADER,
+};
 
 #[test]
 fn systemd_unit_renders_user_and_system_modes() {
@@ -335,4 +338,91 @@ async fn server_update_rpcs_check_manifest_and_persist_auto_update_config() {
         .unwrap();
     assert_eq!(updated_cfg["autoUpdateEnabled"], true);
     assert_eq!(updated_cfg["checkIntervalMinutes"], 10);
+}
+
+#[test]
+fn runtime_info_round_trips_and_display_url_avoids_unspecified_bind() {
+    let tmp = std::env::temp_dir().join(format!(
+        "helix-runtime-info-test-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let info = LocalRuntimeInfo {
+        host: "0.0.0.0".to_string(),
+        port: 7878,
+        token: generate_local_admin_token(),
+    };
+    assert_eq!(info.token.len(), 64);
+    write_runtime_info(&tmp, &info).unwrap();
+    let loaded = read_runtime_info(&tmp).unwrap();
+    assert_eq!(loaded, info);
+
+    let url = display_server_base_url("0.0.0.0", 7878);
+    assert!(url.starts_with("http://"));
+    assert!(url.ends_with(":7878"));
+    assert!(!url.contains("0.0.0.0"));
+
+    assert_eq!(
+        display_server_base_url("192.168.1.50", 9000),
+        "http://192.168.1.50:9000"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn local_admin_token_mints_pairing_code_and_rejects_invalid_token() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-local-pair-test-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
+    let admin_token = generate_local_admin_token();
+    let state = ServerState::with_standalone_options(
+        db,
+        Arc::new(AcpSessionManager::default()),
+        None,
+        None,
+        None,
+        Some(admin_token.clone()),
+    );
+    let router = build_router(state, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let endpoint = format!("http://{addr}/api/auth/pairing-code");
+
+    // Missing / wrong token is rejected
+    let unauth = client
+        .post(&endpoint)
+        .header(LOCAL_ADMIN_HEADER, "wrong-token")
+        .json(&json!({ "baseUrl": "http://192.168.1.42:7878" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Valid local admin token succeeds and returns code + pairingUrl + qrSvg
+    let ok = client
+        .post(&endpoint)
+        .header(LOCAL_ADMIN_HEADER, &admin_token)
+        .json(&json!({ "baseUrl": "http://192.168.1.42:7878" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = ok.json().await.unwrap();
+    let code = body["code"].as_str().unwrap();
+    assert!(!code.is_empty());
+    assert_eq!(
+        body["pairingUrl"].as_str().unwrap(),
+        format!("http://192.168.1.42:7878/?pair={code}")
+    );
+    assert!(body["qrSvg"].as_str().unwrap().contains("<svg"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

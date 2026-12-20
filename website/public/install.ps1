@@ -103,9 +103,29 @@ try {
     & $destExe @svcArgs
     Write-Host ""
     Write-Host "Helix Server is running and will automatically start on sign-in!" -ForegroundColor Green
-    Write-Host "  Web UI:       http://localhost:$Port"
-    Write-Host "  Status:       helix-server service status"
-    Write-Host "  Update later: helix-server update  (or click Update in Settings -> About)"
+
+    $ready = $false
+    for ($i = 0; $i -lt 16; $i++) {
+      try {
+        $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 2
+        $ready = $true
+        break
+      } catch {
+        Start-Sleep -Milliseconds 500
+      }
+    }
+
+    Write-Host ""
+    if ($ready) {
+      & $destExe pair
+      Write-Host ""
+      Write-Host "Useful commands:" -ForegroundColor Cyan
+      Write-Host "  Pair another device anytime: helix-server pair"
+      Write-Host "  Check service status:        helix-server service status"
+      Write-Host "  Update manually:             helix-server update  (or Settings -> About)"
+    } else {
+      Write-Host "Run 'helix-server pair' to print a pairing code & QR code." -ForegroundColor Yellow
+    }
   } else {
     Write-Host ""
     Write-Host "Run manually with:"

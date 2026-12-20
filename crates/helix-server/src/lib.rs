@@ -52,6 +52,98 @@ impl EventSink for WsEventSink {
     }
 }
 
+pub const LOCAL_ADMIN_HEADER: &str = "x-helix-local-admin";
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRuntimeInfo {
+    pub host: String,
+    pub port: u16,
+    pub token: String,
+}
+
+/// Detect a reachable LAN IPv4 address for display in pairing URLs when bound to `0.0.0.0`.
+/// Does not send any network packets (UDP `connect` only queries the OS routing table).
+pub fn detect_lan_ip() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if ip.is_unspecified() || ip.is_loopback() {
+        None
+    } else {
+        Some(ip.to_string())
+    }
+}
+
+/// Compute a user-friendly server base URL (replacing `0.0.0.0` / `::` with detected LAN IP).
+pub fn display_server_base_url(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    if trimmed == "0.0.0.0" || trimmed == "::" || trimmed == "[::]" {
+        let resolved = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        format!("http://{resolved}:{port}")
+    } else {
+        format!("http://{trimmed}:{port}")
+    }
+}
+
+pub fn generate_local_admin_token() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(
+        chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap_or(0)
+            .to_le_bytes(),
+    );
+    let mut rng_buf = [0u8; 32];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut rng_buf);
+    } else {
+        // Fallback entropy on Windows using SystemTime + address randomization
+        let stack_addr = (&rng_buf as *const _) as usize;
+        hasher.update(stack_addr.to_le_bytes());
+        if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            hasher.update(dur.as_nanos().to_le_bytes());
+        }
+    }
+    hasher.update(rng_buf);
+    hex::encode(hasher.finalize())
+}
+
+pub fn runtime_info_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("runtime.json")
+}
+
+pub fn write_runtime_info(data_dir: &std::path::Path, info: &LocalRuntimeInfo) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("failed to create {}: {e}", data_dir.display()))?;
+    let path = runtime_info_path(data_dir);
+    let json = serde_json::to_string_pretty(info)
+        .map_err(|e| format!("failed to serialize runtime info: {e}"))?;
+    std::fs::write(&path, json)
+        .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn read_runtime_info(data_dir: &std::path::Path) -> Result<LocalRuntimeInfo, String> {
+    let path = runtime_info_path(data_dir);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "Could not read running server info at {} ({e}). Is helix-server running?",
+            path.display()
+        )
+    })?;
+    serde_json::from_str(&text)
+        .map_err(|e| format!("Invalid runtime info at {}: {e}", path.display()))
+}
+
 pub struct ServerState {
     pub db: Db,
     pub acp_manager: Arc<AcpSessionManager>,
@@ -64,6 +156,7 @@ pub struct ServerState {
     pub static_dir: Option<PathBuf>,
     pub update_manifest_url: Option<String>,
     pub restart_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    pub local_admin_token: Option<String>,
 }
 
 impl ServerState {
@@ -96,6 +189,7 @@ impl ServerState {
             static_dir: None,
             update_manifest_url: None,
             restart_tx: Arc::new(tokio::sync::Mutex::new(None)),
+            local_admin_token: None,
         })
     }
 
@@ -105,6 +199,24 @@ impl ServerState {
         static_dir: Option<PathBuf>,
         update_manifest_url: Option<String>,
         restart_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Arc<Self> {
+        Self::with_standalone_options(
+            db,
+            acp_manager,
+            static_dir,
+            update_manifest_url,
+            restart_tx,
+            None,
+        )
+    }
+
+    pub fn with_standalone_options(
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+        static_dir: Option<PathBuf>,
+        update_manifest_url: Option<String>,
+        restart_tx: Option<tokio::sync::oneshot::Sender<()>>,
+        local_admin_token: Option<String>,
     ) -> Arc<Self> {
         let hub = Arc::new(EventHub::with_default_capacity());
         let events_tx = hub.sender();
@@ -121,6 +233,7 @@ impl ServerState {
             static_dir,
             update_manifest_url,
             restart_tx: Arc::new(tokio::sync::Mutex::new(restart_tx)),
+            local_admin_token,
         })
     }
 }
@@ -378,7 +491,17 @@ async fn create_pairing_code(
     headers: HeaderMap,
     body: Option<Json<PairingCodeRequest>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    require_auth(&headers, &state).await?;
+    let local_authorized = state.local_admin_token.as_deref().is_some_and(|expected| {
+        !expected.is_empty()
+            && headers
+                .get(LOCAL_ADMIN_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                == Some(expected)
+    });
+    if !local_authorized {
+        require_auth(&headers, &state).await?;
+    }
     let info = state.auth.generate_pairing_code().await;
 
     let origin = body

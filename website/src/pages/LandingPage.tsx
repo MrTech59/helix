@@ -564,6 +564,42 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                 {renderInlineCode(activeInstall.note)}
               </div>
             </div>
+
+            {quickstartTab === 'server' && (
+              <div className="surface-card mt-4 rounded-2xl p-5">
+                <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-brand-400">
+                  Next Steps — Pair Your Browser, Phone, or Desktop App
+                </p>
+                <div className="mt-3.5 grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+                    <div className="font-mono text-[11px] text-brand-400">01 · Get Pairing Code</div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+                      The installer prints your{' '}
+                      <strong className="text-zinc-100">Pairing URL, code, and QR</strong>{' '}
+                      automatically. Need a fresh code later? Run{' '}
+                      {renderInlineCode('`helix-server pair`')}.
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+                    <div className="font-mono text-[11px] text-brand-400">02 · Connect Device</div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+                      <strong className="text-zinc-100">Browser / Phone:</strong> open the printed
+                      Pairing URL or scan the QR.{' '}
+                      <strong className="text-zinc-100">Desktop:</strong> open{' '}
+                      <em>Backends &amp; Paired Devices → Pair a remote Helix server</em>.
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+                    <div className="font-mono text-[11px] text-brand-400">03 · Always Up to Date</div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+                      Restarts automatically on reboot and updates when idle. Manage anytime via{' '}
+                      {renderInlineCode('`helix-server service status`')} or{' '}
+                      <strong className="text-zinc-100">Settings → About</strong>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">

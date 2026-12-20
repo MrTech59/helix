@@ -6,7 +6,9 @@ use helix_core::db::init_db_at;
 use helix_core::secrets::SecretStore;
 use helix_core::service::AcpSessionManager;
 use helix_server::{
-    build_router, render_qr_unicode, resolve_static_dir, service_mgr, updater, ServerState,
+    build_router, display_server_base_url, generate_local_admin_token, read_runtime_info,
+    render_qr_unicode, resolve_static_dir, service_mgr, updater, write_runtime_info,
+    LocalRuntimeInfo, ServerState, LOCAL_ADMIN_HEADER,
 };
 
 fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
@@ -54,6 +56,106 @@ fn has_flag(flags: &[&str]) -> bool {
     std::env::args().skip(1).any(|a| flags.iter().any(|f| a == *f))
 }
 
+fn resolve_data_dir_from_db(db_path: &std::path::Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+async fn run_pair_cli(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "Generate a fresh one-time pairing code & QR code from a running helix-server\n\n\
+             Usage: helix-server pair [OPTIONS]\n\n\
+             Options:\n  \
+               --url <URL>     Override public base URL (e.g. http://my-tailscale-host:7878)\n  \
+               --port <PORT>   Override local server port\n  \
+               --db <PATH>     Override SQLite database path (env: HELIX_DB)\n  \
+               -h, --help      Print help"
+        );
+        return Ok(());
+    }
+
+    let db_override = args
+        .windows(2)
+        .find(|w| w[0] == "--db")
+        .map(|w| PathBuf::from(&w[1]))
+        .or_else(|| std::env::var("HELIX_DB").ok().map(PathBuf::from));
+    let db_path = db_override.unwrap_or_else(resolve_default_db_path);
+    let data_dir = resolve_data_dir_from_db(&db_path);
+    let runtime = read_runtime_info(&data_dir)?;
+
+    let port = args
+        .windows(2)
+        .find(|w| w[0] == "--port")
+        .and_then(|w| w[1].parse::<u16>().ok())
+        .unwrap_or(runtime.port);
+    let base_url = args
+        .windows(2)
+        .find(|w| w[0] == "--url")
+        .map(|w| w[1].trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| display_server_base_url(&runtime.host, port));
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))?;
+
+    let resp = client
+        .post(format!("http://127.0.0.1:{port}/api/auth/pairing-code"))
+        .header(LOCAL_ADMIN_HEADER, &runtime.token)
+        .json(&serde_json::json!({ "baseUrl": base_url }))
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "Could not reach helix-server on http://127.0.0.1:{port} ({e}). \
+                 Check `helix-server service status`."
+            )
+        })?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Server returned HTTP {status}: {body}"));
+    }
+
+    let payload: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("failed to parse pairing response: {e}"))?;
+    let code = payload["code"]
+        .as_str()
+        .ok_or_else(|| "pairing response missing code".to_string())?;
+    let pairing_url = payload["pairingUrl"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{base_url}/?pair={code}"));
+    let expires_at = payload["expiresAt"].as_str().unwrap_or("");
+
+    println!("============================================================");
+    println!("Helix Server Pairing");
+    println!("Server URL:    {}", base_url);
+    if !expires_at.is_empty() {
+        println!("Pairing code:  {}  (expires {})", code, expires_at);
+    } else {
+        println!("Pairing code:  {}", code);
+    }
+    println!("Pairing URL:   {}", pairing_url);
+    if let Ok(qr) = render_qr_unicode(&pairing_url) {
+        println!("\n{}", qr);
+    }
+    println!("How to connect:");
+    println!("  • Browser / Phone:  Open the Pairing URL above or scan the QR code");
+    println!("  • Helix Desktop:    Backends & Paired Devices -> Pair a remote Helix server");
+    println!("                      Server URL: {}  |  Code: {}", base_url, code);
+    println!("============================================================");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
     updater::cleanup_stale_old_binary();
@@ -82,6 +184,13 @@ async fn main() {
             }
             return;
         }
+        if first == "pair" {
+            if let Err(err) = run_pair_cli(&raw_args[1..]).await {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
     }
 
     if has_flag(&["-h", "--help"]) {
@@ -89,6 +198,7 @@ async fn main() {
             "Helix ACP Server v{}\n\n\
              Usage:\n  \
                helix-server [OPTIONS]\n  \
+               helix-server pair [--url <BASE_URL>]\n  \
                helix-server service <install|uninstall|status|restart|logs> [OPTIONS]\n  \
                helix-server update [--check]\n\n\
              Options:\n  \
@@ -157,14 +267,10 @@ async fn main() {
     let secret_store = SecretStore::init(db_path.parent())
         .expect("failed to initialize helix-server secret store");
     let secret_backend = secret_store.info().backend;
-    let data_dir = db_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let data_dir = resolve_data_dir_from_db(&db_path);
     let acp_manager = Arc::new(AcpSessionManager::with_secret_store_and_data_dir(
         Arc::new(secret_store),
-        data_dir,
+        data_dir.clone(),
     ));
     acp_manager.start_idle_reaper();
     helix_core::storage::spawn_auto_retention_task(db.clone(), acp_manager.clone());
@@ -176,13 +282,23 @@ async fn main() {
             std::env::var("HELIX_AUTO_UPDATE").ok().as_deref(),
             Some("1" | "true" | "yes" | "on")
         );
+    let local_admin_token = generate_local_admin_token();
+    let _ = write_runtime_info(
+        &data_dir,
+        &LocalRuntimeInfo {
+            host: host.clone(),
+            port,
+            token: local_admin_token.clone(),
+        },
+    );
     let (restart_tx, restart_rx) = tokio::sync::oneshot::channel::<()>();
-    let state = ServerState::with_self_update(
+    let state = ServerState::with_standalone_options(
         db.clone(),
         acp_manager.clone(),
         static_dir.clone(),
         None,
         Some(restart_tx),
+        Some(local_admin_token),
     );
     updater::spawn_auto_update_task(
         db,
@@ -199,11 +315,12 @@ async fn main() {
         .parse()
         .expect("invalid host:port address");
 
-    let pairing_url = format!("http://{}/?pair={}", addr, pairing.code);
+    let base_url = display_server_base_url(&host, port);
+    let pairing_url = format!("{}/?pair={}", base_url, pairing.code);
     println!("============================================================");
     println!("Helix ACP Server v{} ({} / {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     println!("Environment:   {}", environment_id);
-    println!("Listening on:  http://{}", addr);
+    println!("Listening on:  http://{} ({})", addr, base_url);
     println!("Database:      {}", db_path.display());
     println!("Secrets key:   {}", secret_backend);
     if let Some(dir) = &static_dir {
