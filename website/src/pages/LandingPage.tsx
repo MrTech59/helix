@@ -131,7 +131,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               <span>{HERO_DATA.eyebrow}</span>
             </div>
 
-            <h1 className="font-display bg-gradient-to-b from-white via-white to-zinc-400 bg-clip-text text-4xl font-bold leading-[1.06] tracking-[-0.035em] text-transparent sm:text-5xl lg:text-[3.75rem]">
+            <h1 className="font-display -mb-2 bg-gradient-to-b from-white via-white to-zinc-400 bg-clip-text pb-2 text-4xl font-bold leading-[1.12] tracking-[-0.035em] text-transparent sm:text-5xl lg:text-[3.75rem]">
               {HERO_DATA.headline}
             </h1>
 
