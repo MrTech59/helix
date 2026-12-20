@@ -227,4 +227,68 @@ describe("DelegateModal", () => {
       screen.queryByTestId("remote-delegate-result"),
     ).not.toBeInTheDocument();
   });
+
+  it("supports selecting multiple remote worker nodes in parallel fan-out", async () => {
+    const user = userEvent.setup();
+    const runningResult: DelegateRemoteTaskResult = {
+      sessionId: "local-mirror-multi-1",
+      remoteTaskId: "rt-multi-1",
+      nodeId: "node-remote",
+      nodeName: "Build Linux",
+      nodeKind: "remote_helix",
+      status: "running",
+      error: null,
+      keepAlive: false,
+      remoteSessionId: null,
+      remoteWorkingDir: null,
+      output: "",
+    };
+    const onDelegate = vi.fn().mockResolvedValue(runningResult);
+    const onClose = vi.fn();
+
+    render(
+      <DelegateModal
+        agents={sampleAgents}
+        defaultAgentId="agent-1"
+        hasProject={true}
+        workerNodes={sampleWorkerNodes}
+        onDelegate={onDelegate}
+        onClose={onClose}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Execution Target" }));
+    await user.click(screen.getByText(/Build Linux \(Remote Helix\)/));
+
+    // Multi-target list appears with Build Linux pre-checked
+    expect(screen.getByTestId("remote-multi-target-list")).toBeInTheDocument();
+    const linuxCheckbox = screen.getByLabelText("Select remote worker Build Linux");
+    const sshCheckbox = screen.getByLabelText("Select remote worker Proxmox Dev");
+    expect(linuxCheckbox).toBeChecked();
+    expect(sshCheckbox).not.toBeChecked();
+
+    // Check Proxmox Dev as well
+    await user.click(sshCheckbox);
+    expect(sshCheckbox).toBeChecked();
+
+    await user.type(
+      screen.getByLabelText("Task Prompt"),
+      "Test branch on Linux and Proxmox",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Dispatch to 2 remote workers" }),
+    );
+
+    await waitFor(() => {
+      expect(onDelegate).toHaveBeenCalledWith({
+        agentConnectionId: "",
+        prompt: "Test branch on Linux and Proxmox",
+        useWorktree: true,
+        targetNodeId: "node-remote",
+        targetNodeIds: ["node-remote", "node-ssh"],
+        keepAlive: false,
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
 });

@@ -1,6 +1,7 @@
 pub mod container;
 pub mod delegate;
 pub mod git_sync;
+pub mod mcp;
 pub mod peer;
 pub mod ssh;
 pub mod tokens;
@@ -12,9 +13,11 @@ pub use container::{
     StartedContainer, DEFAULT_CONTAINER_PORT, DEFAULT_CONTAINER_RUNTIME,
 };
 pub use delegate::{
-    delegate_remote_task, delegate_remote_task_with_transports, DelegateRemoteTaskInput,
-    DelegateRemoteTaskResult,
+    default_remote_working_dir, delegate_remote_task, delegate_remote_task_with_context,
+    delegate_remote_task_with_transports, DelegateRemoteTaskInput, DelegateRemoteTaskResult,
+    RemoteDelegationSnapshot, RemoteDelegationTracker, WorkerDelegationContext,
 };
+pub use mcp::WorkerMcpServer;
 pub use git_sync::{
     create_detached_worktree, create_git_bundle, create_git_bundle_bytes, delete_local_ref,
     delete_remote_branch, fetch_git_bundle, fetch_remote_branch, push_ephemeral_branch,

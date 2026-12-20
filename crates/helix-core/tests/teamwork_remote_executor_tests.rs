@@ -424,7 +424,8 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
 
     let exec = RemoteHelixWorkerExecutor::new(node.id.clone());
 
-    // 1. Missing project_node_mappings -> fails cleanly
+    // 1. Without project_node_mappings, executor falls back to ~/helix-workspaces/<project>
+    // and proceeds directly to peer health check (failing cleanly on unreachable peer).
     let outcome = exec
         .execute(WorkerExecContext {
             sink: None,
@@ -436,11 +437,15 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
         })
         .await;
     assert_eq!(outcome.status, "failed");
-    assert!(outcome
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("No project path mapping"));
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("health endpoint"),
+        "Expected fallback workspace to proceed to peer health check, got: {:?}",
+        outcome.error
+    );
 
     // 2. Add mapping; without Coordinator Advertise URL, executor proceeds to peer health check and fails cleanly on unreachable peer
     service::upsert_project_node_mapping(

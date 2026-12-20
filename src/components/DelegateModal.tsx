@@ -14,6 +14,7 @@ export interface DelegateTaskOptions {
   prompt: string;
   useWorktree: boolean;
   targetNodeId?: string | null;
+  targetNodeIds?: string[];
   keepAlive?: boolean;
 }
 
@@ -53,6 +54,9 @@ export default function DelegateModal({
     defaultAgentId ?? agents.find((a) => a.is_default)?.id ?? agents[0]?.id ?? "";
   const [fetchedNodes, setFetchedNodes] = useState<WorkerNode[]>([]);
   const [targetNodeId, setTargetNodeId] = useState<string>("local");
+  const [selectedRemoteNodeIds, setSelectedRemoteNodeIds] = useState<string[]>(
+    [],
+  );
   const [agentConnectionId, setAgentConnectionId] = useState(initialAgent);
   const [prompt, setPrompt] = useState("");
   const [useWorktree, setUseWorktree] = useState(hasProject);
@@ -90,17 +94,38 @@ export default function DelegateModal({
 
   const handleTargetChange = (nextTarget: string) => {
     setTargetNodeId(nextTarget);
-    if (nextTarget === "local" && !agentConnectionId) {
-      setAgentConnectionId(initialAgent);
-    } else if (nextTarget !== "local") {
+    if (nextTarget === "local") {
+      setSelectedRemoteNodeIds([]);
+      if (!agentConnectionId) {
+        setAgentConnectionId(initialAgent);
+      }
+    } else {
+      setSelectedRemoteNodeIds([nextTarget]);
       setAgentConnectionId("");
     }
   };
 
+  const toggleRemoteNode = (nodeId: string) => {
+    setSelectedRemoteNodeIds((prev) => {
+      const exists = prev.includes(nodeId);
+      const next = exists ? prev.filter((id) => id !== nodeId) : [...prev, nodeId];
+      if (next.length > 0 && !next.includes(targetNodeId)) {
+        setTargetNodeId(next[0]);
+      }
+      return next;
+    });
+  };
+
+  const effectiveRemoteNodeIds = isRemote
+    ? selectedRemoteNodeIds.length > 0
+      ? selectedRemoteNodeIds
+      : [targetNodeId]
+    : [];
+
   const canSubmit =
     !isLaunching &&
     Boolean(prompt.trim()) &&
-    (isRemote || Boolean(agentConnectionId));
+    (isRemote ? effectiveRemoteNodeIds.length > 0 : Boolean(agentConnectionId));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,7 +138,10 @@ export default function DelegateModal({
             agentConnectionId: agentConnectionId || "",
             prompt: prompt.trim(),
             useWorktree,
-            targetNodeId,
+            targetNodeId: effectiveRemoteNodeIds[0],
+            ...(effectiveRemoteNodeIds.length > 1
+              ? { targetNodeIds: effectiveRemoteNodeIds }
+              : {}),
             keepAlive,
           }
         : {
@@ -289,6 +317,50 @@ export default function DelegateModal({
               />
             </div>
 
+            {isRemote && enabledWorkerNodes.length > 1 && (
+              <div
+                className="rounded-md border border-border/80 bg-card/40 p-2.5 space-y-1.5"
+                data-testid="remote-multi-target-list"
+              >
+                <div className="text-[11px] font-medium text-foreground">
+                  Remote Workers ({selectedRemoteNodeIds.length} selected — runs
+                  in parallel)
+                </div>
+                <div className="space-y-1">
+                  {enabledWorkerNodes.map((n) => {
+                    const checked = selectedRemoteNodeIds.includes(n.id);
+                    const meta = [
+                      formatWorkerNodeKind(n.kind),
+                      n.os,
+                      ...(n.labels ?? []),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <label
+                        key={n.id}
+                        className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer select-none"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleRemoteNode(n.id)}
+                            aria-label={`Select remote worker ${n.name}`}
+                            className="rounded border-border"
+                          />
+                          <span className="truncate font-medium">{n.name}</span>
+                        </span>
+                        <span className="text-[10px] text-muted-foreground shrink-0">
+                          {meta}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-1">
               <label
                 htmlFor="delegate-agent-select"
@@ -384,7 +456,9 @@ export default function DelegateModal({
                     ? "Dispatching…"
                     : "Launching…"
                   : isRemote
-                    ? "Dispatch to remote worker"
+                    ? effectiveRemoteNodeIds.length > 1
+                      ? `Dispatch to ${effectiveRemoteNodeIds.length} remote workers`
+                      : "Dispatch to remote worker"
                     : "Launch delegated session"}
               </Button>
             </div>

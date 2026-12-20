@@ -190,6 +190,8 @@ pub struct AcpSessionManager {
     pub active_worker_containers:
         Arc<TokioMutex<HashMap<String, crate::worker::ActiveWorkerContainer>>>,
     pub ssh_tunnels: Arc<crate::worker::SshTunnelManager>,
+    pub remote_delegations: Arc<crate::worker::RemoteDelegationTracker>,
+    pub worker_mcp: TokioMutex<Option<Arc<crate::worker::WorkerMcpServer>>>,
 }
 
 impl Default for AcpSessionManager {
@@ -235,6 +237,8 @@ impl Default for AcpSessionManager {
             task_tokens: Arc::new(crate::worker::tokens::TaskTokenRegistry::default()),
             active_worker_containers: Arc::new(TokioMutex::new(HashMap::new())),
             ssh_tunnels: Arc::new(crate::worker::SshTunnelManager::default()),
+            remote_delegations: Arc::new(crate::worker::RemoteDelegationTracker::default()),
+            worker_mcp: TokioMutex::new(None),
         }
     }
 }
@@ -2894,6 +2898,13 @@ async fn ensure_acp_session(
         {
             mcp_servers.push(descriptor);
         }
+
+        if let Some(descriptor) =
+            resolve_worker_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
+                .await
+        {
+            mcp_servers.push(descriptor);
+        }
     }
 
     let teamwork_binding = {
@@ -4946,6 +4957,9 @@ pub async fn send_prompt(
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
         if let Some(ref srv) = *acp_manager.secrets_mcp.lock().await {
+            srv.set_event_sink(Some(Arc::clone(s))).await;
+        }
+        if let Some(ref srv) = *acp_manager.worker_mcp.lock().await {
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
     }
@@ -10873,6 +10887,43 @@ pub async fn resolve_secrets_mcp_descriptor(
     }
 }
 
+pub async fn resolve_worker_mcp_descriptor(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let has_enabled_workers = crate::worker_nodes::list_worker_nodes(db)
+        .await
+        .ok()
+        .map(|nodes| nodes.iter().any(|n| n.enabled))
+        .unwrap_or(false);
+    if !has_enabled_workers {
+        return None;
+    }
+
+    let mut wmcp_guard = acp_manager.worker_mcp.lock().await;
+    if wmcp_guard.is_none() {
+        let ctx = crate::worker::WorkerDelegationContext::from(acp_manager);
+        if let Ok(srv) =
+            crate::worker::WorkerMcpServer::start(db.clone(), ctx, sink.cloned()).await
+        {
+            *wmcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *wmcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor(
+            "helix-workers",
+            &srv.url_for_session(session_id),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
 pub async fn get_secrets_access_config(db: &Db) -> crate::models::SecretsAccessConfig {
     crate::secrets::load_secrets_access_config(db).await
 }
@@ -13256,4 +13307,14 @@ pub async fn delegate_remote_task(
     input: crate::worker::DelegateRemoteTaskInput,
 ) -> Result<crate::worker::DelegateRemoteTaskResult, String> {
     crate::worker::delegate_remote_task(sink, db, acp_manager, input).await
+}
+
+pub async fn list_remote_delegations(
+    acp_manager: &AcpSessionManager,
+    parent_session_id: String,
+) -> Vec<crate::worker::RemoteDelegationSnapshot> {
+    acp_manager
+        .remote_delegations
+        .list_for_parent(&parent_session_id)
+        .await
 }

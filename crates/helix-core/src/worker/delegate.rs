@@ -62,6 +62,95 @@ pub struct DelegateRemoteTaskInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteDelegationSnapshot {
+    pub remote_task_id: String,
+    pub parent_session_id: String,
+    pub session_id: String,
+    pub node_id: String,
+    pub node_name: String,
+    pub node_kind: String,
+    pub title: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub keep_alive: bool,
+    pub remote_session_id: Option<String>,
+    pub remote_working_dir: Option<String>,
+    pub output: String,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Default)]
+pub struct RemoteDelegationTracker {
+    entries: tokio::sync::Mutex<HashMap<String, RemoteDelegationSnapshot>>,
+}
+
+impl RemoteDelegationTracker {
+    pub async fn upsert(&self, snapshot: RemoteDelegationSnapshot) {
+        self.entries
+            .lock()
+            .await
+            .insert(snapshot.remote_task_id.clone(), snapshot);
+    }
+
+    pub async fn get(&self, remote_task_id: &str) -> Option<RemoteDelegationSnapshot> {
+        self.entries.lock().await.get(remote_task_id).cloned()
+    }
+
+    pub async fn list_for_parent(&self, parent_session_id: &str) -> Vec<RemoteDelegationSnapshot> {
+        let mut items: Vec<RemoteDelegationSnapshot> = self
+            .entries
+            .lock()
+            .await
+            .values()
+            .filter(|e| e.parent_session_id == parent_session_id)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        items
+    }
+}
+
+/// Compute a zero-config default remote workspace directory (`~/helix-workspaces/<slug>`)
+/// when no explicit `project_node_mappings` row is configured for a worker node.
+pub fn default_remote_working_dir(
+    project_name: Option<&str>,
+    local_dir: Option<&std::path::Path>,
+) -> String {
+    let raw = local_dir
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| project_name.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("default");
+
+    let mut slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.starts_with('.') || slug.starts_with('-') {
+        slug.remove(0);
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug = "default".to_string();
+    } else if slug.len() > 64 {
+        slug.truncate(64);
+    }
+    format!("~/helix-workspaces/{}", slug)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DelegateRemoteTaskResult {
     pub session_id: String,
     pub remote_task_id: String,
@@ -359,6 +448,27 @@ struct PeerConnectionParams {
     remote_agent_connection_id: Option<String>,
 }
 
+/// Shared handles needed to dispatch remote tasks without holding `&Arc<AcpSessionManager>`.
+#[derive(Clone)]
+pub struct WorkerDelegationContext {
+    pub secret_store: Arc<crate::secrets::SecretStore>,
+    pub ssh_tunnels: Arc<SshTunnelManager>,
+    pub active_worker_containers:
+        Arc<tokio::sync::Mutex<HashMap<String, ActiveWorkerContainer>>>,
+    pub remote_delegations: Arc<RemoteDelegationTracker>,
+}
+
+impl From<&AcpSessionManager> for WorkerDelegationContext {
+    fn from(mgr: &AcpSessionManager) -> Self {
+        Self {
+            secret_store: Arc::clone(&mgr.secret_store),
+            ssh_tunnels: Arc::clone(&mgr.ssh_tunnels),
+            active_worker_containers: Arc::clone(&mgr.active_worker_containers),
+            remote_delegations: Arc::clone(&mgr.remote_delegations),
+        }
+    }
+}
+
 /// Dispatch a general-purpose delegated task from any chat session to an enabled
 /// `WorkerNode` (`remote_helix`, `ssh_remote`, or `container_profile`) outside Teamwork.
 pub async fn delegate_remote_task(
@@ -367,10 +477,10 @@ pub async fn delegate_remote_task(
     acp_manager: &Arc<AcpSessionManager>,
     input: DelegateRemoteTaskInput,
 ) -> Result<DelegateRemoteTaskResult, String> {
-    delegate_remote_task_with_transports(
+    delegate_remote_task_with_context(
         sink,
         db,
-        acp_manager,
+        &WorkerDelegationContext::from(acp_manager.as_ref()),
         input,
         None,
         Arc::new(CliContainerRuntime),
@@ -383,6 +493,25 @@ pub async fn delegate_remote_task_with_transports(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &Arc<AcpSessionManager>,
+    input: DelegateRemoteTaskInput,
+    ssh_tunnel_manager: Option<Arc<SshTunnelManager>>,
+    container_runtime: Arc<dyn ContainerRuntime>,
+) -> Result<DelegateRemoteTaskResult, String> {
+    delegate_remote_task_with_context(
+        sink,
+        db,
+        &WorkerDelegationContext::from(acp_manager.as_ref()),
+        input,
+        ssh_tunnel_manager,
+        container_runtime,
+    )
+    .await
+}
+
+pub async fn delegate_remote_task_with_context(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    ctx: &WorkerDelegationContext,
     input: DelegateRemoteTaskInput,
     ssh_tunnel_manager: Option<Arc<SshTunnelManager>>,
     container_runtime: Arc<dyn ContainerRuntime>,
@@ -403,6 +532,16 @@ pub async fn delegate_remote_task_with_transports(
         return Err(format!("Worker node '{}' is disabled.", node.name));
     }
 
+    let parent_project = match parent_session.project_id.as_deref() {
+        Some(pid) => service::get_project(db, pid.to_string()).await.ok(),
+        None => None,
+    };
+    let local_dir_hint = resolve_session_local_working_dir(db, &parent_session).await;
+    let fallback_remote_working_dir = default_remote_working_dir(
+        parent_project.as_ref().map(|p| p.name.as_str()),
+        local_dir_hint.as_deref(),
+    );
+
     let existing_mapping = match parent_session.project_id.as_deref() {
         Some(pid) => worker_nodes::list_project_node_mappings(db, Some(pid), Some(&node.id))
             .await
@@ -418,9 +557,8 @@ pub async fn delegate_remote_task_with_transports(
 
     let conn = match node.kind.as_str() {
         WORKER_KIND_REMOTE_HELIX => {
-            let token =
-                worker_nodes::get_worker_node_token(db, &acp_manager.secret_store, &node.id)
-                    .await?
+            let token = worker_nodes::get_worker_node_token(db, &ctx.secret_store, &node.id)
+                .await?
                     .ok_or_else(|| {
                         format!(
                             "Worker node '{}' has no auth token configured — pair it in Settings → Worker Nodes.",
@@ -464,20 +602,27 @@ pub async fn delegate_remote_task_with_transports(
                 let _ = pin_worker_node_environment_id(db, &node.id, &new_env_id).await;
             }
 
-            let mapping = existing_mapping.ok_or_else(|| {
-                format!(
-                    "No project path mapping configured for worker node '{}' — configure Paths in Settings → Worker Nodes.",
-                    node.name
-                )
-            })?;
+            let (remote_working_dir, sync_strategy, remote_agent_connection_id) =
+                match existing_mapping {
+                    Some(m) => (
+                        m.remote_working_dir,
+                        m.sync_strategy,
+                        m.remote_agent_connection_id,
+                    ),
+                    None => (
+                        fallback_remote_working_dir.clone(),
+                        SYNC_STRATEGY_GIT_BUNDLE.to_string(),
+                        None,
+                    ),
+                };
 
             PeerConnectionParams {
                 peer_url,
                 peer_token: token,
                 peer_device_id: node.device_id.clone(),
-                remote_working_dir: mapping.remote_working_dir,
-                sync_strategy: mapping.sync_strategy,
-                remote_agent_connection_id: mapping.remote_agent_connection_id,
+                remote_working_dir,
+                sync_strategy,
+                remote_agent_connection_id,
             }
         }
         WORKER_KIND_SSH_REMOTE => {
@@ -488,9 +633,9 @@ pub async fn delegate_remote_task_with_transports(
                 )
             })?;
             let stored_token =
-                worker_nodes::get_worker_node_token(db, &acp_manager.secret_store, &node.id)
+                worker_nodes::get_worker_node_token(db, &ctx.secret_store, &node.id)
                     .await?;
-            let tunnel_mgr = ssh_tunnel_manager.unwrap_or_else(|| acp_manager.ssh_tunnels.clone());
+            let tunnel_mgr = ssh_tunnel_manager.unwrap_or_else(|| ctx.ssh_tunnels.clone());
             let tunnel_key = format!("delegate-{}", remote_task_id);
             let handle = tunnel_mgr
                 .ensure_tunnel(&tunnel_key, &ssh_cfg, stored_token, node.device_id.clone())
@@ -527,12 +672,11 @@ pub async fn delegate_remote_task_with_transports(
                         m.remote_agent_connection_id,
                     ),
                     None => {
-                        let wd = ssh_cfg.working_dir.clone().ok_or_else(|| {
-                            format!(
-                                "No project path mapping or default working directory configured for SSH worker node '{}'.",
-                                node.name
-                            )
-                        })?;
+                        let wd = ssh_cfg
+                            .working_dir
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| fallback_remote_working_dir.clone());
                         (wd, SYNC_STRATEGY_GIT_BUNDLE.to_string(), None)
                     }
                 };
@@ -596,7 +740,7 @@ pub async fn delegate_remote_task_with_transports(
                 )
             })?;
 
-            acp_manager.active_worker_containers.lock().await.insert(
+            ctx.active_worker_containers.lock().await.insert(
                 remote_task_id.clone(),
                 ActiveWorkerContainer {
                     runtime: profile.runtime.clone(),
@@ -611,7 +755,7 @@ pub async fn delegate_remote_task_with_transports(
                 container_runtime.clone(),
                 profile.runtime.clone(),
                 started.container_id.clone(),
-                acp_manager.active_worker_containers.clone(),
+                ctx.active_worker_containers.clone(),
                 remote_task_id.clone(),
             );
 
@@ -668,6 +812,7 @@ pub async fn delegate_remote_task_with_transports(
     execute_remote_delegation(
         sink,
         db,
+        ctx.remote_delegations.clone(),
         &parent_session,
         &node,
         &remote_task_id,
@@ -677,6 +822,15 @@ pub async fn delegate_remote_task_with_transports(
         container_guard,
     )
     .await
+}
+
+fn emit_remote_worker_update(
+    sink: &Option<Arc<dyn EventSink>>,
+    snapshot: &RemoteDelegationSnapshot,
+) {
+    if let Some(s) = sink {
+        s.emit("remote-worker-update", json!(snapshot));
+    }
 }
 
 async fn finish_delegation_guards(
@@ -707,7 +861,11 @@ async fn finish_delegation_guards(
 async fn stream_remote_delegation_events(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
+    tracker: Arc<RemoteDelegationTracker>,
+    parent_session_id: String,
     child_session_id: String,
+    title: String,
+    started_at: String,
     node: worker_nodes::WorkerNode,
     remote_task_id: String,
     keep_alive: bool,
@@ -916,6 +1074,26 @@ async fn stream_remote_delegation_events(
     )
     .await;
 
+    let final_snapshot = RemoteDelegationSnapshot {
+        remote_task_id: remote_task_id.clone(),
+        parent_session_id,
+        session_id: child_session_id.clone(),
+        node_id: node.id.clone(),
+        node_name: node.name.clone(),
+        node_kind: node.kind.clone(),
+        title,
+        status: finished_status.clone(),
+        error: finished_error.clone(),
+        keep_alive,
+        remote_session_id: remote_session_id.clone(),
+        remote_working_dir: remote_working_dir.clone(),
+        output: accumulated_text.clone(),
+        started_at,
+        updated_at: Utc::now().to_rfc3339(),
+    };
+    tracker.upsert(final_snapshot.clone()).await;
+    emit_remote_worker_update(&sink, &final_snapshot);
+
     DelegateRemoteTaskResult {
         session_id: child_session_id,
         remote_task_id,
@@ -934,6 +1112,7 @@ async fn stream_remote_delegation_events(
 async fn execute_remote_delegation(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
+    tracker: Arc<RemoteDelegationTracker>,
     parent_session: &crate::models::Session,
     node: &worker_nodes::WorkerNode,
     remote_task_id: &str,
@@ -1113,7 +1292,7 @@ async fn execute_remote_delegation(
         run_id: String::new(),
         task_id: remote_task_id.to_string(),
         task_key: "DELEGATE".to_string(),
-        title: base_title,
+        title: base_title.clone(),
         prompt: input.prompt.clone(),
         working_dir: conn.remote_working_dir,
         sync: sync_spec,
@@ -1153,6 +1332,27 @@ async fn execute_remote_delegation(
     }
     let _ = resp.json::<RemoteTaskAccepted>().await;
 
+    let started_at = Utc::now().to_rfc3339();
+    let initial_snapshot = RemoteDelegationSnapshot {
+        remote_task_id: remote_task_id.to_string(),
+        parent_session_id: parent_session.id.clone(),
+        session_id: child_session.id.clone(),
+        node_id: node.id.clone(),
+        node_name: node.name.clone(),
+        node_kind: node.kind.clone(),
+        title: base_title.clone(),
+        status: "running".to_string(),
+        error: None,
+        keep_alive: input.keep_alive,
+        remote_session_id: None,
+        remote_working_dir: None,
+        output: String::new(),
+        started_at: started_at.clone(),
+        updated_at: started_at.clone(),
+    };
+    tracker.upsert(initial_snapshot.clone()).await;
+    emit_remote_worker_update(&sink, &initial_snapshot);
+
     if input.detach {
         let session_id_ret = child_session.id.clone();
         let node_id_ret = node.id.clone();
@@ -1164,11 +1364,16 @@ async fn execute_remote_delegation(
         let db_bg = db.clone();
         let node_bg = node.clone();
         let remote_task_id_bg = remote_task_id.to_string();
+        let parent_session_id_bg = parent_session.id.clone();
         tokio::spawn(async move {
             let _ = stream_remote_delegation_events(
                 sink,
                 db_bg,
+                tracker,
+                parent_session_id_bg,
                 child_session.id,
+                base_title,
+                started_at,
                 node_bg,
                 remote_task_id_bg,
                 keep_alive,
@@ -1199,7 +1404,11 @@ async fn execute_remote_delegation(
     Ok(stream_remote_delegation_events(
         sink,
         db.clone(),
+        tracker,
+        parent_session.id.clone(),
         child_session.id,
+        base_title,
+        started_at,
         node.clone(),
         remote_task_id.to_string(),
         input.keep_alive,

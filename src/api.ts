@@ -107,6 +107,7 @@ import type {
   WorkerNodeProbeResult,
   DelegateRemoteTaskInput,
   DelegateRemoteTaskResult,
+  RemoteDelegationSnapshot,
   Transport,
   UpdateTeamworkTaskPatch,
   UpsertTeamworkTaskInput,
@@ -1717,6 +1718,11 @@ export const delegateRemoteTask = (
   input: DelegateRemoteTaskInput,
 ): Promise<DelegateRemoteTaskResult> =>
   invoke("delegate_remote_task", { input });
+
+export const listRemoteDelegations = (
+  parentSessionId: string,
+): Promise<RemoteDelegationSnapshot[]> =>
+  invoke("list_remote_delegations", { parentSessionId });
 
 // Storage & Database Management
 export const getStorageStats = (): Promise<StorageStats> =>

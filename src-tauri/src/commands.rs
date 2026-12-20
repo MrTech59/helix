@@ -2936,3 +2936,11 @@ pub async fn delegate_remote_task(
 ) -> Result<helix_core::worker::DelegateRemoteTaskResult, String> {
     service::delegate_remote_task(Some(sink_for(&app)), &db, &acp_manager, input).await
 }
+
+#[tauri::command]
+pub async fn list_remote_delegations(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    parent_session_id: String,
+) -> Result<Vec<helix_core::worker::RemoteDelegationSnapshot>, String> {
+    Ok(service::list_remote_delegations(&acp_manager, parent_session_id).await)
+}

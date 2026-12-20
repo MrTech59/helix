@@ -2866,6 +2866,11 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::delegate_remote_task(sink, db, acp, input).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_remote_delegations" => {
+            let parent_session_id = str_arg(&args, "parentSessionId")?;
+            let res = service::list_remote_delegations(acp, parent_session_id).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         other => Err(format!("Unknown RPC command: {}", other)),
     }
 }

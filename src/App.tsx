@@ -1189,31 +1189,45 @@ function App() {
       prompt: string;
       useWorktree: boolean;
       targetNodeId?: string | null;
+      targetNodeIds?: string[];
       keepAlive?: boolean;
     },
   ) => {
-    if (opts.targetNodeId) {
-      const result = await delegateRemoteTask({
-        parentSessionId: parentSession.id,
-        targetNodeId: opts.targetNodeId,
-        prompt: opts.prompt,
-        agentConnectionId: opts.agentConnectionId || null,
-        useWorktree: opts.useWorktree,
-        keepAlive: Boolean(opts.keepAlive),
-        detach: true,
-      });
+    const remoteNodeIds =
+      opts.targetNodeIds && opts.targetNodeIds.length > 0
+        ? opts.targetNodeIds
+        : opts.targetNodeId
+          ? [opts.targetNodeId]
+          : [];
+
+    if (remoteNodeIds.length > 0) {
+      const results = await Promise.all(
+        remoteNodeIds.map((nodeId) =>
+          delegateRemoteTask({
+            parentSessionId: parentSession.id,
+            targetNodeId: nodeId,
+            prompt: opts.prompt,
+            agentConnectionId: opts.agentConnectionId || null,
+            useWorktree: opts.useWorktree,
+            keepAlive: Boolean(opts.keepAlive),
+            detach: true,
+          }),
+        ),
+      );
       if (parentSession.project_id) {
         await refreshProjectSessions(parentSession.project_id);
       } else {
         await loadProjects();
       }
-      try {
-        const child = await getSession(result.sessionId);
-        openSession(child, "tile");
-      } catch {
-        // Ignore if mirror session cannot be fetched immediately
+      for (const result of results) {
+        try {
+          const child = await getSession(result.sessionId);
+          openSession(child, "tile");
+        } catch {
+          // Ignore if mirror session cannot be fetched immediately
+        }
       }
-      return result;
+      return results[0];
     }
 
     const words = opts.prompt.trim().split(/\s+/).slice(0, 5).join(" ");

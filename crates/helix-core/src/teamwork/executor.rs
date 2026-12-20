@@ -956,33 +956,36 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
         let mapping = match existing_mapping {
             Some(m) => m,
             None => {
-                if let Some(default_dir) = self
+                let default_dir = if let Some(ov_dir) = self
                     .peer_override
                     .as_ref()
                     .and_then(|ov| ov.default_working_dir.clone())
                 {
-                    let now = Utc::now();
-                    ProjectNodeMapping {
-                        id: String::new(),
-                        project_id: parent_session.project_id.clone().unwrap_or_default(),
-                        node_id: node.id.clone(),
-                        remote_working_dir: default_dir,
-                        sync_strategy: SYNC_STRATEGY_GIT_BUNDLE.to_string(),
-                        remote_agent_connection_id: None,
-                        created_at: now,
-                        updated_at: now,
-                    }
+                    ov_dir
                 } else {
-                    let msg = format!(
-                        "No project path mapping configured for worker node '{}' — configure Paths in Settings → Worker Nodes.",
-                        node.name
-                    );
-                    let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
-                    return WorkerExecOutcome {
-                        task_id: task.id,
-                        status: "failed".to_string(),
-                        error: Some(msg),
+                    let parent_project = match parent_session.project_id.as_deref() {
+                        Some(pid) => service::get_project(&db, pid.to_string()).await.ok(),
+                        None => None,
                     };
+                    let local_dir_hint = parent_project
+                        .as_ref()
+                        .map(|p| std::path::PathBuf::from(p.working_dir.trim()))
+                        .filter(|p| !p.as_os_str().is_empty());
+                    crate::worker::default_remote_working_dir(
+                        parent_project.as_ref().map(|p| p.name.as_str()),
+                        local_dir_hint.as_deref(),
+                    )
+                };
+                let now = Utc::now();
+                ProjectNodeMapping {
+                    id: String::new(),
+                    project_id: parent_session.project_id.clone().unwrap_or_default(),
+                    node_id: node.id.clone(),
+                    remote_working_dir: default_dir,
+                    sync_strategy: SYNC_STRATEGY_GIT_BUNDLE.to_string(),
+                    remote_agent_connection_id: None,
+                    created_at: now,
+                    updated_at: now,
                 }
             }
         };

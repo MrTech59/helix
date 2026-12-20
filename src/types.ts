@@ -1404,6 +1404,24 @@ export interface DelegateRemoteTaskResult {
   output: string;
 }
 
+export interface RemoteDelegationSnapshot {
+  remoteTaskId: string;
+  parentSessionId: string;
+  sessionId: string;
+  nodeId: string;
+  nodeName: string;
+  nodeKind: WorkerNodeKind | string;
+  title: string;
+  status: string;
+  error?: string | null;
+  keepAlive: boolean;
+  remoteSessionId?: string | null;
+  remoteWorkingDir?: string | null;
+  output: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface MessageCategoryStat {
   rowCount: number;
   totalBytes: number;

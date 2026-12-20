@@ -86,6 +86,7 @@ import type {
   PermissionScope,
   PlanEntry,
   PromptAttachment,
+  RemoteDelegationSnapshot,
   Session,
   SessionConfigOption,
   SwarmMemberSnapshot,
@@ -121,6 +122,7 @@ import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel from "./BrowserPanel";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
+import RemoteWorkersBadge from "./RemoteWorkersBadge";
 import {
   DiffReviewPanel,
   getDiffOmissionReason,
@@ -138,6 +140,7 @@ import {
   fetchRemoteAttachmentBlob,
   getAttachmentData,
   getAttachmentRemoteUrl,
+  listRemoteDelegations,
   getIssue,
   getProjectGitBranches,
   getProjectSourceControl,
@@ -921,6 +924,9 @@ export default function SessionView({
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
   const [liveSubagents, setLiveSubagents] = useState<AcpSubagentState[]>([]);
+  const [remoteWorkerRuns, setRemoteWorkerRuns] = useState<
+    RemoteDelegationSnapshot[]
+  >([]);
   const [liveCompactions, setLiveCompactions] = useState<CompactionItem[]>([]);
   const [swarmMembers, setSwarmMembers] = useState<SwarmMemberSnapshot[]>([]);
   const [planEntries, setPlanEntries] = useState<PlanEntry[]>([]);
@@ -4885,6 +4891,47 @@ export default function SessionView({
       break;
     }
   }
+  useEffect(() => {
+    let active = true;
+    setRemoteWorkerRuns([]);
+    Promise.resolve(listRemoteDelegations(session.id))
+      .then((list) => {
+        if (active && Array.isArray(list)) {
+          setRemoteWorkerRuns(list);
+        }
+      })
+      .catch(() => {});
+
+    let unlisten: UnlistenFn | null = null;
+    void listen<RemoteDelegationSnapshot>("remote-worker-update", (event) => {
+      if (!active) return;
+      const incoming = event.payload;
+      if (!incoming || incoming.parentSessionId !== session.id) return;
+      setRemoteWorkerRuns((prev) => {
+        const idx = prev.findIndex(
+          (r) => r.remoteTaskId === incoming.remoteTaskId,
+        );
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = incoming;
+          return next;
+        }
+        return [...prev, incoming];
+      });
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [session.id]);
+
   const subagentRuns = extractSubagentRuns(
     messages,
     toolCalls,
@@ -6914,85 +6961,93 @@ export default function SessionView({
               </button>
             </div>
           )}
-        {subagentRuns.length > 0 && (
-          <div className="relative mb-2 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setShowSubagentPopover((v) => !v)}
-              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-border/80 bg-muted/40 hover:bg-muted text-xs text-foreground cursor-pointer"
-            >
-              {runningSubagentCount > 0 ? (
-                <Loader2 className="h-3.5 w-3.5 text-primary animate-spin" />
-              ) : (
-                <Bot className="h-3.5 w-3.5 text-primary" />
-              )}
-              <span>
-                {subagentRuns.length}{" "}
-                {subagentRuns.length === 1 ? "subagent" : "subagents"}
-                {runningSubagentCount > 0
-                  ? ` · ${runningSubagentCount} running`
-                  : ""}
-              </span>
-              {showSubagentPopover ? (
-                <ChevronDown className="h-3 w-3 text-muted-foreground" />
-              ) : (
-                <ChevronRight className="h-3 w-3 text-muted-foreground" />
-              )}
-            </button>
-            {showSubagentPopover && (
-              <div className="absolute bottom-full left-0 mb-1.5 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl p-1.5 z-50 space-y-1">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Background Tasks / Subagents
-                </div>
-                {subagentRuns.map((run) => {
-                  const st = run.status.toLowerCase();
-                  const statusTone =
-                    st === "running" || st === "pending" || st === "in_progress"
-                      ? "text-primary"
-                      : st === "waiting"
-                        ? "text-sky-400"
-                        : st === "failed" || st === "error"
-                          ? "text-red-400"
-                          : st === "cancelled" ||
-                              st === "killed" ||
-                              st === "stopped"
-                            ? "text-amber-400"
-                            : "text-emerald-400";
-                  return (
-                    <button
-                      key={run.toolCallId}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSubagentId(run.toolCallId);
-                        openSidePanelTab("subagents");
-                        setShowSubagentPopover(false);
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                        <span className="min-w-0">
-                          <span className="block truncate font-medium">
-                            {run.role}
-                          </span>
-                          {run.description && run.description !== run.role && (
-                            <span className="block truncate text-[10px] text-muted-foreground">
-                              {run.description}
+        {(subagentRuns.length > 0 || remoteWorkerRuns.length > 0) && (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            {subagentRuns.length > 0 && (
+              <div className="relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setShowSubagentPopover((v) => !v)}
+                  className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-border/80 bg-muted/40 hover:bg-muted text-xs text-foreground cursor-pointer"
+                >
+                  {runningSubagentCount > 0 ? (
+                    <Loader2 className="h-3.5 w-3.5 text-primary animate-spin" />
+                  ) : (
+                    <Bot className="h-3.5 w-3.5 text-primary" />
+                  )}
+                  <span>
+                    {subagentRuns.length}{" "}
+                    {subagentRuns.length === 1 ? "subagent" : "subagents"}
+                    {runningSubagentCount > 0
+                      ? ` · ${runningSubagentCount} running`
+                      : ""}
+                  </span>
+                  {showSubagentPopover ? (
+                    <ChevronDown className="h-3 w-3 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                  )}
+                </button>
+                {showSubagentPopover && (
+                  <div className="absolute bottom-full left-0 mb-1.5 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl p-1.5 z-50 space-y-1">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Background Tasks / Subagents
+                    </div>
+                    {subagentRuns.map((run) => {
+                      const st = run.status.toLowerCase();
+                      const statusTone =
+                        st === "running" || st === "pending" || st === "in_progress"
+                          ? "text-primary"
+                          : st === "waiting"
+                            ? "text-sky-400"
+                            : st === "failed" || st === "error"
+                              ? "text-red-400"
+                              : st === "cancelled" ||
+                                  st === "killed" ||
+                                  st === "stopped"
+                                ? "text-amber-400"
+                                : "text-emerald-400";
+                      return (
+                        <button
+                          key={run.toolCallId}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSubagentId(run.toolCallId);
+                            openSidePanelTab("subagents");
+                            setShowSubagentPopover(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-accent cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <ChevronRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium">
+                                {run.role}
+                              </span>
+                              {run.description && run.description !== run.role && (
+                                <span className="block truncate text-[10px] text-muted-foreground">
+                                  {run.description}
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </span>
-                        <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                          {run.typeName}
-                        </span>
-                      </span>
-                      <span className={cn("text-[10px] shrink-0", statusTone)}>
-                        {run.status}
-                      </span>
-                    </button>
-                  );
-                })}
+                            <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                              {run.typeName}
+                            </span>
+                          </span>
+                          <span className={cn("text-[10px] shrink-0", statusTone)}>
+                            {run.status}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
+            <RemoteWorkersBadge
+              runs={remoteWorkerRuns}
+              onOpenSession={onOpenSession}
+            />
           </div>
         )}
         {isSlashOpen && (
