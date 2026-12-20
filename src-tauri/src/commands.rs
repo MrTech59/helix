@@ -1543,7 +1543,15 @@ pub async fn connect_acp_session(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    service::connect_acp_session(Some(sink_for(&app)), &db, &acp_manager, session_id).await
+    let sink = Some(sink_for(&app));
+    helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
+        &db,
+        sink.as_ref(),
+        &acp_manager,
+        &session_id,
+    )
+    .await;
+    service::connect_acp_session(sink, &db, &acp_manager, session_id).await
 }
 
 #[tauri::command]
@@ -1984,6 +1992,22 @@ pub async fn approve_teamwork_run(
     run_id: String,
 ) -> Result<helix_core::teamwork::TeamworkRun, String> {
     helix_core::teamwork::engine::approve_teamwork_run(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        run_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn resume_teamwork_run(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    run_id: String,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::teamwork::engine::resume_teamwork_run(
         Some(sink_for(&app)),
         db.inner().clone(),
         acp_manager.inner().clone(),

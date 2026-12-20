@@ -1201,6 +1201,9 @@ export const getTeamworkRunSnapshot = (
 export const approveTeamworkRun = (runId: string): Promise<TeamworkRun> =>
   invoke("approve_teamwork_run", { runId });
 
+export const resumeTeamworkRun = (runId: string): Promise<TeamworkRun> =>
+  invoke("resume_teamwork_run", { runId });
+
 export const cancelTeamworkRun = (runId: string): Promise<TeamworkRun> =>
   invoke("cancel_teamwork_run", { runId });
 

@@ -1697,8 +1697,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "connect_acp_session" => {
-            let res =
-                service::connect_acp_session(sink, db, acp, str_arg(args, "sessionId")?).await?;
+            let session_id = str_arg(args, "sessionId")?;
+            helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
+                db,
+                sink.as_ref(),
+                acp,
+                &session_id,
+            )
+            .await;
+            let res = service::connect_acp_session(sink, db, acp, session_id).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "set_session_config_option" => {
@@ -2423,6 +2430,16 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "approve_teamwork_run" => {
             let res = helix_core::teamwork::engine::approve_teamwork_run(
+                Some(state.event_sink.clone()),
+                db.clone(),
+                acp.clone(),
+                str_arg(args, "runId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "resume_teamwork_run" => {
+            let res = helix_core::teamwork::engine::resume_teamwork_run(
                 Some(state.event_sink.clone()),
                 db.clone(),
                 acp.clone(),

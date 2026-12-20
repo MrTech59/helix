@@ -318,6 +318,7 @@ import {
   mergeTeamworkTaskWorktree,
   refineTeamworkPlan,
   respondPermission,
+  resumeTeamworkRun,
   retainMemory,
   retryTeamworkTask,
   sendPrompt,
@@ -1013,6 +1014,30 @@ export default function SessionView({
   const [selectedWorkerTaskId, setSelectedWorkerTaskId] = useState<
     string | null
   >(null);
+
+  const handleResumeTeamworkRun = useCallback(async (runId: string) => {
+    try {
+      const updated = await resumeTeamworkRun(runId);
+      if (updated) {
+        setActiveTeamworkRun(updated);
+        setTeamworkEnabled(true);
+      }
+      try {
+        const snap = await getTeamworkRunSnapshot?.(runId);
+        if (snap) {
+          setActiveTeamworkRun(snap.run);
+          setTeamworkTasks(snap.tasks);
+          setTeamworkNotes(snap.notes);
+          setTeamworkStats(snap.stats ?? null);
+          setTeamworkArtifacts(snap.artifacts ?? []);
+        }
+      } catch {
+        // ignore transient snapshot refresh errors after successful resume
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
   const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
   const [externalAcpSessions, setExternalAcpSessions] = useState<
     AcpListedSession[]
@@ -5543,6 +5568,7 @@ export default function SessionView({
                     setError(String(e)),
                   );
                 }}
+                onResume={handleResumeTeamworkRun}
                 onInspectWorker={(taskId) => {
                   setSelectedWorkerTaskId(taskId);
                   setTeamworkDrawerTab("workers");
@@ -5829,6 +5855,7 @@ export default function SessionView({
               onApprove={(runId) => {
                 void approveTeamworkRun(runId).catch((e) => setError(String(e)));
               }}
+              onResume={handleResumeTeamworkRun}
               onRefinePlan={async (runId, feedback) => {
                 try {
                   await refineTeamworkPlan(runId, feedback);
@@ -9116,6 +9143,10 @@ export default function SessionView({
             onClose={() => setShowTeamworkDrawer(false)}
             onApprove={(runId) => {
               void approveTeamworkRun(runId).catch((e) => setError(String(e)));
+            }}
+            onResume={handleResumeTeamworkRun}
+            onCancel={(runId) => {
+              void cancelTeamworkRun(runId).catch((e) => setError(String(e)));
             }}
             onUpdateTask={(taskId, patch) => {
               void updateTeamworkTask(taskId, patch).catch((e) =>

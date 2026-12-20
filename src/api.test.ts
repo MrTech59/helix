@@ -521,6 +521,11 @@ describe("api Tauri invoke wrappers", () => {
       runId: "run-1",
     });
 
+    await api.resumeTeamworkRun("run-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_teamwork_run", {
+      runId: "run-1",
+    });
+
     await api.retryTeamworkTask("t1", "implementer", "a1");
     expect(mockedInvoke).toHaveBeenCalledWith("retry_teamwork_task", {
       taskId: "t1",

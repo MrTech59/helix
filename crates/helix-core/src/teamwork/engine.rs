@@ -3,8 +3,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::query;
+use sqlx::{query, query_as};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -344,8 +345,224 @@ pub async fn handle_worker_rework_or_failure(
 }
 
 // ---------------------------------------------------------------------------
-// Orchestration lifecycle
+// Orchestration lifecycle & crash recovery
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamworkReconcileSummary {
+    pub runs_reconciled: usize,
+    pub tasks_reset: usize,
+}
+
+/// Reconciles teamwork runs left in active states (`planning`, `running`, `synthesizing`)
+/// or with orphaned `in_progress` tasks after an abrupt app close or PC restart.
+/// Never modifies `awaiting_approval`, `completed`, `cancelled`, or `failed` runs,
+/// and never burns task `retry_count` when resetting orphaned `in_progress` tasks.
+pub async fn reconcile_interrupted_teamwork_runs(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+) -> Result<TeamworkReconcileSummary, String> {
+    let candidates: Vec<TeamworkRun> = query_as(
+        "SELECT * FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused') ORDER BY created_at ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut summary = TeamworkReconcileSummary::default();
+    let now = Utc::now();
+
+    for run in candidates {
+        let tasks = list_teamwork_tasks(db, &run.id).await?;
+        let all_pending_before_reset =
+            !tasks.is_empty() && tasks.iter().all(|t| t.status == "pending");
+
+        let mut reset_keys: Vec<String> = Vec::new();
+        for task in &tasks {
+            if task.status == "in_progress" {
+                query(
+                    "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&task.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                if let Ok(updated_task) = get_teamwork_task(db, &task.id).await {
+                    emit_task_updated(sink, &updated_task);
+                }
+                reset_keys.push(task.task_key.clone());
+                summary.tasks_reset += 1;
+            }
+        }
+
+        match run.status.as_str() {
+            "paused" => {
+                if !reset_keys.is_empty() {
+                    let _ = add_teamwork_note(
+                        db,
+                        sink,
+                        run.id.clone(),
+                        None,
+                        "system".to_string(),
+                        "Orchestrator".to_string(),
+                        "status".to_string(),
+                        format!(
+                            "App restarted. Reset orphaned in-progress tasks to pending: {}.",
+                            reset_keys.join(", ")
+                        ),
+                    )
+                    .await;
+                }
+            }
+            "planning" => {
+                if tasks.is_empty() {
+                    let msg = "Interrupted while planning (app closed or restarted). Click Resume to retry planning.".to_string();
+                    let _ = set_run_status(db, sink, &run.id, "paused", Some(msg.clone())).await?;
+                    let _ = add_teamwork_note(
+                        db,
+                        sink,
+                        run.id.clone(),
+                        None,
+                        "system".to_string(),
+                        "Orchestrator".to_string(),
+                        "status".to_string(),
+                        msg,
+                    )
+                    .await;
+                } else if all_pending_before_reset {
+                    let _ =
+                        set_run_status(db, sink, &run.id, "awaiting_approval", None).await?;
+                    let _ = add_teamwork_note(
+                        db,
+                        sink,
+                        run.id.clone(),
+                        None,
+                        "system".to_string(),
+                        "Orchestrator".to_string(),
+                        "status".to_string(),
+                        "App restarted after plan was saved; ready to Approve & Run.".to_string(),
+                    )
+                    .await;
+                } else {
+                    let msg = "Interrupted while refining plan (app closed or restarted). Click Resume to continue.".to_string();
+                    let _ = set_run_status(db, sink, &run.id, "paused", Some(msg.clone())).await?;
+                    let _ = add_teamwork_note(
+                        db,
+                        sink,
+                        run.id.clone(),
+                        None,
+                        "system".to_string(),
+                        "Orchestrator".to_string(),
+                        "status".to_string(),
+                        msg,
+                    )
+                    .await;
+                }
+                summary.runs_reconciled += 1;
+            }
+            "running" => {
+                let err_msg =
+                    "Interrupted by app close or restart. Click Resume to continue.".to_string();
+                let _ = set_run_status(db, sink, &run.id, "paused", Some(err_msg.clone())).await?;
+                let note = if reset_keys.is_empty() {
+                    err_msg
+                } else {
+                    format!(
+                        "Interrupted by app close or restart. Reset in-progress tasks to pending: {}. Click Resume to continue.",
+                        reset_keys.join(", ")
+                    )
+                };
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    None,
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    note,
+                )
+                .await;
+                summary.runs_reconciled += 1;
+            }
+            "synthesizing" => {
+                let msg = "Interrupted during final synthesis (app closed or restarted). Click Resume to finish.".to_string();
+                let _ = set_run_status(db, sink, &run.id, "paused", Some(msg.clone())).await?;
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    None,
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    msg,
+                )
+                .await;
+                summary.runs_reconciled += 1;
+            }
+            _ => {}
+        }
+    }
+
+    Ok(summary)
+}
+
+async fn try_claim_active_run(
+    acp_manager: &AcpSessionManager,
+    run_id: &str,
+) -> Option<(Arc<tokio::sync::Notify>, watch::Receiver<bool>)> {
+    let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+    let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+    if notifiers.contains_key(run_id) || cancels.contains_key(run_id) {
+        return None;
+    }
+    let run_notify = Arc::new(tokio::sync::Notify::new());
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    notifiers.insert(run_id.to_string(), run_notify.clone());
+    cancels.insert(run_id.to_string(), cancel_tx);
+    Some((run_notify, cancel_rx))
+}
+
+async fn release_active_run(
+    acp_manager: &AcpSessionManager,
+    run_id: &str,
+    run_notify: &Arc<tokio::sync::Notify>,
+) {
+    let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+    let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+    let removed_own = if notifiers
+        .get(run_id)
+        .is_some_and(|existing| Arc::ptr_eq(existing, run_notify))
+    {
+        notifiers.remove(run_id);
+        true
+    } else {
+        !notifiers.contains_key(run_id)
+    };
+    if removed_own {
+        cancels.remove(run_id);
+    }
+}
+
+fn tasks_to_upsert_inputs(tasks: &[TeamworkTask]) -> Vec<UpsertTeamworkTaskInput> {
+    tasks
+        .iter()
+        .map(|t| UpsertTeamworkTaskInput {
+            task_key: t.task_key.clone(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            acceptance_criteria: t.acceptance_criteria.clone(),
+            assigned_role: t.assigned_role.clone(),
+            agent_connection_id: t.agent_connection_id.clone(),
+            depends_on: serde_json::from_str(&t.depends_on_json).unwrap_or_default(),
+            use_worktree: t.use_worktree,
+        })
+        .collect()
+}
 
 async fn set_run_status(
     db: &Db,
@@ -680,97 +897,347 @@ pub async fn start_teamwork_run(
 
     let run_id_bg = run_id.clone();
     let session_id_bg = input.session_id.clone();
+    let (run_notify, cancel_rx) = match try_claim_active_run(&acp_manager, &run_id).await {
+        Some(handles) => handles,
+        None => {
+            let (tx, rx) = watch::channel(false);
+            let notify = Arc::new(tokio::sync::Notify::new());
+            acp_manager
+                .teamwork_run_notifiers
+                .lock()
+                .await
+                .insert(run_id.clone(), notify.clone());
+            acp_manager
+                .teamwork_cancel_tokens
+                .lock()
+                .await
+                .insert(run_id.clone(), tx);
+            (notify, rx)
+        }
+    };
     tokio::spawn(async move {
-        let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
-        apply_role_agent_and_config(
-            sink.as_ref(),
-            &db,
-            &acp_manager,
-            &session_id_bg,
-            planner_role,
+        run_planner_phase(
+            sink,
+            db,
+            acp_manager,
+            run_id_bg,
+            session_id_bg,
+            goal,
+            cfg,
+            run_notify,
+            cancel_rx,
         )
         .await;
-
-        let planner_prompt = build_planner_prompt(&goal, &cfg);
-        if let Err(err) = service::send_prompt(
-            sink.clone(),
-            &db,
-            &acp_manager,
-            session_id_bg.clone(),
-            planner_prompt,
-            None,
-        )
-        .await
-        {
-            let _ = set_run_status(&db, sink.as_ref(), &run_id_bg, "failed", Some(err)).await;
-            return;
-        }
-
-        // Check if Planner populated tasks via MCP; if not, try JSON fallback
-        let mut tasks = list_teamwork_tasks(&db, &run_id_bg).await.unwrap_or_default();
-        if tasks.is_empty() {
-            if let Ok(msgs) =
-                service::list_messages_for_session(&db, session_id_bg.clone()).await
-            {
-                if let Some(last_assistant) =
-                    msgs.into_iter().rev().find(|m| m.role == "assistant")
-                {
-                    if let Some((fallback_tasks, fallback_roles)) =
-                        parse_json_plan_with_roles_fallback(&last_assistant.content)
-                    {
-                        let task_roles: Vec<String> = fallback_tasks
-                            .iter()
-                            .map(|t| t.assigned_role.clone())
-                            .collect();
-                        let _ = apply_auto_generated_roles(
-                            &db,
-                            sink.as_ref(),
-                            &run_id_bg,
-                            &fallback_roles,
-                            &task_roles,
-                        )
-                        .await;
-                        if let Ok(saved) = upsert_teamwork_tasks(
-                            &db,
-                            sink.as_ref(),
-                            run_id_bg.clone(),
-                            fallback_tasks,
-                        )
-                        .await
-                        {
-                            tasks = saved;
-                        }
-                    }
-                }
-            }
-        } else if cfg.auto_roles {
-            let task_roles: Vec<String> = tasks.iter().map(|t| t.assigned_role.clone()).collect();
-            let _ = apply_auto_generated_roles(&db, sink.as_ref(), &run_id_bg, &[], &task_roles)
-                .await;
-        }
-
-        if tasks.is_empty() {
-            let _ = set_run_status(
-                &db,
-                sink.as_ref(),
-                &run_id_bg,
-                "failed",
-                Some("Planner did not produce any tasks on the teamwork board.".to_string()),
-            )
-            .await;
-            return;
-        }
-
-        if cfg.auto_run_plan {
-            let _ = set_run_status(&db, sink.as_ref(), &run_id_bg, "running", None).await;
-            execute_teamwork_dag(sink, db, acp_manager, run_id_bg).await;
-        } else {
-            let _ =
-                set_run_status(&db, sink.as_ref(), &run_id_bg, "awaiting_approval", None).await;
-        }
     });
 
     Ok(run)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_planner_phase(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+    session_id: String,
+    goal: String,
+    cfg: TeamworkRunConfig,
+    run_notify: Arc<tokio::sync::Notify>,
+    cancel_rx: watch::Receiver<bool>,
+) {
+    let planner_role = cfg.roles.iter().find(|r| r.role == "planner");
+    apply_role_agent_and_config(
+        sink.as_ref(),
+        &db,
+        &acp_manager,
+        &session_id,
+        planner_role,
+    )
+    .await;
+
+    let planner_prompt = build_planner_prompt(&goal, &cfg);
+    if let Err(err) = service::send_prompt(
+        sink.clone(),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        planner_prompt,
+        None,
+    )
+    .await
+    {
+        let cancelled = *cancel_rx.borrow()
+            || get_teamwork_run(&db, &run_id)
+                .await
+                .map(|r| r.status == "cancelled")
+                .unwrap_or(false);
+        if !cancelled {
+            let _ = set_run_status(&db, sink.as_ref(), &run_id, "failed", Some(err)).await;
+        }
+        release_active_run(&acp_manager, &run_id, &run_notify).await;
+        return;
+    }
+
+    let cancelled = *cancel_rx.borrow()
+        || get_teamwork_run(&db, &run_id)
+            .await
+            .map(|r| r.status == "cancelled")
+            .unwrap_or(false);
+    if cancelled {
+        release_active_run(&acp_manager, &run_id, &run_notify).await;
+        return;
+    }
+
+    // Check if Planner populated tasks via MCP; if not, try JSON fallback
+    let mut tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+    if tasks.is_empty() {
+        if let Ok(msgs) = service::list_messages_for_session(&db, session_id.clone()).await {
+            if let Some(last_assistant) = msgs.into_iter().rev().find(|m| m.role == "assistant") {
+                if let Some((fallback_tasks, fallback_roles)) =
+                    parse_json_plan_with_roles_fallback(&last_assistant.content)
+                {
+                    let task_roles: Vec<String> = fallback_tasks
+                        .iter()
+                        .map(|t| t.assigned_role.clone())
+                        .collect();
+                    let _ = apply_auto_generated_roles(
+                        &db,
+                        sink.as_ref(),
+                        &run_id,
+                        &fallback_roles,
+                        &task_roles,
+                    )
+                    .await;
+                    if let Ok(saved) = upsert_teamwork_tasks(
+                        &db,
+                        sink.as_ref(),
+                        run_id.clone(),
+                        fallback_tasks,
+                    )
+                    .await
+                    {
+                        tasks = saved;
+                    }
+                }
+            }
+        }
+    } else if cfg.auto_roles {
+        let task_roles: Vec<String> = tasks.iter().map(|t| t.assigned_role.clone()).collect();
+        let _ =
+            apply_auto_generated_roles(&db, sink.as_ref(), &run_id, &[], &task_roles).await;
+    }
+
+    if tasks.is_empty() {
+        let _ = set_run_status(
+            &db,
+            sink.as_ref(),
+            &run_id,
+            "failed",
+            Some("Planner did not produce any tasks on the teamwork board.".to_string()),
+        )
+        .await;
+        release_active_run(&acp_manager, &run_id, &run_notify).await;
+        return;
+    }
+
+    if cfg.auto_run_plan {
+        let _ = set_run_status(&db, sink.as_ref(), &run_id, "running", None).await;
+        execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
+    } else {
+        let _ = set_run_status(&db, sink.as_ref(), &run_id, "awaiting_approval", None).await;
+        release_active_run(&acp_manager, &run_id, &run_notify).await;
+    }
+}
+
+/// Resumes an interrupted, paused, failed, or awaiting-approval teamwork run.
+/// Idempotent: if the run already has an active orchestration loop in memory,
+/// returns the current run without spawning a duplicate loop.
+pub async fn resume_teamwork_run(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+) -> Result<TeamworkRun, String> {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
+    let run = get_teamwork_run(&db, &run_id).await?;
+    if run.status == "completed" || run.status == "cancelled" {
+        return Err(format!(
+            "Run cannot be resumed from status '{}'",
+            run.status
+        ));
+    }
+
+    // Fast idempotency check before any DB mutations
+    let already_active = {
+        let notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+        let cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+        notifiers.contains_key(&run_id) || cancels.contains_key(&run_id)
+    };
+    if already_active {
+        return Ok(run);
+    }
+
+    let tasks = list_teamwork_tasks(&db, &run_id).await?;
+    if tasks.is_empty() {
+        let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+        validate_teamwork_agents(&db, &run.session_id, &cfg).await?;
+    } else {
+        let inputs = tasks_to_upsert_inputs(&tasks);
+        validate_task_dag(&inputs)?;
+    }
+
+    // Atomically claim the active-run slot before mutating DB or spawning to prevent TOCTOU races
+    let Some((run_notify, cancel_rx)) = try_claim_active_run(&acp_manager, &run_id).await else {
+        return get_teamwork_run(&db, &run_id).await;
+    };
+
+    // Re-bind parent session as Planner so live orchestrator tools & hints work after restart
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .insert(
+            run.session_id.clone(),
+            TeamworkSessionBinding::Planner {
+                run_id: run.id.clone(),
+            },
+        );
+
+    if tasks.is_empty() {
+        // Branch A: Interrupted or failed during planning (no saved tasks yet)
+        let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+        if let Some(stale) = acp_manager.sessions.lock().await.remove(&run.session_id) {
+            let _ = stale.client.close().await;
+        }
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            run.id.clone(),
+            None,
+            "system".to_string(),
+            "Orchestrator".to_string(),
+            "status".to_string(),
+            "Resumed teamwork planning.".to_string(),
+        )
+        .await;
+
+        let updated = match set_run_status(&db, sink.as_ref(), &run_id, "planning", None).await {
+            Ok(r) => r,
+            Err(e) => {
+                release_active_run(&acp_manager, &run_id, &run_notify).await;
+                return Err(e);
+            }
+        };
+
+        let run_id_bg = run.id.clone();
+        let session_id_bg = run.session_id.clone();
+        let goal_bg = run.goal_prompt.clone();
+        tokio::spawn(async move {
+            run_planner_phase(
+                sink,
+                db,
+                acp_manager,
+                run_id_bg,
+                session_id_bg,
+                goal_bg,
+                cfg,
+                run_notify,
+                cancel_rx,
+            )
+            .await;
+        });
+
+        return Ok(updated);
+    }
+
+    // Branch B: Saved tasks exist (interrupted running, paused, failed, awaiting_approval, or synthesizing)
+    let now = Utc::now();
+    let mut needs_rework_ids: Vec<String> = Vec::new();
+    let mut all_done = true;
+
+    for task in &tasks {
+        match task.status.as_str() {
+            "in_progress" => {
+                all_done = false;
+                if let Err(e) = query(
+                    "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&task.id)
+                .execute(&db)
+                .await
+                {
+                    release_active_run(&acp_manager, &run_id, &run_notify).await;
+                    return Err(e.to_string());
+                }
+                if let Ok(updated_task) = get_teamwork_task(&db, &task.id).await {
+                    emit_task_updated(sink.as_ref(), &updated_task);
+                }
+            }
+            "failed" | "blocked" => {
+                all_done = false;
+                if let Err(e) = query(
+                    "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, remote_task_id = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&task.id)
+                .execute(&db)
+                .await
+                {
+                    release_active_run(&acp_manager, &run_id, &run_notify).await;
+                    return Err(e.to_string());
+                }
+                if let Ok(updated_task) = get_teamwork_task(&db, &task.id).await {
+                    emit_task_updated(sink.as_ref(), &updated_task);
+                }
+            }
+            "needs_rework" => {
+                all_done = false;
+                needs_rework_ids.push(task.id.clone());
+            }
+            "completed" | "skipped" => {}
+            _ => {
+                all_done = false;
+            }
+        }
+    }
+
+    for tid in needs_rework_ids {
+        let _ = handle_worker_rework_or_failure(&db, sink.as_ref(), &tid).await;
+    }
+
+    if all_done {
+        // Interrupted during synthesis: evict stale cached ACP client so the fresh MCP port attaches
+        if let Some(stale) = acp_manager.sessions.lock().await.remove(&run.session_id) {
+            let _ = stale.client.close().await;
+        }
+    }
+
+    let _ = add_teamwork_note(
+        &db,
+        sink.as_ref(),
+        run.id.clone(),
+        None,
+        "system".to_string(),
+        "Orchestrator".to_string(),
+        "status".to_string(),
+        "Resumed teamwork run.".to_string(),
+    )
+    .await;
+
+    let updated = match set_run_status(&db, sink.as_ref(), &run_id, "running", None).await {
+        Ok(r) => r,
+        Err(e) => {
+            release_active_run(&acp_manager, &run_id, &run_notify).await;
+            return Err(e);
+        }
+    };
+
+    tokio::spawn(async move {
+        execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
+    });
+
+    Ok(updated)
 }
 
 pub async fn approve_teamwork_run(
@@ -781,7 +1248,10 @@ pub async fn approve_teamwork_run(
 ) -> Result<TeamworkRun, String> {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let run = get_teamwork_run(&db, &run_id).await?;
-    if run.status != "awaiting_approval" && run.status != "paused" {
+    if run.status == "paused" {
+        return resume_teamwork_run(sink, db, acp_manager, run_id).await;
+    }
+    if run.status != "awaiting_approval" {
         return Err(format!(
             "Run cannot be approved from status '{}'",
             run.status
@@ -792,24 +1262,49 @@ pub async fn approve_teamwork_run(
     if tasks.is_empty() {
         return Err("Cannot approve a run with no tasks".to_string());
     }
-    let inputs: Vec<UpsertTeamworkTaskInput> = tasks
-        .iter()
-        .map(|t| UpsertTeamworkTaskInput {
-            task_key: t.task_key.clone(),
-            title: t.title.clone(),
-            description: t.description.clone(),
-            acceptance_criteria: t.acceptance_criteria.clone(),
-            assigned_role: t.assigned_role.clone(),
-            agent_connection_id: t.agent_connection_id.clone(),
-            depends_on: serde_json::from_str(&t.depends_on_json).unwrap_or_default(),
-            use_worktree: t.use_worktree,
-        })
-        .collect();
+    let inputs = tasks_to_upsert_inputs(&tasks);
     validate_task_dag(&inputs)?;
 
-    let updated = set_run_status(&db, sink.as_ref(), &run_id, "running", None).await?;
+    let Some((run_notify, cancel_rx)) = try_claim_active_run(&acp_manager, &run_id).await else {
+        return get_teamwork_run(&db, &run_id).await;
+    };
+
+    acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .insert(
+            run.session_id.clone(),
+            TeamworkSessionBinding::Planner {
+                run_id: run.id.clone(),
+            },
+        );
+
+    let now = Utc::now();
+    for task in &tasks {
+        if task.status == "in_progress" {
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&task.id)
+            .execute(&db)
+            .await;
+            if let Ok(updated_task) = get_teamwork_task(&db, &task.id).await {
+                emit_task_updated(sink.as_ref(), &updated_task);
+            }
+        }
+    }
+
+    let updated = match set_run_status(&db, sink.as_ref(), &run_id, "running", None).await {
+        Ok(r) => r,
+        Err(e) => {
+            release_active_run(&acp_manager, &run_id, &run_notify).await;
+            return Err(e);
+        }
+    };
     tokio::spawn(async move {
-        execute_teamwork_dag(sink, db, acp_manager, run_id).await;
+        execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
     });
     Ok(updated)
 }
@@ -1124,20 +1619,26 @@ pub async fn execute_teamwork_dag(
     acp_manager: Arc<AcpSessionManager>,
     run_id: String,
 ) {
-    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let (cancel_tx, cancel_rx) = watch::channel(false);
-    acp_manager
-        .teamwork_cancel_tokens
-        .lock()
-        .await
-        .insert(run_id.clone(), cancel_tx);
-
     let run_notify = Arc::new(tokio::sync::Notify::new());
-    acp_manager
-        .teamwork_run_notifiers
-        .lock()
-        .await
-        .insert(run_id.clone(), run_notify.clone());
+    {
+        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+        let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+        notifiers.insert(run_id.clone(), run_notify.clone());
+        cancels.insert(run_id.clone(), cancel_tx);
+    }
+    execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
+}
+
+async fn execute_teamwork_dag_inner(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+    run_notify: Arc<tokio::sync::Notify>,
+    cancel_rx: watch::Receiver<bool>,
+) {
+    ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
 
     let mut join_set: JoinSet<(String, u64)> = JoinSet::new();
     let mut active_task_runs: HashMap<String, u64> = HashMap::new();
@@ -1390,7 +1891,13 @@ Please provide a concise, clear final summary for the user covering what was imp
     if let Ok(stats) = get_teamwork_run_stats(db, &run.id).await {
         emit_stats_updated(sink, &stats);
     }
-    let _ = set_run_status(db, sink, &run.id, "completed", None).await;
+    let was_cancelled = get_teamwork_run(db, &run.id)
+        .await
+        .map(|r| r.status == "cancelled")
+        .unwrap_or(false);
+    if !was_cancelled {
+        let _ = set_run_status(db, sink, &run.id, "completed", None).await;
+    }
 }
 
 pub async fn cancel_teamwork_run(

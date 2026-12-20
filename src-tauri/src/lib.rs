@@ -212,6 +212,15 @@ pub fn run() {
             let handle = app.handle().clone();
             let (pool, acp_manager) = tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(&handle).await.expect("failed to init db");
+                if let Err(e) =
+                    helix_core::teamwork::engine::reconcile_interrupted_teamwork_runs(&pool, None)
+                        .await
+                {
+                    eprintln!(
+                        "[helix] Warning: failed to reconcile interrupted teamwork runs: {}",
+                        e
+                    );
+                }
                 let app_dir = handle
                     .path()
                     .app_data_dir()
@@ -507,6 +516,7 @@ pub fn run() {
             commands::list_teamwork_runs_for_session,
             commands::get_teamwork_run_snapshot,
             commands::approve_teamwork_run,
+            commands::resume_teamwork_run,
             commands::cancel_teamwork_run,
             commands::upsert_teamwork_task,
             commands::update_teamwork_task,

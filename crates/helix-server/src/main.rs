@@ -275,6 +275,14 @@ async fn main() {
     let db = init_db_at(&db_path)
         .await
         .expect("failed to initialize helix-server SQLite database");
+    if let Err(e) =
+        helix_core::teamwork::engine::reconcile_interrupted_teamwork_runs(&db, None).await
+    {
+        eprintln!(
+            "[helix-server] Warning: failed to reconcile interrupted teamwork runs: {}",
+            e
+        );
+    }
 
     if let Ok(worker_token) = std::env::var("HELIX_WORKER_TOKEN") {
         let trimmed = worker_token.trim();

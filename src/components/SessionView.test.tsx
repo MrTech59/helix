@@ -41,9 +41,11 @@ vi.mock("../api", () => ({
   getTeamworkRunSnapshot: vi.fn(),
   listTeamPresets: vi.fn().mockResolvedValue([]),
   listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
+  listRemoteDelegations: vi.fn().mockResolvedValue([]),
   listWorkerNodes: vi.fn().mockResolvedValue([]),
   mergeTeamworkTaskWorktree: vi.fn(),
   refineTeamworkPlan: vi.fn(),
+  resumeTeamworkRun: vi.fn(),
   retryTeamworkTask: vi.fn(),
   skipTeamworkTask: vi.fn(),
   startTeamworkRun: vi.fn(),
@@ -3227,6 +3229,61 @@ describe("SessionView", () => {
     await user.click(teamBoardBtn);
     expect(
       screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("resumes an interrupted teamwork run from MissionCard and refreshes snapshot state", async () => {
+    const user = userEvent.setup();
+    const pausedRun = {
+      id: "tw-run-paused",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build resilient teamwork",
+      status: "paused" as const,
+      config_json: "{}",
+      error: "Interrupted by app close or restart. Click Resume to continue.",
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:05:00Z",
+    };
+    const runningRun = {
+      ...pausedRun,
+      status: "running" as const,
+      error: null,
+      updated_at: "2026-12-14T00:06:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([pausedRun]);
+    vi.mocked(api.getTeamworkRunSnapshot)
+      .mockResolvedValueOnce({
+        run: pausedRun,
+        tasks: [],
+        notes: [],
+      })
+      .mockResolvedValueOnce({
+        run: runningRun,
+        tasks: [],
+        notes: [],
+      });
+    vi.mocked(api.resumeTeamworkRun).mockResolvedValueOnce(runningRun);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Teamwork session interrupted"),
+    ).toBeInTheDocument();
+
+    const resumeBtn = screen.getByRole("button", { name: /^resume$/i });
+    await user.click(resumeBtn);
+
+    await waitFor(() => {
+      expect(api.resumeTeamworkRun).toHaveBeenCalledWith("tw-run-paused");
+    });
+    await waitFor(() => {
+      expect(api.getTeamworkRunSnapshot).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText("running")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Teamwork session interrupted"),
     ).not.toBeInTheDocument();
   });
 

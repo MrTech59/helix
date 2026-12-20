@@ -436,6 +436,64 @@ describe("TeamworkMissionCard", () => {
     expect(closeBoardBtn.className).toContain("border-primary/40");
     expect(closeBoardBtn.className).toContain("text-primary");
   });
+
+  it("renders interrupted restart banner with Resume and Cancel actions for paused runs", () => {
+    const onResume = vi.fn();
+    const onCancel = vi.fn();
+
+    render(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "paused",
+          error: "Interrupted by app close or restart. Click Resume to continue.",
+        }}
+        tasks={[{ ...baseTasks[0], status: "pending" }]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onResume={onResume}
+        onCancel={onCancel}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Teamwork session interrupted")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(
+        "Interrupted by app close or restart. Click Resume to continue.",
+      ),
+    ).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    expect(onResume).toHaveBeenCalledWith("run-1");
+
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(onCancel).toHaveBeenCalledWith("run-1");
+  });
+
+  it("renders Resume action for failed runs alongside the error banner", () => {
+    const onResume = vi.fn();
+
+    render(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          status: "failed",
+          error: "Worker T1 failed",
+        }}
+        tasks={[{ ...baseTasks[0], status: "failed" }]}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onResume={onResume}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Worker T1 failed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    expect(onResume).toHaveBeenCalledWith("run-1");
+  });
 });
 
 describe("computeTeamworkCardInsertIndex", () => {

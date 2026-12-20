@@ -56,6 +56,7 @@ interface TeamworkDagGraphProps {
   agents: AgentConnection[];
   workerNodes?: WorkerNode[];
   onApprove: (runId: string) => void;
+  onResume?: (runId: string) => Promise<void> | void;
   onInspectWorker: (taskId: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
@@ -297,6 +298,7 @@ export default function TeamworkDagGraph({
   agents,
   workerNodes = [],
   onApprove,
+  onResume,
   onInspectWorker,
   onOpenWorkerSession,
   onOpenWorkspaceFile,
@@ -501,6 +503,21 @@ export default function TeamworkDagGraph({
               Approve &amp; Run
             </Button>
           )}
+          {(run.status === "paused" || run.status === "failed") && onResume && (
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 px-3 text-xs"
+              onClick={() => void onResume(run.id)}
+            >
+              {run.status === "failed" ? (
+                <RotateCcw className="h-3 w-3 mr-1" />
+              ) : (
+                <Play className="h-3 w-3 mr-1" />
+              )}
+              Resume
+            </Button>
+          )}
           {canEditRunSettings && (
             <div className="relative">
               <Button
@@ -647,6 +664,28 @@ export default function TeamworkDagGraph({
             All stages complete — Planner is synthesizing the final report in
             the Chat tab…
           </span>
+        </div>
+      )}
+
+      {(run.status === "paused" || run.status === "failed") && (
+        <div
+          role="status"
+          className={cn(
+            "max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs",
+            run.status === "paused"
+              ? "border-amber-500/35 bg-amber-500/10 text-amber-200"
+              : "border-red-500/35 bg-red-500/10 text-red-300",
+          )}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="font-medium">
+              {run.error ||
+                (run.status === "paused"
+                  ? "Teamwork run paused. Click Resume to continue."
+                  : "Teamwork run failed. Click Resume to retry failed tasks.")}
+            </span>
+          </div>
         </div>
       )}
 

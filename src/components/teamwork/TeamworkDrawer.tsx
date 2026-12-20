@@ -21,6 +21,7 @@ import {
   Server,
   SkipForward,
   Sparkles,
+  Square,
   Trash2,
   Users,
   X,
@@ -77,6 +78,8 @@ interface TeamworkDrawerProps {
   onSelectWorkerTaskId?: (taskId: string | null) => void;
   onClose: () => void;
   onApprove: (runId: string) => void;
+  onResume?: (runId: string) => Promise<void> | void;
+  onCancel?: (runId: string) => void;
   onUpdateTask: (taskId: string, patch: UpdateTeamworkTaskPatch) => void;
   onAddTask: (runId: string, task: UpsertTeamworkTaskInput) => void;
   onDeleteTask: (taskId: string) => void;
@@ -116,6 +119,8 @@ export default function TeamworkDrawer({
   onSelectWorkerTaskId,
   onClose,
   onApprove,
+  onResume,
+  onCancel,
   onUpdateTask,
   onAddTask,
   onDeleteTask,
@@ -157,6 +162,27 @@ export default function TeamworkDrawer({
   const [presetNameDraft, setPresetNameDraft] = useState("");
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetSaved, setPresetSaved] = useState(false);
+  const [resuming, setResuming] = useState(false);
+
+  useEffect(() => {
+    setResuming(false);
+  }, [run.id, run.status]);
+
+  const handleResumeRun = async () => {
+    if (!onResume || resuming) return;
+    setResuming(true);
+    try {
+      await onResume(run.id);
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  const isInterruptedByRestart = Boolean(
+    run.status === "paused" &&
+      run.error &&
+      /interrupt|restart|closed/i.test(run.error),
+  );
 
   const parsedRunConfig = useMemo(
     () => parseTeamworkRunConfig(run.config_json),
@@ -456,6 +482,92 @@ export default function TeamworkDrawer({
                     <Play className="h-3 w-3 mr-1" />
                     Approve &amp; Run
                   </Button>
+                </div>
+              )}
+
+              {(run.status === "paused" || run.status === "failed") && (
+                <div
+                  role="status"
+                  className={cn(
+                    "rounded-lg border px-2.5 py-2 space-y-2",
+                    run.status === "paused"
+                      ? "border-amber-500/35 bg-amber-500/10"
+                      : "border-red-500/35 bg-red-500/10",
+                  )}
+                >
+                  <div className="flex items-start gap-1.5">
+                    <AlertTriangle
+                      className={cn(
+                        "h-3.5 w-3.5 shrink-0 mt-0.5",
+                        run.status === "paused"
+                          ? "text-amber-400"
+                          : "text-red-400",
+                      )}
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <div
+                        className={cn(
+                          "text-[11px] font-semibold",
+                          run.status === "paused"
+                            ? "text-amber-200"
+                            : "text-red-300",
+                        )}
+                      >
+                        {run.status === "paused"
+                          ? isInterruptedByRestart
+                            ? "Interrupted by app restart"
+                            : "Run paused"
+                          : "Run failed"}
+                      </div>
+                      <p
+                        className={cn(
+                          "text-[11px] leading-relaxed",
+                          run.status === "paused"
+                            ? "text-amber-300/90"
+                            : "text-red-300/90",
+                        )}
+                      >
+                        {run.error ||
+                          (run.status === "paused"
+                            ? "Resume to continue running remaining tasks."
+                            : "Resume to retry failed or blocked tasks.")}
+                      </p>
+                    </div>
+                  </div>
+                  {(onResume || (run.status === "paused" && onCancel)) && (
+                    <div className="flex items-center justify-end gap-1.5">
+                      {run.status === "paused" && onCancel && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-[11px] border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:text-red-300"
+                          onClick={() => onCancel(run.id)}
+                        >
+                          <Square className="h-3 w-3 mr-1" />
+                          Cancel
+                        </Button>
+                      )}
+                      {onResume && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={resuming}
+                          className="h-7 px-2.5 text-[11px]"
+                          onClick={() => void handleResumeRun()}
+                        >
+                          {resuming ? (
+                            <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                          ) : run.status === "failed" ? (
+                            <RotateCcw className="h-3 w-3 mr-1" />
+                          ) : (
+                            <Play className="h-3 w-3 mr-1" />
+                          )}
+                          {resuming ? "Resuming…" : "Resume"}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

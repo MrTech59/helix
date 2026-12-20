@@ -911,4 +911,77 @@ describe("TeamworkDrawer", () => {
       ]),
     );
   });
+
+  it("surfaces Resume and Cancel actions for interrupted/paused and failed runs", () => {
+    const onResume = vi.fn();
+    const onCancel = vi.fn();
+
+    const { rerender } = render(
+      <TeamworkDrawer
+        run={{
+          ...run,
+          status: "paused",
+          error: "Interrupted by app close or restart. Click Resume to continue.",
+        }}
+        tasks={[{ ...tasks[0], status: "pending" }]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onResume={onResume}
+        onCancel={onCancel}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Interrupted by app restart")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Interrupted by app close or restart. Click Resume to continue.",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    expect(onResume).toHaveBeenCalledWith("run-1");
+
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(onCancel).toHaveBeenCalledWith("run-1");
+
+    rerender(
+      <TeamworkDrawer
+        run={{
+          ...run,
+          status: "failed",
+          error: "Worker T1 failed",
+        }}
+        tasks={[{ ...tasks[0], status: "failed" }]}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onResume={onResume}
+        onCancel={onCancel}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Run failed")).toBeInTheDocument();
+    expect(screen.getByText("Worker T1 failed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^cancel$/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    expect(onResume).toHaveBeenCalledTimes(2);
+  });
 });

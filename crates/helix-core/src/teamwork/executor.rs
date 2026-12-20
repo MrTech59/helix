@@ -211,9 +211,17 @@ impl WorkerExecutor for LocalWorkerExecutor {
         .await;
 
         if task.use_worktree {
-            let short_run = &run.id[..6.min(run.id.len())];
-            let branch = format!("helix-tw-{}-{}", short_run, task.task_key.to_lowercase());
-            match service::create_session_worktree(
+            let branch = task
+                .worktree_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| {
+                    let short_run = &run.id[..6.min(run.id.len())];
+                    format!("helix-tw-{}-{}", short_run, task.task_key.to_lowercase())
+                });
+            match service::create_or_reuse_session_worktree(
                 &db,
                 &acp_manager,
                 child_session.id.clone(),
@@ -1870,11 +1878,14 @@ impl WorkerExecutor for EphemeralContainerExecutor {
         let ephemeral_device_id = format!("helix-container-{}", Uuid::new_v4().simple());
         let short_run = &ctx.run.id[..6.min(ctx.run.id.len())];
         let short_task = &task_id[..8.min(task_id.len())];
+        let attempt_id = Uuid::new_v4().simple().to_string();
+        let attempt_suffix = &attempt_id[..6];
         let container_name = sanitize_container_name(&format!(
-            "helix-worker-{}-{}-{}",
+            "helix-worker-{}-{}-{}-{}",
             short_run,
             ctx.task.task_key.to_lowercase(),
-            short_task
+            short_task,
+            attempt_suffix
         ));
 
         let mut env = profile.env.clone();

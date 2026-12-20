@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Database,
@@ -53,6 +54,7 @@ interface TeamworkMissionCardProps {
   onOpenArtifact?: (path: string) => void;
   onInspectWorker?: (taskId: string) => void;
   onApprove: (runId: string) => void;
+  onResume?: (runId: string) => Promise<void> | void;
   onRefinePlan?: (runId: string, feedback: string) => Promise<void> | void;
   onCancel: (runId: string) => void;
   onMergeWorktree: (taskId: string) => void;
@@ -112,6 +114,7 @@ export default function TeamworkMissionCard({
   onOpenArtifact,
   onInspectWorker,
   onApprove,
+  onResume,
   onRefinePlan,
   onCancel,
   onMergeWorktree,
@@ -119,11 +122,23 @@ export default function TeamworkMissionCard({
   const [showRefineInput, setShowRefineInput] = useState(false);
   const [refineFeedback, setRefineFeedback] = useState("");
   const [submittingRefine, setSubmittingRefine] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
 
   useEffect(() => {
     setShowAllArtifacts(false);
+    setResuming(false);
   }, [run.id]);
+
+  const handleResumeClick = async () => {
+    if (!onResume || resuming) return;
+    setResuming(true);
+    try {
+      await onResume(run.id);
+    } finally {
+      setResuming(false);
+    }
+  };
   const totalMs = (stats?.totalLlmMs ?? 0) + (stats?.totalToolMs ?? 0);
   const hasStats = Boolean(
     stats && (stats.totalTokens > 0 || totalMs > 0),
@@ -132,6 +147,11 @@ export default function TeamworkMissionCard({
     run.status === "planning" ||
     run.status === "running" ||
     run.status === "synthesizing";
+  const isInterruptedByRestart = Boolean(
+    run.status === "paused" &&
+      run.error &&
+      /interrupt|restart|closed/i.test(run.error),
+  );
   const [elapsedMs, setElapsedMs] = useState(0);
 
   useEffect(() => {
@@ -269,17 +289,94 @@ export default function TeamworkMissionCard({
                 ? "bg-emerald-500"
                 : run.status === "failed"
                   ? "bg-red-500"
-                  : "bg-violet-500",
+                  : run.status === "paused"
+                    ? "bg-amber-500"
+                    : "bg-violet-500",
             )}
             style={{ width: `${percent}%` }}
           />
         </div>
       )}
 
-      {run.error && (
+      {run.error && run.status !== "paused" && (
         <div className="flex items-start gap-1.5 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-red-400">
           <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
           <span>{run.error}</span>
+        </div>
+      )}
+
+      {run.status === "paused" && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-1.5 min-w-0">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-medium text-amber-200">
+                  {isInterruptedByRestart
+                    ? "Teamwork session interrupted"
+                    : "Teamwork run paused"}
+                </div>
+                <p className="text-[11px] text-amber-300/90 leading-relaxed">
+                  {run.error ||
+                    "Click Resume to continue running remaining tasks."}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 rounded-lg px-2.5 text-[11px] font-medium border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:border-red-500/45 hover:text-red-300 transition-colors"
+                onClick={() => onCancel(run.id)}
+              >
+                <Square className="h-3 w-3 mr-1" />
+                Cancel
+              </Button>
+              {onResume && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={resuming}
+                  className="h-7 rounded-lg px-2.5 text-[11px] font-medium"
+                  onClick={() => void handleResumeClick()}
+                >
+                  {resuming ? (
+                    <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                  ) : (
+                    <Play className="h-3 w-3 mr-1" />
+                  )}
+                  {resuming ? "Resuming…" : "Resume"}
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {run.status === "failed" && onResume && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/25 bg-red-500/5 px-2.5 py-2">
+          <span className="text-[11px] text-muted-foreground">
+            Resume to retry failed or blocked tasks and continue this run.
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={resuming}
+            className="h-7 rounded-lg px-2.5 text-[11px] font-medium border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200 transition-colors"
+            onClick={() => void handleResumeClick()}
+          >
+            {resuming ? (
+              <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3 w-3 mr-1" />
+            )}
+            {resuming ? "Resuming…" : "Resume"}
+          </Button>
         </div>
       )}
 

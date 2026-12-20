@@ -9985,6 +9985,199 @@ pub fn create_git_worktree(repo_dir: &str, branch_name: &str) -> Result<(String,
     Ok((wt_path_str, trimmed_branch.to_string()))
 }
 
+fn sanitize_worktree_dir_name(branch: &str) -> String {
+    branch
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn is_valid_git_worktree_dir(path: &std::path::Path) -> bool {
+    if !path.is_dir() || !path.join(".git").exists() {
+        return false;
+    }
+    let path_str = path.to_string_lossy().to_string();
+    git_command(&path_str)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
+        .unwrap_or(false)
+}
+
+fn git_branch_exists(repo_root: &str, branch: &str) -> bool {
+    let ref_name = format!("refs/heads/{}", branch);
+    git_command(repo_root)
+        .args(["show-ref", "--verify", "--quiet", &ref_name])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn create_unique_suffixed_worktree(
+    repo_root: &str,
+    worktrees_parent: &std::path::Path,
+    base_branch: &str,
+) -> Result<(String, String), String> {
+    let suffix_raw = Uuid::new_v4().simple().to_string();
+    let suffix = &suffix_raw[..6];
+    let unique_branch = format!("{}-r{}", base_branch, suffix);
+    let unique_sanitized = sanitize_worktree_dir_name(&unique_branch);
+    let unique_wt_path = worktrees_parent.join(&unique_sanitized);
+    let unique_wt_path_str = unique_wt_path.to_string_lossy().to_string();
+
+    let add_out = git_command(repo_root)
+        .args(["worktree", "add", "-b", &unique_branch, &unique_wt_path_str])
+        .output()
+        .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "git worktree add failed".to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok((unique_wt_path_str, unique_branch))
+}
+
+/// Creates a git worktree for `branch_name` under `<repo_root>/.helix-worktrees/`,
+/// or cleanly reuses / re-attaches an existing worktree or branch after a crash/retry.
+pub fn create_or_reuse_git_worktree(
+    repo_dir: &str,
+    branch_name: &str,
+) -> Result<(String, String), String> {
+    let trimmed_dir = repo_dir.trim();
+    if trimmed_dir.is_empty() {
+        return Err("Working directory is not configured".to_string());
+    }
+    let trimmed_branch = branch_name.trim();
+    if trimmed_branch.is_empty() {
+        return Err("Branch name cannot be empty".to_string());
+    }
+
+    let root_out = git_command(trimmed_dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("Failed to run git: {}", e))?;
+    if !root_out.status.success() {
+        return Err("Working directory is not a git repository".to_string());
+    }
+    let repo_root = String::from_utf8_lossy(&root_out.stdout)
+        .trim()
+        .to_string();
+
+    // Best-effort prune stale worktree metadata from previous crashed runs
+    let _ = git_command(&repo_root).args(["worktree", "prune"]).output();
+
+    let sanitized = sanitize_worktree_dir_name(trimmed_branch);
+    let worktrees_parent = std::path::Path::new(&repo_root).join(".helix-worktrees");
+    std::fs::create_dir_all(&worktrees_parent)
+        .map_err(|e| format!("Failed to create .helix-worktrees dir: {}", e))?;
+
+    let wt_path = worktrees_parent.join(&sanitized);
+    let wt_path_str = wt_path.to_string_lossy().to_string();
+
+    // Case A: Existing valid worktree at wt_path — reuse it directly (preserves partial edits/commits).
+    if is_valid_git_worktree_dir(&wt_path) {
+        let resolved_branch = git_command(&wt_path_str)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|b| !b.is_empty() && b != "HEAD")
+            .unwrap_or_else(|| trimmed_branch.to_string());
+        return Ok((wt_path_str, resolved_branch));
+    }
+
+    // Case C (non-worktree collision): wt_path exists on disk but is not a valid git worktree.
+    if wt_path.exists() {
+        return create_unique_suffixed_worktree(&repo_root, &worktrees_parent, trimmed_branch);
+    }
+
+    // Case B: Branch already exists in git, but wt_path does not exist — attach without `-b`.
+    if git_branch_exists(&repo_root, trimmed_branch) {
+        let attach_out = git_command(&repo_root)
+            .args(["worktree", "add", &wt_path_str, trimmed_branch])
+            .output()
+            .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
+        if attach_out.status.success() {
+            return Ok((wt_path_str, trimmed_branch.to_string()));
+        }
+        // Fallback if branch is already checked out elsewhere
+        return create_unique_suffixed_worktree(&repo_root, &worktrees_parent, trimmed_branch);
+    }
+
+    // Normal path: neither wt_path nor branch exists.
+    let add_out = git_command(&repo_root)
+        .args(["worktree", "add", "-b", trimmed_branch, &wt_path_str])
+        .output()
+        .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "git worktree add failed".to_string()
+        } else {
+            stderr
+        });
+    }
+
+    Ok((wt_path_str, trimmed_branch.to_string()))
+}
+
+pub async fn create_or_reuse_session_worktree(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    branch_name: Option<String>,
+) -> Result<Session, String> {
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let base_dir = extract_working_dir_opt(project.as_ref(), &agent_config);
+    let short_id = &session_id[..8.min(session_id.len())];
+    let branch = branch_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("helix/{}", short_id));
+
+    let (wt_path, wt_branch) = create_or_reuse_git_worktree(&base_dir, &branch)?;
+    let now = Utc::now();
+    query(
+        "UPDATE sessions SET worktree_path = ?, worktree_branch = ?, acp_session_id = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(&wt_path)
+    .bind(&wt_branch)
+    .bind(&now)
+    .bind(&session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+        let _ = stale.client.close().await;
+    }
+
+    fetch_session(db, &session_id).await
+}
+
 pub async fn create_session_worktree(
     db: &Db,
     acp_manager: &AcpSessionManager,

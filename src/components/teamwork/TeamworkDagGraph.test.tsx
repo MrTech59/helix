@@ -809,4 +809,55 @@ describe("TeamworkDagGraph", () => {
     expect(dividers[1].className).toContain("max-w-[780px]");
     expect(screen.getByTestId("dag-bottom-fade")).toBeInTheDocument();
   });
+
+  it("renders Resume button and interruption banner for paused and failed runs", () => {
+    const onResume = vi.fn();
+    const { rerender } = render(
+      <TeamworkDagGraph
+        run={{
+          ...run,
+          status: "paused",
+          error: "Interrupted by app close or restart. Click Resume to continue.",
+        }}
+        tasks={[makeTask("1", "T1", "implementer", [], "pending")]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onResume={onResume}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "Interrupted by app close or restart. Click Resume to continue.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    expect(onResume).toHaveBeenCalledWith("run-1");
+
+    rerender(
+      <TeamworkDagGraph
+        run={{
+          ...run,
+          status: "failed",
+          error: "Worker T1 failed",
+        }}
+        tasks={[makeTask("1", "T1", "implementer", [], "failed")]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onResume={onResume}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Worker T1 failed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
+    expect(onResume).toHaveBeenCalledTimes(2);
+  });
 });
