@@ -17,6 +17,32 @@ function parseContextTransferDefault(value: unknown): ContextTransferDefault {
   return DEFAULT_SETTINGS.contextTransferDefault;
 }
 
+export type SoundAlertPreset = "soft-chime" | "crisp-ping" | "subtle-pop";
+
+export const SOUND_ALERT_PRESETS: readonly SoundAlertPreset[] = [
+  "soft-chime",
+  "crisp-ping",
+  "subtle-pop",
+] as const;
+
+const VALID_SOUND_ALERT_PRESETS: ReadonlySet<string> = new Set(
+  SOUND_ALERT_PRESETS,
+);
+
+function parseSoundAlertPreset(value: unknown): SoundAlertPreset {
+  if (typeof value === "string" && VALID_SOUND_ALERT_PRESETS.has(value)) {
+    return value as SoundAlertPreset;
+  }
+  return DEFAULT_SETTINGS.soundAlertPreset;
+}
+
+function parseSoundAlertVolume(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(1, Math.max(0, value));
+  }
+  return DEFAULT_SETTINGS.soundAlertVolume;
+}
+
 export interface AppSettings {
   showThinking: boolean;
   showToolCalls: boolean;
@@ -27,6 +53,14 @@ export interface AppSettings {
   autoOpenBrowserPanel: boolean;
   rememberOpenSessions: boolean;
   contextTransferDefault: ContextTransferDefault;
+  soundAlertsEnabled: boolean;
+  soundAlertOnFinish: boolean;
+  soundAlertOnError: boolean;
+  soundAlertOnPermission: boolean;
+  soundAlertOnlyWhenUnfocused: boolean;
+  soundAlertPreset: SoundAlertPreset;
+  soundAlertVolume: number;
+  desktopNotificationsEnabled: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -41,6 +75,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoOpenBrowserPanel: true,
   rememberOpenSessions: true,
   contextTransferDefault: "ask",
+  soundAlertsEnabled: true,
+  soundAlertOnFinish: true,
+  soundAlertOnError: true,
+  soundAlertOnPermission: true,
+  soundAlertOnlyWhenUnfocused: true,
+  soundAlertPreset: "crisp-ping",
+  soundAlertVolume: 0.5,
+  desktopNotificationsEnabled: false,
 };
 
 export function loadSettings(): AppSettings {
@@ -90,6 +132,32 @@ export function loadSettings(): AppSettings {
       contextTransferDefault: parseContextTransferDefault(
         parsed.contextTransferDefault,
       ),
+      soundAlertsEnabled:
+        typeof parsed.soundAlertsEnabled === "boolean"
+          ? parsed.soundAlertsEnabled
+          : DEFAULT_SETTINGS.soundAlertsEnabled,
+      soundAlertOnFinish:
+        typeof parsed.soundAlertOnFinish === "boolean"
+          ? parsed.soundAlertOnFinish
+          : DEFAULT_SETTINGS.soundAlertOnFinish,
+      soundAlertOnError:
+        typeof parsed.soundAlertOnError === "boolean"
+          ? parsed.soundAlertOnError
+          : DEFAULT_SETTINGS.soundAlertOnError,
+      soundAlertOnPermission:
+        typeof parsed.soundAlertOnPermission === "boolean"
+          ? parsed.soundAlertOnPermission
+          : DEFAULT_SETTINGS.soundAlertOnPermission,
+      soundAlertOnlyWhenUnfocused:
+        typeof parsed.soundAlertOnlyWhenUnfocused === "boolean"
+          ? parsed.soundAlertOnlyWhenUnfocused
+          : DEFAULT_SETTINGS.soundAlertOnlyWhenUnfocused,
+      soundAlertPreset: parseSoundAlertPreset(parsed.soundAlertPreset),
+      soundAlertVolume: parseSoundAlertVolume(parsed.soundAlertVolume),
+      desktopNotificationsEnabled:
+        typeof parsed.desktopNotificationsEnabled === "boolean"
+          ? parsed.desktopNotificationsEnabled
+          : DEFAULT_SETTINGS.desktopNotificationsEnabled,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

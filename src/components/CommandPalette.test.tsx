@@ -333,4 +333,58 @@ describe("CommandPalette", () => {
     );
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes Jump to next tab needing attention action with count and shortcut label", async () => {
+    const user = userEvent.setup();
+    const onJumpToNextAttentionTab = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    // Omitted when handler is not provided
+    expect(
+      screen.queryByText("Jump to next tab needing attention"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onJumpToNextAttentionTab={onJumpToNextAttentionTab}
+        attentionTabCount={2}
+        attentionShortcutLabel="Ctrl+Shift+A"
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(search, "attention");
+
+    expect(
+      screen.getByText("Jump to next tab needing attention"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("2 tabs · Ctrl+Shift+A")).toBeInTheDocument();
+
+    await user.click(screen.getByText("Jump to next tab needing attention"));
+    expect(onJumpToNextAttentionTab).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

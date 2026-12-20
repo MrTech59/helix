@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar, { formatRelativeTime } from "./ProjectSidebar";
 import type { AgentConnection, Project, Session } from "../types";
@@ -1429,5 +1429,97 @@ describe("ProjectSidebar", () => {
       sampleSessions.p1[0],
       null,
     );
+  });
+
+  it("renders finished (emerald) and error (rose) dots on sidebar session rows with accessible labels and pulse-to-solid transition", () => {
+    vi.useFakeTimers();
+    try {
+      const baseNow = new Date("2026-06-01T12:00:00Z").getTime();
+      vi.setSystemTime(baseNow);
+      localStorage.setItem("helix_sidebar_expanded_projects", JSON.stringify(["p1"]));
+
+      const sessions: Record<string, Session[]> = {
+        p1: [
+          sampleSessions.p1[0],
+          {
+            id: "s2",
+            project_id: "p1",
+            title: "Errored Chat",
+            agent_connection_id: "a1",
+            acp_session_id: null,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+      };
+
+      render(
+        <ProjectSidebar
+          projects={sampleProjects}
+          sessionsByProject={sessions}
+          standaloneSessions={[]}
+          selectedProjectId="p1"
+          openSessionIds={["s1", "s2"]}
+          focusedSessionId={null}
+          sessionActivity={{
+            s1: {
+              isLoading: false,
+              hasPendingPermission: false,
+              completionState: "finished",
+              completionPulseUntil: baseNow + 2000,
+            },
+            s2: {
+              isLoading: false,
+              hasPendingPermission: false,
+              completionState: "error",
+              completionPulseUntil: baseNow + 4000,
+            },
+          }}
+          onSelectProject={vi.fn()}
+          onCreateProject={vi.fn()}
+          onCreateSession={vi.fn()}
+          onCreateStandaloneSession={vi.fn()}
+          onDeleteSession={vi.fn()}
+          onOpenSession={vi.fn()}
+          onRenameSession={vi.fn()}
+          onOpenBackends={vi.fn()}
+          activeBackendLabel="Local"
+          darkMode={true}
+          onToggleDarkMode={vi.fn()}
+        />,
+      );
+
+      const finishedDot = screen.getByTestId("sidebar-status-dot-s1");
+      const errorDot = screen.getByTestId("sidebar-status-dot-s2");
+
+      expect(finishedDot).toHaveAttribute("title", "Finished");
+      expect(finishedDot).toHaveAttribute("aria-label", "Finished");
+      expect(finishedDot.className).toContain("bg-emerald-500");
+      expect(finishedDot.className).toContain("animate-pulse");
+
+      expect(errorDot).toHaveAttribute("title", "Finished with error");
+      expect(errorDot).toHaveAttribute("aria-label", "Finished with error");
+      expect(errorDot.className).toContain("bg-rose-500");
+      expect(errorDot.className).toContain("animate-pulse");
+
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(screen.getByTestId("sidebar-status-dot-s1").className).not.toContain(
+        "animate-pulse",
+      );
+      expect(screen.getByTestId("sidebar-status-dot-s2").className).toContain(
+        "animate-pulse",
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(screen.getByTestId("sidebar-status-dot-s2").className).not.toContain(
+        "animate-pulse",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

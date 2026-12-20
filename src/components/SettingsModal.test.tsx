@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SettingsModal from "./SettingsModal";
 import {
@@ -9,6 +9,8 @@ import {
 } from "../settings";
 import * as api from "../api";
 import * as updater from "../updater";
+import * as soundAlerts from "../utils/soundAlerts";
+import * as desktopNotifications from "../utils/desktopNotifications";
 
 import * as backend from "../backend";
 
@@ -17,6 +19,16 @@ const CUSTOMIZED_APPEARANCE: AppearanceSettings = {
   ...DEFAULT_APPEARANCE,
   fontSize: "large",
 };
+
+vi.mock("../utils/soundAlerts", () => ({
+  playSoundAlert: vi.fn(() => true),
+}));
+
+vi.mock("../utils/desktopNotifications", () => ({
+  isDesktopNotificationSupported: vi.fn(() => true),
+  getDesktopNotificationPermission: vi.fn(() => "default"),
+  requestDesktopNotificationPermission: vi.fn(async () => "granted"),
+}));
 
 vi.mock("../backend", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../backend")>();
@@ -1034,5 +1046,139 @@ describe("SettingsModal", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Invalid Hindsight URL",
     );
+  });
+
+  it("renders Sound Alerts & Notifications controls with SearchableConfigSelect, volume slider, previews, and desktop notification permissions", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+    vi.mocked(soundAlerts.playSoundAlert).mockClear();
+    vi.mocked(desktopNotifications.isDesktopNotificationSupported).mockReturnValue(true);
+    vi.mocked(desktopNotifications.getDesktopNotificationPermission).mockReturnValue("default");
+    vi.mocked(desktopNotifications.requestDesktopNotificationPermission).mockResolvedValue("granted");
+
+    const { container, rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Ensure no native <select> elements exist anywhere in SettingsModal
+    expect(container.querySelector("select")).toBeNull();
+
+    // Per-event toggles & unfocused toggle
+    await user.click(screen.getByRole("switch", { name: "Run finished" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ soundAlertOnFinish: false });
+
+    await user.click(screen.getByRole("switch", { name: "Run errored" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ soundAlertOnError: false });
+
+    await user.click(screen.getByRole("switch", { name: "Permission needed" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      soundAlertOnPermission: false,
+    });
+
+    await user.click(
+      screen.getByRole("switch", {
+        name: "Only when unfocused or in background tab",
+      }),
+    );
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      soundAlertOnlyWhenUnfocused: false,
+    });
+
+    // Sound preset picker via SearchableConfigSelect
+    await user.click(screen.getByLabelText("Sound preset"));
+    await user.click(screen.getByRole("option", { name: "Soft Chime" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      soundAlertPreset: "soft-chime",
+    });
+
+    // Volume slider
+    const volumeSlider = screen.getByLabelText("Alert volume");
+    fireEvent.change(volumeSlider, { target: { value: "80" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({ soundAlertVolume: 0.8 });
+
+    // Preview buttons
+    await user.click(
+      screen.getByRole("button", { name: "Preview finished sound" }),
+    );
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledWith("finished", {
+      preset: "crisp-ping",
+      volume: 0.5,
+      preview: true,
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Preview error sound" }),
+    );
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledWith("error", {
+      preset: "crisp-ping",
+      volume: 0.5,
+      preview: true,
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Preview permission sound" }),
+    );
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledWith("permission", {
+      preset: "crisp-ping",
+      volume: 0.5,
+      preview: true,
+    });
+
+    // Master toggle disables dependent sound controls
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, soundAlertsEnabled: false }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("switch", { name: "Run finished" }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText("Sound preset")).toBeDisabled();
+    expect(screen.getByLabelText("Alert volume")).toBeDisabled();
+
+    // Native OS desktop notifications: granted
+    onUpdateSettings.mockClear();
+    await user.click(
+      screen.getByRole("switch", { name: "Native OS desktop notifications" }),
+    );
+    await waitFor(() => {
+      expect(
+        desktopNotifications.requestDesktopNotificationPermission,
+      ).toHaveBeenCalledTimes(1);
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        desktopNotificationsEnabled: true,
+      });
+    });
+
+    // Native OS desktop notifications: denied shows clear hint
+    onUpdateSettings.mockClear();
+    vi.mocked(
+      desktopNotifications.requestDesktopNotificationPermission,
+    ).mockResolvedValueOnce("denied");
+    await user.click(
+      screen.getByRole("switch", { name: "Native OS desktop notifications" }),
+    );
+    await waitFor(() => {
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        desktopNotificationsEnabled: false,
+      });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/blocked/i);
   });
 });

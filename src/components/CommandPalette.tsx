@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Bell,
   Bot,
   FolderInput,
   FolderKanban,
@@ -50,6 +51,9 @@ interface CommandPaletteProps {
   onUpdateAppearance?: (patch: Partial<AppearanceSettings>) => void;
   onOpenAppearanceSettings?: () => void;
   onOpenMcpServers?: () => void;
+  onJumpToNextAttentionTab?: () => void;
+  attentionTabCount?: number;
+  attentionShortcutLabel?: string;
   onClose: () => void;
 }
 
@@ -64,7 +68,7 @@ interface PaletteItem {
     | "Move to";
   label: string;
   subtitle?: string;
-  icon: "action" | "project" | "chat" | "theme" | "move";
+  icon: "action" | "project" | "chat" | "theme" | "move" | "attention";
   keywords?: string[];
   onSelect: () => void;
 }
@@ -88,6 +92,9 @@ export default function CommandPalette({
   onUpdateAppearance,
   onOpenAppearanceSettings,
   onOpenMcpServers,
+  onJumpToNextAttentionTab,
+  attentionTabCount,
+  attentionShortcutLabel,
   onClose,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -142,6 +149,46 @@ export default function CommandPalette({
     }
 
     const list: PaletteItem[] = [
+      ...(onJumpToNextAttentionTab
+        ? [
+            {
+              id: "action-jump-attention",
+              group: "Actions" as const,
+              label: "Jump to next tab needing attention",
+              subtitle: (() => {
+                const parts: string[] = [];
+                if (typeof attentionTabCount === "number" && attentionTabCount > 0) {
+                  parts.push(
+                    `${attentionTabCount} ${attentionTabCount === 1 ? "tab" : "tabs"}`,
+                  );
+                }
+                if (attentionShortcutLabel) {
+                  parts.push(attentionShortcutLabel);
+                }
+                return parts.length > 0
+                  ? parts.join(" · ")
+                  : "Switch to next waiting, errored, or finished tab";
+              })(),
+              icon: "attention" as const,
+              keywords: [
+                "attention",
+                "next",
+                "tab",
+                "jump",
+                "permission",
+                "approval",
+                "finished",
+                "error",
+                "alert",
+                "notification",
+              ],
+              onSelect: () => {
+                onJumpToNextAttentionTab();
+                onClose();
+              },
+            },
+          ]
+        : []),
       ...(canMoveActiveSession && activeSession
         ? [
             {
@@ -437,6 +484,12 @@ export default function CommandPalette({
     systemPrefersDark,
     onUpdateAppearance,
     onOpenAppearanceSettings,
+    onOpenMcpServers,
+    onOpenMemory,
+    onOpenSettings,
+    onJumpToNextAttentionTab,
+    attentionTabCount,
+    attentionShortcutLabel,
   ]);
 
   useEffect(() => {
@@ -571,6 +624,8 @@ export default function CommandPalette({
                         <Palette className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.icon === "move" ? (
                         <FolderInput className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      ) : item.icon === "attention" ? (
+                        <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.id === "action-agents" ? (
                         <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                       ) : item.id === "action-backends" ? (

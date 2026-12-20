@@ -6394,14 +6394,7 @@ describe("SessionView", () => {
           session={baseSession}
           onBack={vi.fn()}
           settings={{
-            showThinking: true,
-            showToolCalls: true,
-            showFileDiffs: true,
-            expandFileDiffsByDefault: false,
-            autoScrollChat: true,
-            compactMessages: false,
-            autoOpenBrowserPanel: true,
-            rememberOpenSessions: true,
+            ...DEFAULT_SETTINGS,
             contextTransferDefault: "fresh",
           }}
         />,
@@ -6591,14 +6584,7 @@ describe("SessionView", () => {
       });
 
       const baseSettings = {
-        showThinking: true,
-        showToolCalls: true,
-        showFileDiffs: true,
-        expandFileDiffsByDefault: false,
-        autoScrollChat: true,
-        compactMessages: false,
-        autoOpenBrowserPanel: true,
-        rememberOpenSessions: true,
+        ...DEFAULT_SETTINGS,
         contextTransferDefault: "ask" as const,
       };
       const onUpdateSettings = vi.fn();

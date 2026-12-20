@@ -74,6 +74,7 @@ export default function SessionTabBar({
   isCreatingSession = false,
 }: SessionTabBarProps) {
   const [hoveredTab, setHoveredTab] = useState<HoveredTabState | null>(null);
+  const [pulseTick, setPulseTick] = useState(0);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(
     null,
   );
@@ -392,6 +393,25 @@ export default function SessionTabBar({
     };
   }, [draggedIdx]);
 
+  useEffect(() => {
+    const currentNow = Date.now();
+    let earliestExpiry: number | null = null;
+    for (const s of openSessions) {
+      const until = sessionActivity[s.id]?.completionPulseUntil;
+      if (typeof until === "number" && until > currentNow) {
+        if (earliestExpiry === null || until < earliestExpiry) {
+          earliestExpiry = until;
+        }
+      }
+    }
+    if (earliestExpiry === null) return;
+    const delay = Math.max(0, earliestExpiry - currentNow) + 16;
+    const timer = window.setTimeout(() => {
+      setPulseTick((t) => t + 1);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [openSessions, sessionActivity, pulseTick]);
+
   const closeBatch = (ids: string[]) => {
     if (ids.length === 0) return;
     if (onCloseManySessions) {
@@ -426,6 +446,11 @@ export default function SessionTabBar({
     ? openSessions.find((s) => s.id === hoveredTab.sessionId) ?? null
     : null;
 
+  const now = Date.now();
+  const isCompletionPulsing = (act?: SessionActivity) =>
+    typeof act?.completionPulseUntil === "number" &&
+    act.completionPulseUntil > now;
+
   const resolveMeta = (session: Session) => {
     const project = session.project_id
       ? projects.find((p) => p.id === session.project_id)
@@ -436,6 +461,7 @@ export default function SessionTabBar({
       ? agentConnections.find((a) => a.id === agentId)
       : defaultAgent;
     const act = sessionActivity[session.id];
+    const pulsing = isCompletionPulsing(act);
     const model =
       act?.model ||
       parseDefaultModel(project?.default_config_options) ||
@@ -443,20 +469,32 @@ export default function SessionTabBar({
       null;
     const mode = act?.mode ?? null;
     const statusLabel = act?.hasPendingPermission
-      ? "Needs approval"
+      ? "Waiting for permission"
       : act?.isLoading
-        ? "Working…"
-        : "Idle";
+        ? "Running"
+        : act?.completionState === "error"
+          ? "Finished with error"
+          : act?.completionState === "finished"
+            ? "Finished"
+            : "Idle";
     const statusTone = act?.hasPendingPermission
       ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
       : act?.isLoading
         ? "bg-primary/15 text-primary border-primary/30"
-        : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+        : act?.completionState === "error"
+          ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
+          : act?.completionState === "finished"
+            ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+            : "bg-muted text-muted-foreground border-border";
     const dotTone = act?.hasPendingPermission
       ? "bg-amber-500 animate-pulse"
       : act?.isLoading
         ? "bg-primary animate-pulse"
-        : "bg-emerald-500";
+        : act?.completionState === "error"
+          ? cn("bg-rose-500", pulsing && "animate-pulse")
+          : act?.completionState === "finished"
+            ? cn("bg-emerald-500", pulsing && "animate-pulse")
+            : "bg-muted-foreground/50";
 
     return {
       project,
@@ -474,10 +512,63 @@ export default function SessionTabBar({
   const hasAnyPendingPermission = openSessions.some(
     (s) => sessionActivity[s.id]?.hasPendingPermission,
   );
+  const hasAnyError = openSessions.some((s) => {
+    const act = sessionActivity[s.id];
+    return !act?.hasPendingPermission && !act?.isLoading && act?.completionState === "error";
+  });
+  const hasAnyErrorPulsing = openSessions.some((s) => {
+    const act = sessionActivity[s.id];
+    return (
+      !act?.hasPendingPermission &&
+      !act?.isLoading &&
+      act?.completionState === "error" &&
+      isCompletionPulsing(act)
+    );
+  });
+  const hasAnyFinished = openSessions.some((s) => {
+    const act = sessionActivity[s.id];
+    return !act?.hasPendingPermission && !act?.isLoading && act?.completionState === "finished";
+  });
+  const hasAnyFinishedPulsing = openSessions.some((s) => {
+    const act = sessionActivity[s.id];
+    return (
+      !act?.hasPendingPermission &&
+      !act?.isLoading &&
+      act?.completionState === "finished" &&
+      isCompletionPulsing(act)
+    );
+  });
   const hasAnyLoading = openSessions.some(
     (s) => sessionActivity[s.id]?.isLoading,
   );
-  const hasAnyAttention = hasAnyPendingPermission || hasAnyLoading;
+  const overflowStatus = hasAnyPendingPermission
+    ? {
+        key: "permission" as const,
+        className: "bg-amber-500 animate-pulse",
+        label: "Waiting for permission",
+      }
+    : hasAnyError
+      ? {
+          key: "error" as const,
+          className: cn("bg-rose-500", hasAnyErrorPulsing && "animate-pulse"),
+          label: "Finished with error",
+        }
+      : hasAnyFinished
+        ? {
+            key: "finished" as const,
+            className: cn(
+              "bg-emerald-500",
+              hasAnyFinishedPulsing && "animate-pulse",
+            ),
+            label: "Finished",
+          }
+        : hasAnyLoading
+          ? {
+              key: "running" as const,
+              className: "bg-primary animate-pulse",
+              label: "Running",
+            }
+          : null;
 
   const scrollTabsBy = (direction: -1 | 1) => {
     const strip = scrollContainerRef.current;
@@ -680,24 +771,64 @@ export default function SessionTabBar({
                     className="pointer-events-none absolute right-0 top-0 bottom-0 w-0.5 bg-primary z-20"
                   />
                 )}
-                {(act?.hasPendingPermission || act?.isLoading) ? (
-                  <span
-                    data-testid={`tab-status-dot-${s.id}`}
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
-                      act?.hasPendingPermission
-                        ? "bg-amber-500"
-                        : "bg-primary",
-                    )}
-                  />
-                ) : isVisibleInPane ? (
-                  <span
-                    aria-hidden="true"
-                    data-testid={`tab-visible-dot-${s.id}`}
-                    title="Visible in split/grid pane"
-                    className="h-1.5 w-1.5 rounded-full shrink-0 bg-primary/50"
-                  />
-                ) : null}
+                {(() => {
+                  const tabStatus = act?.hasPendingPermission
+                    ? {
+                        key: "permission",
+                        label: "Waiting for permission",
+                        className: "bg-amber-500 animate-pulse",
+                      }
+                    : act?.isLoading
+                      ? {
+                          key: "running",
+                          label: "Running",
+                          className: "bg-primary animate-pulse",
+                        }
+                      : act?.completionState === "error"
+                        ? {
+                            key: "error",
+                            label: "Finished with error",
+                            className: cn(
+                              "bg-rose-500",
+                              isCompletionPulsing(act) && "animate-pulse",
+                            ),
+                          }
+                        : act?.completionState === "finished"
+                          ? {
+                              key: "finished",
+                              label: "Finished",
+                              className: cn(
+                                "bg-emerald-500",
+                                isCompletionPulsing(act) && "animate-pulse",
+                              ),
+                            }
+                          : null;
+
+                  if (tabStatus) {
+                    return (
+                      <span
+                        data-testid={`tab-status-dot-${s.id}`}
+                        data-status={tabStatus.key}
+                        aria-label={tabStatus.label}
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full shrink-0",
+                          tabStatus.className,
+                        )}
+                      />
+                    );
+                  }
+                  if (isVisibleInPane) {
+                    return (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`tab-visible-dot-${s.id}`}
+                        title="Visible in split/grid pane"
+                        className="h-1.5 w-1.5 rounded-full shrink-0 bg-primary/50"
+                      />
+                    );
+                  }
+                  return null;
+                })()}
                 <button
                   type="button"
                   aria-describedby={
@@ -802,12 +933,14 @@ export default function SessionTabBar({
                 : "text-muted-foreground hover:text-foreground hover:bg-background/40",
             )}
           >
-            {hasAnyAttention && (
+            {overflowStatus && (
               <span
                 data-testid="overflow-tabs-status-dot"
+                data-status={overflowStatus.key}
+                aria-label={overflowStatus.label}
                 className={cn(
-                  "h-1.5 w-1.5 rounded-full shrink-0 animate-pulse",
-                  hasAnyPendingPermission ? "bg-amber-500" : "bg-primary",
+                  "h-1.5 w-1.5 rounded-full shrink-0",
+                  overflowStatus.className,
                 )}
               />
             )}
@@ -1048,13 +1181,38 @@ export default function SessionTabBar({
                       className="flex-1 min-w-0 flex items-center gap-2 text-left"
                     >
                       <span className="w-3 flex items-center justify-center shrink-0">
-                        {act?.hasPendingPermission || act?.isLoading ? (
+                        {act?.hasPendingPermission ? (
                           <span
+                            data-testid={`overflow-tab-status-dot-${s.id}`}
+                            data-status="permission"
+                            title="Waiting for permission"
+                            className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"
+                          />
+                        ) : act?.isLoading ? (
+                          <span
+                            data-testid={`overflow-tab-status-dot-${s.id}`}
+                            data-status="running"
+                            title="Running"
+                            className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse"
+                          />
+                        ) : act?.completionState === "error" ? (
+                          <span
+                            data-testid={`overflow-tab-status-dot-${s.id}`}
+                            data-status="error"
+                            title="Finished with error"
                             className={cn(
-                              "h-1.5 w-1.5 rounded-full animate-pulse",
-                              act?.hasPendingPermission
-                                ? "bg-amber-500"
-                                : "bg-primary",
+                              "h-1.5 w-1.5 rounded-full bg-rose-500",
+                              isCompletionPulsing(act) && "animate-pulse",
+                            )}
+                          />
+                        ) : act?.completionState === "finished" ? (
+                          <span
+                            data-testid={`overflow-tab-status-dot-${s.id}`}
+                            data-status="finished"
+                            title="Finished"
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full bg-emerald-500",
+                              isCompletionPulsing(act) && "animate-pulse",
                             )}
                           />
                         ) : isFocused ? (

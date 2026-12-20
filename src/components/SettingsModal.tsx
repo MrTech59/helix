@@ -18,6 +18,7 @@ import {
   Server,
   Settings,
   Sparkles,
+  Volume2,
   X,
   Zap,
 } from "lucide-react";
@@ -68,7 +69,15 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type ContextTransferDefault,
+  type SoundAlertPreset,
 } from "../settings";
+import { playSoundAlert } from "../utils/soundAlerts";
+import {
+  getDesktopNotificationPermission,
+  isDesktopNotificationSupported,
+  requestDesktopNotificationPermission,
+  type DesktopNotificationPermission,
+} from "../utils/desktopNotifications";
 import {
   DEFAULT_APPEARANCE,
   type AppearanceSettings,
@@ -297,6 +306,10 @@ export default function SettingsModal({
   });
   const [availableShells, setAvailableShells] = useState<DetectedShell[]>([]);
   const [appControlEnabled, setAppControlEnabled] = useState(false);
+  const [notificationPermission, setNotificationPermission] =
+    useState<DesktopNotificationPermission>(() =>
+      getDesktopNotificationPermission(),
+    );
   const [autostartEnabled, setAutostartEnabledState] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [upToDateMessage, setUpToDateMessage] = useState<string | null>(null);
@@ -743,6 +756,255 @@ export default function SettingsModal({
                     onUpdateSettings({ rememberOpenSessions: v })
                   }
                 />
+                </div>
+
+                <div className="pt-3 space-y-2 border-t border-border/60">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      Sound Alerts & Notifications
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Play subtle audio cues or desktop notifications when agents finish, hit errors, or need approval.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-border/60">
+                    <ToggleRow
+                      id="setting-sound-alerts-enabled"
+                      label="Enable sound alerts"
+                      description="Play synthesized Web Audio cues for session events."
+                      checked={settings.soundAlertsEnabled}
+                      onChange={(v) =>
+                        onUpdateSettings({ soundAlertsEnabled: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-sound-alert-on-finish"
+                      label="Run finished"
+                      description="Play a sound when an agent completes a prompt or Teamwork run."
+                      checked={settings.soundAlertOnFinish}
+                      disabled={!settings.soundAlertsEnabled}
+                      onChange={(v) =>
+                        onUpdateSettings({ soundAlertOnFinish: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-sound-alert-on-error"
+                      label="Run errored"
+                      description="Play a distinct sound when a run fails or encounters an error."
+                      checked={settings.soundAlertOnError}
+                      disabled={!settings.soundAlertsEnabled}
+                      onChange={(v) =>
+                        onUpdateSettings({ soundAlertOnError: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-sound-alert-on-permission"
+                      label="Permission needed"
+                      description="Play an alert when an agent is waiting for tool approval."
+                      checked={settings.soundAlertOnPermission}
+                      disabled={!settings.soundAlertsEnabled}
+                      onChange={(v) =>
+                        onUpdateSettings({ soundAlertOnPermission: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-sound-alert-unfocused"
+                      label="Only when unfocused or in background tab"
+                      description="Skip sound alerts while you are actively viewing the tab in the focused Helix window."
+                      checked={settings.soundAlertOnlyWhenUnfocused}
+                      disabled={!settings.soundAlertsEnabled}
+                      onChange={(v) =>
+                        onUpdateSettings({ soundAlertOnlyWhenUnfocused: v })
+                      }
+                    />
+
+                    <div
+                      className={cn(
+                        "flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3",
+                        !settings.soundAlertsEnabled && "opacity-50",
+                      )}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-sound-alert-preset"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          Sound preset
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Choose the synthesized tone style for alerts.
+                        </p>
+                      </div>
+                      <SearchableConfigSelect
+                        id="setting-sound-alert-preset"
+                        ariaLabel="Sound preset"
+                        optionName="Sound preset"
+                        disabled={!settings.soundAlertsEnabled}
+                        choices={[
+                          { value: "soft-chime", name: "Soft Chime" },
+                          { value: "crisp-ping", name: "Crisp Ping" },
+                          { value: "subtle-pop", name: "Subtle Pop" },
+                        ]}
+                        value={settings.soundAlertPreset}
+                        variant="compact"
+                        triggerClassName="w-full sm:w-auto sm:min-w-[160px] h-9 sm:h-8 px-2.5 rounded-md border-border text-xs shrink-0"
+                        onChange={(val) =>
+                          onUpdateSettings({
+                            soundAlertPreset: val as SoundAlertPreset,
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div
+                      className={cn(
+                        "flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3",
+                        !settings.soundAlertsEnabled && "opacity-50",
+                      )}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-sound-alert-volume"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          Alert volume
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Adjust loudness for synthesized sound alerts.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          id="setting-sound-alert-volume"
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          aria-label="Alert volume"
+                          disabled={!settings.soundAlertsEnabled}
+                          value={Math.round(settings.soundAlertVolume * 100)}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              soundAlertVolume: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="w-32 accent-primary cursor-pointer disabled:cursor-not-allowed"
+                        />
+                        <span className="text-xs tabular-nums text-muted-foreground w-9 text-right">
+                          {Math.round(settings.soundAlertVolume * 100)}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <span className="block text-sm font-medium text-foreground">
+                          Preview sounds
+                        </span>
+                        <p className="text-xs text-muted-foreground">
+                          Test each alert tone using your selected preset and volume.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          aria-label="Preview finished sound"
+                          onClick={() =>
+                            playSoundAlert("finished", {
+                              preset: settings.soundAlertPreset,
+                              volume: settings.soundAlertVolume,
+                              preview: true,
+                            })
+                          }
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          Finished
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          aria-label="Preview error sound"
+                          onClick={() =>
+                            playSoundAlert("error", {
+                              preset: settings.soundAlertPreset,
+                              volume: settings.soundAlertVolume,
+                              preview: true,
+                            })
+                          }
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          Error
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          aria-label="Preview permission sound"
+                          onClick={() =>
+                            playSoundAlert("permission", {
+                              preset: settings.soundAlertPreset,
+                              volume: settings.soundAlertVolume,
+                              preview: true,
+                            })
+                          }
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          Permission
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <ToggleRow
+                        id="setting-desktop-notifications"
+                        label="Native OS desktop notifications"
+                        description="Show system notifications when agents finish, error, or need approval while Helix is unfocused."
+                        checked={settings.desktopNotificationsEnabled}
+                        disabled={notificationPermission === "unsupported"}
+                        onChange={async (next) => {
+                          if (!next) {
+                            onUpdateSettings({
+                              desktopNotificationsEnabled: false,
+                            });
+                            return;
+                          }
+                          if (!isDesktopNotificationSupported()) {
+                            setNotificationPermission("unsupported");
+                            onUpdateSettings({
+                              desktopNotificationsEnabled: false,
+                            });
+                            return;
+                          }
+                          const perm =
+                            await requestDesktopNotificationPermission();
+                          setNotificationPermission(perm);
+                          onUpdateSettings({
+                            desktopNotificationsEnabled: perm === "granted",
+                          });
+                        }}
+                      />
+                      {notificationPermission === "denied" && (
+                        <p
+                          role="status"
+                          className="pb-2 text-xs text-amber-500"
+                        >
+                          Desktop notifications are blocked by your browser or OS settings. Allow notifications for Helix to enable desktop alerts.
+                        </p>
+                      )}
+                      {notificationPermission === "unsupported" && (
+                        <p
+                          role="status"
+                          className="pb-2 text-xs text-muted-foreground"
+                        >
+                          Desktop notifications are not supported in this environment.
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="pt-3 space-y-2 border-t border-border/60">

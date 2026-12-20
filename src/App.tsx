@@ -101,6 +101,8 @@ import SessionTabBar from "./components/SessionTabBar";
 import SessionView from "./components/SessionView";
 import { clearSessionDraft } from "./utils/sessionDrafts";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
+import { playSoundAlert, type SoundAlertEvent } from "./utils/soundAlerts";
+import { showSessionNotification } from "./utils/desktopNotifications";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
@@ -121,6 +123,25 @@ import { Input } from "./components/ui/input";
 
 const LAST_NEW_CHAT_PROJECT_STORAGE_KEY = "helix_last_new_chat_project_id";
 const LAST_NEW_CHAT_NO_PROJECT_SENTINEL = "__none__";
+const COMPLETION_PULSE_MS = 6000;
+const ATTENTION_JUMP_SHORTCUT_LABEL = "Ctrl+Shift+A";
+
+function computeWindowFocused(): boolean {
+  if (typeof document === "undefined") return true;
+  if (document.visibilityState === "hidden") return false;
+  if (typeof document.hasFocus === "function") {
+    return document.hasFocus();
+  }
+  return true;
+}
+
+function getAttentionPriority(activity?: SessionActivity): 1 | 2 | 3 | null {
+  if (!activity) return null;
+  if (activity.hasPendingPermission) return 1;
+  if (activity.completionState === "error") return 2;
+  if (activity.completionState === "finished") return 3;
+  return null;
+}
 
 function readLastNewChatProjectId(): string | null {
   try {
@@ -545,6 +566,146 @@ function App() {
   const rememberOpenSessionsRef = useRef(settings.rememberOpenSessions);
   rememberOpenSessionsRef.current = settings.rememberOpenSessions;
 
+  const isWindowFocusedRef = useRef<boolean>(computeWindowFocused());
+  const focusedSessionIdRef = useRef<string | null>(focusedSessionId);
+  focusedSessionIdRef.current = focusedSessionId;
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const openSessionsRef = useRef<Session[]>(openSessions);
+  openSessionsRef.current = openSessions;
+  const allSessionsRef = useRef<Session[]>([]);
+  const openSessionRef = useRef<
+    (session: Session, mode: "focus" | "tile") => void
+  >(() => {});
+
+  const clearSessionCompletion = useCallback(
+    (sessionIds: string | string[]) => {
+      const ids = Array.isArray(sessionIds) ? sessionIds : [sessionIds];
+      if (ids.length === 0) return;
+      setSessionActivity((prev) => {
+        let changed = false;
+        let next: Record<string, SessionActivity> | null = null;
+        for (const id of ids) {
+          const existing = prev[id];
+          if (
+            !existing ||
+            (existing.completionState == null &&
+              existing.completionPulseUntil == null)
+          ) {
+            continue;
+          }
+          if (!next) next = { ...prev };
+          next[id] = {
+            ...existing,
+            completionState: null,
+            completionPulseUntil: null,
+          };
+          changed = true;
+        }
+        return changed && next ? next : prev;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+    const syncFocusAndClear = (focused: boolean) => {
+      isWindowFocusedRef.current = focused;
+      if (focused && focusedSessionIdRef.current) {
+        clearSessionCompletion(focusedSessionIdRef.current);
+      }
+    };
+    const handleFocus = () => {
+      syncFocusAndClear(document.visibilityState !== "hidden");
+    };
+    const handleBlur = () => {
+      isWindowFocusedRef.current = false;
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        isWindowFocusedRef.current = false;
+      } else {
+        const hasFocus =
+          typeof document.hasFocus === "function" ? document.hasFocus() : true;
+        syncFocusAndClear(hasFocus);
+      }
+    };
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [clearSessionCompletion]);
+
+  useEffect(() => {
+    if (focusedSessionId) {
+      clearSessionCompletion(focusedSessionId);
+    }
+  }, [focusedSessionId, clearSessionCompletion]);
+
+  const triggerSessionAlert = useCallback(
+    (sessionId: string, event: SoundAlertEvent) => {
+      const curSettings = settingsRef.current;
+      const isBackgroundTab = focusedSessionIdRef.current !== sessionId;
+      const isWindowUnfocused = !isWindowFocusedRef.current;
+      const isAttentionUnfocused = isBackgroundTab || isWindowUnfocused;
+
+      if (curSettings.soundAlertsEnabled) {
+        const eventEnabled =
+          event === "finished"
+            ? curSettings.soundAlertOnFinish
+            : event === "error"
+              ? curSettings.soundAlertOnError
+              : curSettings.soundAlertOnPermission;
+        if (
+          eventEnabled &&
+          (!curSettings.soundAlertOnlyWhenUnfocused || isAttentionUnfocused)
+        ) {
+          playSoundAlert(event, {
+            preset: curSettings.soundAlertPreset,
+            volume: curSettings.soundAlertVolume,
+          });
+        }
+      }
+
+      if (curSettings.desktopNotificationsEnabled && isWindowUnfocused) {
+        const session =
+          openSessionsRef.current.find((s) => s.id === sessionId) ??
+          allSessionsRef.current.find((s) => s.id === sessionId);
+        const sessionTitle = session?.title || "Helix session";
+        const title =
+          event === "finished"
+            ? "Run finished"
+            : event === "error"
+              ? "Run failed"
+              : "Permission required";
+        showSessionNotification({
+          title,
+          body: sessionTitle,
+          tag: `helix-session-${sessionId}`,
+          onClick: () => {
+            const latest =
+              openSessionsRef.current.find((s) => s.id === sessionId) ??
+              allSessionsRef.current.find((s) => s.id === sessionId);
+            if (latest) {
+              openSessionRef.current(latest, "focus");
+            } else {
+              setFocusedSessionId(sessionId);
+              clearSessionCompletion(sessionId);
+            }
+          },
+        });
+      }
+    },
+    [clearSessionCompletion],
+  );
+
   useEffect(() => {
     if (needsWebPairing || !hasRestoredWorkspaceRef.current) return;
     if (!settings.rememberOpenSessions) {
@@ -612,6 +773,7 @@ function App() {
 
   const quickChatShortcutRef = useRef<() => void>(() => {});
   const teamworkShortcutRef = useRef<() => void>(() => {});
+  const jumpAttentionShortcutRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -621,6 +783,15 @@ function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         setShowSettings((v) => !v);
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "a"
+      ) {
+        e.preventDefault();
+        if (e.repeat) return;
+        jumpAttentionShortcutRef.current();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
         if (e.repeat) return;
@@ -761,6 +932,7 @@ function App() {
     if (needsWebPairing) return;
     let active = true;
     const touchedInFlightTurns = new Set<string>();
+    const activeTeamworkSessions = new Set<string>();
     const unlisteners: Array<() => void> = [];
     const register = (promise: Promise<() => void>) => {
       promise
@@ -820,10 +992,36 @@ function App() {
           touchSessionTimestamp(sessionId);
         }
 
+        const completionKind: "finished" | "error" | null =
+          payload.type === "error"
+            ? "error"
+            : payload.type === "stop"
+              ? "finished"
+              : null;
+        const shouldMarkCompletion =
+          completionKind !== null &&
+          (focusedSessionIdRef.current !== sessionId ||
+            !isWindowFocusedRef.current);
+        const completionPulseUntil = shouldMarkCompletion
+          ? Date.now() + COMPLETION_PULSE_MS
+          : null;
+
         setSessionActivity((prev) => {
           const existing = prev[sessionId];
           const nextPromptLoading = startsOrStreams;
           const nextTeamworkRunning = Boolean(existing?.isTeamworkRunning);
+          const nextCompletionState = startsOrStreams
+            ? null
+            : completionKind !== null
+              ? shouldMarkCompletion
+                ? completionKind
+                : null
+              : (existing?.completionState ?? null);
+          const nextCompletionPulseUntil = startsOrStreams
+            ? null
+            : completionKind !== null
+              ? completionPulseUntil
+              : (existing?.completionPulseUntil ?? null);
           return {
             ...prev,
             [sessionId]: {
@@ -833,9 +1031,15 @@ function App() {
               isPromptLoading: nextPromptLoading,
               isTeamworkRunning: existing?.isTeamworkRunning,
               isLoading: nextPromptLoading || nextTeamworkRunning,
+              completionState: nextCompletionState,
+              completionPulseUntil: nextCompletionPulseUntil,
             },
           };
         });
+
+        if (completionKind !== null) {
+          triggerSessionAlert(sessionId, completionKind);
+        }
       }),
     );
 
@@ -843,23 +1047,65 @@ function App() {
       backendListen<TeamworkRun>("teamwork:run_updated", (event) => {
         const run = event.payload;
         if (!run?.session_id) return;
-        touchSessionTimestamp(run.session_id);
+        const sessionId = run.session_id;
+        touchSessionTimestamp(sessionId);
         const working = isTeamworkStatusWorking(run.status);
+        const wasWorking = activeTeamworkSessions.has(sessionId);
+        if (working) {
+          activeTeamworkSessions.add(sessionId);
+        } else {
+          activeTeamworkSessions.delete(sessionId);
+        }
+
+        const completionKind: "finished" | "error" | null =
+          !working && wasWorking
+            ? run.status === "completed"
+              ? "finished"
+              : run.status === "failed" || run.status === "cancelled"
+                ? "error"
+                : null
+            : null;
+        const shouldMarkCompletion =
+          completionKind !== null &&
+          (focusedSessionIdRef.current !== sessionId ||
+            !isWindowFocusedRef.current);
+        const completionPulseUntil = shouldMarkCompletion
+          ? Date.now() + COMPLETION_PULSE_MS
+          : null;
+
         setSessionActivity((prev) => {
-          const existing = prev[run.session_id];
+          const existing = prev[sessionId];
           const nextPromptLoading = Boolean(existing?.isPromptLoading);
+          const nextCompletionState = working
+            ? null
+            : completionKind !== null
+              ? shouldMarkCompletion
+                ? completionKind
+                : null
+              : (existing?.completionState ?? null);
+          const nextCompletionPulseUntil = working
+            ? null
+            : completionKind !== null
+              ? completionPulseUntil
+              : (existing?.completionPulseUntil ?? null);
           return {
             ...prev,
-            [run.session_id]: {
+            [sessionId]: {
               hasPendingPermission: existing?.hasPendingPermission ?? false,
               mode: existing?.mode,
               model: existing?.model,
               isPromptLoading: existing?.isPromptLoading,
               isTeamworkRunning: working,
               isLoading: nextPromptLoading || working,
+              completionState: nextCompletionState,
+              completionPulseUntil: nextCompletionPulseUntil,
             },
           };
         });
+
+        if (completionKind !== null) {
+          triggerSessionAlert(sessionId, completionKind);
+        }
       }),
     );
 
@@ -883,11 +1129,14 @@ function App() {
                 isTeamworkRunning: existing?.isTeamworkRunning,
                 mode: existing?.mode,
                 model: existing?.model,
+                completionState: existing?.completionState ?? null,
+                completionPulseUntil: existing?.completionPulseUntil ?? null,
                 hasPendingPermission: true,
               };
             }
             return next;
           });
+          triggerSessionAlert(targetIds[0], "permission");
         },
       ),
     );
@@ -899,6 +1148,10 @@ function App() {
         const promptSet = new Set(summary.promptSessionIds ?? []);
         const teamworkSet = new Set(summary.teamworkSessionIds ?? []);
         const permSet = new Set(summary.pendingPermissionSessionIds ?? []);
+        activeTeamworkSessions.clear();
+        for (const id of teamworkSet) {
+          activeTeamworkSessions.add(id);
+        }
         setSessionActivity((prev) => {
           const next: Record<string, SessionActivity> = {};
           const allIds = new Set([
@@ -915,11 +1168,18 @@ function App() {
             const hasPendingPermission = summary.pendingPermissionSessionIds
               ? permSet.has(id)
               : (existing?.hasPendingPermission ?? false);
+            const completionState = isLoading
+              ? null
+              : (existing?.completionState ?? null);
+            const completionPulseUntil = isLoading
+              ? null
+              : (existing?.completionPulseUntil ?? null);
             if (
               !isLoading &&
               !hasPendingPermission &&
               !existing?.mode &&
-              !existing?.model
+              !existing?.model &&
+              !completionState
             ) {
               continue;
             }
@@ -930,6 +1190,8 @@ function App() {
               isPromptLoading,
               isTeamworkRunning,
               isLoading,
+              completionState,
+              completionPulseUntil,
             };
           }
           return next;
@@ -959,7 +1221,7 @@ function App() {
         unlisten();
       }
     };
-  }, [activeBackendId, needsWebPairing]);
+  }, [activeBackendId, needsWebPairing, triggerSessionAlert]);
 
   const loadProjects = async () => {
     try {
@@ -1441,6 +1703,7 @@ function App() {
   }, [draggedTileId]);
 
   const openSessionInMainWindow = (session: Session, mode: "focus" | "tile") => {
+    clearSessionCompletion(session.id);
     startTransition(() => {
       setSelectedProjectId(session.project_id);
       setOpenSessions((prev) => {
@@ -1480,6 +1743,7 @@ function App() {
     }
     openSessionInMainWindow(session, mode);
   };
+  openSessionRef.current = openSession;
 
   const handleOpenSessionById = async (
     sessionId: string,
@@ -1792,6 +2056,7 @@ function App() {
     await deleteSession(session.id);
     clearSessionDraft(session.id);
     clearSessionScrollState(session.id);
+    clearSessionCompletion(session.id);
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== session.id);
       if (focusedSessionId === session.id) {
@@ -1813,7 +2078,9 @@ function App() {
   };
 
   const closeSession = (sessionId: string) => {
+    lastSessionCreatedAtRef.current = 0;
     discardEphemeralQuickChats([sessionId]);
+    clearSessionCompletion(sessionId);
     if (typeof disconnectSessionAcp === "function") {
       void disconnectSessionAcp(sessionId).catch(() => {});
     }
@@ -1832,6 +2099,7 @@ function App() {
   const closeManySessions = (sessionIds: string[]) => {
     if (sessionIds.length === 0) return;
     discardEphemeralQuickChats(sessionIds);
+    clearSessionCompletion(sessionIds);
     if (typeof disconnectSessionAcp === "function") {
       for (const sid of sessionIds) {
         void disconnectSessionAcp(sid).catch(() => {});
@@ -1864,6 +2132,36 @@ function App() {
     ...Object.values(visibleSessionsByProject).flat(),
     ...visibleStandaloneSessions,
   ];
+  allSessionsRef.current = allSessions;
+
+  const attentionCandidates = openSessions
+    .map((session, idx) => ({
+      session,
+      priority: getAttentionPriority(sessionActivity[session.id]),
+      idx,
+    }))
+    .filter(
+      (
+        entry,
+      ): entry is { session: Session; priority: 1 | 2 | 3; idx: number } =>
+        entry.priority !== null,
+    )
+    .sort((a, b) => a.priority - b.priority || a.idx - b.idx);
+  const attentionTabCount = attentionCandidates.length;
+
+  const handleJumpToNextAttentionTab = () => {
+    if (attentionCandidates.length === 0) return;
+    const currentIndex = attentionCandidates.findIndex(
+      (entry) => entry.session.id === focusedSessionId,
+    );
+    const target =
+      currentIndex === -1
+        ? attentionCandidates[0].session
+        : attentionCandidates[(currentIndex + 1) % attentionCandidates.length]
+            .session;
+    openSession(target, "focus");
+  };
+  jumpAttentionShortcutRef.current = handleJumpToNextAttentionTab;
   const activeRemote = getActiveRemoteBackend();
   const activeBackendLabel = activeRemote ? activeRemote.name : "Local";
 
@@ -2311,6 +2609,7 @@ function App() {
             agentConnections={agentConnections}
             sessionActivity={sessionActivity}
             onSelectSession={(s) => {
+              clearSessionCompletion(s.id);
               startTransition(() => {
                 setSelectedProjectId(s.project_id);
                 setFocusedSessionId(s.id);
@@ -2342,6 +2641,7 @@ function App() {
               onSessionDeleted={(id) => {
                 clearSessionDraft(id);
                 clearSessionScrollState(id);
+                clearSessionCompletion(id);
                 setOpenSessions((prev) => prev.filter((s) => s.id !== id));
                 if (focusedSessionId === id) {
                   setFocusedSessionId(null);
@@ -2373,8 +2673,14 @@ function App() {
                 <div
                   key={sess.id}
                   data-tile-session-id={sess.id}
-                  onClick={() => setFocusedSessionId(sess.id)}
-                  onFocusCapture={() => setFocusedSessionId(sess.id)}
+                  onClick={() => {
+                    clearSessionCompletion(sess.id);
+                    setFocusedSessionId(sess.id);
+                  }}
+                  onFocusCapture={() => {
+                    clearSessionCompletion(sess.id);
+                    setFocusedSessionId(sess.id);
+                  }}
                   style={style}
                   className={cn(
                     "relative min-h-0 min-w-0 bg-background helix-glass-canvas overflow-hidden flex flex-col",
@@ -2515,14 +2821,21 @@ function App() {
                         const nextTeamworkRunning =
                           status.isTeamworkRunning ??
                           Boolean(existing?.isTeamworkRunning);
+                        const nextIsLoading =
+                          nextPromptLoading || nextTeamworkRunning;
                         return {
                           ...prev,
                           [sess.id]: {
                             ...status,
                             isPromptLoading: nextPromptLoading,
                             isTeamworkRunning: nextTeamworkRunning,
-                            isLoading:
-                              nextPromptLoading || nextTeamworkRunning,
+                            isLoading: nextIsLoading,
+                            completionState: nextIsLoading
+                              ? null
+                              : (existing?.completionState ?? null),
+                            completionPulseUntil: nextIsLoading
+                              ? null
+                              : (existing?.completionPulseUntil ?? null),
                           },
                         };
                       })
@@ -2970,6 +3283,9 @@ function App() {
           systemPrefersDark={systemPrefersDarkState}
           onUpdateAppearance={updateAppearance}
           onOpenAppearanceSettings={() => openSettings("appearance")}
+          onJumpToNextAttentionTab={handleJumpToNextAttentionTab}
+          attentionTabCount={attentionTabCount}
+          attentionShortcutLabel={ATTENTION_JUMP_SHORTCUT_LABEL}
           onClose={() => setShowPalette(false)}
         />
       )}

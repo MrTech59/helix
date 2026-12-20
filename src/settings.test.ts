@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_SETTINGS,
   SETTINGS_STORAGE_KEY,
+  SOUND_ALERT_PRESETS,
   loadSettings,
   saveSettings,
 } from "./settings";
@@ -29,5 +30,91 @@ describe("settings persistence", () => {
       JSON.stringify({ contextTransferDefault: "bogus_mode" }),
     );
     expect(loadSettings().contextTransferDefault).toBe("ask");
+  });
+
+  it("provides expected defaults for sound alert and desktop notification settings", () => {
+    expect(DEFAULT_SETTINGS.soundAlertsEnabled).toBe(true);
+    expect(DEFAULT_SETTINGS.soundAlertOnFinish).toBe(true);
+    expect(DEFAULT_SETTINGS.soundAlertOnError).toBe(true);
+    expect(DEFAULT_SETTINGS.soundAlertOnPermission).toBe(true);
+    expect(DEFAULT_SETTINGS.soundAlertOnlyWhenUnfocused).toBe(true);
+    expect(DEFAULT_SETTINGS.soundAlertPreset).toBe("crisp-ping");
+    expect(DEFAULT_SETTINGS.soundAlertVolume).toBe(0.5);
+    expect(DEFAULT_SETTINGS.desktopNotificationsEnabled).toBe(false);
+  });
+
+  it("persists and restores sound alert and desktop notification settings", () => {
+    for (const preset of SOUND_ALERT_PRESETS) {
+      const next = {
+        ...DEFAULT_SETTINGS,
+        soundAlertsEnabled: false,
+        soundAlertOnFinish: false,
+        soundAlertOnError: false,
+        soundAlertOnPermission: false,
+        soundAlertOnlyWhenUnfocused: false,
+        soundAlertPreset: preset,
+        soundAlertVolume: 0.75,
+        desktopNotificationsEnabled: true,
+      };
+      saveSettings(next);
+      expect(loadSettings()).toEqual(next);
+    }
+  });
+
+  it("falls back to defaults when stored alert boolean or preset values are invalid", () => {
+    window.localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        soundAlertsEnabled: "yes",
+        soundAlertOnFinish: 1,
+        soundAlertOnError: null,
+        soundAlertOnPermission: {},
+        soundAlertOnlyWhenUnfocused: [],
+        soundAlertPreset: "airhorn",
+        desktopNotificationsEnabled: "true",
+      }),
+    );
+    const loaded = loadSettings();
+    expect(loaded.soundAlertsEnabled).toBe(true);
+    expect(loaded.soundAlertOnFinish).toBe(true);
+    expect(loaded.soundAlertOnError).toBe(true);
+    expect(loaded.soundAlertOnPermission).toBe(true);
+    expect(loaded.soundAlertOnlyWhenUnfocused).toBe(true);
+    expect(loaded.soundAlertPreset).toBe("crisp-ping");
+    expect(loaded.desktopNotificationsEnabled).toBe(false);
+  });
+
+  it("clamps soundAlertVolume to [0, 1] and falls back for non-finite or non-numeric values", () => {
+    window.localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ soundAlertVolume: -0.4 }),
+    );
+    expect(loadSettings().soundAlertVolume).toBe(0);
+
+    window.localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ soundAlertVolume: 2.7 }),
+    );
+    expect(loadSettings().soundAlertVolume).toBe(1);
+
+    window.localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ soundAlertVolume: 0 }),
+    );
+    expect(loadSettings().soundAlertVolume).toBe(0);
+
+    window.localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ soundAlertVolume: 1 }),
+    );
+    expect(loadSettings().soundAlertVolume).toBe(1);
+
+    for (const invalid of ["0.5", null, true, {}]) {
+      window.localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({ soundAlertVolume: invalid }),
+      );
+      expect(loadSettings().soundAlertVolume).toBe(0.5);
+    }
   });
 });

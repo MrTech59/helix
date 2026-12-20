@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SessionTabBar from "./SessionTabBar";
 import type { AgentConnection, Project, Session } from "../types";
@@ -146,7 +146,7 @@ describe("SessionTabBar", () => {
     expect(tooltip).toHaveTextContent("Quick chat");
     expect(tooltip).toHaveTextContent("Hermes (Remote HTTP Gateway)");
     expect(tooltip).toHaveTextContent("DeepSeek-V4-Flash");
-    expect(tooltip).toHaveTextContent("Working…");
+    expect(tooltip).toHaveTextContent("Running");
 
     rerender(
       <SessionTabBar
@@ -166,7 +166,7 @@ describe("SessionTabBar", () => {
     );
 
     tooltip = screen.getByRole("tooltip");
-    expect(tooltip).toHaveTextContent("Needs approval");
+    expect(tooltip).toHaveTextContent("Waiting for permission");
   });
 
   it("invokes onSelectSession and onCloseSession when clicking tab and close button", async () => {
@@ -745,5 +745,189 @@ describe("SessionTabBar", () => {
       screen.getByRole("menuitem", { name: "Pop out to window" }),
     );
     expect(onDetachSession).toHaveBeenCalledWith(quickChatSession);
+  });
+
+  it("renders finished (emerald) and error (rose) dots that pulse until completionPulseUntil elapses and updates hover tooltips", () => {
+    vi.useFakeTimers();
+    try {
+      const baseNow = new Date("2026-06-01T12:00:00Z").getTime();
+      vi.setSystemTime(baseNow);
+
+      const errorSession: Session = {
+        ...quickChatSession,
+        id: "s3",
+        title: "Errored run tab",
+      };
+
+      render(
+        <SessionTabBar
+          openSessions={[projectSession, quickChatSession, errorSession]}
+          focusedSessionId="s1"
+          projects={projects}
+          agentConnections={agents}
+          sessionActivity={{
+            s1: { isLoading: false, hasPendingPermission: false },
+            s2: {
+              isLoading: false,
+              hasPendingPermission: false,
+              completionState: "finished",
+              completionPulseUntil: baseNow + 2000,
+            },
+            s3: {
+              isLoading: false,
+              hasPendingPermission: false,
+              completionState: "error",
+              completionPulseUntil: baseNow + 5000,
+            },
+          }}
+          onSelectSession={vi.fn()}
+          onCloseSession={vi.fn()}
+        />,
+      );
+
+      const finishedDot = screen.getByTestId("tab-status-dot-s2");
+      const errorDot = screen.getByTestId("tab-status-dot-s3");
+      expect(finishedDot.className).toContain("bg-emerald-500");
+      expect(finishedDot.className).toContain("animate-pulse");
+      expect(errorDot.className).toContain("bg-rose-500");
+      expect(errorDot.className).toContain("animate-pulse");
+
+      // Hover tooltips display "Finished" and "Finished with error"
+      fireEvent.mouseEnter(
+        screen.getByRole("button", { name: quickChatSession.title })
+          .parentElement!,
+      );
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Finished");
+
+      fireEvent.mouseEnter(
+        screen.getByRole("button", { name: errorSession.title }).parentElement!,
+      );
+      expect(screen.getByRole("tooltip")).toHaveTextContent(
+        "Finished with error",
+      );
+
+      // Advance past first pulse expiry (2000ms) -> finished transitions to solid, error still pulsing
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(screen.getByTestId("tab-status-dot-s2").className).toContain(
+        "bg-emerald-500",
+      );
+      expect(screen.getByTestId("tab-status-dot-s2").className).not.toContain(
+        "animate-pulse",
+      );
+      expect(screen.getByTestId("tab-status-dot-s3").className).toContain(
+        "animate-pulse",
+      );
+
+      // Advance past second pulse expiry (5000ms) -> error transitions to solid
+      act(() => {
+        vi.advanceTimersByTime(3100);
+      });
+      expect(screen.getByTestId("tab-status-dot-s3").className).toContain(
+        "bg-rose-500",
+      );
+      expect(screen.getByTestId("tab-status-dot-s3").className).not.toContain(
+        "animate-pulse",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prioritizes overflow indicator as Permission -> Error -> Finished -> Running and shows status dots in overflow list", async () => {
+    const user = userEvent.setup();
+    const thirdSession: Session = {
+      ...quickChatSession,
+      id: "s3",
+      title: "Third tab",
+    };
+    const fourthSession: Session = {
+      ...quickChatSession,
+      id: "s4",
+      title: "Fourth tab",
+    };
+
+    const { rerender } = render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession, fourthSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s1: { isLoading: true, hasPendingPermission: false },
+          s2: { isLoading: false, hasPendingPermission: false, completionState: "finished" },
+          s3: { isLoading: false, hasPendingPermission: false, completionState: "error" },
+          s4: { isLoading: false, hasPendingPermission: true },
+        }}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+
+    const strip = screen.getByTestId("session-tab-strip");
+    Object.defineProperty(strip, "clientWidth", { configurable: true, value: 200 });
+    Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 800 });
+    fireEvent(window, new Event("resize"));
+
+    // 1. Permission wins over Error, Finished, Running
+    expect(screen.getByTestId("overflow-tabs-status-dot").className).toContain("bg-amber-500");
+
+    // 2. Remove Permission -> Error wins over Finished and Running
+    rerender(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession, fourthSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s1: { isLoading: true, hasPendingPermission: false },
+          s2: { isLoading: false, hasPendingPermission: false, completionState: "finished" },
+          s3: { isLoading: false, hasPendingPermission: false, completionState: "error" },
+        }}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("overflow-tabs-status-dot").className).toContain("bg-rose-500");
+
+    // Open overflow dropdown and verify individual status dots
+    await user.click(screen.getByRole("button", { name: "Show all open tabs" }));
+    expect(screen.getByTestId("overflow-tab-status-dot-s1").className).toContain("bg-primary");
+    expect(screen.getByTestId("overflow-tab-status-dot-s2").className).toContain("bg-emerald-500");
+    expect(screen.getByTestId("overflow-tab-status-dot-s3").className).toContain("bg-rose-500");
+
+    // 3. Remove Error -> Finished wins over Running
+    rerender(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession, fourthSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s1: { isLoading: true, hasPendingPermission: false },
+          s2: { isLoading: false, hasPendingPermission: false, completionState: "finished" },
+        }}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("overflow-tabs-status-dot").className).toContain("bg-emerald-500");
+
+    // 4. Remove Finished -> Running shows primary dot
+    rerender(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession, thirdSession, fourthSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{
+          s1: { isLoading: true, hasPendingPermission: false },
+        }}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("overflow-tabs-status-dot").className).toContain("bg-primary");
   });
 });

@@ -45,6 +45,8 @@ export interface SessionActivity {
   isTeamworkRunning?: boolean;
   mode?: string | null;
   model?: string | null;
+  completionState?: "finished" | "error" | null;
+  completionPulseUntil?: number | null;
 }
 
 export function isTeamworkStatusWorking(status?: string | null): boolean {
@@ -246,6 +248,26 @@ export default function ProjectSidebar({
     y: number;
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [pulseTick, setPulseTick] = useState(0);
+
+  useEffect(() => {
+    const currentNow = Date.now();
+    let earliestExpiry: number | null = null;
+    for (const act of Object.values(sessionActivity)) {
+      const until = act?.completionPulseUntil;
+      if (typeof until === "number" && until > currentNow) {
+        if (earliestExpiry === null || until < earliestExpiry) {
+          earliestExpiry = until;
+        }
+      }
+    }
+    if (earliestExpiry === null) return;
+    const delay = Math.max(0, earliestExpiry - currentNow) + 16;
+    const timer = window.setTimeout(() => {
+      setPulseTick((t) => t + 1);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [sessionActivity, pulseTick]);
 
   useEffect(() => {
     localStorage.setItem("helix_sidebar_view", viewMode);
@@ -684,6 +706,21 @@ export default function ProjectSidebar({
     const activity = sessionActivity[session.id];
     const isRunning = activity?.isLoading ?? false;
     const needsPerm = activity?.hasPendingPermission ?? false;
+    const completionState = activity?.completionState ?? null;
+    const isCompletionPulsing =
+      typeof activity?.completionPulseUntil === "number" &&
+      activity.completionPulseUntil > Date.now();
+    const statusLabel = needsPerm
+      ? "Waiting for permission"
+      : isRunning
+        ? "Agent running"
+        : completionState === "error"
+          ? "Finished with error"
+          : completionState === "finished"
+            ? "Finished"
+            : isOpen
+              ? "Open in workspace"
+              : "Idle";
     const agentName = resolveAgentName(session, project);
     const relativeTime = formatRelativeTime(session.updated_at);
     const scopeBadge = project ? projectMonogram(project.name) : null;
@@ -770,24 +807,38 @@ export default function ProjectSidebar({
             {/* Row 1: Status dot + Title + Time / Hover actions */}
             <div className="flex items-center gap-1.5 min-w-0">
               <span
-                title={
+                data-testid={`sidebar-status-dot-${session.id}`}
+                data-status={
                   needsPerm
-                    ? "Waiting for permission"
+                    ? "permission"
                     : isRunning
-                      ? "Agent running"
-                      : isOpen
-                        ? "Open in workspace"
-                        : "Idle"
+                      ? "running"
+                      : completionState === "error"
+                        ? "error"
+                        : completionState === "finished"
+                          ? "finished"
+                          : isOpen
+                            ? "open"
+                            : "idle"
                 }
+                title={statusLabel}
+                aria-label={statusLabel}
                 className={cn(
                   "h-1.5 w-1.5 rounded-full shrink-0",
                   needsPerm
                     ? "bg-amber-500 animate-pulse"
                     : isRunning
                       ? "bg-primary animate-pulse"
-                      : isOpen
-                        ? "bg-muted-foreground/45"
-                        : "bg-muted-foreground/20",
+                      : completionState === "error"
+                        ? cn("bg-rose-500", isCompletionPulsing && "animate-pulse")
+                        : completionState === "finished"
+                          ? cn(
+                              "bg-emerald-500",
+                              isCompletionPulsing && "animate-pulse",
+                            )
+                          : isOpen
+                            ? "bg-muted-foreground/45"
+                            : "bg-muted-foreground/20",
                 )}
               />
               <button

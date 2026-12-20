@@ -1,11 +1,74 @@
+import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import * as api from "./api";
 import * as backend from "./backend";
 import * as updater from "./updater";
+import * as soundAlerts from "./utils/soundAlerts";
+import * as desktopNotifications from "./utils/desktopNotifications";
+import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "./settings";
+import type { SessionActivity } from "./components/ProjectSidebar";
+
+let latestTabBarProps: {
+  sessionActivity?: Record<string, SessionActivity>;
+  focusedSessionId?: string | null;
+} | null = null;
+
+let latestCommandPaletteProps: {
+  onJumpToNextAttentionTab?: () => void;
+  attentionTabCount?: number;
+  attentionShortcutLabel?: string;
+} | null = null;
+
+vi.mock("./utils/soundAlerts", () => ({
+  SOUND_ALERT_COOLDOWN_MS: 800,
+  playSoundAlert: vi.fn(() => true),
+  resetSoundAlertState: vi.fn(),
+}));
+
+vi.mock("./utils/desktopNotifications", () => ({
+  isDesktopNotificationSupported: vi.fn(() => true),
+  getDesktopNotificationPermission: vi.fn(() => "granted"),
+  requestDesktopNotificationPermission: vi.fn().mockResolvedValue("granted"),
+  focusHelixWindow: vi.fn().mockResolvedValue(undefined),
+  showSessionNotification: vi.fn(() => null),
+}));
+
+vi.mock("./components/SessionTabBar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/SessionTabBar")>();
+  const Actual = actual.default;
+  const WrappedSessionTabBar: typeof Actual = (props) => {
+    latestTabBarProps = {
+      sessionActivity: props.sessionActivity,
+      focusedSessionId: props.focusedSessionId,
+    };
+    return React.createElement(Actual, props);
+  };
+  return {
+    ...actual,
+    default: WrappedSessionTabBar,
+  };
+});
+
+vi.mock("./components/CommandPalette", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/CommandPalette")>();
+  const Actual = actual.default;
+  const WrappedCommandPalette: typeof Actual = (props) => {
+    latestCommandPaletteProps = {
+      onJumpToNextAttentionTab: props.onJumpToNextAttentionTab,
+      attentionTabCount: props.attentionTabCount,
+      attentionShortcutLabel: props.attentionShortcutLabel,
+    };
+    return React.createElement(Actual, props);
+  };
+  return {
+    ...actual,
+    default: WrappedCommandPalette,
+  };
+});
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -57,6 +120,7 @@ vi.mock("./api", () => ({
   reattachSessionWindow: vi.fn().mockResolvedValue(undefined),
   deleteSession: vi.fn(),
   getSession: vi.fn(),
+  listActiveSessions: vi.fn().mockResolvedValue(null),
   listProjects: vi.fn(),
   listSessionsForProject: vi.fn(),
   listStandaloneSessions: vi.fn(),
@@ -164,6 +228,9 @@ vi.mock("./api", () => ({
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    latestTabBarProps = null;
+    latestCommandPaletteProps = null;
     localStorage.removeItem("helix_open_workspace_local");
     localStorage.removeItem("helix_settings");
     localStorage.removeItem("helix_last_new_chat_project_id");
@@ -173,6 +240,11 @@ describe("App", () => {
     vi.mocked(backend.getActiveBackendId).mockReturnValue("local");
     vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
     vi.mocked(listen).mockResolvedValue(() => {});
+    vi.mocked(api.listActiveSessions).mockResolvedValue({
+      promptSessionIds: [],
+      teamworkSessionIds: [],
+      pendingPermissionSessionIds: [],
+    });
     vi.mocked(api.listProjects).mockResolvedValue([]);
     vi.mocked(api.listAgentConnections).mockResolvedValue([]);
     vi.mocked(api.listSessionsForProject).mockResolvedValue([]);
@@ -2170,6 +2242,675 @@ describe("App", () => {
         "New chat",
         "agent-1",
       );
+    });
+  });
+
+  it("tracks completionState for prompt stop/error, window focus/visibility, tab switching, new runs, tab close, and syncActiveSessions", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const emit = (event: string, payload: unknown) => {
+      act(() => {
+        for (const cb of handlers.get(event) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    const s1 = {
+      id: "s-attn-1",
+      project_id: null,
+      title: "Alpha Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "s-attn-2",
+      project_id: null,
+      title: "Beta Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+    const s3 = {
+      id: "s-attn-3",
+      project_id: null,
+      title: "Gamma Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:02Z",
+      updated_at: "2026-01-01T00:00:02Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1, s2, s3]);
+
+    render(<App />);
+    await user.click(await screen.findByText("Alpha Chat"));
+    await user.click(screen.getByText("Beta Chat"));
+    await user.click(screen.getByText("Gamma Chat"));
+    // Gamma Chat (s3) is now focused; s1 and s2 are background tabs.
+    expect(latestTabBarProps?.focusedSessionId).toBe("s-attn-3");
+
+    // 1. Focused tab in a focused window finishing does NOT set completionState
+    emit("prompt-update", { session_id: "s-attn-3", type: "stop" });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-3"]?.completionState ??
+          null,
+      ).toBeNull();
+    });
+
+    // 2. Background tab finishing sets completionState="finished" with ~6000ms pulse
+    const beforeStop = Date.now();
+    emit("prompt-update", { session_id: "s-attn-1", type: "stop" });
+    await waitFor(() => {
+      const act1 = latestTabBarProps?.sessionActivity?.["s-attn-1"];
+      expect(act1?.completionState).toBe("finished");
+      expect(act1?.completionPulseUntil).toBeGreaterThanOrEqual(
+        beforeStop + 5500,
+      );
+      expect(act1?.completionPulseUntil).toBeLessThanOrEqual(
+        Date.now() + 6500,
+      );
+    });
+
+    // 3. Background tab erroring sets completionState="error"
+    emit("prompt-update", { session_id: "s-attn-2", type: "error" });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-2"]?.completionState,
+      ).toBe("error");
+    });
+
+    // 4. syncActiveSessions (via ws-reconnected) preserves unread completionState
+    vi.mocked(api.listActiveSessions).mockResolvedValue({
+      promptSessionIds: [],
+      teamworkSessionIds: [],
+      pendingPermissionSessionIds: [],
+    });
+    emit("ws-reconnected", {});
+    await waitFor(() => {
+      expect(api.listActiveSessions).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      latestTabBarProps?.sessionActivity?.["s-attn-1"]?.completionState,
+    ).toBe("finished");
+    expect(
+      latestTabBarProps?.sessionActivity?.["s-attn-2"]?.completionState,
+    ).toBe("error");
+
+    // 5. Focused tab finishing while window is blurred sets completionState, then clears on window focus
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    emit("prompt-update", { session_id: "s-attn-3", type: "stop" });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-3"]?.completionState,
+      ).toBe("finished");
+    });
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-3"]?.completionState,
+      ).toBeNull();
+    });
+    // Background tabs remain unread after window focus
+    expect(
+      latestTabBarProps?.sessionActivity?.["s-attn-1"]?.completionState,
+    ).toBe("finished");
+
+    // 6. Focused tab erroring while document.visibilityState === "hidden" sets error, then clears on visibilitychange back to visible
+    const origVisibility = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    emit("prompt-update", { session_id: "s-attn-3", type: "error" });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-3"]?.completionState,
+      ).toBe("error");
+    });
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-3"]?.completionState,
+      ).toBeNull();
+    });
+    if (origVisibility) {
+      Object.defineProperty(document, "visibilityState", origVisibility);
+    }
+
+    // 7. Starting a new run on a background tab clears its completionState
+    emit("prompt-update", { session_id: "s-attn-2", type: "delta" });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-2"]?.completionState,
+      ).toBeNull();
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-2"]?.isLoading,
+      ).toBe(true);
+    });
+
+    // 8. Switching to a background tab clears its completionState immediately
+    const closeAlphaBtn = screen.getByRole("button", {
+      name: "Close tab Alpha Chat",
+    });
+    const alphaTab = within(closeAlphaBtn.parentElement!).getByRole("button", {
+      name: "Alpha Chat",
+    });
+    await user.click(alphaTab);
+    await waitFor(() => {
+      expect(latestTabBarProps?.focusedSessionId).toBe("s-attn-1");
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-1"]?.completionState,
+      ).toBeNull();
+    });
+
+    // 9. Closing a tab clears its completionState
+    emit("prompt-update", { session_id: "s-attn-2", type: "stop" });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-2"]?.completionState,
+      ).toBe("finished");
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Beta Chat" }),
+    );
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["s-attn-2"]?.completionState,
+      ).toBeNull();
+    });
+  });
+
+  it("handles teamwork:run_updated working-to-terminal transitions and ignores non-working terminal events", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const emit = (event: string, payload: unknown) => {
+      act(() => {
+        for (const cb of handlers.get(event) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    const s1 = {
+      id: "tw-1",
+      project_id: null,
+      title: "Team One",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "tw-2",
+      project_id: null,
+      title: "Team Two",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1, s2]);
+
+    render(<App />);
+    await user.click(await screen.findByText("Team One"));
+    await user.click(screen.getByText("Team Two"));
+    // Team Two is focused; Team One is background
+
+    // Terminal event without prior working state does NOT mark completion or play sound
+    emit("teamwork:run_updated", {
+      id: "r0",
+      session_id: "tw-1",
+      goal_prompt: "Test",
+      status: "completed",
+    });
+    expect(
+      latestTabBarProps?.sessionActivity?.["tw-1"]?.completionState ?? null,
+    ).toBeNull();
+    expect(soundAlerts.playSoundAlert).not.toHaveBeenCalled();
+
+    // Working -> completed marks finished and plays sound
+    emit("teamwork:run_updated", {
+      id: "r1",
+      session_id: "tw-1",
+      goal_prompt: "Test",
+      status: "running",
+    });
+    emit("teamwork:run_updated", {
+      id: "r1",
+      session_id: "tw-1",
+      goal_prompt: "Test",
+      status: "completed",
+    });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["tw-1"]?.completionState,
+      ).toBe("finished");
+    });
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledWith("finished", {
+      preset: DEFAULT_SETTINGS.soundAlertPreset,
+      volume: DEFAULT_SETTINGS.soundAlertVolume,
+    });
+
+    // Starting a new teamwork run clears completionState; failing sets error
+    emit("teamwork:run_updated", {
+      id: "r2",
+      session_id: "tw-1",
+      goal_prompt: "Test 2",
+      status: "planning",
+    });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["tw-1"]?.completionState,
+      ).toBeNull();
+    });
+    emit("teamwork:run_updated", {
+      id: "r2",
+      session_id: "tw-1",
+      goal_prompt: "Test 2",
+      status: "failed",
+    });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["tw-1"]?.completionState,
+      ).toBe("error");
+    });
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledWith("error", {
+      preset: DEFAULT_SETTINGS.soundAlertPreset,
+      volume: DEFAULT_SETTINGS.soundAlertVolume,
+    });
+
+    // Working -> cancelled also sets error
+    emit("teamwork:run_updated", {
+      id: "r3",
+      session_id: "tw-1",
+      goal_prompt: "Test 3",
+      status: "synthesizing",
+    });
+    emit("teamwork:run_updated", {
+      id: "r3",
+      session_id: "tw-1",
+      goal_prompt: "Test 3",
+      status: "cancelled",
+    });
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["tw-1"]?.completionState,
+      ).toBe("error");
+    });
+  });
+
+  it("triggers playSoundAlert and showSessionNotification according to settings and focuses tab on notification click", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const emit = (event: string, payload: unknown) => {
+      act(() => {
+        for (const cb of handlers.get(event) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        soundAlertsEnabled: true,
+        soundAlertOnFinish: true,
+        soundAlertOnError: false,
+        soundAlertOnPermission: true,
+        soundAlertOnlyWhenUnfocused: true,
+        soundAlertPreset: "crisp-ping",
+        soundAlertVolume: 0.75,
+        desktopNotificationsEnabled: true,
+      }),
+    );
+
+    const s1 = {
+      id: "alert-1",
+      project_id: null,
+      title: "Background Session",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const s2 = {
+      id: "alert-2",
+      project_id: null,
+      title: "Focused Session",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:01Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1, s2]);
+
+    render(<App />);
+    await user.click(await screen.findByText("Background Session"));
+    await user.click(screen.getByText("Focused Session"));
+    expect(latestTabBarProps?.focusedSessionId).toBe("alert-2");
+
+    // Focused tab in focused window: soundAlertOnlyWhenUnfocused suppresses sound; window focused suppresses desktop notification
+    emit("prompt-update", { session_id: "alert-2", type: "stop" });
+    expect(soundAlerts.playSoundAlert).not.toHaveBeenCalled();
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).not.toHaveBeenCalled();
+
+    // Background tab in focused window: plays sound with preset/volume, does NOT show desktop notification while window is focused
+    emit("prompt-update", { session_id: "alert-1", type: "stop" });
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledTimes(1);
+    expect(soundAlerts.playSoundAlert).toHaveBeenLastCalledWith("finished", {
+      preset: "crisp-ping",
+      volume: 0.75,
+    });
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).not.toHaveBeenCalled();
+
+    // Error toggle disabled (soundAlertOnError: false): no sound even on background tab
+    emit("prompt-update", { session_id: "alert-1", type: "error" });
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledTimes(1);
+
+    // Permission request on background tab when window is blurred: plays sound AND shows desktop notification
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    emit("acp-permission-request", {
+      requestId: "req-1",
+      sessionId: "alert-1",
+      toolTitle: "Run command",
+      options: [],
+    });
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledTimes(2);
+    expect(soundAlerts.playSoundAlert).toHaveBeenLastCalledWith("permission", {
+      preset: "crisp-ping",
+      volume: 0.75,
+    });
+    expect(desktopNotifications.showSessionNotification).toHaveBeenCalledTimes(
+      1,
+    );
+    const notifArgs = vi.mocked(desktopNotifications.showSessionNotification)
+      .mock.calls[0][0];
+    expect(notifArgs.title).toBe("Permission required");
+    expect(notifArgs.body).toBe("Background Session");
+
+    // Clicking the notification focuses/selects that session tab
+    act(() => {
+      notifArgs.onClick?.();
+    });
+    await waitFor(() => {
+      expect(latestTabBarProps?.focusedSessionId).toBe("alert-1");
+    });
+  });
+
+  it("respects soundAlertOnlyWhenUnfocused=false and soundAlertsEnabled=false", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const emit = (event: string, payload: unknown) => {
+      act(() => {
+        for (const cb of handlers.get(event) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        soundAlertsEnabled: true,
+        soundAlertOnFinish: true,
+        soundAlertOnlyWhenUnfocused: false,
+        soundAlertPreset: "subtle-pop",
+        soundAlertVolume: 0.4,
+      }),
+    );
+
+    const s1 = {
+      id: "always-sound-1",
+      project_id: null,
+      title: "Always Alert Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1]);
+
+    const { unmount } = render(<App />);
+    await user.click(await screen.findByText("Always Alert Chat"));
+    expect(latestTabBarProps?.focusedSessionId).toBe("always-sound-1");
+
+    // Plays even on the focused tab in a focused window when soundAlertOnlyWhenUnfocused=false
+    emit("prompt-update", { session_id: "always-sound-1", type: "stop" });
+    expect(soundAlerts.playSoundAlert).toHaveBeenCalledTimes(1);
+    expect(soundAlerts.playSoundAlert).toHaveBeenLastCalledWith("finished", {
+      preset: "subtle-pop",
+      volume: 0.4,
+    });
+    unmount();
+
+    // Master switch off suppresses all sound alerts
+    vi.mocked(soundAlerts.playSoundAlert).mockClear();
+    handlers.clear();
+    localStorage.removeItem("helix_open_workspace_local");
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        soundAlertsEnabled: false,
+        soundAlertOnlyWhenUnfocused: false,
+      }),
+    );
+
+    render(<App />);
+    await user.click(await screen.findByText("Always Alert Chat"));
+    emit("prompt-update", { session_id: "always-sound-1", type: "stop" });
+    emit("prompt-update", { session_id: "always-sound-1", type: "error" });
+    emit("acp-permission-request", {
+      requestId: "req-muted",
+      sessionId: "always-sound-1",
+      toolTitle: "Read file",
+      options: [],
+    });
+    expect(soundAlerts.playSoundAlert).not.toHaveBeenCalled();
+  });
+
+  it("jumps to next attention tab via Ctrl+Shift+A prioritizing permission -> error -> finished and passes props to CommandPalette", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const emit = (event: string, payload: unknown) => {
+      act(() => {
+        for (const cb of handlers.get(event) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    const sessions = [
+      {
+        id: "tab-a",
+        project_id: null,
+        title: "Tab A",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "tab-b",
+        project_id: null,
+        title: "Tab B",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:01Z",
+        updated_at: "2026-01-01T00:00:01Z",
+      },
+      {
+        id: "tab-c",
+        project_id: null,
+        title: "Tab C",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:02Z",
+        updated_at: "2026-01-01T00:00:02Z",
+      },
+      {
+        id: "tab-d",
+        project_id: null,
+        title: "Tab D",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:03Z",
+        updated_at: "2026-01-01T00:00:03Z",
+      },
+    ];
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue(sessions);
+
+    render(<App />);
+    for (const s of sessions) {
+      await user.click(await screen.findByText(s.title));
+    }
+    // Switch back to Tab A as the focused idle tab
+    const closeTabABtn = screen.getByRole("button", {
+      name: "Close tab Tab A",
+    });
+    await user.click(
+      within(closeTabABtn.parentElement!).getByRole("button", {
+        name: "Tab A",
+      }),
+    );
+    expect(latestTabBarProps?.focusedSessionId).toBe("tab-a");
+
+    // Set Tab B -> finished, Tab C -> error, Tab D -> pending permission
+    emit("prompt-update", { session_id: "tab-b", type: "stop" });
+    emit("prompt-update", { session_id: "tab-c", type: "error" });
+    emit("acp-permission-request", {
+      requestId: "req-d",
+      sessionId: "tab-d",
+      toolTitle: "Edit file",
+      options: [],
+    });
+
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["tab-b"]?.completionState,
+      ).toBe("finished");
+      expect(
+        latestTabBarProps?.sessionActivity?.["tab-c"]?.completionState,
+      ).toBe("error");
+      expect(
+        latestTabBarProps?.sessionActivity?.["tab-d"]?.hasPendingPermission,
+      ).toBe(true);
+    });
+
+    // Open CommandPalette and verify props passed
+    await user.keyboard("{Control>}k{/Control}");
+    expect(
+      screen.getByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+    expect(latestCommandPaletteProps?.attentionTabCount).toBe(3);
+    expect(latestCommandPaletteProps?.attentionShortcutLabel).toBe(
+      "Ctrl+Shift+A",
+    );
+    expect(typeof latestCommandPaletteProps?.onJumpToNextAttentionTab).toBe(
+      "function",
+    );
+    await user.keyboard("{Escape}");
+
+    // 1st Ctrl+Shift+A -> jumps to Tab D (permission, highest priority)
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(latestTabBarProps?.focusedSessionId).toBe("tab-d");
+    });
+
+    // 2nd Ctrl+Shift+A -> jumps to Tab C (error, next priority) and clears its error state
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(latestTabBarProps?.focusedSessionId).toBe("tab-c");
+      expect(
+        latestTabBarProps?.sessionActivity?.["tab-c"]?.completionState,
+      ).toBeNull();
+    });
+
+    // Simulate permission on Tab D resolved via syncActiveSessions so only Tab B (finished) remains
+    vi.mocked(api.listActiveSessions).mockResolvedValue({
+      promptSessionIds: [],
+      teamworkSessionIds: [],
+      pendingPermissionSessionIds: [],
+    });
+    emit("ws-reconnected", {});
+    await waitFor(() => {
+      expect(
+        latestTabBarProps?.sessionActivity?.["tab-d"]?.hasPendingPermission,
+      ).toBe(false);
+    });
+
+    // 3rd Ctrl+Shift+A -> jumps to Tab B (finished) and clears its finished state
+    fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(latestTabBarProps?.focusedSessionId).toBe("tab-b");
+      expect(
+        latestTabBarProps?.sessionActivity?.["tab-b"]?.completionState,
+      ).toBeNull();
     });
   });
 });
