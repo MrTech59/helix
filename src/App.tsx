@@ -3203,6 +3203,7 @@ function App() {
                     onClose={() => closeSession(sess.id)}
                     onDraftActivity={() => markQuickChatActive(sess.id)}
                     onOpenAgents={() => openSettings("agents")}
+                    onOpenSettingsTab={(tab) => openSettings(tab)}
                     onRegisterControlHandle={registerSessionControlHandle}
                     initialIsLoading={Boolean(
                       sessionActivity[sess.id]?.isPromptLoading,

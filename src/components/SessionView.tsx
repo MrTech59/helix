@@ -452,6 +452,7 @@ interface SessionViewProps {
   initialTeamwork?: boolean;
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
+  onOpenSettingsTab?: (tab: "macros" | "skills") => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenPullRequest?: (link: import("../types").SessionSourceControlLink) => void;
   onTeamworkStarted?: () => void;
@@ -731,6 +732,7 @@ export default function SessionView({
   initialTeamwork,
   onConsumeInitialDraft,
   onOpenAgents,
+  onOpenSettingsTab,
   onOpenSession,
   onOpenPullRequest,
   onTeamworkStarted,
@@ -5877,7 +5879,30 @@ export default function SessionView({
               )}
               {!compact && (
                 <p className="text-[11px] text-muted-foreground/70">
-                  Type / for commands · @ to mention files · ! for macros · $ for skills
+                  Type / for commands · @ to mention files · ! for{" "}
+                  {onOpenSettingsTab ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSettingsTab("macros")}
+                      className="underline decoration-dotted underline-offset-2 text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                    >
+                      macros
+                    </button>
+                  ) : (
+                    "macros"
+                  )}{" "}
+                  · $ for{" "}
+                  {onOpenSettingsTab ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSettingsTab("skills")}
+                      className="underline decoration-dotted underline-offset-2 text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                    >
+                      skills
+                    </button>
+                  ) : (
+                    "skills"
+                  )}
                 </p>
               )}
             </div>

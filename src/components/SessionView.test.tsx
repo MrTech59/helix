@@ -306,6 +306,21 @@ describe("SessionView", () => {
     unmount();
     clearAllSessionDrafts();
 
+    // Clicking macros / skills links in the empty-state hint opens the matching Settings tab.
+    const onOpenSettingsTab = vi.fn();
+    const { unmount: unmountLinks } = render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        onOpenSettingsTab={onOpenSettingsTab}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "macros" }));
+    expect(onOpenSettingsTab).toHaveBeenCalledWith("macros");
+    await user.click(screen.getByRole("button", { name: "skills" }));
+    expect(onOpenSettingsTab).toHaveBeenCalledWith("skills");
+    unmountLinks();
+
     // Compact tiles keep only the heading and the team CTA.
     render(<SessionView session={baseSession} compact onBack={vi.fn()} />);
     expect(
