@@ -372,4 +372,23 @@ describe("MarkdownMessage", () => {
     expect(onOpenFile).toHaveBeenCalledWith(devinUrl);
     expect(openUrl).not.toHaveBeenCalled();
   });
+
+  it("applies overflow-wrap:anywhere to long unbroken URLs and inline code", () => {
+    const longUrl =
+      "https://timmysoft.visualstudio.com/DefaultCollection/Test%20Helix%20Integrations/_git/Test%20Helix%20Integrations";
+    const { container } = render(
+      <MarkdownMessage content={`Clone ${longUrl} or \`${longUrl}\``} />,
+    );
+
+    expect(container.firstElementChild).toHaveClass(
+      "break-words",
+      "[overflow-wrap:anywhere]",
+      "min-w-0",
+    );
+    const link = screen.getByRole("link", { name: longUrl });
+    expect(link).toHaveClass("break-words", "[overflow-wrap:anywhere]");
+
+    const code = screen.getByText(longUrl, { selector: "code" });
+    expect(code).toHaveClass("break-words", "[overflow-wrap:anywhere]");
+  });
 });

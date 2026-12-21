@@ -7128,4 +7128,52 @@ describe("SessionView", () => {
       expect(screen.getByLabelText("Browser URL")).toBeInTheDocument();
     });
   });
+
+  it("wraps long unbroken URLs inside user and error chat message bubbles", async () => {
+    const longUrlMessage =
+      "clone thjis repo here please https://timmysoft.visualstudio.com/DefaultCollection/Test%20Helix%20Integrations/_git/Test%20Helix%20Integrations";
+    const longErrorMessage =
+      "Failed to fetch https://timmysoft.visualstudio.com/DefaultCollection/Test%20Helix%20Integrations/_git/Test%20Helix%20Integrations";
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-url-user",
+        session_id: "s1",
+        role: "user",
+        content: longUrlMessage,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "m-url-error",
+        session_id: "s1",
+        role: "error",
+        content: longErrorMessage,
+        created_at: "2026-01-01T00:00:01Z",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const userTextEl = await screen.findByText(longUrlMessage);
+    expect(userTextEl).toHaveClass("break-words", "[overflow-wrap:anywhere]", "min-w-0");
+
+    const userBubble = userTextEl.parentElement;
+    expect(userBubble).not.toBeNull();
+    expect(userBubble).toHaveClass(
+      "max-w-[75%]",
+      "min-w-0",
+      "whitespace-pre-wrap",
+      "break-words",
+      "[overflow-wrap:anywhere]",
+    );
+    expect(userBubble?.parentElement).toHaveClass("flex", "min-w-0", "justify-end");
+
+    const errorEl = await screen.findByText(longErrorMessage);
+    expect(errorEl).toHaveClass(
+      "min-w-0",
+      "whitespace-pre-wrap",
+      "break-words",
+      "[overflow-wrap:anywhere]",
+    );
+  });
 });

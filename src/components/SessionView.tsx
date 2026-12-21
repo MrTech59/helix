@@ -6286,7 +6286,7 @@ export default function SessionView({
             return (
               <div
                 key={msg.id}
-                className="p-3 rounded-lg bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-200 border border-red-300 dark:border-red-800 text-xs whitespace-pre-wrap"
+                className="min-w-0 p-3 rounded-lg bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-200 border border-red-300 dark:border-red-800 text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
               >
                 {msg.content}
               </div>
@@ -6295,7 +6295,7 @@ export default function SessionView({
           return (
             <div
               key={msg.id}
-              className={`flex ${
+              className={`flex min-w-0 ${
                 msg.role === "user" ? "justify-end" : "justify-start"
               }`}
             >
@@ -6329,7 +6329,7 @@ export default function SessionView({
                       className={
                         isCommentOnly
                           ? "px-2 py-1 rounded-full bg-secondary border-border/70"
-                          : "max-w-[75%] px-4 py-2 rounded-2xl whitespace-pre-wrap rounded-br-none space-y-2 bg-secondary text-secondary-foreground border-border/70"
+                          : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary text-secondary-foreground border-border/70"
                       }
                     >
                       {msgComments.length > 0 && (
@@ -6499,7 +6499,7 @@ export default function SessionView({
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-foreground/90 whitespace-pre-wrap break-words">
+                                <div className="text-foreground/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                                   {macro.expandedText}
                                 </div>
                               </div>
@@ -6507,7 +6507,11 @@ export default function SessionView({
                           })}
                         </div>
                       )}
-                      {cleanContent && <div>{cleanContent}</div>}
+                      {cleanContent && (
+                        <div className="min-w-0 break-words [overflow-wrap:anywhere]">
+                          {cleanContent}
+                        </div>
+                      )}
                     </div>
                   );
                 })()
@@ -6684,7 +6688,7 @@ export default function SessionView({
                       )}
                     </button>
                     {showThought && (
-                      <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                      <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
                         {streamingThought}
                       </pre>
                     )}
@@ -6810,7 +6814,7 @@ export default function SessionView({
                       )}
                     </button>
                     {showThought && (
-                      <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                      <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
                         {streamingThought}
                       </pre>
                     )}
@@ -6900,7 +6904,7 @@ export default function SessionView({
                   )}
                 </button>
                 {showThought && (
-                  <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                  <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
                     {streamingThought}
                   </pre>
                 )}
@@ -6935,7 +6939,7 @@ export default function SessionView({
                     )}
                   </button>
                   {showThought && (
-                    <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
+                    <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[11px] text-muted-foreground border-t border-border/60 pt-2 max-h-60 overflow-auto">
                       {streamingThought}
                     </pre>
                   )}

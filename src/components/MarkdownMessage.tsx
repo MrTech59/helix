@@ -552,7 +552,7 @@ function createMarkdownComponents(
             onFileContextMenuRef.current?.(e, fileTarget.path, fileTarget.range);
           }
         }}
-        className="text-primary  hover:underline font-medium cursor-pointer break-words"
+        className="text-primary hover:underline font-medium cursor-pointer break-words [overflow-wrap:anywhere]"
       >
         {children}
       </a>
@@ -593,7 +593,7 @@ function createMarkdownComponents(
       }
     }
     return (
-      <code className="px-1.5 py-0.5 rounded bg-muted font-mono text-xs break-words">
+      <code className="px-1.5 py-0.5 rounded bg-muted font-mono text-xs break-words [overflow-wrap:anywhere]">
         {children}
       </code>
     );
@@ -725,8 +725,8 @@ const MarkdownMessage = memo(function MarkdownMessage({
     <div
       className={
         className
-          ? `space-y-2.5 leading-relaxed break-words min-w-0 ${className}`
-          : "space-y-2.5 text-sm leading-relaxed break-words min-w-0"
+          ? `space-y-2.5 leading-relaxed break-words [overflow-wrap:anywhere] min-w-0 ${className}`
+          : "space-y-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere] min-w-0"
       }
     >
       <ReactMarkdown
