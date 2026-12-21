@@ -13256,6 +13256,50 @@ pub async fn delete_chat_macro(db: &Db, id: String) -> Result<(), String> {
     Ok(())
 }
 
+// Pull Request Filter View State & Saved Presets
+pub async fn get_pr_view_state(
+    db: &Db,
+    scope_key: String,
+) -> Result<Option<crate::models::PrViewState>, String> {
+    crate::db::get_pr_view_state(db, &scope_key).await
+}
+
+pub async fn save_pr_view_state(
+    db: &Db,
+    scope_key: String,
+    filters: crate::models::PrFilterState,
+    active_preset_id: Option<String>,
+) -> Result<crate::models::PrViewState, String> {
+    crate::db::save_pr_view_state(db, &scope_key, filters, active_preset_id).await
+}
+
+pub async fn list_pr_filter_presets(
+    db: &Db,
+) -> Result<Vec<crate::models::PrFilterPreset>, String> {
+    crate::db::list_pr_filter_presets(db).await
+}
+
+pub async fn create_pr_filter_preset(
+    db: &Db,
+    name: String,
+    filters: crate::models::PrFilterState,
+) -> Result<crate::models::PrFilterPreset, String> {
+    crate::db::create_pr_filter_preset(db, &name, filters).await
+}
+
+pub async fn update_pr_filter_preset(
+    db: &Db,
+    id: String,
+    name: String,
+    filters: crate::models::PrFilterState,
+) -> Result<crate::models::PrFilterPreset, String> {
+    crate::db::update_pr_filter_preset(db, &id, &name, filters).await
+}
+
+pub async fn delete_pr_filter_preset(db: &Db, id: String) -> Result<(), String> {
+    crate::db::delete_pr_filter_preset(db, &id).await
+}
+
 // Voice (Local STT)
 pub async fn voice_get_status(
     manager: &AcpSessionManager,

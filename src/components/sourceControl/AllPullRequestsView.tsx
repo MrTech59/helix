@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Filter,
+  FilterX,
   GitPullRequest,
   HelpCircle,
   Link2,
@@ -14,7 +15,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  RotateCcw,
   Rows2,
   Search,
   Settings,
@@ -26,17 +26,36 @@ import type {
   CrossProjectPullRequestError,
   CrossProjectPullRequestItem,
   CrossProjectUnlinkedProject,
+  PrFilterPreset,
+  PrFilterState,
   Project,
   PullRequestSummary,
   SourceControlProviderKind,
 } from "../../types";
-import { listAllPullRequests, listPullRequests } from "../../api";
+import {
+  createPrFilterPreset,
+  deletePrFilterPreset,
+  getPrViewState,
+  listAllPullRequests,
+  listPrFilterPresets,
+  listPullRequests,
+  savePrViewState,
+  updatePrFilterPreset,
+} from "../../api";
 import { formatRelativeTime, projectMonogram } from "../ProjectSidebar";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
+import PrFilterPresetsMenu from "./PrFilterPresetsMenu";
+import {
+  DEFAULT_PR_FILTER_STATE,
+  INBOX_PR_VIEW_SCOPE,
+  clearPrFilters,
+  hasActivePrFilters,
+  sanitizePrFilterState,
+} from "./prFilterPresets";
 import PullRequestDetailView, {
   providerDisplayLabel,
 } from "./PullRequestDetailView";
@@ -115,20 +134,185 @@ export default function AllPullRequestsView({
   const [pageByProject, setPageByProject] = useState<Record<string, number>>({});
 
   // Queue & filter state
-  const [queue, setQueue] = useState<PrQueueId>("all");
-  const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">("open");
-  const [providerFilter, setProviderFilter] = useState<"all" | SourceControlProviderKind>("all");
-  const [projectFilter, setProjectFilter] = useState<string>("all");
-  const [ciFilter, setCiFilter] = useState<CiFilter>("all");
-  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
-  const [authorFilter, setAuthorFilter] = useState<string>("all");
-  const [labelFilter, setLabelFilter] = useState<string>("all");
-  const [sortMode, setSortMode] = useState<PrSortMode>("triage");
-  const [groupMode, setGroupMode] = useState<GroupMode>("triage");
-  const [density, setDensity] = useState<DensityMode>("comfortable");
+  const [queue, setQueue] = useState<PrQueueId>(DEFAULT_PR_FILTER_STATE.queue);
+  const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">(
+    DEFAULT_PR_FILTER_STATE.stateFilter,
+  );
+  const [providerFilter, setProviderFilter] = useState<"all" | SourceControlProviderKind>(
+    DEFAULT_PR_FILTER_STATE.providerFilter,
+  );
+  const [projectFilter, setProjectFilter] = useState<string>(
+    DEFAULT_PR_FILTER_STATE.projectFilter,
+  );
+  const [ciFilter, setCiFilter] = useState<CiFilter>(DEFAULT_PR_FILTER_STATE.ciFilter);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>(
+    DEFAULT_PR_FILTER_STATE.reviewFilter,
+  );
+  const [authorFilter, setAuthorFilter] = useState<string>(
+    DEFAULT_PR_FILTER_STATE.authorFilter,
+  );
+  const [labelFilter, setLabelFilter] = useState<string>(
+    DEFAULT_PR_FILTER_STATE.labelFilter,
+  );
+  const [sortMode, setSortMode] = useState<PrSortMode>(DEFAULT_PR_FILTER_STATE.sortMode);
+  const [groupMode, setGroupMode] = useState<GroupMode>(DEFAULT_PR_FILTER_STATE.groupMode);
+  const [density, setDensity] = useState<DensityMode>(DEFAULT_PR_FILTER_STATE.density);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(DEFAULT_PR_FILTER_STATE.search);
+
+  // Persisted view state & saved presets
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
+  const [presets, setPresets] = useState<PrFilterPreset[]>([]);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const lastSavedSnapshotRef = useRef<string | null>(null);
+  const pendingSaveRef = useRef<{
+    scopeKey: string;
+    filters: PrFilterState;
+    activePresetId: string | null;
+  } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const currentFilterState = useMemo<PrFilterState>(
+    () => ({
+      queue,
+      stateFilter,
+      projectFilter,
+      providerFilter,
+      ciFilter,
+      reviewFilter,
+      authorFilter,
+      labelFilter,
+      search,
+      sortMode,
+      groupMode,
+      density,
+    }),
+    [
+      queue,
+      stateFilter,
+      projectFilter,
+      providerFilter,
+      ciFilter,
+      reviewFilter,
+      authorFilter,
+      labelFilter,
+      search,
+      sortMode,
+      groupMode,
+      density,
+    ],
+  );
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    lastSavedSnapshotRef.current = JSON.stringify(pending);
+    void savePrViewState(
+      pending.scopeKey,
+      pending.filters,
+      pending.activePresetId,
+    ).catch(() => {});
+  }, []);
+
+  const applyFilterState = useCallback((next: PrFilterState) => {
+    setQueue(next.queue);
+    setStateFilter(next.stateFilter);
+    setProjectFilter(next.projectFilter);
+    setProviderFilter(next.providerFilter);
+    setCiFilter(next.ciFilter);
+    setReviewFilter(next.reviewFilter);
+    setAuthorFilter(next.authorFilter);
+    setLabelFilter(next.labelFilter);
+    setSearch(next.search);
+    setSortMode(next.sortMode);
+    setGroupMode(next.groupMode);
+    setDensity(next.density);
+  }, []);
+
+  // Hydrate remembered view state & presets before initial PR fetch
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [viewState, loadedPresets] = await Promise.all([
+        getPrViewState(INBOX_PR_VIEW_SCOPE).catch(() => null),
+        listPrFilterPresets().catch(() => [] as PrFilterPreset[]),
+      ]);
+      if (cancelled) return;
+
+      const validProjectIds = projectsRef.current.map((p) => p.id);
+      const hydratedFilters = viewState
+        ? sanitizePrFilterState(viewState.filters, validProjectIds)
+        : { ...DEFAULT_PR_FILTER_STATE };
+      const hydratedActivePresetId =
+        viewState?.activePresetId &&
+        loadedPresets.some((p) => p.id === viewState.activePresetId)
+          ? viewState.activePresetId
+          : null;
+
+      setPresets(loadedPresets);
+      applyFilterState(hydratedFilters);
+      setActivePresetId(hydratedActivePresetId);
+      lastSavedSnapshotRef.current = JSON.stringify({
+        scopeKey: INBOX_PR_VIEW_SCOPE,
+        filters: hydratedFilters,
+        activePresetId: hydratedActivePresetId,
+      });
+      setPreferencesLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyFilterState]);
+
+  // Fall back projectFilter to "all" if the selected project is removed
+  useEffect(() => {
+    if (!preferencesLoaded || projectFilter === "all") return;
+    if (!projects.some((p) => p.id === projectFilter)) {
+      setProjectFilter("all");
+    }
+  }, [preferencesLoaded, projects, projectFilter]);
+
+  // Debounced auto-save (~300ms) for remembered filters & layout
+  useEffect(() => {
+    if (!preferencesLoaded) return;
+    const payload = {
+      scopeKey: INBOX_PR_VIEW_SCOPE,
+      filters: currentFilterState,
+      activePresetId,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSavedSnapshotRef.current) {
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingSaveRef.current = null;
+      return;
+    }
+
+    pendingSaveRef.current = payload;
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = setTimeout(() => {
+      flushPendingSave();
+    }, 300);
+  }, [preferencesLoaded, currentFilterState, activePresetId, flushPendingSave]);
+
+  // Flush any pending debounced save on unmount
+  useEffect(() => {
+    return () => {
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
 
   // Preview & modal state
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -206,8 +390,9 @@ export default function AllPullRequestsView({
   }, [unlinkedProjects, linkMenuSearch]);
 
   useEffect(() => {
+    if (!preferencesLoaded) return;
     void loadAll();
-  }, [loadAll]);
+  }, [preferencesLoaded, loadAll]);
 
   useEffect(() => {
     if (!onReviewCountChange) return;
@@ -219,7 +404,7 @@ export default function AllPullRequestsView({
     onReviewCountChange(reviewCount);
   }, [items, stateFilter, providerFilter, projectFilter, onReviewCountChange]);
 
-  // Dynamic author & label choices from loaded items
+  // Dynamic author & label choices from loaded items (preserving restored filter values)
   const authorChoices = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of items) {
@@ -228,13 +413,16 @@ export default function AllPullRequestsView({
         map.set(a.login, a.displayName ? `${a.displayName} (${a.login})` : a.login);
       }
     }
+    if (authorFilter !== "all" && !map.has(authorFilter)) {
+      map.set(authorFilter, authorFilter);
+    }
     return [
       { value: "all", name: "All authors" },
       ...Array.from(map.entries())
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, name]) => ({ value, name })),
     ];
-  }, [items]);
+  }, [items, authorFilter]);
 
   const labelChoices = useMemo(() => {
     const set = new Set<string>();
@@ -243,13 +431,16 @@ export default function AllPullRequestsView({
         if (l.name) set.add(l.name);
       }
     }
+    if (labelFilter !== "all") {
+      set.add(labelFilter);
+    }
     return [
       { value: "all", name: "All labels" },
       ...Array.from(set)
         .sort((a, b) => a.localeCompare(b))
         .map((name) => ({ value: name, name })),
     ];
-  }, [items]);
+  }, [items, labelFilter]);
 
   // Base facet-filtered items (before queue pill filtering) so queue counts accurately reflect search & facets
   const facetFilteredItems = useMemo(() => {
@@ -572,6 +763,7 @@ export default function AllPullRequestsView({
   };
 
   const activeFacetCount =
+    (stateFilter !== "open" ? 1 : 0) +
     (projectFilter !== "all" ? 1 : 0) +
     (providerFilter !== "all" ? 1 : 0) +
     (ciFilter !== "all" ? 1 : 0) +
@@ -579,22 +771,62 @@ export default function AllPullRequestsView({
     (authorFilter !== "all" ? 1 : 0) +
     (labelFilter !== "all" ? 1 : 0);
 
-  const hasAnyFilter =
-    activeFacetCount > 0 ||
-    search.trim().length > 0 ||
-    queue !== "all" ||
-    stateFilter !== "open";
+  const hasAnyFilter = hasActivePrFilters(currentFilterState, "inbox");
 
   const resetAllFilters = () => {
-    setQueue("all");
-    setStateFilter("open");
-    setProjectFilter("all");
-    setProviderFilter("all");
-    setCiFilter("all");
-    setReviewFilter("all");
-    setAuthorFilter("all");
-    setLabelFilter("all");
-    setSearch("");
+    const cleared = clearPrFilters(currentFilterState);
+    applyFilterState(cleared);
+    setActivePresetId(null);
+  };
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of projects) {
+      map.set(p.id, p.name);
+    }
+    return map;
+  }, [projects]);
+
+  const handleApplyPreset = (preset: PrFilterPreset) => {
+    const sanitized = sanitizePrFilterState(
+      preset.filters,
+      projects.map((p) => p.id),
+    );
+    applyFilterState(sanitized);
+    setActivePresetId(preset.id);
+  };
+
+  const handleCreatePreset = async (name: string, filters: PrFilterState) => {
+    const created = await createPrFilterPreset(name, filters);
+    setPresets((prev) =>
+      [...prev.filter((p) => p.id !== created.id), created].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+      ),
+    );
+    setActivePresetId(created.id);
+    return created;
+  };
+
+  const handleUpdatePreset = async (
+    id: string,
+    name: string,
+    filters: PrFilterState,
+  ) => {
+    const updated = await updatePrFilterPreset(id, name, filters);
+    setPresets((prev) =>
+      prev
+        .map((p) => (p.id === updated.id ? updated : p))
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        ),
+    );
+    return updated;
+  };
+
+  const handleDeletePreset = async (id: string) => {
+    await deletePrFilterPreset(id);
+    setPresets((prev) => prev.filter((p) => p.id !== id));
+    setActivePresetId((cur) => (cur === id ? null : cur));
   };
 
   const projectChoices = useMemo(
@@ -1034,6 +1266,19 @@ export default function AllPullRequestsView({
               />
             </div>
 
+            <PrFilterPresetsMenu
+              mode="inbox"
+              presets={presets}
+              activePresetId={activePresetId}
+              currentFilters={currentFilterState}
+              projectNameById={projectNameById}
+              disabled={!preferencesLoaded}
+              onApplyPreset={handleApplyPreset}
+              onCreatePreset={handleCreatePreset}
+              onUpdatePreset={handleUpdatePreset}
+              onDeletePreset={handleDeletePreset}
+            />
+
             <Button
               type="button"
               variant={showMoreFilters || activeFacetCount > 0 ? "secondary" : "outline"}
@@ -1051,16 +1296,22 @@ export default function AllPullRequestsView({
               )}
             </Button>
 
-            {hasAnyFilter && (
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="inline-flex items-center gap-1 h-8 px-1.5 text-[11px] text-muted-foreground hover:text-foreground underline-offset-2 hover:underline transition-colors cursor-pointer"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Reset
-              </button>
-            )}
+            <Button
+              type="button"
+              variant={hasAnyFilter ? "outline" : "ghost"}
+              size="sm"
+              disabled={!hasAnyFilter}
+              onClick={resetAllFilters}
+              className={cn(
+                "h-8 text-xs px-2.5 gap-1.5",
+                hasAnyFilter
+                  ? "border-amber-500/40 bg-amber-500/10 text-foreground hover:bg-amber-500/20"
+                  : "text-muted-foreground",
+              )}
+            >
+              <FilterX className="h-3.5 w-3.5" />
+              <span>Clear filters</span>
+            </Button>
           </div>
 
           {/* Expandable Multi-Facet Filter Bar */}
@@ -1218,7 +1469,7 @@ export default function AllPullRequestsView({
             </div>
           )}
 
-          {loading && items.length === 0 ? (
+          {(!preferencesLoaded || loading) && items.length === 0 ? (
             <div className="flex items-center gap-2 py-12 justify-center text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
               Loading pull requests across projects…
@@ -1295,8 +1546,8 @@ export default function AllPullRequestsView({
               </div>
               {hasAnyFilter && (
                 <Button type="button" variant="outline" size="sm" onClick={resetAllFilters}>
-                  <RotateCcw className="h-3 w-3 mr-1" />
-                  Reset filters
+                  <FilterX className="h-3.5 w-3.5 mr-1" />
+                  Clear filters
                 </Button>
               )}
             </div>

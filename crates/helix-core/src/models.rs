@@ -186,3 +186,142 @@ pub struct ChatMacro {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrFilterState {
+    pub queue: String,
+    pub state_filter: String,
+    pub project_filter: String,
+    pub provider_filter: String,
+    pub ci_filter: String,
+    pub review_filter: String,
+    pub author_filter: String,
+    pub label_filter: String,
+    pub search: String,
+    pub sort_mode: String,
+    pub group_mode: String,
+    pub density: String,
+}
+
+impl Default for PrFilterState {
+    fn default() -> Self {
+        Self {
+            queue: "all".to_string(),
+            state_filter: "open".to_string(),
+            project_filter: "all".to_string(),
+            provider_filter: "all".to_string(),
+            ci_filter: "all".to_string(),
+            review_filter: "all".to_string(),
+            author_filter: "all".to_string(),
+            label_filter: "all".to_string(),
+            search: String::new(),
+            sort_mode: "triage".to_string(),
+            group_mode: "triage".to_string(),
+            density: "comfortable".to_string(),
+        }
+    }
+}
+
+impl PrFilterState {
+    pub fn sanitized(self) -> Self {
+        let queue = match self.queue.trim() {
+            "all" | "needs_action" | "to_review" | "my_prs" | "ready_to_merge" | "merged" => {
+                self.queue.trim().to_string()
+            }
+            _ => "all".to_string(),
+        };
+        let state_filter = match self.state_filter.trim() {
+            "open" | "merged" | "closed" | "all" => self.state_filter.trim().to_string(),
+            _ => "open".to_string(),
+        };
+        let project_filter = {
+            let trimmed = self.project_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let provider_filter = match self.provider_filter.trim() {
+            "all" | "github" | "azure_devops" => self.provider_filter.trim().to_string(),
+            _ => "all".to_string(),
+        };
+        let ci_filter = match self.ci_filter.trim() {
+            "all" | "failing" | "pending" | "passing" => self.ci_filter.trim().to_string(),
+            _ => "all".to_string(),
+        };
+        let review_filter = match self.review_filter.trim() {
+            "all" | "approved" | "changes_requested" | "pending" => {
+                self.review_filter.trim().to_string()
+            }
+            _ => "all".to_string(),
+        };
+        let author_filter = {
+            let trimmed = self.author_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let label_filter = {
+            let trimmed = self.label_filter.trim();
+            if trimmed.is_empty() {
+                "all".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let sort_mode = match self.sort_mode.trim() {
+            "triage" | "updated" | "newest" | "oldest" | "smallest_diff" | "most_discussed" => {
+                self.sort_mode.trim().to_string()
+            }
+            _ => "triage".to_string(),
+        };
+        let group_mode = match self.group_mode.trim() {
+            "triage" | "flat" | "project" | "author" | "provider" => {
+                self.group_mode.trim().to_string()
+            }
+            _ => "triage".to_string(),
+        };
+        let density = match self.density.trim() {
+            "comfortable" | "compact" => self.density.trim().to_string(),
+            _ => "comfortable".to_string(),
+        };
+
+        Self {
+            queue,
+            state_filter,
+            project_filter,
+            provider_filter,
+            ci_filter,
+            review_filter,
+            author_filter,
+            label_filter,
+            search: self.search,
+            sort_mode,
+            group_mode,
+            density,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrFilterPreset {
+    pub id: String,
+    pub name: String,
+    pub filters: PrFilterState,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrViewState {
+    pub scope_key: String,
+    pub filters: PrFilterState,
+    pub active_preset_id: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
+  FilterX,
   GitPullRequest,
   Link2,
   List,
@@ -9,7 +10,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  RotateCcw,
   Rows2,
   Search,
   Settings,
@@ -17,16 +17,34 @@ import {
   X,
 } from "lucide-react";
 import type {
+  PrFilterPreset,
+  PrFilterState,
   ProjectSourceControl,
   PullRequestSummary,
 } from "../../types";
-import { listPullRequests } from "../../api";
+import {
+  createPrFilterPreset,
+  deletePrFilterPreset,
+  getPrViewState,
+  listPrFilterPresets,
+  listPullRequests,
+  savePrViewState,
+  updatePrFilterPreset,
+} from "../../api";
 import { formatRelativeTime } from "../ProjectSidebar";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
+import PrFilterPresetsMenu from "./PrFilterPresetsMenu";
+import {
+  DEFAULT_PR_FILTER_STATE,
+  clearPrFilters,
+  hasActivePrFilters,
+  projectPrViewScope,
+  sanitizePrFilterState,
+} from "./prFilterPresets";
 import PullRequestDetailView, {
   providerDisplayLabel,
 } from "./PullRequestDetailView";
@@ -93,13 +111,149 @@ export default function PullRequestsPanel({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [queue, setQueue] = useState<PrQueueId>("all");
-  const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">("open");
-  const [ciFilter, setCiFilter] = useState<CiFilter>("all");
-  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
-  const [sortMode, setSortMode] = useState<PrSortMode>("triage");
-  const [density, setDensity] = useState<DensityMode>("comfortable");
-  const [search, setSearch] = useState("");
+  const [queue, setQueue] = useState<PrQueueId>(DEFAULT_PR_FILTER_STATE.queue);
+  const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">(
+    DEFAULT_PR_FILTER_STATE.stateFilter,
+  );
+  const [ciFilter, setCiFilter] = useState<CiFilter>(DEFAULT_PR_FILTER_STATE.ciFilter);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>(
+    DEFAULT_PR_FILTER_STATE.reviewFilter,
+  );
+  const [sortMode, setSortMode] = useState<PrSortMode>(DEFAULT_PR_FILTER_STATE.sortMode);
+  const [density, setDensity] = useState<DensityMode>(DEFAULT_PR_FILTER_STATE.density);
+  const [search, setSearch] = useState(DEFAULT_PR_FILTER_STATE.search);
+
+  // Persisted view state & saved presets (scoped per project)
+  const scopeKey = projectPrViewScope(projectId);
+  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
+  const preferencesLoaded = hydratedScopeKey === scopeKey;
+  const [presets, setPresets] = useState<PrFilterPreset[]>([]);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const lastSavedSnapshotRef = useRef<string | null>(null);
+  const pendingSaveRef = useRef<{
+    scopeKey: string;
+    filters: PrFilterState;
+    activePresetId: string | null;
+  } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const currentFilterState = useMemo<PrFilterState>(
+    () => ({
+      ...DEFAULT_PR_FILTER_STATE,
+      queue,
+      stateFilter,
+      ciFilter,
+      reviewFilter,
+      search,
+      sortMode,
+      density,
+    }),
+    [queue, stateFilter, ciFilter, reviewFilter, search, sortMode, density],
+  );
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    lastSavedSnapshotRef.current = JSON.stringify(pending);
+    void savePrViewState(
+      pending.scopeKey,
+      pending.filters,
+      pending.activePresetId,
+    ).catch(() => {});
+  }, []);
+
+  const applyProjectFilterState = useCallback((next: PrFilterState) => {
+    setQueue(next.queue);
+    setStateFilter(next.stateFilter);
+    setCiFilter(next.ciFilter);
+    setReviewFilter(next.reviewFilter);
+    setSearch(next.search);
+    setSortMode(next.sortMode);
+    setDensity(next.density);
+  }, []);
+
+  // Hydrate remembered view state & presets on mount and whenever projectId changes
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [viewState, loadedPresets] = await Promise.all([
+        getPrViewState(scopeKey).catch(() => null),
+        listPrFilterPresets().catch(() => [] as PrFilterPreset[]),
+      ]);
+      if (cancelled) return;
+
+      const hydratedFilters = viewState
+        ? sanitizePrFilterState(viewState.filters)
+        : { ...DEFAULT_PR_FILTER_STATE };
+      const projectScopedFilters: PrFilterState = {
+        ...DEFAULT_PR_FILTER_STATE,
+        queue: hydratedFilters.queue,
+        stateFilter: hydratedFilters.stateFilter,
+        ciFilter: hydratedFilters.ciFilter,
+        reviewFilter: hydratedFilters.reviewFilter,
+        search: hydratedFilters.search,
+        sortMode: hydratedFilters.sortMode,
+        density: hydratedFilters.density,
+      };
+      const hydratedActivePresetId =
+        viewState?.activePresetId &&
+        loadedPresets.some((p) => p.id === viewState.activePresetId)
+          ? viewState.activePresetId
+          : null;
+
+      setPresets(loadedPresets);
+      applyProjectFilterState(projectScopedFilters);
+      setActivePresetId(hydratedActivePresetId);
+      lastSavedSnapshotRef.current = JSON.stringify({
+        scopeKey,
+        filters: projectScopedFilters,
+        activePresetId: hydratedActivePresetId,
+      });
+      setHydratedScopeKey(scopeKey);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeKey, applyProjectFilterState]);
+
+  // Debounced auto-save (~300ms) for remembered filters & layout
+  useEffect(() => {
+    if (!preferencesLoaded) return;
+    const payload = {
+      scopeKey,
+      filters: currentFilterState,
+      activePresetId,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSavedSnapshotRef.current) {
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingSaveRef.current = null;
+      return;
+    }
+
+    pendingSaveRef.current = payload;
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = setTimeout(() => {
+      flushPendingSave();
+    }, 300);
+  }, [preferencesLoaded, scopeKey, currentFilterState, activePresetId, flushPendingSave]);
+
+  // Flush any pending debounced save on unmount or project switch
+  useEffect(() => {
+    return () => {
+      flushPendingSave();
+    };
+  }, [scopeKey, flushPendingSave]);
 
   // Fallback inline selected PR detail (when onOpenPullRequestTab is not provided)
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
@@ -137,8 +291,9 @@ export default function PullRequestsPanel({
   }, [projectId, stateFilter]);
 
   useEffect(() => {
+    if (!preferencesLoaded) return;
     void loadList();
-  }, [loadList]);
+  }, [preferencesLoaded, loadList]);
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasMore) return;
@@ -243,19 +398,51 @@ export default function PullRequestsPanel({
     }
   };
 
-  const hasAnyFilter =
-    search.trim().length > 0 ||
-    ciFilter !== "all" ||
-    reviewFilter !== "all" ||
-    queue !== "all" ||
-    stateFilter !== "open";
+  const hasAnyFilter = hasActivePrFilters(currentFilterState, "project");
 
   const resetFilters = () => {
-    setQueue("all");
-    setStateFilter("open");
-    setCiFilter("all");
-    setReviewFilter("all");
-    setSearch("");
+    const cleared = clearPrFilters(currentFilterState);
+    applyProjectFilterState(cleared);
+    setActivePresetId(null);
+  };
+
+  const handleApplyPreset = (preset: PrFilterPreset) => {
+    const sanitized = sanitizePrFilterState(preset.filters);
+    applyProjectFilterState(sanitized);
+    setActivePresetId(preset.id);
+  };
+
+  const handleCreatePreset = async (name: string, filters: PrFilterState) => {
+    const created = await createPrFilterPreset(name, filters);
+    setPresets((prev) =>
+      [...prev.filter((p) => p.id !== created.id), created].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+      ),
+    );
+    setActivePresetId(created.id);
+    return created;
+  };
+
+  const handleUpdatePreset = async (
+    id: string,
+    name: string,
+    filters: PrFilterState,
+  ) => {
+    const updated = await updatePrFilterPreset(id, name, filters);
+    setPresets((prev) =>
+      prev
+        .map((p) => (p.id === updated.id ? updated : p))
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        ),
+    );
+    return updated;
+  };
+
+  const handleDeletePreset = async (id: string) => {
+    await deletePrFilterPreset(id);
+    setPresets((prev) => prev.filter((p) => p.id !== id));
+    setActivePresetId((cur) => (cur === id ? null : cur));
   };
 
   const handleSelectPr = (pr: PullRequestSummary) => {
@@ -600,18 +787,34 @@ export default function PullRequestsPanel({
               />
             </div>
 
-            {hasAnyFilter && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={resetFilters}
-                className="h-8 text-xs px-2 text-muted-foreground hover:text-foreground"
-              >
-                <RotateCcw className="h-3 w-3 mr-1" />
-                Reset
-              </Button>
-            )}
+            <PrFilterPresetsMenu
+              mode="project"
+              presets={presets}
+              activePresetId={activePresetId}
+              currentFilters={currentFilterState}
+              disabled={!preferencesLoaded}
+              onApplyPreset={handleApplyPreset}
+              onCreatePreset={handleCreatePreset}
+              onUpdatePreset={handleUpdatePreset}
+              onDeletePreset={handleDeletePreset}
+            />
+
+            <Button
+              type="button"
+              variant={hasAnyFilter ? "outline" : "ghost"}
+              size="sm"
+              disabled={!hasAnyFilter}
+              onClick={resetFilters}
+              className={cn(
+                "h-8 text-xs px-2.5 gap-1.5",
+                hasAnyFilter
+                  ? "border-amber-500/40 bg-amber-500/10 text-foreground hover:bg-amber-500/20"
+                  : "text-muted-foreground",
+              )}
+            >
+              <FilterX className="h-3.5 w-3.5" />
+              <span>Clear filters</span>
+            </Button>
           </div>
 
           {error && (
@@ -636,7 +839,7 @@ export default function PullRequestsPanel({
             </div>
           )}
 
-          {loading && items.length === 0 ? (
+          {(!preferencesLoaded || loading) && items.length === 0 ? (
             <div className="flex items-center gap-2 py-8 justify-center text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
               Loading pull requests…
@@ -651,8 +854,8 @@ export default function PullRequestsPanel({
               </div>
               {hasAnyFilter && (
                 <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
-                  <RotateCcw className="h-3 w-3 mr-1" />
-                  Reset filters
+                  <FilterX className="h-3.5 w-3.5 mr-1" />
+                  Clear filters
                 </Button>
               )}
             </div>

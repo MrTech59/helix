@@ -992,4 +992,61 @@ describe("api Tauri invoke wrappers", () => {
       workingDir: null,
     });
   });
+
+  it("uses camelCase keys for pull request view state and filter preset commands", async () => {
+    const sampleFilters = {
+      queue: "to_review" as const,
+      stateFilter: "open" as const,
+      projectFilter: "proj-1",
+      providerFilter: "github" as const,
+      ciFilter: "failing" as const,
+      reviewFilter: "pending" as const,
+      authorFilter: "octocat",
+      labelFilter: "bug",
+      search: "auth",
+      sortMode: "updated" as const,
+      groupMode: "project" as const,
+      density: "compact" as const,
+    };
+
+    await api.getPrViewState("inbox");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_pr_view_state", {
+      scopeKey: "inbox",
+    });
+
+    await api.savePrViewState("project:proj-1", sampleFilters, "preset-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("save_pr_view_state", {
+      scopeKey: "project:proj-1",
+      filters: sampleFilters,
+      activePresetId: "preset-1",
+    });
+
+    await api.savePrViewState("inbox", sampleFilters);
+    expect(mockedInvoke).toHaveBeenCalledWith("save_pr_view_state", {
+      scopeKey: "inbox",
+      filters: sampleFilters,
+      activePresetId: null,
+    });
+
+    await api.listPrFilterPresets();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_pr_filter_presets");
+
+    await api.createPrFilterPreset("My Review Queue", sampleFilters);
+    expect(mockedInvoke).toHaveBeenCalledWith("create_pr_filter_preset", {
+      name: "My Review Queue",
+      filters: sampleFilters,
+    });
+
+    await api.updatePrFilterPreset("preset-1", "Renamed Queue", sampleFilters);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_pr_filter_preset", {
+      id: "preset-1",
+      name: "Renamed Queue",
+      filters: sampleFilters,
+    });
+
+    await api.deletePrFilterPreset("preset-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_pr_filter_preset", {
+      id: "preset-1",
+    });
+  });
 });

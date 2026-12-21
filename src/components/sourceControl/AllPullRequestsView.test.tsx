@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AllPullRequestsView from "./AllPullRequestsView";
 import * as api from "../../api";
-import type { Project } from "../../types";
+import type { PrFilterPreset, PrViewState, Project } from "../../types";
 
 vi.mock("../../api", async () => {
   const actual = await vi.importActual<typeof import("../../api")>("../../api");
@@ -17,6 +17,12 @@ vi.mock("../../api", async () => {
     createPullRequest: vi.fn(),
     detectProjectSourceControl: vi.fn(),
     updateProjectSourceControl: vi.fn(),
+    getPrViewState: vi.fn(),
+    savePrViewState: vi.fn(),
+    listPrFilterPresets: vi.fn(),
+    createPrFilterPreset: vi.fn(),
+    updatePrFilterPreset: vi.fn(),
+    deletePrFilterPreset: vi.fn(),
   };
 });
 
@@ -62,6 +68,16 @@ const PROJECTS: Project[] = [
 describe("AllPullRequestsView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.getPrViewState).mockResolvedValue(null);
+    vi.mocked(api.listPrFilterPresets).mockResolvedValue([]);
+    vi.mocked(api.savePrViewState).mockImplementation(
+      async (scopeKey, filters, activePresetId = null): Promise<PrViewState> => ({
+        scopeKey,
+        filters,
+        activePresetId,
+        updatedAt: "2026-12-20T12:00:00Z",
+      }),
+    );
     vi.mocked(api.listSessionsForPullRequest).mockResolvedValue([]);
     vi.mocked(api.getProjectGitBranches).mockResolvedValue({
       currentBranch: "feat/new-pr",
@@ -291,8 +307,8 @@ describe("AllPullRequestsView", () => {
     expect(screen.getByText("Urgent Review Needed")).toBeInTheDocument();
     expect(screen.queryByText("GitHub Feature")).not.toBeInTheDocument();
 
-    // Reset filters restores all items
-    fireEvent.click(screen.getByRole("button", { name: /Reset/i }));
+    // Clear filters restores all items
+    fireEvent.click(screen.getByRole("button", { name: /Clear filters/i }));
     expect(screen.getByText("GitHub Feature")).toBeInTheDocument();
     expect(screen.getByText("ADO Hotfix")).toBeInTheDocument();
 
@@ -481,5 +497,252 @@ describe("AllPullRequestsView", () => {
         true,
       );
     });
+  });
+
+  it("hydrates saved view state before initial PR fetch, falls back deleted projectFilter, preserves restored author/label choices, and shows filter badge", async () => {
+    let resolveViewState!: (value: PrViewState | null) => void;
+    const viewStatePromise = new Promise<PrViewState | null>((resolve) => {
+      resolveViewState = resolve;
+    });
+    vi.mocked(api.getPrViewState).mockReturnValueOnce(viewStatePromise);
+
+    render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+
+    // Must not fetch PRs before preferences finish hydrating
+    expect(api.getPrViewState).toHaveBeenCalledWith("inbox");
+    expect(api.listPrFilterPresets).toHaveBeenCalledTimes(1);
+    expect(api.listAllPullRequests).not.toHaveBeenCalled();
+
+    resolveViewState({
+      scopeKey: "inbox",
+      activePresetId: null,
+      updatedAt: "2026-12-20T12:00:00Z",
+      filters: {
+        queue: "all",
+        stateFilter: "closed",
+        projectFilter: "p-deleted-project",
+        providerFilter: "github",
+        ciFilter: "all",
+        reviewFilter: "all",
+        authorFilter: "ghost-author",
+        labelFilter: "ghost-label",
+        search: "",
+        sortMode: "newest",
+        groupMode: "flat",
+        density: "compact",
+      },
+    });
+
+    // Initial fetch uses hydrated stateFilter & providerFilter, with deleted projectFilter fallen back to "all" (undefined)
+    await waitFor(() => {
+      expect(api.listAllPullRequests).toHaveBeenCalledTimes(1);
+      expect(api.listAllPullRequests).toHaveBeenCalledWith(
+        expect.objectContaining({
+          state: "closed",
+          provider: "github",
+          projectIds: undefined,
+        }),
+      );
+    });
+
+    // Filters badge reflects restored secondary facets: stateFilter (closed) + provider (github) + author + label = 4
+    const filtersBtn = screen.getByRole("button", { name: /^Filters/i });
+    expect(filtersBtn).toHaveTextContent("4");
+
+    // Expand filters and confirm restored author & label appear in SearchableConfigSelect even though absent from loaded PRs
+    fireEvent.click(filtersBtn);
+    expect(screen.getByLabelText("Author filter")).toHaveTextContent("ghost-author");
+    expect(screen.getByLabelText("Label filter")).toHaveTextContent("ghost-label");
+    expect(screen.getByLabelText("Combined PR project filter")).toHaveTextContent("All projects");
+  });
+
+  it("debounces auto-save on filter changes and flushes pending saves on unmount", async () => {
+    const { unmount } = render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("GitHub Feature");
+    // No redundant save on initial hydration
+    expect(api.savePrViewState).not.toHaveBeenCalled();
+
+    // Change search filter -> triggers debounced save
+    const searchInput = screen.getByLabelText("Search pull requests");
+    fireEvent.change(searchInput, { target: { value: "urgent" } });
+    expect(api.savePrViewState).not.toHaveBeenCalled();
+
+    await waitFor(
+      () => {
+        expect(api.savePrViewState).toHaveBeenCalledWith(
+          "inbox",
+          expect.objectContaining({ search: "urgent" }),
+          null,
+        );
+      },
+      { timeout: 1500 },
+    );
+
+    vi.mocked(api.savePrViewState).mockClear();
+
+    // Change search again and immediately unmount before 300ms -> pending save flushes on unmount
+    fireEvent.change(searchInput, { target: { value: "flushed-on-unmount" } });
+    expect(api.savePrViewState).not.toHaveBeenCalled();
+    unmount();
+
+    expect(api.savePrViewState).toHaveBeenCalledWith(
+      "inbox",
+      expect.objectContaining({ search: "flushed-on-unmount" }),
+      null,
+    );
+  });
+
+  it("Clear filters resets filters, queue, state, search, and active preset while preserving sort, group, and density", async () => {
+    const preset: PrFilterPreset = {
+      id: "preset-1",
+      name: "My Compact Triage",
+      filters: {
+        queue: "needs_action",
+        stateFilter: "all",
+        projectFilter: "p-gh",
+        providerFilter: "github",
+        ciFilter: "failing",
+        reviewFilter: "pending",
+        authorFilter: "bob",
+        labelFilter: "bug",
+        search: "urgent",
+        sortMode: "newest",
+        groupMode: "project",
+        density: "compact",
+      },
+      createdAt: "2026-12-20T10:00:00Z",
+      updatedAt: "2026-12-20T10:00:00Z",
+    };
+
+    vi.mocked(api.listPrFilterPresets).mockResolvedValue([preset]);
+    vi.mocked(api.getPrViewState).mockResolvedValue({
+      scopeKey: "inbox",
+      filters: preset.filters,
+      activePresetId: preset.id,
+      updatedAt: "2026-12-20T10:00:00Z",
+    });
+
+    render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.listAllPullRequests).toHaveBeenCalled();
+    });
+
+    const clearBtn = screen.getByRole("button", { name: /Clear filters/i });
+    expect(clearBtn).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /Preset My Compact Triage/i })).toBeInTheDocument();
+
+    fireEvent.click(clearBtn);
+
+    // Search & active preset cleared, Clear filters now disabled
+    expect((screen.getByLabelText("Search pull requests") as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("button", { name: /^Presets$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Clear filters/i })).toBeDisabled();
+
+    // Sort, Group by, and Density preserved
+    expect(screen.getByLabelText("Sort pull requests")).toHaveTextContent("Newest created");
+    expect(screen.getByLabelText("Combined PR group by")).toHaveTextContent("By project");
+    expect(screen.getByRole("button", { name: "Switch to comfortable density" })).toBeInTheDocument();
+  });
+
+  it("integrates PrFilterPresetsMenu to save, apply, and delete presets", async () => {
+    const existingPreset: PrFilterPreset = {
+      id: "preset-existing",
+      name: "Failing CI",
+      filters: {
+        queue: "all",
+        stateFilter: "open",
+        projectFilter: "all",
+        providerFilter: "all",
+        ciFilter: "failing",
+        reviewFilter: "all",
+        authorFilter: "all",
+        labelFilter: "all",
+        search: "",
+        sortMode: "updated",
+        groupMode: "flat",
+        density: "comfortable",
+      },
+      createdAt: "2026-12-20T10:00:00Z",
+      updatedAt: "2026-12-20T10:00:00Z",
+    };
+
+    vi.mocked(api.listPrFilterPresets).mockResolvedValue([existingPreset]);
+    vi.mocked(api.createPrFilterPreset).mockImplementation(async (name, filters) => ({
+      id: "preset-new",
+      name,
+      filters,
+      createdAt: "2026-12-20T12:00:00Z",
+      updatedAt: "2026-12-20T12:00:00Z",
+    }));
+    vi.mocked(api.deletePrFilterPreset).mockResolvedValue();
+
+    render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("GitHub Feature");
+
+    // Apply existing preset
+    fireEvent.click(screen.getByRole("button", { name: /^Presets$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Failing CI/i }));
+
+    // Only failing CI PR (#15) remains visible
+    expect(screen.getByText("Urgent Review Needed")).toBeInTheDocument();
+    expect(screen.queryByText("GitHub Feature")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Preset Failing CI/i })).toBeInTheDocument();
+
+    // Save current view as a new preset
+    fireEvent.change(screen.getByLabelText("Search pull requests"), {
+      target: { value: "urgent" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Preset Failing CI \(modified\)/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Save current view/i }));
+
+    const nameInput = screen.getByLabelText("Preset name");
+    fireEvent.change(nameInput, { target: { value: "Urgent Failing" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Preset/i }));
+
+    await waitFor(() => {
+      expect(api.createPrFilterPreset).toHaveBeenCalledWith(
+        "Urgent Failing",
+        expect.objectContaining({
+          ciFilter: "failing",
+          search: "urgent",
+          sortMode: "updated",
+          groupMode: "flat",
+        }),
+      );
+    });
+    expect(await screen.findByRole("button", { name: /Preset Urgent Failing/i })).toBeInTheDocument();
+
+    // Delete the active preset
+    fireEvent.click(screen.getByRole("button", { name: /Preset Urgent Failing/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Urgent Failing" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+
+    await waitFor(() => {
+      expect(api.deletePrFilterPreset).toHaveBeenCalledWith("preset-new");
+    });
+    expect(screen.getByRole("button", { name: /^Presets$/i })).toBeInTheDocument();
   });
 });

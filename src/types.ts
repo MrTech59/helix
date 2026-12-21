@@ -1205,6 +1205,67 @@ export interface CreatePullRequestInput {
   isDraft?: boolean;
 }
 
+export type PrFilterQueue =
+  | "all"
+  | "needs_action"
+  | "to_review"
+  | "my_prs"
+  | "ready_to_merge"
+  | "merged";
+
+export type PrFilterStateValue = "open" | "merged" | "closed" | "all";
+export type PrFilterProviderValue = "all" | SourceControlProviderKind;
+export type PrFilterCiValue = "all" | "failing" | "pending" | "passing";
+export type PrFilterReviewValue =
+  | "all"
+  | "approved"
+  | "changes_requested"
+  | "pending";
+export type PrFilterSortMode =
+  | "triage"
+  | "updated"
+  | "newest"
+  | "oldest"
+  | "smallest_diff"
+  | "most_discussed";
+export type PrFilterGroupMode =
+  | "triage"
+  | "flat"
+  | "project"
+  | "author"
+  | "provider";
+export type PrFilterDensity = "comfortable" | "compact";
+
+export interface PrFilterState {
+  queue: PrFilterQueue;
+  stateFilter: PrFilterStateValue;
+  projectFilter: string;
+  providerFilter: PrFilterProviderValue;
+  ciFilter: PrFilterCiValue;
+  reviewFilter: PrFilterReviewValue;
+  authorFilter: string;
+  labelFilter: string;
+  search: string;
+  sortMode: PrFilterSortMode;
+  groupMode: PrFilterGroupMode;
+  density: PrFilterDensity;
+}
+
+export interface PrFilterPreset {
+  id: string;
+  name: string;
+  filters: PrFilterState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PrViewState {
+  scopeKey: string;
+  filters: PrFilterState;
+  activePresetId: string | null;
+  updatedAt: string;
+}
+
 export interface IssueCapabilities {
   create: boolean;
   comment: boolean;

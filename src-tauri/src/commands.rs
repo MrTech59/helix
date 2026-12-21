@@ -2663,6 +2663,55 @@ pub async fn delete_chat_macro(db: State<'_, Db>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub async fn get_pr_view_state(
+    db: State<'_, Db>,
+    scope_key: String,
+) -> Result<Option<helix_core::models::PrViewState>, String> {
+    service::get_pr_view_state(&db, scope_key).await
+}
+
+#[tauri::command]
+pub async fn save_pr_view_state(
+    db: State<'_, Db>,
+    scope_key: String,
+    filters: helix_core::models::PrFilterState,
+    active_preset_id: Option<String>,
+) -> Result<helix_core::models::PrViewState, String> {
+    service::save_pr_view_state(&db, scope_key, filters, active_preset_id).await
+}
+
+#[tauri::command]
+pub async fn list_pr_filter_presets(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::models::PrFilterPreset>, String> {
+    service::list_pr_filter_presets(&db).await
+}
+
+#[tauri::command]
+pub async fn create_pr_filter_preset(
+    db: State<'_, Db>,
+    name: String,
+    filters: helix_core::models::PrFilterState,
+) -> Result<helix_core::models::PrFilterPreset, String> {
+    service::create_pr_filter_preset(&db, name, filters).await
+}
+
+#[tauri::command]
+pub async fn update_pr_filter_preset(
+    db: State<'_, Db>,
+    id: String,
+    name: String,
+    filters: helix_core::models::PrFilterState,
+) -> Result<helix_core::models::PrFilterPreset, String> {
+    service::update_pr_filter_preset(&db, id, name, filters).await
+}
+
+#[tauri::command]
+pub async fn delete_pr_filter_preset(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_pr_filter_preset(&db, id).await
+}
+
+#[tauri::command]
 pub async fn voice_get_status(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::voice::VoiceModelStatus, String> {

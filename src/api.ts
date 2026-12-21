@@ -60,6 +60,9 @@ import type {
   PermissionPolicy,
   PermissionRule,
   PermissionScope,
+  PrFilterPreset,
+  PrFilterState,
+  PrViewState,
   Project,
   ProjectDevinConfig,
   ProjectGitBranches,
@@ -1391,6 +1394,36 @@ export const listAllPullRequests = (
   filter?: CrossProjectPullRequestFilter,
 ): Promise<CrossProjectPullRequestPage> =>
   invoke("list_all_pull_requests", { filter: filter ?? null });
+
+export const getPrViewState = (
+  scopeKey: string,
+): Promise<PrViewState | null> => invoke("get_pr_view_state", { scopeKey });
+
+export const savePrViewState = (
+  scopeKey: string,
+  filters: PrFilterState,
+  activePresetId: string | null = null,
+): Promise<PrViewState> =>
+  invoke("save_pr_view_state", { scopeKey, filters, activePresetId });
+
+export const listPrFilterPresets = (): Promise<PrFilterPreset[]> =>
+  invoke("list_pr_filter_presets");
+
+export const createPrFilterPreset = (
+  name: string,
+  filters: PrFilterState,
+): Promise<PrFilterPreset> =>
+  invoke("create_pr_filter_preset", { name, filters });
+
+export const updatePrFilterPreset = (
+  id: string,
+  name: string,
+  filters: PrFilterState,
+): Promise<PrFilterPreset> =>
+  invoke("update_pr_filter_preset", { id, name, filters });
+
+export const deletePrFilterPreset = (id: string): Promise<void> =>
+  invoke("delete_pr_filter_preset", { id });
 
 export const getPullRequest = (
   projectId: string,

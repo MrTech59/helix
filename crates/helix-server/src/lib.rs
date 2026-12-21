@@ -2994,6 +2994,61 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::delete_chat_macro(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        "get_pr_view_state" => {
+            let res = service::get_pr_view_state(db, str_arg(args, "scopeKey")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_pr_view_state" => {
+            let filters_val = args
+                .get("filters")
+                .ok_or_else(|| "Missing 'filters'".to_string())?;
+            let filters: helix_core::models::PrFilterState =
+                serde_json::from_value(filters_val.clone())
+                    .map_err(|e| format!("Invalid 'filters': {}", e))?;
+            let res = service::save_pr_view_state(
+                db,
+                str_arg(args, "scopeKey")?,
+                filters,
+                opt_str_arg(args, "activePresetId"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_pr_filter_presets" => {
+            let res = service::list_pr_filter_presets(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_pr_filter_preset" => {
+            let filters_val = args
+                .get("filters")
+                .ok_or_else(|| "Missing 'filters'".to_string())?;
+            let filters: helix_core::models::PrFilterState =
+                serde_json::from_value(filters_val.clone())
+                    .map_err(|e| format!("Invalid 'filters': {}", e))?;
+            let res =
+                service::create_pr_filter_preset(db, str_arg(args, "name")?, filters).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_pr_filter_preset" => {
+            let filters_val = args
+                .get("filters")
+                .ok_or_else(|| "Missing 'filters'".to_string())?;
+            let filters: helix_core::models::PrFilterState =
+                serde_json::from_value(filters_val.clone())
+                    .map_err(|e| format!("Invalid 'filters': {}", e))?;
+            let res = service::update_pr_filter_preset(
+                db,
+                str_arg(args, "id")?,
+                str_arg(args, "name")?,
+                filters,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_pr_filter_preset" => {
+            service::delete_pr_filter_preset(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
         "voice_get_status" => {
             let res = service::voice_get_status(&state.acp_manager).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
