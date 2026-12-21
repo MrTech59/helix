@@ -30,6 +30,10 @@ Or download installers manually from [GitHub Releases](https://github.com/toolsm
 
 Future releases are delivered automatically through the built-in updater (**Settings → About**).
 
+> **Note (Unsigned Releases):** Desktop installers are not currently code-signed.
+> - **macOS:** If Gatekeeper reports that Helix cannot be verified or is damaged, run `xattr -cr /Applications/Helix.app` in Terminal (or allow it under **System Settings → Privacy & Security → Open Anyway**).
+> - **Windows:** If Windows Defender SmartScreen appears on first run, click **More info → Run anyway**.
+
 > **Tip:** Want Helix ready when you sign in on Windows? Enable **Start with Windows** under **Settings → Chat**.
 
 ---

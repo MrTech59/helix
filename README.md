@@ -99,6 +99,14 @@ curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --deskt
 & ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -Desktop
 ```
 
+> **Note (Unsigned Releases):** Desktop installers are not currently code-signed.
+> - **macOS:** If Gatekeeper reports that Helix cannot be verified or is damaged, clear the quarantine attribute after moving `Helix.app` to `/Applications`:
+>   ```bash
+>   xattr -cr /Applications/Helix.app
+>   ```
+>   Or allow it via **System Settings → Privacy & Security → Open Anyway**.
+> - **Windows:** If Windows Defender SmartScreen prompts on first run, click **More info → Run anyway**.
+
 ### Standalone Headless Server (`helix-server`)
 Installs `helix-server` + pre-built `dist/` web UI and configures automatic startup on reboot (`systemd` on Linux, `launchd` on macOS, Task Scheduler on Windows) with idle-only auto-updates enabled by default:
 

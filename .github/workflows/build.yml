@@ -128,7 +128,12 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
           releaseName: ${{ (github.event_name == 'push' || inputs.publish_release != false) && format('Helix {0}', startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__') || '' }}
-          releaseBody: 'See the assets below to download and install Helix (desktop installers and standalone headless `helix-server` archives). Existing desktop installations will auto-update.'
+          releaseBody: |
+            See the assets below to download and install Helix (desktop installers and standalone headless `helix-server` archives). Existing desktop installations will auto-update.
+
+            > **Note (Unsigned Releases):**
+            > - **macOS:** If Gatekeeper warns that Helix cannot be verified or is damaged, run `xattr -cr /Applications/Helix.app` (or allow it under **System Settings → Privacy & Security → Open Anyway**).
+            > - **Windows:** If Windows Defender SmartScreen prompts on first run, click **More info → Run anyway**.
           releaseDraft: true
           prerelease: false
 
