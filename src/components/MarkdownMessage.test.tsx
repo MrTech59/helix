@@ -8,7 +8,22 @@ import {
   readSessionWorkspaceFile,
   revealSessionWorkspaceFile,
 } from "../api";
+import { applyThemeToDocument, DEFAULT_APPEARANCE } from "../themes";
+import { clearLatexCacheForTest } from "../utils/katexRenderer";
+import { clearMermaidCacheForTest } from "../utils/mermaidRenderer";
 import MarkdownMessage, { fileUrlToPath } from "./MarkdownMessage";
+
+const mermaidMocks = vi.hoisted(() => ({
+  initialize: vi.fn(),
+  render: vi.fn(),
+}));
+
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: mermaidMocks.initialize,
+    render: mermaidMocks.render,
+  },
+}));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
@@ -30,6 +45,11 @@ vi.mock("../backend", () => ({
 describe("MarkdownMessage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearMermaidCacheForTest();
+    clearLatexCacheForTest();
+    mermaidMocks.render.mockResolvedValue({
+      svg: '<svg data-testid="mock-mermaid-svg" viewBox="0 0 100 50"><g><text>A to B</text></g></svg>',
+    });
     vi.mocked(openUrl).mockResolvedValue(undefined);
     vi.mocked(openFileLink).mockResolvedValue(undefined);
     vi.mocked(revealSessionWorkspaceFile).mockResolvedValue(undefined);
@@ -390,5 +410,168 @@ describe("MarkdownMessage", () => {
 
     const code = screen.getByText(longUrl, { selector: "code" });
     expect(code).toHaveClass("break-words", "[overflow-wrap:anywhere]");
+  });
+
+  it("renders valid mermaid code blocks as interactive SVG with source toggle, copy, and zoom modal", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <MarkdownMessage
+        content={"```mermaid\ngraph TD\n  A[Start] --> B[End]\n```"}
+      />,
+    );
+
+    const svgContainer = await screen.findByTestId("mermaid-diagram-svg");
+    expect(svgContainer.querySelector("svg")).toBeInTheDocument();
+    expect(mermaidMocks.initialize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        securityLevel: "strict",
+        theme: "base",
+      }),
+    );
+
+    // Toggle to source view and back to diagram view
+    await user.click(screen.getByRole("button", { name: "Show source" }));
+    expect(screen.getByTestId("mermaid-source-code")).toHaveTextContent(
+      "graph TD",
+    );
+    await user.click(screen.getByRole("button", { name: "Show diagram" }));
+    expect(screen.getByTestId("mermaid-diagram-svg")).toBeInTheDocument();
+
+    // Copy raw Mermaid source
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(writeText).toHaveBeenCalledWith("graph TD\n  A[Start] --> B[End]");
+
+    // Open zoom modal, zoom in, reset, and close with Escape
+    await user.click(screen.getByRole("button", { name: "Expand diagram" }));
+    expect(
+      screen.getByRole("dialog", { name: "Mermaid diagram preview" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("mermaid-zoom-level")).toHaveTextContent("100%");
+    const zoomCanvas = screen.getByTestId("mermaid-zoom-canvas");
+    expect(zoomCanvas).toHaveClass("origin-top", "mx-auto", "shrink-0");
+    expect(zoomCanvas).not.toHaveClass("inline-block", "justify-center");
+
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(screen.getByTestId("mermaid-zoom-level")).toHaveTextContent("125%");
+    expect(zoomCanvas).toHaveClass("origin-top-left");
+    expect(zoomCanvas).not.toHaveClass("origin-top");
+
+    await user.click(screen.getByRole("button", { name: "Reset zoom" }));
+    expect(screen.getByTestId("mermaid-zoom-level")).toHaveTextContent("100%");
+    expect(zoomCanvas).toHaveClass("origin-top");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Mermaid diagram preview" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back gracefully to raw code on invalid mermaid syntax", async () => {
+    mermaidMocks.render.mockRejectedValueOnce(new Error("Parse error on line 2"));
+
+    render(
+      <MarkdownMessage content={"```mermaid\ngraph INVALID\n  ???\n```"} />,
+    );
+
+    const errBanner = await screen.findByTestId("mermaid-error-banner");
+    expect(errBanner).toHaveTextContent("Parse error on line 2");
+    expect(screen.getByTestId("mermaid-source-code")).toHaveTextContent(
+      "graph INVALID",
+    );
+    expect(screen.queryByTestId("mermaid-diagram-svg")).not.toBeInTheDocument();
+  });
+
+  it("keeps streaming or unclosed mermaid blocks as raw code until complete", async () => {
+    const partial = "```mermaid\ngraph TD\n  A -->";
+    const { rerender } = render(
+      <MarkdownMessage content={partial} isStreaming={true} />,
+    );
+
+    expect(await screen.findByTestId("mermaid-source-code")).toHaveTextContent(
+      "graph TD",
+    );
+    expect(screen.getByText("Streaming…")).toBeInTheDocument();
+    expect(mermaidMocks.render).not.toHaveBeenCalled();
+
+    // Unclosed fence without isStreaming prop also stays in fallback mode
+    rerender(<MarkdownMessage content={partial} isStreaming={false} />);
+    expect(screen.getByTestId("mermaid-source-code")).toBeInTheDocument();
+    expect(mermaidMocks.render).not.toHaveBeenCalled();
+
+    // Once fence closes and streaming completes, diagram renders
+    rerender(
+      <MarkdownMessage
+        content={"```mermaid\ngraph TD\n  A --> B\n```"}
+        isStreaming={false}
+      />,
+    );
+    expect(await screen.findByTestId("mermaid-diagram-svg")).toBeInTheDocument();
+    expect(mermaidMocks.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-renders mermaid diagrams when Helix theme changes", async () => {
+    applyThemeToDocument({
+      ...DEFAULT_APPEARANCE,
+      colorMode: "dark",
+      darkPreset: "tron-grid",
+    });
+
+    render(<MarkdownMessage content={"```mermaid\ngraph LR\n  A --> B\n```"} />);
+    await screen.findByTestId("mermaid-diagram-svg");
+    const callsBefore = mermaidMocks.render.mock.calls.length;
+
+    applyThemeToDocument({
+      ...DEFAULT_APPEARANCE,
+      colorMode: "light",
+      lightPreset: "helix-paper",
+    });
+
+    await waitFor(() => {
+      expect(mermaidMocks.render.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+  });
+
+  it("renders inline and block LaTeX math via KaTeX without breaking currency or $skill tokens", async () => {
+    const md = [
+      "Inline math $E = mc^2$ and subscript $x_1 + x_2 = y$.",
+      "",
+      "$$",
+      "\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}",
+      "$$",
+      "",
+      "Currency: costs $100 (between $100 and $200).",
+      "",
+      "Skills: run $git-commit and $code-review.",
+    ].join("\n");
+
+    const { container } = render(<MarkdownMessage content={md} />);
+
+    const inlineNodes = await screen.findAllByTestId("katex-inline");
+    expect(inlineNodes).toHaveLength(2);
+    expect(inlineNodes[0].querySelector(".katex")).toBeInTheDocument();
+    expect(inlineNodes[1].querySelector(".katex")).toBeInTheDocument();
+    expect(inlineNodes[0]).toHaveClass("helix-math-inline");
+    expect(inlineNodes[0]).not.toHaveClass("inline-block", "overflow-x-auto");
+
+    const blockNode = await screen.findByTestId("katex-block");
+    expect(blockNode.querySelector(".katex-display")).toBeInTheDocument();
+    expect(blockNode).toHaveClass("overflow-x-auto", "overflow-y-hidden");
+
+    // Currency and $skill text remain untouched plain text
+    expect(
+      screen.getByText("Currency: costs $100 (between $100 and $200)."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Skills: run $git-commit and $code-review."),
+    ).toBeInTheDocument();
+
+    // Only the 3 real math expressions rendered KaTeX
+    expect(container.querySelectorAll(".katex").length).toBe(3);
   });
 });

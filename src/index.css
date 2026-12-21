@@ -407,3 +407,24 @@ html[data-bg-image="true"]:not([data-glass="true"]) .helix-glass-sidebar-footer 
     animation: none;
   }
 }
+
+.helix-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.helix-mermaid-zoom-canvas svg {
+  max-width: none;
+}
+
+.helix-math-block .katex-display {
+  margin: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+.helix-math-inline .katex {
+  font-size: 1em;
+}

@@ -1,4 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  isValidElement,
+  lazy,
+  memo,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -12,6 +21,15 @@ import {
 import { isLocalBackend } from "../backend";
 import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
+import { getUnclosedMermaidSource } from "../utils/mermaidRenderer";
+import {
+  extractSafeMath,
+  remarkRestoreSafeMath,
+  type ExtractedMath,
+} from "../utils/remarkSafeMath";
+import MathExpression from "./MathExpression";
+
+const LazyMermaidDiagram = lazy(() => import("./MermaidDiagram"));
 
 function CodeBlock({ children }: { children: React.ReactNode }) {
   const preRef = useRef<HTMLPreElement | null>(null);
@@ -69,6 +87,7 @@ interface MarkdownMessageProps {
   onDownloadFile?: (path: string) => void;
   onRevealFile?: (path: string) => void;
   knownFiles?: Array<{ name: string; path: string }>;
+  isStreaming?: boolean;
   className?: string;
 }
 
@@ -418,7 +437,15 @@ function LocalMarkdownImage({
   );
 }
 
-const REMARK_PLUGINS = [remarkGfm];
+function extractCodeText(node: React.ReactNode): string {
+  if (typeof node === "string") return node;
+  if (typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractCodeText).join("");
+  if (isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractCodeText(node.props.children);
+  }
+  return "";
+}
 
 function createMarkdownComponents(
   onOpenFileRef: React.RefObject<
@@ -434,8 +461,40 @@ function createMarkdownComponents(
   onImageContextMenuRef: React.RefObject<
     ((e: React.MouseEvent, imageSrc: string, localPath?: string) => void) | undefined
   >,
+  isStreamingRef: React.RefObject<boolean>,
+  unclosedMermaidSourceRef: React.RefObject<string | null>,
 ): Components {
   return {
+  div: ({ children, ...rest }) => {
+    const attrs = rest as Record<string, unknown>;
+    if (
+      attrs["data-helix-math"] === "block" &&
+      typeof attrs["data-math-source"] === "string"
+    ) {
+      return (
+        <MathExpression
+          source={attrs["data-math-source"]}
+          displayMode={true}
+        />
+      );
+    }
+    return <div {...rest}>{children}</div>;
+  },
+  span: ({ children, ...rest }) => {
+    const attrs = rest as Record<string, unknown>;
+    if (
+      attrs["data-helix-math"] === "inline" &&
+      typeof attrs["data-math-source"] === "string"
+    ) {
+      return (
+        <MathExpression
+          source={attrs["data-math-source"]}
+          displayMode={false}
+        />
+      );
+    }
+    return <span {...rest}>{children}</span>;
+  },
   img: ({ src, alt }) => (
     <LocalMarkdownImage
       src={src}
@@ -558,7 +617,27 @@ function createMarkdownComponents(
       </a>
     );
   },
-  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  pre: ({ children }) => {
+    if (isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
+      const cls = children.props.className ?? "";
+      if (/\blanguage-mermaid\b/i.test(cls)) {
+        const rawCode = extractCodeText(children.props.children).replace(/\n$/, "");
+        const unclosed = unclosedMermaidSourceRef.current;
+        const isIncomplete =
+          unclosed !== null && unclosed === rawCode.trim();
+        return (
+          <Suspense fallback={<CodeBlock>{children}</CodeBlock>}>
+            <LazyMermaidDiagram
+              code={rawCode}
+              isStreaming={isStreamingRef.current}
+              isIncomplete={isIncomplete}
+            />
+          </Suspense>
+        );
+      }
+    }
+    return <CodeBlock>{children}</CodeBlock>;
+  },
   code: ({ className, children }) => {
     const isBlock = Boolean(className?.includes("language-"));
     if (isBlock) {
@@ -636,6 +715,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
   onDownloadFile,
   onRevealFile,
   knownFiles,
+  isStreaming = false,
   className,
 }: MarkdownMessageProps) {
   const [fileLinkMenu, setFileLinkMenu] = useState<{
@@ -703,6 +783,16 @@ const MarkdownMessage = memo(function MarkdownMessage({
 
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
+  const unclosedMermaidSourceRef = useRef<string | null>(null);
+  unclosedMermaidSourceRef.current = getUnclosedMermaidSource(content);
+  const mathExpressionsRef = useRef<Map<string, ExtractedMath>>(new Map());
+
+  const remarkPlugins = useMemo(
+    () => [remarkGfm, remarkRestoreSafeMath(mathExpressionsRef)],
+    [],
+  );
 
   const components = useMemo(
     () =>
@@ -712,12 +802,18 @@ const MarkdownMessage = memo(function MarkdownMessage({
         onFileContextMenuRef,
         sessionIdRef,
         onImageContextMenuRef,
+        isStreamingRef,
+        unclosedMermaidSourceRef,
       ),
     [],
   );
   const processedContent = useMemo(() => {
     const cleaned = stripHtmlCommentsOutsideCode(content);
-    return onOpenFile ? linkifyFileAndLineReferences(cleaned) : cleaned;
+    const { text: mathProtected, expressions } = extractSafeMath(cleaned);
+    mathExpressionsRef.current = expressions;
+    return onOpenFile
+      ? linkifyFileAndLineReferences(mathProtected)
+      : mathProtected;
   }, [content, Boolean(onOpenFile)]);
   const canDownload = Boolean(onDownloadFile || sessionId);
 
@@ -730,7 +826,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
       }
     >
       <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={remarkPlugins}
         urlTransform={allowSafeAndFileUrls}
         components={components}
       >

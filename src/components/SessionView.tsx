@@ -6808,6 +6808,7 @@ export default function SessionView({
                             sessionId={session.id}
                             onOpenFile={openWorkspaceFile}
                             knownFiles={teamworkArtifacts}
+                            isStreaming={isLoading && msg.id.startsWith("streaming-")}
                           />
                         </div>
                       </details>
@@ -6818,6 +6819,7 @@ export default function SessionView({
                       sessionId={session.id}
                       onOpenFile={openWorkspaceFile}
                       knownFiles={teamworkArtifacts}
+                      isStreaming={isLoading && msg.id.startsWith("streaming-")}
                     />
                   )}
                   <div className="mt-2 pt-1.5 border-t border-border/40 flex items-center justify-between gap-2">
