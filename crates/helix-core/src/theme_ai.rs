@@ -114,7 +114,7 @@ fn clamp_rounded(val: f64, min: f64, max: f64, fallback: f64) -> f64 {
 pub fn sanitize_glass_settings(glass: CustomThemeGlass) -> CustomThemeGlass {
     CustomThemeGlass {
         enabled: glass.enabled,
-        surface_opacity: clamp_rounded(glass.surface_opacity, 0.25, 1.0, default_surface_opacity()),
+        surface_opacity: clamp_rounded(glass.surface_opacity, 0.10, 1.0, default_surface_opacity()),
         popover_opacity: clamp_rounded(glass.popover_opacity, 0.30, 1.0, default_popover_opacity()),
         blur_px: glass.blur_px.min(32),
         border_opacity: clamp_rounded(glass.border_opacity, 0.05, 1.0, default_border_opacity()),
@@ -157,6 +157,93 @@ fn parse_glass_from_json(value: &Value) -> Option<CustomThemeGlass> {
     }))
 }
 
+fn default_bg_opacity() -> f64 {
+    0.35
+}
+fn default_bg_blur_px() -> u8 {
+    0
+}
+fn default_bg_fit() -> String {
+    "cover".to_string()
+}
+fn default_bg_position() -> String {
+    "center".to_string()
+}
+
+pub const MAX_BACKGROUND_ASSET_ID_LEN: usize = 128;
+pub const MAX_BACKGROUND_FILE_NAME_LEN: usize = 128;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomThemeBackgroundImage {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default = "default_bg_opacity")]
+    pub opacity: f64,
+    #[serde(default = "default_bg_blur_px")]
+    pub blur_px: u8,
+    #[serde(default = "default_bg_fit")]
+    pub fit: String,
+    #[serde(default = "default_bg_position")]
+    pub position: String,
+}
+
+pub fn sanitize_background_asset_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_BACKGROUND_ASSET_ID_LEN {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn sanitize_background_file_name(raw: Option<&str>) -> Option<String> {
+    let single_line = raw?.replace(['\r', '\n'], " ");
+    let trimmed = single_line.trim();
+    let clamped: String = trimmed.chars().take(MAX_BACKGROUND_FILE_NAME_LEN).collect();
+    let final_name = clamped.trim();
+    if final_name.is_empty() {
+        None
+    } else {
+        Some(final_name.to_string())
+    }
+}
+
+pub fn sanitize_background_image(bg: CustomThemeBackgroundImage) -> Option<CustomThemeBackgroundImage> {
+    let asset_id = sanitize_background_asset_id(bg.asset_id.as_deref());
+    let file_name = sanitize_background_file_name(bg.file_name.as_deref());
+    if asset_id.is_none() {
+        return None;
+    }
+    let fit = match bg.fit.trim().to_ascii_lowercase().as_str() {
+        "cover" | "contain" | "fill" => bg.fit.trim().to_ascii_lowercase(),
+        _ => default_bg_fit(),
+    };
+    let position = match bg.position.trim().to_ascii_lowercase().as_str() {
+        "center" | "top" | "bottom" | "left" | "right" => bg.position.trim().to_ascii_lowercase(),
+        _ => default_bg_position(),
+    };
+    Some(CustomThemeBackgroundImage {
+        enabled: bg.enabled,
+        asset_id,
+        file_name,
+        opacity: clamp_rounded(bg.opacity, 0.05, 1.0, default_bg_opacity()),
+        blur_px: bg.blur_px.min(24),
+        fit,
+        position,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomThemeRecord {
@@ -168,6 +255,8 @@ pub struct CustomThemeRecord {
     pub overrides: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glass: Option<CustomThemeGlass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image: Option<CustomThemeBackgroundImage>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -402,6 +491,7 @@ pub fn sanitize_custom_themes(themes: Vec<CustomThemeRecord>) -> Vec<CustomTheme
             base_preset_id,
             overrides: clean_overrides,
             glass: theme.glass.map(sanitize_glass_settings),
+            background_image: theme.background_image.and_then(sanitize_background_image),
             created_at,
             updated_at,
         });
@@ -419,6 +509,16 @@ pub async fn get_custom_themes(db: &Db) -> Vec<CustomThemeRecord> {
         Ok(StoredCustomThemesPayload::Envelope { themes }) => sanitize_custom_themes(themes),
         Err(_) => Vec::new(),
     }
+}
+
+/// Collect all attachment asset IDs referenced by saved custom theme background images
+/// so attachment cleanup/sweeps never delete active theme wallpapers.
+pub async fn referenced_theme_background_asset_ids(db: &Db) -> HashSet<String> {
+    get_custom_themes(db)
+        .await
+        .into_iter()
+        .filter_map(|t| t.background_image.and_then(|bg| bg.asset_id))
+        .collect()
 }
 
 pub async fn save_custom_themes(

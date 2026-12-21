@@ -77,6 +77,15 @@ async fn custom_themes_rpc_get_and_save_round_trip() {
                     "primary": "135 100% 50%",
                     "unknown": "#ff00ff"
                 },
+                "backgroundImage": {
+                    "enabled": true,
+                    "assetId": "bg-asset-001",
+                    "fileName": "suit.png",
+                    "opacity": 0.45,
+                    "blurPx": 4,
+                    "fit": "cover",
+                    "position": "center"
+                },
                 "createdAt": "2026-01-01T00:00:00Z",
                 "updatedAt": "2026-01-01T00:00:00Z"
             }
@@ -90,6 +99,11 @@ async fn custom_themes_rpc_get_and_save_round_trip() {
     assert_eq!(arr[0]["name"], "Matrix Terminal");
     assert_eq!(arr[0]["overrides"]["primary"], "135 100% 50%");
     assert!(arr[0]["overrides"].get("unknown").is_none());
+    assert_eq!(arr[0]["backgroundImage"]["enabled"], true);
+    assert_eq!(arr[0]["backgroundImage"]["assetId"], "bg-asset-001");
+    assert_eq!(arr[0]["backgroundImage"]["fileName"], "suit.png");
+    assert_eq!(arr[0]["backgroundImage"]["opacity"], 0.45);
+    assert_eq!(arr[0]["backgroundImage"]["blurPx"], 4);
 
     let reloaded = rpc(&client, &base_url, &token, "get_custom_themes", json!({})).await;
     assert_eq!(reloaded, saved);

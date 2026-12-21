@@ -691,7 +691,7 @@ export default function SessionTabBar({
     <>
       <header
         ref={headerRef}
-        className="h-10 md:h-9 bg-muted/25 flex items-stretch min-w-0 shrink-0 select-none"
+        className="h-10 md:h-9 bg-muted/25 helix-glass-tab-bar flex items-stretch min-w-0 shrink-0 select-none"
       >
         {canScrollLeft && (
           <button
@@ -842,7 +842,7 @@ export default function SessionTabBar({
                     ? "gap-2 pl-3 pr-2 md:gap-1 md:px-1.5"
                     : "gap-2 pl-3 pr-2",
                   isFocused
-                    ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
+                    ? "bg-background helix-glass-tab-active text-foreground font-medium border-t-primary border-b-transparent z-10"
                     : isVisibleInPane
                       ? "bg-background/55 text-foreground/90 hover:text-foreground hover:bg-background/75 border-t-primary/45 border-b-border"
                       : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
@@ -1002,7 +1002,7 @@ export default function SessionTabBar({
                     ? "gap-1.5 pl-2.5 pr-1.5"
                     : "gap-2 pl-3 pr-2",
                   isFocused
-                    ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
+                    ? "bg-background helix-glass-tab-active text-foreground font-medium border-t-primary border-b-transparent z-10"
                     : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
                 )}
               >
@@ -1093,7 +1093,7 @@ export default function SessionTabBar({
                     ? "gap-1.5 pl-2.5 pr-1.5"
                     : "gap-2 pl-3 pr-2",
                   isFocused
-                    ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
+                    ? "bg-background helix-glass-tab-active text-foreground font-medium border-t-primary border-b-transparent z-10"
                     : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
                 )}
               >

@@ -581,6 +581,9 @@ pub async fn cleanup_attachments_protected_with_grace(
 ) -> Result<AttachmentCleanupStats, String> {
     let mut stats = AttachmentCleanupStats::default();
 
+    let protected_theme_asset_ids =
+        crate::theme_ai::referenced_theme_background_asset_ids(db).await;
+
     // 1. Prune dangling rows whose owning session or message no longer exists.
     let res = query(
         "DELETE FROM attachments
@@ -592,16 +595,28 @@ pub async fn cleanup_attachments_protected_with_grace(
     .map_err(|e| e.to_string())?;
     stats.removed_db_rows += res.rows_affected();
 
-    // 2. Delete unattached staged uploads older than 24 hours.
+    // 2. Delete unattached staged uploads older than 24 hours, skipping theme background assets.
     let stale_cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
-    let res = query("DELETE FROM attachments WHERE message_id IS NULL AND datetime(created_at) < datetime(?)")
-        .bind(&stale_cutoff)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    stats.removed_db_rows += res.rows_affected();
+    let stale_rows: Vec<(String,)> = query_as(
+        "SELECT id FROM attachments WHERE message_id IS NULL AND datetime(created_at) < datetime(?)",
+    )
+    .bind(&stale_cutoff)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (att_id,) in stale_rows {
+        if protected_theme_asset_ids.contains(&att_id) {
+            continue;
+        }
+        let res = query("DELETE FROM attachments WHERE id = ?")
+            .bind(&att_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        stats.removed_db_rows += res.rows_affected();
+    }
 
-    // 3. Optionally remove attachments older than `max_age_days`, skipping protected active sessions.
+    // 3. Optionally remove attachments older than `max_age_days`, skipping protected active sessions and theme assets.
     if let Some(days) = max_age_days {
         let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
         let rows: Vec<(String, Option<String>)> = query_as(
@@ -613,6 +628,9 @@ pub async fn cleanup_attachments_protected_with_grace(
         .map_err(|e| e.to_string())?;
 
         for (att_id, session_id) in rows {
+            if protected_theme_asset_ids.contains(&att_id) {
+                continue;
+            }
             if let Some(ref sid) = session_id {
                 if protected_session_ids.contains(sid) {
                     continue;
@@ -673,6 +691,9 @@ pub async fn preview_cleanup_attachments_with_grace(
     let mut stats = AttachmentCleanupStats::default();
     let mut removed_ids: HashSet<String> = HashSet::new();
 
+    let protected_theme_asset_ids =
+        crate::theme_ai::referenced_theme_background_asset_ids(db).await;
+
     // 1. Dangling rows whose owning session or message no longer exists.
     let dangling: Vec<(String,)> = query_as(
         "SELECT id FROM attachments
@@ -686,7 +707,7 @@ pub async fn preview_cleanup_attachments_with_grace(
         removed_ids.insert(id);
     }
 
-    // 2. Stale unattached uploads older than 24h.
+    // 2. Stale unattached uploads older than 24h, skipping theme background assets.
     let stale_cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
     let stale: Vec<(String,)> = query_as(
         "SELECT id FROM attachments WHERE message_id IS NULL AND datetime(created_at) < datetime(?)",
@@ -696,10 +717,13 @@ pub async fn preview_cleanup_attachments_with_grace(
     .await
     .map_err(|e| e.to_string())?;
     for (id,) in stale {
+        if protected_theme_asset_ids.contains(&id) {
+            continue;
+        }
         removed_ids.insert(id);
     }
 
-    // 3. Age-based deletions, excluding protected active sessions.
+    // 3. Age-based deletions, excluding protected active sessions and theme background assets.
     if let Some(days) = max_age_days {
         let cutoff = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
         let old_rows: Vec<(String, Option<String>)> = query_as(
@@ -710,6 +734,9 @@ pub async fn preview_cleanup_attachments_with_grace(
         .await
         .map_err(|e| e.to_string())?;
         for (id, session_id) in old_rows {
+            if protected_theme_asset_ids.contains(&id) {
+                continue;
+            }
             if let Some(ref sid) = session_id {
                 if protected_session_ids.contains(sid) {
                     continue;

@@ -15,10 +15,18 @@ import type { AgentConnection, GeneratedCustomTheme } from "../types";
 
 const mockListAgentConnections = vi.fn<() => Promise<AgentConnection[]>>();
 const mockGenerateCustomTheme = vi.fn();
+const mockUploadAttachmentFile = vi.fn();
+const mockFetchRemoteAttachmentBlob = vi.fn();
+const mockGetAttachmentData = vi.fn();
 
 vi.mock("../api", () => ({
   listAgentConnections: () => mockListAgentConnections(),
   generateCustomTheme: (input: unknown) => mockGenerateCustomTheme(input),
+  uploadAttachmentFile: (file: File) => mockUploadAttachmentFile(file),
+  fetchRemoteAttachmentBlob: (id: string, variant?: string) =>
+    mockFetchRemoteAttachmentBlob(id, variant),
+  getAttachmentData: (id: string, variant?: string) =>
+    mockGetAttachmentData(id, variant),
 }));
 
 const SAMPLE_AGENTS: AgentConnection[] = [
@@ -460,5 +468,108 @@ describe("CustomThemeEditorModal AI Theme Generator", () => {
       );
     });
     expect(rootStyleProperty("--primary")).toBe("280 90% 60%");
+  });
+
+  it("uploads, previews, adjusts, and saves an asset-backed background image", async () => {
+    const user = userEvent.setup();
+    mockUploadAttachmentFile.mockResolvedValue({
+      id: "asset-ironman-99",
+      kind: "image",
+      mimeType: "image/png",
+      name: "iron-man.png",
+      size: 1024,
+    });
+    mockGetAttachmentData.mockResolvedValue({
+      id: "asset-ironman-99",
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      mimeType: "image/png",
+      name: "iron-man.png",
+      size: 1024,
+      variant: "full",
+    });
+
+    const { onSave } = renderModal();
+    const fileInput = screen.getByLabelText(
+      "Upload background image file",
+    ) as HTMLInputElement;
+    const file = new File(["fake-png"], "iron-man.png", { type: "image/png" });
+
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(mockUploadAttachmentFile).toHaveBeenCalledWith(file);
+    });
+
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-bg-image")).toBe(
+        "true",
+      );
+    });
+    expect(screen.getByText("iron-man.png")).toBeInTheDocument();
+
+    // Adjust opacity and blur sliders
+    fireEvent.change(screen.getByLabelText("Background image opacity"), {
+      target: { value: "55" },
+    });
+    fireEvent.change(screen.getByLabelText("Background image blur"), {
+      target: { value: "6" },
+    });
+    await user.click(screen.getByRole("radio", { name: /^contain$/i }));
+    await user.click(screen.getByRole("radio", { name: /^top$/i }));
+
+    expect(rootStyleProperty("--bg-image-opacity")).toBe("0.55");
+    expect(rootStyleProperty("--bg-image-blur")).toBe("6px");
+    expect(rootStyleProperty("--bg-image-size")).toBe("contain");
+    expect(rootStyleProperty("--bg-image-position")).toBe("top");
+
+    // Save and verify backgroundImage payload
+    await user.click(screen.getByRole("button", { name: /save & apply/i }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const saved = onSave.mock.calls[0][0];
+    expect(saved.backgroundImage).toEqual({
+      enabled: true,
+      assetId: "asset-ironman-99",
+      fileName: "iron-man.png",
+      opacity: 0.55,
+      blurPx: 6,
+      fit: "contain",
+      position: "top",
+    });
+  });
+
+  it("reverts background image preview on cancel without leaking", async () => {
+    const user = userEvent.setup();
+    mockUploadAttachmentFile.mockResolvedValue({
+      id: "asset-cancel-1",
+      kind: "image",
+      mimeType: "image/jpeg",
+      name: "cancel.jpg",
+      size: 512,
+    });
+    mockGetAttachmentData.mockResolvedValue({
+      id: "asset-cancel-1",
+      dataUrl: "data:image/jpeg;base64,/9j/4AAQ=",
+      mimeType: "image/jpeg",
+      name: "cancel.jpg",
+      size: 512,
+      variant: "full",
+    });
+
+    const { unmount } = renderModal();
+    const fileInput = screen.getByLabelText("Upload background image file");
+    const file = new File(["fake-jpg"], "cancel.jpg", { type: "image/jpeg" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-bg-image")).toBe(
+        "true",
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+    unmount();
+
+    expect(document.documentElement.getAttribute("data-bg-image")).toBeNull();
+    expect(rootStyleProperty("--bg-image-url")).toBe("none");
   });
 });

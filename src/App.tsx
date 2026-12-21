@@ -76,6 +76,7 @@ import {
 import {
   DEFAULT_APPEARANCE,
   applyThemeToDocument,
+  getLastResolvedTheme,
   loadAppearance,
   loadCustomThemes,
   resetAppearance,
@@ -85,11 +86,13 @@ import {
   saveAppearance,
   saveCustomThemesToStorage,
   subscribeToSystemTheme,
+  subscribeToThemeChanges,
   systemPrefersDark,
   type AppearanceSettings,
   type CustomTheme,
   type CustomThemeId,
 } from "./themes";
+import { syncDocumentBackgroundImage } from "./themeBackground";
 import { cn } from "./lib/utils";
 import { useAnimatedPresence } from "./utils/useAnimatedPresence";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
@@ -584,6 +587,24 @@ function App() {
     });
     saveAppearance(appearance);
   }, [appearance, systemPrefersDarkState, customThemes]);
+
+  // Keep the document background image in sync for both committed themes and
+  // live previews in CustomThemeEditorModal across local and remote backends.
+  useEffect(() => {
+    const syncCurrent = () => {
+      if (needsWebPairing) {
+        syncDocumentBackgroundImage(undefined, activeBackendId);
+        return;
+      }
+      const resolved = getLastResolvedTheme();
+      syncDocumentBackgroundImage(
+        resolved?.preset.backgroundImage,
+        activeBackendId,
+      );
+    };
+    syncCurrent();
+    return subscribeToThemeChanges(syncCurrent);
+  }, [activeBackendId, needsWebPairing]);
 
   const reloadCustomThemes = useCallback(async (): Promise<CustomTheme[]> => {
     if (needsWebPairing) return loadCustomThemes();
@@ -3022,7 +3043,7 @@ function App() {
             >
               <div
                 className={cn(
-                  "relative z-10 h-full max-w-[85vw] bg-background shadow-2xl will-change-transform transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  "relative z-10 h-full max-w-[85vw] bg-background helix-glass-sidebar shadow-2xl will-change-transform transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
                   sidebarPresence.isVisible
                     ? "translate-x-0"
                     : "-translate-x-full",

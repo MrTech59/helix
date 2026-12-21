@@ -1,11 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
+use helix_core::attachments::{
+    cleanup_attachments_with_grace, get_attachment, preview_cleanup_attachments_with_grace,
+    save_attachment, AttachmentStore,
+};
 use helix_core::db::init_memory_db;
 use helix_core::service;
 use helix_core::theme_ai::{
-    get_custom_themes, normalize_token_color, save_custom_themes, CustomThemeGlass,
-    CustomThemeRecord, CUSTOM_THEMES_APP_SETTING_KEY, MAX_CUSTOM_THEMES,
-    MAX_CUSTOM_THEME_NAME_LEN,
+    get_custom_themes, normalize_token_color, referenced_theme_background_asset_ids,
+    save_custom_themes, CustomThemeBackgroundImage, CustomThemeGlass, CustomThemeRecord,
+    CUSTOM_THEMES_APP_SETTING_KEY, MAX_CUSTOM_THEMES, MAX_CUSTOM_THEME_NAME_LEN,
 };
 
 fn sample_theme(id: &str, name: &str, polarity: &str, base: &str) -> CustomThemeRecord {
@@ -19,6 +24,7 @@ fn sample_theme(id: &str, name: &str, polarity: &str, base: &str) -> CustomTheme
         base_preset_id: base.to_string(),
         overrides,
         glass: None,
+        background_image: None,
         created_at: "2026-01-01T00:00:00Z".to_string(),
         updated_at: "2026-01-01T00:00:00Z".to_string(),
     }
@@ -62,6 +68,7 @@ async fn save_custom_themes_sanitizes_invalid_entries_and_normalizes_colors() {
         base_preset_id: "does-not-exist".to_string(),
         overrides,
         glass: None,
+        background_image: None,
         created_at: "".to_string(),
         updated_at: "".to_string(),
     };
@@ -158,7 +165,7 @@ async fn save_custom_themes_persists_and_clamps_glass_settings() {
     let mut frosted = sample_theme("custom-glass01", "Frosted Cyber", "dark", "helix-oled");
     frosted.glass = Some(CustomThemeGlass {
         enabled: true,
-        surface_opacity: 0.05, // should clamp to 0.25
+        surface_opacity: 0.05, // should clamp to 0.10
         popover_opacity: 1.5,  // should clamp to 1.0
         blur_px: 80,           // should clamp to 32
         border_opacity: 0.35,
@@ -171,7 +178,7 @@ async fn save_custom_themes_persists_and_clamps_glass_settings() {
     assert_eq!(saved.len(), 1);
     let glass = saved[0].glass.as_ref().expect("glass settings preserved");
     assert!(glass.enabled);
-    assert_eq!(glass.surface_opacity, 0.25);
+    assert_eq!(glass.surface_opacity, 0.10);
     assert_eq!(glass.popover_opacity, 1.0);
     assert_eq!(glass.blur_px, 32);
     assert_eq!(glass.border_opacity, 0.35);
@@ -179,4 +186,144 @@ async fn save_custom_themes_persists_and_clamps_glass_settings() {
 
     let reloaded = get_custom_themes(&db).await;
     assert_eq!(reloaded[0].glass, saved[0].glass);
+}
+
+#[tokio::test]
+async fn save_custom_themes_persists_and_sanitizes_background_image() {
+    let db = init_memory_db().await.expect("init memory db");
+
+    let mut iron_man = sample_theme("custom-ironman1", "Iron Man HUD", "dark", "helix-oled");
+    iron_man.background_image = Some(CustomThemeBackgroundImage {
+        enabled: true,
+        asset_id: Some("  asset-uuid-1234  ".to_string()),
+        file_name: Some("  iron-man-suit.png\n ".to_string()),
+        opacity: 1.8, // clamps to 1.0
+        blur_px: 99,  // clamps to 24
+        fit: "invalid-fit".to_string(),
+        position: "TOP".to_string(),
+    });
+
+    let mut invalid_bg = sample_theme("custom-badbg01", "Bad BG", "dark", "nord");
+    invalid_bg.background_image = Some(CustomThemeBackgroundImage {
+        enabled: true,
+        asset_id: Some("../etc/passwd".to_string()),
+        file_name: Some("bad.png".to_string()),
+        opacity: 0.5,
+        blur_px: 4,
+        fit: "cover".to_string(),
+        position: "center".to_string(),
+    });
+
+    let saved = save_custom_themes(&db, vec![iron_man, invalid_bg])
+        .await
+        .expect("save themes with background");
+    assert_eq!(saved.len(), 2);
+
+    let bg = saved[0]
+        .background_image
+        .as_ref()
+        .expect("valid background image preserved");
+    assert!(bg.enabled);
+    assert_eq!(bg.asset_id.as_deref(), Some("asset-uuid-1234"));
+    assert_eq!(bg.file_name.as_deref(), Some("iron-man-suit.png"));
+    assert_eq!(bg.opacity, 1.0);
+    assert_eq!(bg.blur_px, 24);
+    assert_eq!(bg.fit, "cover");
+    assert_eq!(bg.position, "top");
+
+    // Invalid asset_id causes background_image to be stripped cleanly
+    assert!(saved[1].background_image.is_none());
+
+    let reloaded = get_custom_themes(&db).await;
+    assert_eq!(reloaded[0].background_image, saved[0].background_image);
+
+    let referenced = referenced_theme_background_asset_ids(&db).await;
+    assert_eq!(referenced, HashSet::from(["asset-uuid-1234".to_string()]));
+}
+
+#[tokio::test]
+async fn attachment_cleanup_protects_theme_background_assets_until_unreferenced() {
+    let db = init_memory_db().await.expect("init memory db");
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-theme-bg-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let store = AttachmentStore::new(tmp_dir.clone());
+
+    let wallpaper_bytes = b"\x89PNG\r\n\x1a\nfake-wallpaper-bytes";
+    let stored = save_attachment(
+        &db,
+        &store,
+        None,
+        None,
+        wallpaper_bytes,
+        "image/png",
+        Some("iron-man.png"),
+        Some("image"),
+    )
+    .await
+    .expect("save wallpaper attachment");
+
+    // Backdate created_at by 10 days so both stale-unattached (24h) and age-based cleanup would target it.
+    sqlx::query("UPDATE attachments SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?")
+        .bind(&stored.id)
+        .execute(&db)
+        .await
+        .expect("backdate attachment");
+
+    let mut theme = sample_theme("custom-ironman2", "Iron Man", "dark", "helix-oled");
+    theme.background_image = Some(CustomThemeBackgroundImage {
+        enabled: true,
+        asset_id: Some(stored.id.clone()),
+        file_name: Some("iron-man.png".to_string()),
+        opacity: 0.4,
+        blur_px: 2,
+        fit: "cover".to_string(),
+        position: "center".to_string(),
+    });
+    save_custom_themes(&db, vec![theme])
+        .await
+        .expect("save custom theme referencing wallpaper");
+
+    // Dry-run preview and actual cleanup (even with max_age_days = 1) must NOT remove the wallpaper.
+    let preview = preview_cleanup_attachments_with_grace(
+        &db,
+        &store,
+        Some(1),
+        Duration::ZERO,
+        &HashSet::new(),
+    )
+    .await
+    .expect("preview cleanup");
+    assert_eq!(preview.removed_db_rows, 0);
+
+    let cleanup = cleanup_attachments_with_grace(&db, &store, Some(1), Duration::ZERO)
+        .await
+        .expect("run cleanup");
+    assert_eq!(cleanup.removed_db_rows, 0);
+    assert!(
+        get_attachment(&db, &stored.id)
+            .await
+            .expect("query attachment")
+            .is_some(),
+        "referenced theme wallpaper must survive cleanup"
+    );
+
+    // Once the theme no longer references the asset, cleanup reclaims it.
+    save_custom_themes(&db, vec![])
+        .await
+        .expect("clear custom themes");
+    let cleanup_after = cleanup_attachments_with_grace(&db, &store, Some(1), Duration::ZERO)
+        .await
+        .expect("run cleanup after unreferencing");
+    assert_eq!(cleanup_after.removed_db_rows, 1);
+    assert!(
+        get_attachment(&db, &stored.id)
+            .await
+            .expect("query attachment")
+            .is_none(),
+        "unreferenced theme wallpaper should be reclaimed"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

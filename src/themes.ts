@@ -44,15 +44,64 @@ export interface CustomTheme {
   overrides: Partial<ThemeTokens>;
   /** Optional in-app glassmorphism settings (translucent surfaces, backdrop blur, ambient glow). */
   glass?: ThemeGlassSettings;
+  /** Optional asset-backed workspace background image settings. */
+  backgroundImage?: ThemeBackgroundImage;
   /** ISO-8601 timestamps. */
   createdAt: string;
   updatedAt: string;
 }
 
+export type BackgroundImageFit = "cover" | "contain" | "fill";
+export type BackgroundImagePosition =
+  | "center"
+  | "top"
+  | "bottom"
+  | "left"
+  | "right";
+
+export interface ThemeBackgroundImage {
+  /** Master toggle so users can temporarily disable the image without removing it. */
+  enabled: boolean;
+  /** Backend attachment asset UUID returned by uploadAttachmentFile. */
+  assetId?: string;
+  /** Optional original filename for display in the editor UI. */
+  fileName?: string;
+  /** Image visibility opacity over --background (0.05 .. 1.0). */
+  opacity: number;
+  /** Image blur radius in pixels (0 .. 24). */
+  blurPx: number;
+  /** CSS background sizing mode. */
+  fit: BackgroundImageFit;
+  /** CSS background alignment position. */
+  position: BackgroundImagePosition;
+}
+
+export const DEFAULT_BACKGROUND_IMAGE: ThemeBackgroundImage = {
+  enabled: false,
+  opacity: 0.35,
+  blurPx: 0,
+  fit: "cover",
+  position: "center",
+};
+
+export const BACKGROUND_IMAGE_FITS: readonly BackgroundImageFit[] = [
+  "cover",
+  "contain",
+  "fill",
+];
+
+export const BACKGROUND_IMAGE_POSITIONS: readonly BackgroundImagePosition[] = [
+  "center",
+  "top",
+  "bottom",
+  "left",
+  "right",
+];
+
 export interface ThemeGlassSettings {
   /** Master toggle for in-app glassmorphism effects. */
   enabled: boolean;
-  /** Surface opacity for cards, sidebars, and panels (0.25 .. 1.0). */
+  /** Surface opacity for cards, sidebars, and panels (0.10 .. 1.0). */
   surfaceOpacity: number;
   /** Surface opacity for modals, popovers, and dialogs (0.30 .. 1.0). */
   popoverOpacity: number;
@@ -156,6 +205,7 @@ export interface ThemePreset {
   shikiTheme: string;
   tokens: ThemeTokens;
   glass?: ThemeGlassSettings;
+  backgroundImage?: ThemeBackgroundImage;
 }
 
 const DARK_DESTRUCTIVE = "0 72% 51%";
@@ -856,7 +906,7 @@ export function sanitizeGlassSettings(raw: unknown): ThemeGlassSettings | undefi
     enabled,
     surfaceOpacity: clampNumber(
       record.surfaceOpacity,
-      0.25,
+      0.1,
       1,
       DEFAULT_GLASS_SETTINGS.surfaceOpacity,
     ),
@@ -881,6 +931,58 @@ export function sanitizeGlassSettings(raw: unknown): ThemeGlassSettings | undefi
       1,
       DEFAULT_GLASS_SETTINGS.ambientGlow,
     ),
+  };
+}
+
+export function sanitizeBackgroundAssetId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  return /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : undefined;
+}
+
+export function sanitizeBackgroundFileName(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/[\r\n]+/g, " ").trim().slice(0, 128).trim();
+  return cleaned || undefined;
+}
+
+export function sanitizeBackgroundImage(
+  raw: unknown,
+): ThemeBackgroundImage | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const assetId = sanitizeBackgroundAssetId(record.assetId);
+  if (!assetId) return undefined;
+  const fileName = sanitizeBackgroundFileName(record.fileName);
+  const enabled = typeof record.enabled === "boolean" ? record.enabled : false;
+  const fit = pickEnum(
+    typeof record.fit === "string" ? record.fit.trim().toLowerCase() : "",
+    BACKGROUND_IMAGE_FITS,
+    DEFAULT_BACKGROUND_IMAGE.fit,
+  );
+  const position = pickEnum(
+    typeof record.position === "string"
+      ? record.position.trim().toLowerCase()
+      : "",
+    BACKGROUND_IMAGE_POSITIONS,
+    DEFAULT_BACKGROUND_IMAGE.position,
+  );
+  return {
+    enabled,
+    assetId,
+    ...(fileName ? { fileName } : {}),
+    opacity: clampNumber(
+      record.opacity,
+      0.05,
+      1,
+      DEFAULT_BACKGROUND_IMAGE.opacity,
+    ),
+    blurPx: Math.round(
+      clampNumber(record.blurPx, 0, 24, DEFAULT_BACKGROUND_IMAGE.blurPx),
+    ),
+    fit,
+    position,
   };
 }
 
@@ -909,6 +1011,7 @@ export function sanitizeCustomTheme(raw: unknown): CustomTheme | null {
       ? record.updatedAt.trim()
       : createdAt;
   const glass = sanitizeGlassSettings(record.glass);
+  const backgroundImage = sanitizeBackgroundImage(record.backgroundImage);
 
   return {
     id: record.id,
@@ -917,6 +1020,7 @@ export function sanitizeCustomTheme(raw: unknown): CustomTheme | null {
     basePresetId,
     overrides: sanitizeTokenOverrides(record.overrides),
     ...(glass ? { glass } : {}),
+    ...(backgroundImage ? { backgroundImage } : {}),
     createdAt,
     updatedAt,
   };
@@ -984,6 +1088,7 @@ export function duplicateCustomTheme(source: CustomTheme): CustomTheme {
       : baseName;
   const copyName = sanitizeCustomThemeName(`${trimmedBase}${suffix}`);
   const glass = sanitizeGlassSettings(source.glass);
+  const backgroundImage = sanitizeBackgroundImage(source.backgroundImage);
   return {
     id: generateCustomThemeId(),
     name: copyName,
@@ -993,6 +1098,7 @@ export function duplicateCustomTheme(source: CustomTheme): CustomTheme {
       : defaultPresetForPolarity(source.polarity),
     overrides: sanitizeTokenOverrides(source.overrides),
     ...(glass ? { glass } : {}),
+    ...(backgroundImage ? { backgroundImage } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -1023,6 +1129,7 @@ export function resolveCustomThemeAsPreset(custom: CustomTheme): ThemePreset {
         : "github-light-default";
 
   const glass = sanitizeGlassSettings(custom.glass);
+  const backgroundImage = sanitizeBackgroundImage(custom.backgroundImage);
 
   return {
     id: custom.id,
@@ -1033,6 +1140,7 @@ export function resolveCustomThemeAsPreset(custom: CustomTheme): ThemePreset {
     shikiTheme,
     tokens: resolvedTokens,
     ...(glass ? { glass } : {}),
+    ...(backgroundImage ? { backgroundImage } : {}),
   };
 }
 
@@ -1325,6 +1433,29 @@ export function getActiveShikiTheme(): string {
   return lastResolved?.preset.shikiTheme ?? "github-dark-default";
 }
 
+/** Most recently applied theme (committed or live preview). */
+export function getLastResolvedTheme(): ResolvedTheme | null {
+  return lastResolved;
+}
+
+/**
+ * Set or clear the resolved CSS `--bg-image-url` custom property on `<html>`.
+ * Accepts a safe `blob:` or `data:image/` URL, or `null` to clear.
+ */
+export function setDocumentBackgroundImageUrl(url: string | null): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (
+    url &&
+    (url.startsWith("blob:") || url.startsWith("data:image/"))
+  ) {
+    const escaped = url.replace(/["\\]/g, "\\$&");
+    root.style.setProperty("--bg-image-url", `url("${escaped}")`);
+  } else {
+    root.style.setProperty("--bg-image-url", "none");
+  }
+}
+
 function setMetaThemeColor(hex: string): void {
   if (typeof document === "undefined") return;
   let meta = document.querySelector<HTMLMetaElement>(
@@ -1379,6 +1510,24 @@ function applyResolvedPresetToDom(
       root.style.setProperty("--glass-blur", "0px");
       root.style.setProperty("--glass-border-opacity", "1");
       root.style.setProperty("--glass-ambient-glow", "0");
+    }
+    const bgImage = sanitizeBackgroundImage(preset.backgroundImage);
+    if (bgImage?.enabled && bgImage.assetId) {
+      root.setAttribute("data-bg-image", "true");
+      root.style.setProperty("--bg-image-opacity", String(bgImage.opacity));
+      root.style.setProperty("--bg-image-blur", `${bgImage.blurPx}px`);
+      root.style.setProperty(
+        "--bg-image-size",
+        bgImage.fit === "fill" ? "100% 100%" : bgImage.fit,
+      );
+      root.style.setProperty("--bg-image-position", bgImage.position);
+    } else {
+      root.removeAttribute("data-bg-image");
+      root.style.setProperty("--bg-image-url", "none");
+      root.style.setProperty("--bg-image-opacity", "0");
+      root.style.setProperty("--bg-image-blur", "0px");
+      root.style.setProperty("--bg-image-size", "cover");
+      root.style.setProperty("--bg-image-position", "center");
     }
     setMetaThemeColor(preset.metaThemeColor);
   }

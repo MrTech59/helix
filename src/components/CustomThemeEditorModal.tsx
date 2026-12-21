@@ -10,20 +10,28 @@ import { createPortal } from "react-dom";
 import {
   AlertCircle,
   AlertTriangle,
+  Image as ImageIcon,
   Loader2,
   Moon,
   Palette,
   RotateCcw,
   Sparkles,
   Sun,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { generateCustomTheme, listAgentConnections } from "../api";
+import {
+  generateCustomTheme,
+  listAgentConnections,
+  uploadAttachmentFile,
+} from "../api";
 import type { AgentConnection } from "../types";
 import {
   applyThemeToDocument,
   DARK_PRESET_IDS,
   DARK_THEME_PRESETS,
+  DEFAULT_BACKGROUND_IMAGE,
   DEFAULT_GLASS_SETTINGS,
   defaultPresetForPolarity,
   getPresetById,
@@ -35,16 +43,25 @@ import {
   MAX_CUSTOM_THEME_NAME_LEN,
   previewCustomThemeOnDocument,
   resolveCustomThemeAsPreset,
+  sanitizeBackgroundImage,
   sanitizeCustomThemeName,
   sanitizeGlassSettings,
   sanitizeTokenOverrides,
   type AppearanceSettings,
+  type BackgroundImageFit,
+  type BackgroundImagePosition,
   type CustomTheme,
+  type ThemeBackgroundImage,
   type ThemeGlassSettings,
   type ThemePolarity,
   type ThemePresetId,
   type ThemeTokenKey,
 } from "../themes";
+import {
+  primeThemeBackgroundCache,
+  resolveThemeBackgroundAssetUrl,
+  syncDocumentBackgroundImage,
+} from "../themeBackground";
 import { cn } from "../lib/utils";
 import SearchableConfigSelect, {
   type SelectChoice,
@@ -152,10 +169,17 @@ export default function CustomThemeEditorModal({
     ...initialTheme,
     overrides: { ...initialTheme.overrides },
     ...(initialTheme.glass ? { glass: { ...initialTheme.glass } } : {}),
+    ...(initialTheme.backgroundImage
+      ? { backgroundImage: { ...initialTheme.backgroundImage } }
+      : {}),
   }));
   const [hexDrafts, setHexDrafts] = useState<
     Partial<Record<ThemeTokenKey, string>>
   >({});
+  const [bgUploading, setBgUploading] = useState(false);
+  const [bgError, setBgError] = useState<string | null>(null);
+  const [bgPreviewUrl, setBgPreviewUrl] = useState<string | null>(null);
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // AI Theme Generator state
   const [agents, setAgents] = useState<AgentConnection[]>([]);
@@ -243,16 +267,34 @@ export default function CustomThemeEditorModal({
   // Apply live preview on every draft change
   useEffect(() => {
     previewCustomThemeOnDocument(draft, committedAppearanceRef.current);
+    syncDocumentBackgroundImage(draft.backgroundImage);
   }, [draft]);
+
+  // Resolve thumbnail preview URL for the currently selected background asset
+  useEffect(() => {
+    const assetId = draft.backgroundImage?.assetId;
+    if (!assetId) {
+      setBgPreviewUrl(null);
+      return;
+    }
+    let active = true;
+    void resolveThemeBackgroundAssetUrl(assetId).then((url) => {
+      if (active) setBgPreviewUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draft.backgroundImage?.assetId]);
 
   // Guaranteed zero-leak restoration when unmounting without saving
   useEffect(() => {
     return () => {
       if (!didSaveRef.current) {
-        applyThemeToDocument(committedAppearanceRef.current, {
+        const restored = applyThemeToDocument(committedAppearanceRef.current, {
           prefersDark: systemPrefersDarkRef.current,
           customThemes: committedCustomThemesRef.current,
         });
+        syncDocumentBackgroundImage(restored.preset.backgroundImage);
       }
     };
   }, []);
@@ -426,6 +468,122 @@ export default function CustomThemeEditorModal({
   };
 
   const activeGlass: ThemeGlassSettings = draft.glass ?? DEFAULT_GLASS_SETTINGS;
+  const activeBgImage: ThemeBackgroundImage =
+    draft.backgroundImage ?? DEFAULT_BACKGROUND_IMAGE;
+  const hasBgAsset = Boolean(activeBgImage.assetId);
+
+  const handleBackgroundFileSelect = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    const mime = file.type.toLowerCase();
+    const allowedMimes = [
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "image/gif",
+      "image/bmp",
+    ];
+    if (!allowedMimes.includes(mime)) {
+      setBgError(
+        "Please select a PNG, JPEG, WebP, GIF, or BMP image.",
+      );
+      return;
+    }
+    const maxBytes = 20 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setBgError("Background image must be 20 MB or smaller.");
+      return;
+    }
+
+    setBgUploading(true);
+    setBgError(null);
+    try {
+      const uploaded = await uploadAttachmentFile(file);
+      if (!mountedRef.current) return;
+      const assetId = uploaded.id?.trim();
+      if (!assetId) {
+        throw new Error("Background image upload did not return an asset ID.");
+      }
+
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const localObjectUrl = URL.createObjectURL(file);
+        primeThemeBackgroundCache(assetId, localObjectUrl, true);
+        setBgPreviewUrl(localObjectUrl);
+      }
+
+      setDraft((prev) => {
+        const current = prev.backgroundImage ?? DEFAULT_BACKGROUND_IMAGE;
+        return {
+          ...prev,
+          backgroundImage: sanitizeBackgroundImage({
+            ...current,
+            enabled: true,
+            assetId,
+            fileName: uploaded.name || file.name,
+          }),
+        };
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+            ? err
+            : "Failed to upload background image.";
+      setBgError(message);
+    } finally {
+      if (mountedRef.current) {
+        setBgUploading(false);
+      }
+    }
+  };
+
+  const handleToggleBgImage = () => {
+    if (!hasBgAsset) return;
+    setDraft((prev) => {
+      if (!prev.backgroundImage?.assetId) return prev;
+      return {
+        ...prev,
+        backgroundImage: {
+          ...prev.backgroundImage,
+          enabled: !prev.backgroundImage.enabled,
+        },
+      };
+    });
+  };
+
+  const handleBgImageFieldChange = <
+    K extends keyof Omit<ThemeBackgroundImage, "enabled" | "assetId" | "fileName">,
+  >(
+    field: K,
+    value: ThemeBackgroundImage[K],
+  ) => {
+    setDraft((prev) => {
+      if (!prev.backgroundImage?.assetId) return prev;
+      return {
+        ...prev,
+        backgroundImage: sanitizeBackgroundImage({
+          ...prev.backgroundImage,
+          enabled: true,
+          [field]: value,
+        }),
+      };
+    });
+  };
+
+  const handleRemoveBgImage = () => {
+    setBgError(null);
+    setBgPreviewUrl(null);
+    setDraft((prev) => ({
+      ...prev,
+      backgroundImage: undefined,
+    }));
+  };
 
   const handleToggleGlass = () => {
     setDraft((prev) => {
@@ -462,7 +620,10 @@ export default function CustomThemeEditorModal({
       ...prev,
       overrides: {},
       glass: undefined,
+      backgroundImage: undefined,
     }));
+    setBgPreviewUrl(null);
+    setBgError(null);
     setHexDrafts({});
   };
 
@@ -471,11 +632,13 @@ export default function CustomThemeEditorModal({
     if (!trimmedName) return;
     const now = new Date().toISOString();
     const sanitizedGlass = sanitizeGlassSettings(draft.glass);
+    const sanitizedBg = sanitizeBackgroundImage(draft.backgroundImage);
     const finalTheme: CustomTheme = {
       ...draft,
       name: sanitizeCustomThemeName(trimmedName),
       overrides: sanitizeTokenOverrides(draft.overrides),
       glass: sanitizedGlass?.enabled ? sanitizedGlass : undefined,
+      backgroundImage: sanitizedBg,
       updatedAt: now,
     };
     didSaveRef.current = true;
@@ -793,14 +956,32 @@ export default function CustomThemeEditorModal({
               </div>
               <div
                 aria-hidden="true"
-                className="flex h-[68px] overflow-hidden rounded-md border border-border bg-background"
+                className="relative flex h-[68px] overflow-hidden rounded-md border border-border bg-background"
               >
-                <div className="flex w-16 shrink-0 flex-col gap-1.5 border-r border-border bg-card p-2">
+                {activeBgImage.enabled && bgPreviewUrl && (
+                  <div
+                    className="pointer-events-none absolute inset-0 bg-no-repeat"
+                    style={{
+                      backgroundImage: `url("${bgPreviewUrl.replace(/["\\]/g, "\\$&")}")`,
+                      backgroundSize:
+                        activeBgImage.fit === "fill"
+                          ? "100% 100%"
+                          : activeBgImage.fit,
+                      backgroundPosition: activeBgImage.position,
+                      opacity: activeBgImage.opacity,
+                      filter:
+                        activeBgImage.blurPx > 0
+                          ? `blur(${Math.min(activeBgImage.blurPx, 8)}px)`
+                          : undefined,
+                    }}
+                  />
+                )}
+                <div className="relative z-10 flex w-16 shrink-0 flex-col gap-1.5 border-r border-border bg-card p-2">
                   <span className="h-1.5 w-full rounded-sm bg-muted-foreground/20" />
                   <span className="h-1.5 w-3/4 rounded-sm bg-muted-foreground/20" />
                   <span className="h-1.5 w-full rounded-sm border-l-2 border-primary bg-primary/15" />
                 </div>
-                <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 p-2.5">
+                <div className="relative z-10 flex min-w-0 flex-1 flex-col justify-center gap-1.5 p-2.5">
                   <span className="ml-auto h-2.5 w-2/3 rounded-md rounded-br-sm bg-secondary" />
                   <span className="flex items-center gap-1.5">
                     <span className="h-2 w-1/2 rounded-sm bg-muted" />
@@ -810,6 +991,297 @@ export default function CustomThemeEditorModal({
                 </div>
               </div>
             </div>
+
+            {/* Background Image Controls */}
+            <section
+              aria-label="Background Image"
+              className="space-y-2.5 border-t border-border/60 pt-3"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    Background Image
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Upload a custom wallpaper stored on your backend and synced across desktop, web, and mobile.
+                  </p>
+                </div>
+                {hasBgAsset && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activeBgImage.enabled}
+                    aria-label="Enable background image"
+                    onClick={handleToggleBgImage}
+                    className={cn(
+                      "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      activeBgImage.enabled
+                        ? "border-primary bg-primary"
+                        : "border-border bg-muted",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-block h-3.5 w-3.5 rounded-full bg-background shadow-sm transition-transform",
+                        activeBgImage.enabled ? "translate-x-4" : "translate-x-0.5",
+                      )}
+                    />
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={bgFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+                aria-label="Upload background image file"
+                className="hidden"
+                onChange={(e) => void handleBackgroundFileSelect(e)}
+              />
+
+              {hasBgAsset ? (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-background/50 p-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-11 w-16 shrink-0 overflow-hidden rounded border border-border bg-muted flex items-center justify-center">
+                      {bgPreviewUrl ? (
+                        <img
+                          src={bgPreviewUrl}
+                          alt="Background wallpaper preview"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <ImageIcon className="h-4 w-4 text-muted-foreground" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-foreground truncate">
+                        {activeBgImage.fileName || "Uploaded wallpaper"}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {activeBgImage.enabled
+                          ? "Active behind workspace"
+                          : "Temporarily disabled"}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={bgUploading}
+                      onClick={() => bgFileInputRef.current?.click()}
+                      className="h-7 text-xs px-2.5"
+                    >
+                      {bgUploading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      Replace
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Remove background image"
+                      title="Remove background image"
+                      disabled={bgUploading}
+                      onClick={handleRemoveBgImage}
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-dashed border-border bg-muted/20 px-3 py-2.5">
+                  <div className="flex items-center gap-2 min-w-0 text-xs text-muted-foreground">
+                    <ImageIcon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">
+                      PNG, JPEG, WebP, GIF, or BMP (up to 20 MB)
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={bgUploading}
+                    onClick={() => bgFileInputRef.current?.click()}
+                    className="h-7 text-xs shrink-0"
+                  >
+                    {bgUploading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5" />
+                    )}
+                    {bgUploading ? "Uploading…" : "Upload image"}
+                  </Button>
+                </div>
+              )}
+
+              {bgError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+                >
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span className="min-w-0 break-words">{bgError}</span>
+                </div>
+              )}
+
+              {hasBgAsset && activeBgImage.enabled && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <label className="flex flex-col gap-1 rounded-md border border-border/70 bg-background/50 px-2.5 py-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-foreground">
+                          Image opacity
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {Math.round(activeBgImage.opacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Background image opacity"
+                        min={5}
+                        max={100}
+                        step={1}
+                        value={Math.round(activeBgImage.opacity * 100)}
+                        onChange={(e) =>
+                          handleBgImageFieldChange(
+                            "opacity",
+                            Number(e.target.value) / 100,
+                          )
+                        }
+                        className="w-full accent-primary cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 rounded-md border border-border/70 bg-background/50 px-2.5 py-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-foreground">
+                          Image blur
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {activeBgImage.blurPx}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Background image blur"
+                        min={0}
+                        max={24}
+                        step={1}
+                        value={activeBgImage.blurPx}
+                        onChange={(e) =>
+                          handleBgImageFieldChange(
+                            "blurPx",
+                            Number(e.target.value),
+                          )
+                        }
+                        className="w-full accent-primary cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-background/50 px-2.5 py-2">
+                      <span className="text-xs font-medium text-foreground">
+                        Fit
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label="Background image fit"
+                        className="inline-flex h-7 w-full items-center gap-0.5 rounded-md border border-border bg-muted/40 p-0.5"
+                      >
+                        {(
+                          [
+                            { id: "cover", label: "Cover" },
+                            { id: "contain", label: "Contain" },
+                            { id: "fill", label: "Stretch" },
+                          ] as const satisfies readonly {
+                            id: BackgroundImageFit;
+                            label: string;
+                          }[]
+                        ).map((opt) => {
+                          const selected = activeBgImage.fit === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() =>
+                                handleBgImageFieldChange("fit", opt.id)
+                              }
+                              className={cn(
+                                "flex flex-1 h-full cursor-pointer items-center justify-center rounded text-[11px] font-medium transition-colors",
+                                selected
+                                  ? "bg-primary/15 text-primary"
+                                  : "text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-background/50 px-2.5 py-2">
+                      <span className="text-xs font-medium text-foreground">
+                        Position
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label="Background image position"
+                        className="inline-flex h-7 w-full items-center gap-0.5 rounded-md border border-border bg-muted/40 p-0.5"
+                      >
+                        {(
+                          [
+                            { id: "center", label: "Center" },
+                            { id: "top", label: "Top" },
+                            { id: "bottom", label: "Bottom" },
+                            { id: "left", label: "Left" },
+                            { id: "right", label: "Right" },
+                          ] as const satisfies readonly {
+                            id: BackgroundImagePosition;
+                            label: string;
+                          }[]
+                        ).map((opt) => {
+                          const selected = activeBgImage.position === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() =>
+                                handleBgImageFieldChange("position", opt.id)
+                              }
+                              className={cn(
+                                "flex flex-1 h-full cursor-pointer items-center justify-center rounded text-[11px] font-medium transition-colors",
+                                selected
+                                  ? "bg-primary/15 text-primary"
+                                  : "text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {!activeGlass.enabled && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Tip: Enable Glassmorphism below to make sidebars and cards frosted translucent glass over your background image.
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
 
             {/* Glassmorphism Controls */}
             <section
@@ -859,7 +1331,7 @@ export default function CustomThemeEditorModal({
                     <input
                       type="range"
                       aria-label="Panel opacity"
-                      min={25}
+                      min={10}
                       max={100}
                       step={1}
                       value={Math.round(activeGlass.surfaceOpacity * 100)}
@@ -1066,7 +1538,9 @@ export default function CustomThemeEditorModal({
               type="button"
               variant="outline"
               size="sm"
-              disabled={overrideCount === 0 && !activeGlass.enabled}
+              disabled={
+                overrideCount === 0 && !activeGlass.enabled && !hasBgAsset
+              }
               onClick={handleResetToBase}
             >
               <RotateCcw className="h-3.5 w-3.5" />

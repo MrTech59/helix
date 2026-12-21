@@ -45,9 +45,11 @@ import {
   resolveCustomThemeAsPreset,
   resolvePolarity,
   sanitizeAppearance,
+  sanitizeBackgroundImage,
   sanitizeCustomThemes,
   saveAppearance,
   saveCustomThemesToStorage,
+  setDocumentBackgroundImageUrl,
   subscribeToSystemTheme,
   subscribeToThemeChanges,
   systemPrefersDark,
@@ -1047,5 +1049,66 @@ describe("custom theme cloning, resolution, sanitization & persistence", () => {
     expect(rootStyleProperty("--glass-blur")).toBe("0px");
     expect(rootStyleProperty("--glass-border-opacity")).toBe("1");
     expect(rootStyleProperty("--glass-ambient-glow")).toBe("0");
+  });
+
+  it("sanitizes, persists, duplicates, and applies theme backgroundImage settings", () => {
+    expect(sanitizeBackgroundImage(null)).toBeUndefined();
+    expect(
+      sanitizeBackgroundImage({ enabled: true, assetId: "../bad" }),
+    ).toBeUndefined();
+
+    const sanitized = sanitizeBackgroundImage({
+      enabled: true,
+      assetId: "asset-iron-man-1",
+      fileName: "suit.png",
+      opacity: 2.5,
+      blurPx: 40,
+      fit: "fill",
+      position: "top",
+    });
+    expect(sanitized).toEqual({
+      enabled: true,
+      assetId: "asset-iron-man-1",
+      fileName: "suit.png",
+      opacity: 1,
+      blurPx: 24,
+      fit: "fill",
+      position: "top",
+    });
+
+    const bgTheme = clonePresetToCustomTheme("helix-oled", "Iron Man");
+    bgTheme.backgroundImage = sanitized;
+
+    previewCustomThemeOnDocument(bgTheme, DEFAULT_APPEARANCE);
+    expect(document.documentElement.getAttribute("data-bg-image")).toBe("true");
+    expect(rootStyleProperty("--bg-image-opacity")).toBe("1");
+    expect(rootStyleProperty("--bg-image-blur")).toBe("24px");
+    expect(rootStyleProperty("--bg-image-size")).toBe("100% 100%");
+    expect(rootStyleProperty("--bg-image-position")).toBe("top");
+
+    // setDocumentBackgroundImageUrl accepts blob:/data:image/ and rejects unsafe URLs
+    setDocumentBackgroundImageUrl("blob:https://example.com/123");
+    expect(rootStyleProperty("--bg-image-url")).toBe(
+      'url("blob:https://example.com/123")',
+    );
+    setDocumentBackgroundImageUrl("javascript:alert(1)");
+    expect(rootStyleProperty("--bg-image-url")).toBe("none");
+
+    // Persistence & duplicate preserve backgroundImage
+    const saved = saveCustomThemesToStorage([bgTheme]);
+    expect(saved[0].backgroundImage).toEqual(sanitized);
+    expect(loadCustomThemes()[0].backgroundImage).toEqual(sanitized);
+    const copy = duplicateCustomTheme(bgTheme);
+    expect(copy.backgroundImage).toEqual(sanitized);
+
+    // Reverting to a standard preset clears data-bg-image and resets CSS vars
+    applyThemeToDocument(DEFAULT_APPEARANCE, {
+      prefersDark: true,
+      customThemes: saved,
+    });
+    expect(document.documentElement.getAttribute("data-bg-image")).toBeNull();
+    expect(rootStyleProperty("--bg-image-url")).toBe("none");
+    expect(rootStyleProperty("--bg-image-opacity")).toBe("0");
+    expect(rootStyleProperty("--bg-image-blur")).toBe("0px");
   });
 });

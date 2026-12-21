@@ -5094,7 +5094,7 @@ export default function SessionView({
       onDragOver={handlePaneDragOver}
       onDragLeave={handlePaneDragLeave}
       onDrop={handlePaneDrop}
-      className="relative flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background"
+      className="relative flex-1 h-full min-h-0 overflow-hidden flex flex-col bg-background helix-glass-canvas"
     >
       {isDraggingFiles && (
         <div
@@ -5124,9 +5124,9 @@ export default function SessionView({
                 "h-8 px-2.5 py-0 border-t-2",
                 isFocused
                   ? "border-t-primary bg-primary/[0.06] border-b-primary/25"
-                  : "border-t-transparent bg-background border-b-border",
+                  : "border-t-transparent bg-background helix-glass-header border-b-border",
               )
-            : "px-2.5 py-1.5 sm:px-3 sm:py-2 bg-background border-b-border",
+            : "px-2.5 py-1.5 sm:px-3 sm:py-2 bg-background helix-glass-header border-b-border",
           onTileHeaderPointerDown && "cursor-grab active:cursor-grabbing select-none",
         )}
       >
@@ -6328,8 +6328,8 @@ export default function SessionView({
                     <div
                       className={
                         isCommentOnly
-                          ? "px-2 py-1 rounded-full bg-secondary border-border/70"
-                          : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary text-secondary-foreground border-border/70"
+                          ? "px-2 py-1 rounded-full bg-secondary helix-glass-bubble border-border/70"
+                          : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70"
                       }
                     >
                       {msgComments.length > 0 && (
@@ -6671,7 +6671,7 @@ export default function SessionView({
                 return (
                 <div className="w-full min-w-0 flex flex-col gap-2">
                 {isLastAssistantMsg && (
-                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs">
                     <button
                       type="button"
                       aria-expanded={showThought}
@@ -6797,7 +6797,7 @@ export default function SessionView({
                   !isLoading &&
                   messages.some((m) => m.role === "assistant")
                 ) && (
-                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+                  <div className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs">
                     <button
                       type="button"
                       aria-expanded={showThought}
@@ -6872,7 +6872,7 @@ export default function SessionView({
               <div
                 role="status"
                 aria-label="Agent is working"
-                className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs"
+                className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs"
               >
                 <button
                   type="button"
@@ -6922,7 +6922,7 @@ export default function SessionView({
           return (
             <>
               {showStandaloneThoughtCard && (
-                <div className="max-w-3xl rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+                <div className="max-w-3xl rounded-xl border border-border bg-muted/30 helix-glass-tool-card px-3 py-2 text-xs">
                   <button
                     type="button"
                     aria-expanded={showThought}
@@ -7061,7 +7061,7 @@ export default function SessionView({
       <div
         data-centered={isCenteredEmptyChat ? "true" : "false"}
         className={cn(
-          "bg-background shrink-0",
+          "bg-background helix-glass-canvas shrink-0",
           isInactiveTile
             ? "px-2 py-1.5"
             : isMobileCompactComposer
@@ -7714,8 +7714,8 @@ export default function SessionView({
             isInactiveTile
               ? "rounded-lg border border-border/70 bg-card/60 hover:border-border"
               : isMobileCompactComposer
-                ? "rounded-full border border-input bg-card/90 shadow-sm hover:border-border"
-                : "rounded-xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring",
+                ? "rounded-full border border-input bg-card/90 helix-glass-surface shadow-sm hover:border-border"
+                : "rounded-xl border bg-card helix-glass-surface shadow-sm focus-within:ring-2 focus-within:ring-ring",
             isDraggingFiles
               ? "border-primary ring-2 ring-primary/40 bg-primary/[0.03]"
               : !isInactiveTile && !isMobileCompactComposer && "border-input",
@@ -8829,7 +8829,7 @@ export default function SessionView({
                 } as React.CSSProperties
               }
               className={cn(
-                "fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:max-w-[75vw] md:border-l border-border bg-background text-foreground flex flex-col shrink-0 min-w-0 motion-reduce:transition-none",
+                "fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:max-w-[75vw] md:border-l border-border bg-background helix-glass-surface text-foreground flex flex-col shrink-0 min-w-0 motion-reduce:transition-none",
                 !isResizingSidePanel &&
                   "transition-[width,transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
                 sidePanelPresence.isVisible

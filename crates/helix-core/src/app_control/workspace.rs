@@ -1965,6 +1965,10 @@ pub async fn handle_manage_custom_theme(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| now.clone());
 
+            let background_image = existing
+                .as_ref()
+                .and_then(|e| e.background_image.clone());
+
             let record = CustomThemeRecord {
                 id: id.clone(),
                 name,
@@ -1972,6 +1976,7 @@ pub async fn handle_manage_custom_theme(
                 base_preset_id,
                 overrides,
                 glass,
+                background_image,
                 created_at,
                 updated_at: now,
             };

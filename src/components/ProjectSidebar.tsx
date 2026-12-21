@@ -1151,7 +1151,7 @@ export default function ProjectSidebar({
   return (
     <aside
       style={width ? { width: `${width}px` } : undefined}
-      className="w-72 max-w-full h-full border-r border-border bg-card md:bg-card/40 flex flex-col shrink-0"
+      className="w-72 max-w-full h-full border-r border-border bg-card md:bg-card/40 helix-glass-sidebar flex flex-col shrink-0"
     >
       {/* Top 2-Row Header */}
       <div className="px-3 pt-2.5 pb-2 border-b border-border/80 space-y-2 shrink-0">
@@ -1849,7 +1849,7 @@ export default function ProjectSidebar({
         </button>
       )}
 
-      <div className="p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:pb-2.5 border-t border-border bg-card/40">
+      <div className="p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:pb-2.5 border-t border-border bg-card/40 helix-glass-sidebar-footer">
         <div className="flex items-center gap-0.5">
           <Button
             variant="ghost"
