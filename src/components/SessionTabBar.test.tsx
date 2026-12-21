@@ -973,4 +973,55 @@ describe("SessionTabBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close tab #5 Voice live controller" }));
     expect(onClosePrTab).toHaveBeenCalledWith("pr:p1:5");
   });
+
+  it("exposes Pin chat / Unpin chat in the tab right-click menu", async () => {
+    const user = userEvent.setup();
+    const onTogglePinSession = vi.fn();
+
+    const { rerender } = render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        pinnedSessionIds={[]}
+        onTogglePinSession={onTogglePinSession}
+      />,
+    );
+
+    const tabButton = screen.getByRole("button", {
+      name: quickChatSession.title,
+    });
+    fireEvent.contextMenu(tabButton.parentElement!, {
+      clientX: 120,
+      clientY: 20,
+    });
+
+    await user.click(screen.getByRole("menuitem", { name: "Pin chat" }));
+    expect(onTogglePinSession).toHaveBeenCalledWith("s2");
+
+    rerender(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        pinnedSessionIds={["s2"]}
+        onTogglePinSession={onTogglePinSession}
+      />,
+    );
+
+    fireEvent.contextMenu(tabButton.parentElement!, {
+      clientX: 120,
+      clientY: 20,
+    });
+    await user.click(screen.getByRole("menuitem", { name: "Unpin chat" }));
+    expect(onTogglePinSession).toHaveBeenLastCalledWith("s2");
+  });
 });

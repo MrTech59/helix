@@ -228,6 +228,31 @@ function App() {
     null,
   );
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("single");
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = localStorage.getItem("helix_pinned_sessions");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    localStorage.setItem(
+      "helix_pinned_sessions",
+      JSON.stringify(pinnedSessionIds),
+    );
+  }, [pinnedSessionIds]);
+  const togglePinSession = useCallback((sessionId: string) => {
+    setPinnedSessionIds((prev) =>
+      prev.includes(sessionId)
+        ? prev.filter((id) => id !== sessionId)
+        : [sessionId, ...prev],
+    );
+  }, []);
   const [sessionActivity, setSessionActivity] = useState<
     Record<string, SessionActivity>
   >({});
@@ -2753,6 +2778,8 @@ function App() {
       selectedProjectId={selectedProjectId}
       openSessionIds={openSessions.map((s) => s.id)}
       focusedSessionId={focusedSessionId}
+      pinnedSessionIds={pinnedSessionIds}
+      onTogglePinSession={togglePinSession}
       sessionActivity={sessionActivity}
       onSelectProject={(id) => {
         setSelectedProjectId(id);
@@ -3033,6 +3060,8 @@ function App() {
             onCloseManySessions={closeManySessions}
             onReorderSessions={reorderSessions}
             onDetachSession={detachSessionToWindow}
+            pinnedSessionIds={pinnedSessionIds}
+            onTogglePinSession={togglePinSession}
             onNewTab={handleCreateStandaloneSession}
             isCreatingSession={isCreatingSession}
           />

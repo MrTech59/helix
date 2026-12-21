@@ -118,6 +118,8 @@ interface ProjectSidebarProps {
   selectedProjectId: string | null;
   openSessionIds: string[];
   focusedSessionId: string | null;
+  pinnedSessionIds?: string[];
+  onTogglePinSession?: (sessionId: string) => void;
   sessionActivity: Record<string, SessionActivity>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, description: string, workingDir: string) => void;
@@ -156,6 +158,8 @@ export default function ProjectSidebar({
   selectedProjectId,
   openSessionIds,
   focusedSessionId,
+  pinnedSessionIds,
+  onTogglePinSession,
   sessionActivity,
   onSelectProject,
   onCreateProject,
@@ -229,7 +233,7 @@ export default function ProjectSidebar({
       ? "recent"
       : "grouped";
   });
-  const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
+  const [internalPinnedIds, setInternalPinnedIds] = useState<string[]>(() => {
     if (typeof window === "undefined") return [];
     try {
       const raw = localStorage.getItem("helix_pinned_sessions");
@@ -241,6 +245,7 @@ export default function ProjectSidebar({
       return [];
     }
   });
+  const pinnedIds = pinnedSessionIds ?? internalPinnedIds;
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
   const [showAllBySection, setShowAllBySection] = useState<
     Record<string, boolean>
@@ -285,8 +290,9 @@ export default function ProjectSidebar({
   }, [viewMode]);
 
   useEffect(() => {
-    localStorage.setItem("helix_pinned_sessions", JSON.stringify(pinnedIds));
-  }, [pinnedIds]);
+    if (pinnedSessionIds !== undefined) return;
+    localStorage.setItem("helix_pinned_sessions", JSON.stringify(internalPinnedIds));
+  }, [pinnedSessionIds, internalPinnedIds]);
 
   useEffect(() => {
     const expandedIds = Object.entries(expandedProjects)
@@ -479,7 +485,11 @@ export default function ProjectSidebar({
   };
 
   const togglePin = (sessionId: string) => {
-    setPinnedIds((prev) =>
+    if (onTogglePinSession) {
+      onTogglePinSession(sessionId);
+      return;
+    }
+    setInternalPinnedIds((prev) =>
       prev.includes(sessionId)
         ? prev.filter((id) => id !== sessionId)
         : [sessionId, ...prev],

@@ -3229,4 +3229,65 @@ describe("App", () => {
       screen.queryByText(/Invalid server URL for/i),
     ).not.toBeInTheDocument();
   });
+
+  it("pins and unpins a chat from the open tab right-click menu in sync with the sidebar", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem("helix_pinned_sessions");
+    localStorage.removeItem("helix_sidebar_view");
+    const standaloneSession = {
+      id: "sess-tab-pin",
+      project_id: null,
+      title: "Pin From Tab Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([standaloneSession]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+
+    render(<App />);
+
+    // Open the chat from the sidebar so it appears in the tab bar
+    await user.click(
+      await screen.findByRole("button", { name: "Pin From Tab Chat" }),
+    );
+
+    const tabStrip = await screen.findByTestId("session-tab-strip");
+    const tabButton = within(tabStrip).getByRole("button", {
+      name: "Pin From Tab Chat",
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Toggle Pinned" }),
+    ).not.toBeInTheDocument();
+
+    // Right-click tab -> Pin chat
+    fireEvent.contextMenu(tabButton.parentElement!, {
+      clientX: 100,
+      clientY: 20,
+    });
+    await user.click(screen.getByRole("menuitem", { name: "Pin chat" }));
+
+    expect(
+      screen.getByRole("button", { name: "Toggle Pinned" }),
+    ).toBeInTheDocument();
+    expect(
+      JSON.parse(localStorage.getItem("helix_pinned_sessions")!),
+    ).toEqual(["sess-tab-pin"]);
+
+    // Right-click tab again -> Unpin chat
+    fireEvent.contextMenu(tabButton.parentElement!, {
+      clientX: 100,
+      clientY: 20,
+    });
+    await user.click(screen.getByRole("menuitem", { name: "Unpin chat" }));
+
+    expect(
+      screen.queryByRole("button", { name: "Toggle Pinned" }),
+    ).not.toBeInTheDocument();
+    expect(
+      JSON.parse(localStorage.getItem("helix_pinned_sessions")!),
+    ).toEqual([]);
+  });
 });
