@@ -69,6 +69,7 @@ interface MarkdownMessageProps {
   onDownloadFile?: (path: string) => void;
   onRevealFile?: (path: string) => void;
   knownFiles?: Array<{ name: string; path: string }>;
+  className?: string;
 }
 
 const INLINE_FILE_EXT_RE =
@@ -199,6 +200,21 @@ export function fileUrlToPath(href: string): string | null {
   } catch {
     return path;
   }
+}
+
+export function stripHtmlCommentsOutsideCode(content: string): string {
+  const fencedParts = content.split(/(```[\s\S]*?```)/g);
+  return fencedParts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      const inlineParts = part.split(/(`[^`]+`)/g);
+      return inlineParts
+        .map((seg, sIdx) =>
+          sIdx % 2 === 1 ? seg : seg.replace(/<!--[\s\S]*?-->/g, ""),
+        )
+        .join("");
+    })
+    .join("");
 }
 
 export function linkifyFileAndLineReferences(content: string): string {
@@ -442,13 +458,45 @@ function createMarkdownComponents(
     <h4 className="text-sm font-medium mt-2 mb-1">{children}</h4>
   ),
   p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-  ul: ({ children }) => (
-    <ul className="list-disc pl-5 space-y-1">{children}</ul>
+  ul: ({ className, children }) => (
+    <ul
+      className={
+        className?.includes("contains-task-list")
+          ? "list-none pl-1 space-y-1"
+          : "list-disc pl-5 space-y-1"
+      }
+    >
+      {children}
+    </ul>
   ),
   ol: ({ children }) => (
     <ol className="list-decimal pl-5 space-y-1">{children}</ol>
   ),
-  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+  li: ({ className, children }) => (
+    <li
+      className={
+        className?.includes("task-list-item")
+          ? "leading-relaxed flex items-start gap-2"
+          : "leading-relaxed"
+      }
+    >
+      {children}
+    </li>
+  ),
+  input: ({ type, checked, ...rest }) => {
+    if (type === "checkbox") {
+      return (
+        <input
+          type="checkbox"
+          checked={Boolean(checked)}
+          readOnly
+          disabled
+          className="mt-1 h-3.5 w-3.5 rounded border-border accent-primary shrink-0 cursor-default"
+        />
+      );
+    }
+    return <input type={type} checked={checked} {...rest} />;
+  },
   blockquote: ({ children }) => (
     <blockquote className="border-l-4 border-border pl-3 italic text-muted-foreground">
       {children}
@@ -588,6 +636,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
   onDownloadFile,
   onRevealFile,
   knownFiles,
+  className,
 }: MarkdownMessageProps) {
   const [fileLinkMenu, setFileLinkMenu] = useState<{
     path?: string;
@@ -666,14 +715,20 @@ const MarkdownMessage = memo(function MarkdownMessage({
       ),
     [],
   );
-  const processedContent = useMemo(
-    () => (onOpenFile ? linkifyFileAndLineReferences(content) : content),
-    [content, Boolean(onOpenFile)],
-  );
+  const processedContent = useMemo(() => {
+    const cleaned = stripHtmlCommentsOutsideCode(content);
+    return onOpenFile ? linkifyFileAndLineReferences(cleaned) : cleaned;
+  }, [content, Boolean(onOpenFile)]);
   const canDownload = Boolean(onDownloadFile || sessionId);
 
   return (
-    <div className="space-y-2.5 text-sm leading-relaxed break-words min-w-0">
+    <div
+      className={
+        className
+          ? `space-y-2.5 leading-relaxed break-words min-w-0 ${className}`
+          : "space-y-2.5 text-sm leading-relaxed break-words min-w-0"
+      }
+    >
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         urlTransform={allowSafeAndFileUrls}

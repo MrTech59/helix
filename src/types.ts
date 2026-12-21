@@ -1078,6 +1078,37 @@ export interface PullRequestPage {
   capabilities: PullRequestCapabilities;
 }
 
+export interface CrossProjectPullRequestFilter {
+  state?: "open" | "merged" | "closed" | "all";
+  involvement?: "all" | "authored" | "review_requested";
+  search?: string;
+  provider?: SourceControlProviderKind | "all";
+  projectIds?: string[];
+  limitPerProject?: number;
+}
+
+export interface CrossProjectPullRequestItem {
+  projectId: string;
+  projectName: string;
+  repoPath: string;
+  host: string;
+  pr: PullRequestSummary;
+}
+
+export interface CrossProjectPullRequestError {
+  projectId: string;
+  projectName: string;
+  provider: SourceControlProviderKind | string;
+  repoPath: string;
+  message: string;
+}
+
+export interface CrossProjectPullRequestPage {
+  items: CrossProjectPullRequestItem[];
+  errors: CrossProjectPullRequestError[];
+  configuredProjectCount: number;
+}
+
 export interface CreatePullRequestInput {
   title: string;
   body: string;

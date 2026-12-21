@@ -19,6 +19,7 @@ import type {
   PermissionRule,
   Project,
   ProjectSourceControl,
+  PullRequestSummary,
   SecretsAccessMode,
   Session,
   SessionConfigOption,
@@ -107,6 +108,7 @@ interface ProjectDetailProps {
   onSessionTiled?: (session: Session) => void;
   onSessionDeleted?: (id: string) => void;
   onOpenMemory?: (projectId: string) => void;
+  onOpenPullRequestTab?: (pr: PullRequestSummary, repoPath?: string) => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
   isCreatingSession?: boolean;
 }
@@ -156,6 +158,7 @@ export default function ProjectDetail({
   onSessionTiled,
   onSessionDeleted,
   onOpenMemory,
+  onOpenPullRequestTab,
   onStartTeamwork,
   isCreatingSession: externalIsCreatingSession = false,
 }: ProjectDetailProps) {
@@ -1124,8 +1127,14 @@ export default function ProjectDetail({
         {activeTab === "pull_requests" && (
           <PullRequestsPanel
             projectId={project.id}
+            projectName={project.name}
             binding={sourceControl}
             onSessionCreated={(sid) => onSessionSelected(sid)}
+            onOpenPullRequestTab={
+              onOpenPullRequestTab
+                ? (pr) => onOpenPullRequestTab(pr, sourceControl?.repoPath)
+                : undefined
+            }
           />
         )}
 

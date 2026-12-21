@@ -120,4 +120,44 @@ describe("IssuesPanel", () => {
       expect(onSessionCreated).toHaveBeenCalledWith("sess-99");
     });
   });
+
+  it("renders markdown headings and comments in issue detail", async () => {
+    vi.mocked(api.getIssue).mockResolvedValueOnce({
+      summary: {
+        provider: "github",
+        key: "12",
+        displayKey: "#12",
+        title: "Render markdown",
+        url: "https://github.com/acme/app/issues/12",
+        state: "open",
+        stateCategory: "open",
+        author: { login: "octocat" },
+        assignees: [],
+        labels: [],
+        commentCount: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
+      },
+      body: "<!-- hidden -->\n\n## Repro Steps\n\n- [x] Verified",
+      states: [{ name: "open", category: "open" }],
+      comments: [
+        {
+          id: "ic-1",
+          author: { login: "alice" },
+          body: "### Followup\n\nFixed in PR",
+          createdAt: "2026-01-02T00:00:00Z",
+          updatedAt: "2026-01-02T00:00:00Z",
+        },
+      ],
+      linkedPullRequests: [],
+      capabilities: ADO_CAPS,
+    });
+
+    render(<IssuesPanel projectId="proj-1" binding={null} />);
+    fireEvent.click(await screen.findByText("Fix billing timeout"));
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Repro Steps" })).toBeInTheDocument();
+    expect(screen.queryByText(/hidden/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Followup" })).toBeInTheDocument();
+  });
 });

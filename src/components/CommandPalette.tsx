@@ -43,6 +43,7 @@ interface CommandPaletteProps {
   onOpenAgents: () => void;
   onOpenBackends: () => void;
   onOpenMemory?: () => void;
+  onOpenPullRequests?: () => void;
   onOpenSettings?: () => void;
   /** When provided, quick theme/mode switching commands are searchable. */
   appearance?: AppearanceSettings;
@@ -85,6 +86,7 @@ export default function CommandPalette({
   onOpenAgents,
   onOpenBackends,
   onOpenMemory,
+  onOpenPullRequests,
   onOpenSettings,
   appearance,
   customThemes = [],
@@ -224,6 +226,22 @@ export default function CommandPalette({
           onClose();
         },
       },
+      ...(onOpenPullRequests
+        ? [
+            {
+              id: "action-pull-requests",
+              group: "Actions" as const,
+              label: "Open Pull Requests",
+              subtitle: "Browse pull requests across all projects",
+              icon: "action" as const,
+              keywords: ["pr", "prs", "pull", "request", "review", "github", "devops", "ado"],
+              onSelect: () => {
+                onOpenPullRequests();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: "action-agents",
         group: "Actions",

@@ -715,3 +715,216 @@ async fn source_control_mcp_server_lists_tools() {
     assert!(tools.iter().any(|t| t["name"] == "pr_merge"));
     assert!(tools.iter().any(|t| t["name"] == "issue_set_state"));
 }
+
+#[tokio::test]
+async fn list_all_pull_requests_combines_github_and_ado_with_partial_errors() {
+    use helix_core::source_control::credentials::CredentialResolver;
+    use helix_core::source_control::{
+        upsert_project_source_control, upsert_source_control_config, CrossProjectPullRequestFilter,
+        SourceControlProviderKind,
+    };
+
+    let gh_base = spawn_mock_http_server(|method, path, _body| {
+        if method == "GET" && path.starts_with("/repos/acme/alpha/pulls") {
+            return (
+                200,
+                json!([{
+                    "number": 12,
+                    "title": "GitHub Feature",
+                    "html_url": "https://github.com/acme/alpha/pull/12",
+                    "state": "open",
+                    "draft": false,
+                    "head": { "ref": "feat/gh", "sha": "aaa111" },
+                    "base": { "ref": "main" },
+                    "user": { "login": "octocat" },
+                    "labels": [],
+                    "created_at": "2026-02-01T10:00:00Z",
+                    "updated_at": "2026-02-02T10:00:00Z"
+                }]),
+            );
+        }
+        if method == "GET" && path.starts_with("/repos/acme/broken/pulls") {
+            return (401, json!({ "message": "Bad credentials" }));
+        }
+        (404, json!({ "message": "not found" }))
+    })
+    .await;
+
+    let ado_base = spawn_mock_http_server(|method, path, _body| {
+        if method == "GET"
+            && path.contains("/myproj/_apis/git/repositories/beta/pullrequests")
+        {
+            return (
+                200,
+                json!({
+                    "value": [{
+                        "pullRequestId": 44,
+                        "title": "ADO Hotfix",
+                        "status": "active",
+                        "isDraft": true,
+                        "sourceRefName": "refs/heads/fix/ado",
+                        "targetRefName": "refs/heads/main",
+                        "createdBy": { "uniqueName": "dev@corp.com", "displayName": "Dev User" },
+                        "creationDate": "2026-02-03T12:00:00Z",
+                        "closedDate": null
+                    }]
+                }),
+            );
+        }
+        (404, json!({ "message": "not found" }))
+    })
+    .await;
+
+    let db = init_memory_db().await.unwrap();
+    let secrets = Arc::new(SecretStore::ephemeral());
+    secrets
+        .upsert_secret(&db, "gh_pat", "tok_gh", None)
+        .await
+        .unwrap();
+    secrets
+        .upsert_secret(&db, "ado_pat", "tok_ado", None)
+        .await
+        .unwrap();
+
+    upsert_source_control_config(
+        &db,
+        SourceControlProviderKind::Github,
+        "github.com",
+        "secret",
+        "gh_pat",
+        true,
+    )
+    .await
+    .unwrap();
+    upsert_source_control_config(
+        &db,
+        SourceControlProviderKind::AzureDevops,
+        "dev.azure.com",
+        "secret",
+        "ado_pat",
+        true,
+    )
+    .await
+    .unwrap();
+
+    let p_gh = helix_core::service::create_project(
+        &db,
+        "Alpha GH".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let p_ado = helix_core::service::create_project(
+        &db,
+        "Beta ADO".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let p_err = helix_core::service::create_project(
+        &db,
+        "Broken GH".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    upsert_project_source_control(
+        &db,
+        &p_gh.id,
+        SourceControlProviderKind::Github,
+        "github.com",
+        "acme/alpha",
+        "acme/alpha",
+        "main",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+    upsert_project_source_control(
+        &db,
+        &p_ado.id,
+        SourceControlProviderKind::AzureDevops,
+        "dev.azure.com",
+        "myorg/myproj/beta",
+        "myorg/myproj",
+        "main",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+    upsert_project_source_control(
+        &db,
+        &p_err.id,
+        SourceControlProviderKind::Github,
+        "github.com",
+        "acme/broken",
+        "acme/broken",
+        "main",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+
+    let mgr = SourceControlManager {
+        credentials: CredentialResolver::default(),
+        github: GitHubClient::new(reqwest::Client::new(), Some(gh_base)),
+        azure_devops: AzureDevOpsClient::new(reqwest::Client::new(), Some(ado_base)),
+    };
+
+    let page = mgr
+        .list_all_pull_requests(
+            &db,
+            &secrets,
+            &CrossProjectPullRequestFilter {
+                state: Some("open".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(page.configured_project_count, 3);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.errors.len(), 1);
+    assert_eq!(page.errors[0].project_id, p_err.id);
+    // Sorted by updated_at desc: ADO PR (2026-02-03) before GH PR (2026-02-02)
+    assert_eq!(page.items[0].project_id, p_ado.id);
+    assert_eq!(page.items[0].pr.number, 44);
+    assert_eq!(page.items[1].project_id, p_gh.id);
+    assert_eq!(page.items[1].pr.number, 12);
+
+    // Provider filter
+    let gh_only = mgr
+        .list_all_pull_requests(
+            &db,
+            &secrets,
+            &CrossProjectPullRequestFilter {
+                provider: Some("github".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(gh_only.configured_project_count, 2);
+    assert_eq!(gh_only.items.len(), 1);
+    assert_eq!(gh_only.items[0].project_id, p_gh.id);
+}

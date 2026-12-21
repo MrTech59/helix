@@ -12602,6 +12602,22 @@ pub async fn list_pull_requests(
         .map_err(|e| e.message)
 }
 
+pub async fn list_all_pull_requests(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    filter: Option<crate::source_control::CrossProjectPullRequestFilter>,
+) -> Result<crate::source_control::CrossProjectPullRequestPage, String> {
+    acp_manager
+        .source_control
+        .list_all_pull_requests(
+            db,
+            &acp_manager.secret_store,
+            &filter.unwrap_or_default(),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
 pub async fn get_pull_request(
     db: &Db,
     acp_manager: &AcpSessionManager,

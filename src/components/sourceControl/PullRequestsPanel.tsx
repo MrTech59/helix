@@ -1,64 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft,
-  CheckCircle2,
   ChevronDown,
-  Clock,
-  ExternalLink,
-  FileDiff,
-  GitBranch,
-  GitMerge,
   GitPullRequest,
   Loader2,
-  MessageSquare,
   Plus,
   RefreshCw,
   Search,
-  Send,
-  XCircle,
 } from "lucide-react";
 import type {
-  FileChangeEntry,
   ProjectSourceControl,
-  PullRequestDetail,
   PullRequestSummary,
 } from "../../types";
 import {
-  checkoutPullRequestSession,
-  commentPullRequest,
   createPullRequest,
   getProjectGitBranches,
-  getPullRequest,
-  getPullRequestDiff,
   listPullRequests,
-  mergePullRequest,
-  reviewPullRequest,
 } from "../../api";
-import { DiffReviewPanel } from "../DiffReviewPanel";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import PullRequestDetailView, { prStateBadgeClass } from "./PullRequestDetailView";
 
 interface PullRequestsPanelProps {
   projectId: string;
+  projectName?: string;
   binding: ProjectSourceControl | null;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
-}
-
-function stateBadgeClass(state: string, isDraft: boolean): string {
-  if (isDraft && state === "open") {
-    return "border-border bg-muted text-muted-foreground";
-  }
-  switch (state) {
-    case "merged":
-      return "border-violet-500/40 bg-violet-500/15 text-violet-500";
-    case "closed":
-      return "border-rose-500/40 bg-rose-500/15 text-rose-500";
-    default:
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-500";
-  }
+  onOpenPullRequestTab?: (pr: PullRequestSummary) => void;
 }
 
 interface BranchComboboxProps {
@@ -97,7 +68,6 @@ function BranchCombobox({
   }, [open]);
 
   const query = value.trim().toLowerCase();
-  // Show all branches if value is empty or already matches an existing branch exactly
   const exactMatch = branches.some((b) => b.toLowerCase() === query);
   const filtered =
     !query || exactMatch
@@ -180,9 +150,11 @@ function BranchCombobox({
 
 export default function PullRequestsPanel({
   projectId,
+  projectName,
   binding,
   onOpenSettings,
   onSessionCreated,
+  onOpenPullRequestTab,
 }: PullRequestsPanelProps) {
   const [items, setItems] = useState<PullRequestSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -191,22 +163,10 @@ export default function PullRequestsPanel({
   const [involvement, setInvolvement] = useState<"all" | "authored" | "review_requested">("all");
   const [search, setSearch] = useState("");
 
-  // Selected PR detail
+  // Fallback inline selected PR detail (when onOpenPullRequestTab is not provided)
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
-  const [detail, setDetail] = useState<PullRequestDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailTab, setDetailTab] = useState<"overview" | "files">("overview");
-  const [diffFiles, setDiffFiles] = useState<FileChangeEntry[] | null>(null);
-  const [diffLoading, setDiffLoading] = useState(false);
 
-  // Actions
-  const [commentDraft, setCommentDraft] = useState("");
-  const [submittingComment, setSubmittingComment] = useState(false);
-  const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
-
-  // Create PR modal
+  // Create PR form
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newBody, setNewBody] = useState("");
@@ -269,97 +229,11 @@ export default function PullRequestsPanel({
     }
   }, [showCreate, loadGitBranches]);
 
-  const loadDetail = useCallback(
-    async (num: number) => {
-      setSelectedNumber(num);
-      setDetailLoading(true);
-      setDetailTab("overview");
-      setDiffFiles(null);
-      setActionMessage(null);
-      try {
-        const res = await getPullRequest(projectId, num);
-        setDetail(res);
-      } catch (err) {
-        setError(String(err));
-      } finally {
-        setDetailLoading(false);
-      }
-    },
-    [projectId],
-  );
-
-  const handleOpenFilesTab = async () => {
-    setDetailTab("files");
-    if (selectedNumber == null || diffFiles !== null) return;
-    setDiffLoading(true);
-    try {
-      const files = await getPullRequestDiff(projectId, selectedNumber);
-      setDiffFiles(files);
-    } catch (err) {
-      setActionMessage(`Failed to load diff: ${String(err)}`);
-    } finally {
-      setDiffLoading(false);
-    }
-  };
-
-  const handleComment = async () => {
-    if (selectedNumber == null || !commentDraft.trim()) return;
-    setSubmittingComment(true);
-    setActionMessage(null);
-    try {
-      await commentPullRequest(projectId, selectedNumber, commentDraft.trim());
-      setCommentDraft("");
-      await loadDetail(selectedNumber);
-    } catch (err) {
-      setActionMessage(String(err));
-    } finally {
-      setSubmittingComment(false);
-    }
-  };
-
-  const handleReview = async (verdict: "approve" | "request_changes") => {
-    if (selectedNumber == null) return;
-    setActionBusy(verdict);
-    setActionMessage(null);
-    try {
-      await reviewPullRequest(projectId, selectedNumber, verdict, commentDraft.trim() || null);
-      setCommentDraft("");
-      setActionMessage(verdict === "approve" ? "Approved pull request." : "Requested changes.");
-      await loadDetail(selectedNumber);
-    } catch (err) {
-      setActionMessage(String(err));
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleMerge = async () => {
-    if (selectedNumber == null) return;
-    setActionBusy("merge");
-    setActionMessage(null);
-    try {
-      await mergePullRequest(projectId, selectedNumber, mergeMethod);
-      setActionMessage("Pull request merged.");
-      await loadDetail(selectedNumber);
-      void loadList();
-    } catch (err) {
-      setActionMessage(String(err));
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleCheckoutSession = async () => {
-    if (selectedNumber == null) return;
-    setActionBusy("checkout");
-    setActionMessage(null);
-    try {
-      const session = await checkoutPullRequestSession(projectId, selectedNumber);
-      onSessionCreated?.(session.id);
-    } catch (err) {
-      setActionMessage(String(err));
-    } finally {
-      setActionBusy(null);
+  const handleSelectPr = (pr: PullRequestSummary) => {
+    if (onOpenPullRequestTab) {
+      onOpenPullRequestTab(pr);
+    } else {
+      setSelectedNumber(pr.number);
     }
   };
 
@@ -382,7 +256,11 @@ export default function PullRequestsPanel({
       setNewHead("");
       setNewDraft(false);
       await loadList();
-      await loadDetail(created.number);
+      if (onOpenPullRequestTab) {
+        onOpenPullRequestTab(created);
+      } else {
+        setSelectedNumber(created.number);
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -390,335 +268,60 @@ export default function PullRequestsPanel({
     }
   };
 
-  // Detail View
   if (selectedNumber !== null) {
     return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSelectedNumber(null);
-              setDetail(null);
-            }}
-          >
-            <ArrowLeft className="h-3.5 w-3.5 mr-1" />
-            All Pull Requests
-          </Button>
-          {detail && (
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={actionBusy !== null}
-                onClick={handleCheckoutSession}
-              >
-                {actionBusy === "checkout" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                ) : (
-                  <GitBranch className="h-3.5 w-3.5 mr-1" />
-                )}
-                Open in Worktree Session
-              </Button>
-              {detail.summary.url && (
-                <a
-                  href={detail.summary.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground hover:bg-muted"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open
-                </a>
-              )}
-            </div>
-          )}
-        </div>
-
-        {detailLoading || !detail ? (
-          <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Loading pull request #{selectedNumber}…
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <div className="rounded-lg border border-border bg-card/60 p-4 space-y-2">
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Badge
-                      variant="outline"
-                      className={stateBadgeClass(detail.summary.state, detail.summary.isDraft)}
-                    >
-                      {detail.summary.isDraft && detail.summary.state === "open"
-                        ? "Draft"
-                        : detail.summary.state}
-                    </Badge>
-                    <span className="text-xs font-mono text-muted-foreground">
-                      #{detail.summary.number}
-                    </span>
-                    <h3 className="text-sm font-semibold text-foreground">
-                      {detail.summary.title}
-                    </h3>
-                  </div>
-                  <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap">
-                    <span className="font-mono bg-muted px-1.5 py-0.5 rounded">
-                      {detail.summary.headBranch} → {detail.summary.baseBranch}
-                    </span>
-                    {detail.summary.author && (
-                      <span>by {detail.summary.author.displayName || detail.summary.author.login}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Sub-tabs: Overview vs Files */}
-              <div className="flex items-center gap-2 pt-2 border-t border-border/60">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={detailTab === "overview" ? "secondary" : "ghost"}
-                  onClick={() => setDetailTab("overview")}
-                >
-                  <MessageSquare className="h-3.5 w-3.5 mr-1" />
-                  Overview ({detail.comments.length})
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={detailTab === "files" ? "secondary" : "ghost"}
-                  onClick={handleOpenFilesTab}
-                >
-                  <FileDiff className="h-3.5 w-3.5 mr-1" />
-                  Files Changed
-                </Button>
-              </div>
-            </div>
-
-            {actionMessage && (
-              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
-                {actionMessage}
-              </div>
-            )}
-
-            {detailTab === "files" ? (
-              <div className="rounded-lg border border-border bg-card/40 overflow-hidden">
-                {diffLoading ? (
-                  <div className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Loading changed files…
-                  </div>
-                ) : (
-                  <DiffReviewPanel changes={diffFiles ?? []} />
-                )}
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {detail.body && (
-                  <div className="rounded-lg border border-border bg-card/40 p-4 text-xs text-foreground whitespace-pre-wrap">
-                    {detail.body}
-                  </div>
-                )}
-
-                {/* Checks & Reviewers */}
-                {(detail.checks.length > 0 || detail.reviewers.length > 0) && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {detail.checks.length > 0 && (
-                      <div className="rounded-lg border border-border bg-card/40 p-3 space-y-2">
-                        <div className="text-xs font-medium text-foreground">Checks</div>
-                        <div className="space-y-1.5">
-                          {detail.checks.map((c, idx) => (
-                            <div
-                              key={`${c.name}-${idx}`}
-                              className="flex items-center justify-between gap-2 text-xs"
-                            >
-                              <span className="flex items-center gap-1.5 truncate">
-                                {c.status === "passing" ? (
-                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                                ) : c.status === "failing" ? (
-                                  <XCircle className="h-3.5 w-3.5 text-rose-500 shrink-0" />
-                                ) : (
-                                  <Clock className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                                )}
-                                <span className="truncate">{c.name}</span>
-                              </span>
-                              <span className="text-[11px] text-muted-foreground shrink-0">
-                                {c.status}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {detail.reviewers.length > 0 && (
-                      <div className="rounded-lg border border-border bg-card/40 p-3 space-y-2">
-                        <div className="text-xs font-medium text-foreground">Reviewers</div>
-                        <div className="space-y-1.5">
-                          {detail.reviewers.map((r, idx) => (
-                            <div
-                              key={`${r.actor.login}-${idx}`}
-                              className="flex items-center justify-between gap-2 text-xs"
-                            >
-                              <span className="truncate">
-                                {r.actor.displayName || r.actor.login}
-                              </span>
-                              <Badge variant="outline" className="text-[10px]">
-                                {r.status.replace("_", " ")}
-                              </Badge>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Merge & Review Actions (for open PRs) */}
-                {detail.summary.state === "open" && (
-                  <div className="rounded-lg border border-border bg-card/40 p-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={actionBusy !== null}
-                        onClick={() => handleReview("approve")}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 mr-1 text-emerald-500" />
-                        Approve
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={actionBusy !== null}
-                        onClick={() => handleReview("request_changes")}
-                      >
-                        <XCircle className="h-3.5 w-3.5 mr-1 text-rose-500" />
-                        Request Changes
-                      </Button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <select
-                        aria-label="Merge method"
-                        value={mergeMethod}
-                        onChange={(e) =>
-                          setMergeMethod(e.target.value as "squash" | "merge" | "rebase")
-                        }
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                      >
-                        <option value="squash">Squash &amp; merge</option>
-                        <option value="merge">Merge commit</option>
-                        <option value="rebase">Rebase &amp; merge</option>
-                      </select>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={actionBusy !== null}
-                        onClick={handleMerge}
-                      >
-                        {actionBusy === "merge" ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                        ) : (
-                          <GitMerge className="h-3.5 w-3.5 mr-1" />
-                        )}
-                        Merge PR
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Comments */}
-                <div className="space-y-2.5">
-                  <div className="text-xs font-medium text-foreground">
-                    Comments ({detail.comments.length})
-                  </div>
-                  {detail.comments.map((c) => (
-                    <div
-                      key={c.id}
-                      className="rounded-lg border border-border bg-card/40 p-3 space-y-1 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                        <span className="font-medium text-foreground">
-                          {c.author?.displayName || c.author?.login || "Unknown"}
-                        </span>
-                        {c.filePath && (
-                          <span className="font-mono text-[11px]">
-                            {c.filePath}
-                            {c.line ? `:${c.line}` : ""}
-                          </span>
-                        )}
-                      </div>
-                      <div className="whitespace-pre-wrap text-foreground/90">{c.body}</div>
-                    </div>
-                  ))}
-
-                  <div className="space-y-2">
-                    <Textarea
-                      placeholder="Write a comment…"
-                      value={commentDraft}
-                      onChange={(e) => setCommentDraft(e.target.value)}
-                      rows={3}
-                      className="text-xs"
-                    />
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={submittingComment || !commentDraft.trim()}
-                        onClick={handleComment}
-                      >
-                        {submittingComment ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                        ) : (
-                          <Send className="h-3.5 w-3.5 mr-1" />
-                        )}
-                        Comment
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <PullRequestDetailView
+        projectId={projectId}
+        projectName={projectName}
+        repoPath={binding?.repoPath}
+        prNumber={selectedNumber}
+        onBack={() => setSelectedNumber(null)}
+        onOpenInTab={onOpenPullRequestTab}
+        onSessionCreated={onSessionCreated}
+        onPrUpdated={() => void loadList()}
+      />
     );
   }
 
-  // List View
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 flex-wrap">
-          <select
-            aria-label="PR state filter"
-            value={stateFilter}
-            onChange={(e) =>
-              setStateFilter(e.target.value as "open" | "merged" | "closed" | "all")
-            }
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-          >
-            <option value="open">Open</option>
-            <option value="merged">Merged</option>
-            <option value="closed">Closed</option>
-            <option value="all">All</option>
-          </select>
-          <select
-            aria-label="PR involvement filter"
-            value={involvement}
-            onChange={(e) =>
-              setInvolvement(e.target.value as "all" | "authored" | "review_requested")
-            }
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-          >
-            <option value="all">Everyone</option>
-            <option value="authored">Created by me</option>
-            <option value="review_requested">Review requested</option>
-          </select>
+          <div className="w-28">
+            <SearchableConfigSelect
+              ariaLabel="PR state filter"
+              optionName="State"
+              value={stateFilter}
+              onChange={(val) =>
+                setStateFilter(val as "open" | "merged" | "closed" | "all")
+              }
+              variant="compact"
+              triggerClassName="h-8 text-xs"
+              choices={[
+                { value: "open", name: "Open" },
+                { value: "merged", name: "Merged" },
+                { value: "closed", name: "Closed" },
+                { value: "all", name: "All" },
+              ]}
+            />
+          </div>
+          <div className="w-36">
+            <SearchableConfigSelect
+              ariaLabel="PR involvement filter"
+              optionName="Involvement"
+              value={involvement}
+              onChange={(val) =>
+                setInvolvement(val as "all" | "authored" | "review_requested")
+              }
+              variant="compact"
+              triggerClassName="h-8 text-xs"
+              choices={[
+                { value: "all", name: "Everyone" },
+                { value: "authored", name: "Created by me" },
+                { value: "review_requested", name: "Review requested" },
+              ]}
+            />
+          </div>
           <div className="relative">
             <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
             <Input
@@ -832,12 +435,12 @@ export default function PullRequestsPanel({
             <button
               key={pr.number}
               type="button"
-              onClick={() => loadDetail(pr.number)}
+              onClick={() => handleSelectPr(pr)}
               className="w-full text-left px-3.5 py-3 hover:bg-muted/40 transition-colors flex items-start justify-between gap-3"
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <Badge variant="outline" className={stateBadgeClass(pr.state, pr.isDraft)}>
+                  <Badge variant="outline" className={prStateBadgeClass(pr.state, pr.isDraft)}>
                     {pr.isDraft && pr.state === "open" ? "Draft" : pr.state}
                   </Badge>
                   <span className="font-mono text-xs text-muted-foreground">#{pr.number}</span>

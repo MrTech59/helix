@@ -339,6 +339,49 @@ pub struct PullRequestPage {
     pub capabilities: PullRequestCapabilities,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectPullRequestFilter {
+    /// "open" | "closed" | "merged" | "all"
+    pub state: Option<String>,
+    /// "all" | "authored" | "review_requested"
+    pub involvement: Option<String>,
+    pub search: Option<String>,
+    /// Optional provider filter: "github" | "azure_devops"
+    pub provider: Option<String>,
+    /// Optional subset of project IDs to include
+    pub project_ids: Option<Vec<String>>,
+    pub limit_per_project: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectPullRequestItem {
+    pub project_id: String,
+    pub project_name: String,
+    pub repo_path: String,
+    pub host: String,
+    pub pr: PullRequestSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectPullRequestError {
+    pub project_id: String,
+    pub project_name: String,
+    pub provider: String,
+    pub repo_path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectPullRequestPage {
+    pub items: Vec<CrossProjectPullRequestItem>,
+    pub errors: Vec<CrossProjectPullRequestError>,
+    pub configured_project_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePullRequestInput {
@@ -779,6 +822,179 @@ impl SourceControlManager {
                     .await
             }
         }
+    }
+
+    pub async fn list_all_pull_requests(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        filter: &CrossProjectPullRequestFilter,
+    ) -> Result<CrossProjectPullRequestPage, SourceControlError> {
+        use futures::stream::{self, StreamExt};
+
+        let projects = crate::service::list_projects(db)
+            .await
+            .map_err(SourceControlError::internal)?;
+
+        let provider_filter = match filter.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) if raw.eq_ignore_ascii_case("all") => None,
+            Some(raw) => Some(
+                SourceControlProviderKind::parse(raw)
+                    .map_err(SourceControlError::invalid_config)?,
+            ),
+            None => None,
+        };
+
+        let project_id_filter: Option<std::collections::HashSet<&str>> = filter
+            .project_ids
+            .as_ref()
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| ids.iter().map(String::as_str).collect());
+
+        let mut targets: Vec<(String, String, ProjectSourceControl, SourceControlProviderKind)> =
+            Vec::new();
+
+        for project in projects {
+            if let Some(ref allowed) = project_id_filter {
+                if !allowed.contains(project.id.as_str()) {
+                    continue;
+                }
+            }
+
+            let binding = match get_project_source_control(db, &project.id)
+                .await
+                .map_err(SourceControlError::internal)?
+            {
+                Some(existing) => {
+                    if !existing.enabled {
+                        continue;
+                    }
+                    existing
+                }
+                None => {
+                    if project.working_dir.trim().is_empty() {
+                        continue;
+                    }
+                    let Some(detected) = detect_repository_from_dir(&project.working_dir, None) else {
+                        continue;
+                    };
+                    match upsert_project_source_control(
+                        db,
+                        &project.id,
+                        detected.provider,
+                        &detected.host,
+                        &detected.repo_path,
+                        &detected.issue_scope,
+                        detected.default_branch.as_deref().unwrap_or("main"),
+                        true,
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(saved) => saved,
+                        Err(_) => continue,
+                    }
+                }
+            };
+
+            let Ok(provider) = SourceControlProviderKind::parse(&binding.provider) else {
+                continue;
+            };
+            if let Some(wanted) = provider_filter {
+                if provider != wanted {
+                    continue;
+                }
+            }
+
+            targets.push((project.id, project.name, binding, provider));
+        }
+
+        let configured_project_count = targets.len();
+        let pr_filter = PullRequestListFilter {
+            state: filter.state.clone(),
+            involvement: filter.involvement.clone(),
+            search: filter.search.clone(),
+            head_branch: None,
+            limit: Some(filter.limit_per_project.unwrap_or(25).clamp(1, 100)),
+            page: Some(1),
+        };
+
+        let results: Vec<(
+            String,
+            String,
+            ProjectSourceControl,
+            SourceControlProviderKind,
+            Result<PullRequestPage, SourceControlError>,
+        )> = stream::iter(targets)
+            .map(|(project_id, project_name, binding, provider)| {
+                let pr_filter = pr_filter.clone();
+                async move {
+                    let res = match self
+                        .credentials
+                        .resolve(db, secret_store, provider, &binding.host)
+                        .await
+                    {
+                        Ok(cred) => {
+                            let target = RepoTarget {
+                                host: binding.host.clone(),
+                                repo_path: binding.repo_path.clone(),
+                            };
+                            match provider {
+                                SourceControlProviderKind::Github => {
+                                    self.github.list_pull_requests(&target, &cred, &pr_filter).await
+                                }
+                                SourceControlProviderKind::AzureDevops => {
+                                    self.azure_devops
+                                        .list_pull_requests(&target, &cred, &pr_filter)
+                                        .await
+                                }
+                            }
+                        }
+                        Err(err) => Err(err),
+                    };
+                    (project_id, project_name, binding, provider, res)
+                }
+            })
+            .buffer_unordered(6)
+            .collect()
+            .await;
+
+        let mut items = Vec::new();
+        let mut errors = Vec::new();
+
+        for (project_id, project_name, binding, provider, res) in results {
+            match res {
+                Ok(page) => {
+                    for pr in page.items {
+                        items.push(CrossProjectPullRequestItem {
+                            project_id: project_id.clone(),
+                            project_name: project_name.clone(),
+                            repo_path: binding.repo_path.clone(),
+                            host: binding.host.clone(),
+                            pr,
+                        });
+                    }
+                }
+                Err(err) => {
+                    errors.push(CrossProjectPullRequestError {
+                        project_id,
+                        project_name,
+                        provider: provider.as_str().to_string(),
+                        repo_path: binding.repo_path,
+                        message: err.message,
+                    });
+                }
+            }
+        }
+
+        items.sort_by(|a, b| b.pr.updated_at.cmp(&a.pr.updated_at));
+        errors.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+
+        Ok(CrossProjectPullRequestPage {
+            items,
+            errors,
+            configured_project_count,
+        })
     }
 
     pub async fn get_pull_request(

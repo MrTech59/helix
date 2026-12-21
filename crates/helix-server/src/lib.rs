@@ -2692,6 +2692,13 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 service::list_pull_requests(db, acp, str_arg(args, "projectId")?, filter).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_all_pull_requests" => {
+            let filter: Option<helix_core::source_control::CrossProjectPullRequestFilter> = args
+                .get("filter")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let res = service::list_all_pull_requests(db, acp, filter).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_pull_request" => {
             let number = args
                 .get("number")

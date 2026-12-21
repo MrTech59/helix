@@ -28,6 +28,8 @@ import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import MarkdownMessage from "../MarkdownMessage";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 
 interface IssuesPanelProps {
   projectId: string;
@@ -288,19 +290,21 @@ export default function IssuesPanel({
                 </div>
 
                 {detail.states.length > 0 && (
-                  <select
-                    aria-label="Issue state"
-                    value={detail.summary.state}
-                    disabled={updatingState}
-                    onChange={(e) => handleStateChange(e.target.value)}
-                    className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shrink-0"
-                  >
-                    {detail.states.map((st) => (
-                      <option key={st.name} value={st.name}>
-                        {st.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="w-36 shrink-0">
+                    <SearchableConfigSelect
+                      ariaLabel="Issue state"
+                      optionName="Issue state"
+                      value={detail.summary.state}
+                      disabled={updatingState}
+                      onChange={(val) => handleStateChange(val)}
+                      variant="compact"
+                      triggerClassName="h-8 text-xs"
+                      choices={detail.states.map((st) => ({
+                        value: st.name,
+                        name: st.name,
+                      }))}
+                    />
+                  </div>
                 )}
               </div>
 
@@ -322,8 +326,8 @@ export default function IssuesPanel({
             )}
 
             {detail.body && (
-              <div className="rounded-lg border border-border bg-card/40 p-4 text-xs text-foreground whitespace-pre-wrap">
-                {detail.body}
+              <div className="rounded-lg border border-border bg-card/40 p-4 text-foreground">
+                <MarkdownMessage content={detail.body} className="text-xs" />
               </div>
             )}
 
@@ -357,7 +361,9 @@ export default function IssuesPanel({
                   <div className="font-medium text-foreground">
                     {c.author?.displayName || c.author?.login || "Unknown"}
                   </div>
-                  <div className="whitespace-pre-wrap text-foreground/90">{c.body}</div>
+                  <div className="text-foreground/90">
+                    <MarkdownMessage content={c.body} className="text-xs" />
+                  </div>
                 </div>
               ))}
 
@@ -396,28 +402,38 @@ export default function IssuesPanel({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 flex-wrap">
-          <select
-            aria-label="Issue state filter"
-            value={stateFilter}
-            onChange={(e) => setStateFilter(e.target.value as "open" | "closed" | "all")}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-          >
-            <option value="open">Open</option>
-            <option value="closed">Closed</option>
-            <option value="all">All</option>
-          </select>
-          <select
-            aria-label="Issue involvement filter"
-            value={involvement}
-            onChange={(e) =>
-              setInvolvement(e.target.value as "all" | "assigned" | "authored")
-            }
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-          >
-            <option value="all">Everyone</option>
-            <option value="assigned">Assigned to me</option>
-            <option value="authored">Created by me</option>
-          </select>
+          <div className="w-28">
+            <SearchableConfigSelect
+              ariaLabel="Issue state filter"
+              optionName="State"
+              value={stateFilter}
+              onChange={(val) => setStateFilter(val as "open" | "closed" | "all")}
+              variant="compact"
+              triggerClassName="h-8 text-xs"
+              choices={[
+                { value: "open", name: "Open" },
+                { value: "closed", name: "Closed" },
+                { value: "all", name: "All" },
+              ]}
+            />
+          </div>
+          <div className="w-36">
+            <SearchableConfigSelect
+              ariaLabel="Issue involvement filter"
+              optionName="Involvement"
+              value={involvement}
+              onChange={(val) =>
+                setInvolvement(val as "all" | "assigned" | "authored")
+              }
+              variant="compact"
+              triggerClassName="h-8 text-xs"
+              choices={[
+                { value: "all", name: "Everyone" },
+                { value: "assigned", name: "Assigned to me" },
+                { value: "authored", name: "Created by me" },
+              ]}
+            />
+          </div>
           <div className="relative">
             <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
             <Input
@@ -450,18 +466,23 @@ export default function IssuesPanel({
           </div>
           <div className="flex items-center gap-2">
             {isAdo && (
-              <select
-                aria-label="Work item type"
-                value={newWorkItemType}
-                onChange={(e) => setNewWorkItemType(e.target.value)}
-                className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-              >
-                <option value="Issue">Issue</option>
-                <option value="Bug">Bug</option>
-                <option value="Task">Task</option>
-                <option value="User Story">User Story</option>
-                <option value="Product Backlog Item">PBI</option>
-              </select>
+              <div className="w-36 shrink-0">
+                <SearchableConfigSelect
+                  ariaLabel="Work item type"
+                  optionName="Work item type"
+                  value={newWorkItemType}
+                  onChange={(val) => setNewWorkItemType(val)}
+                  variant="compact"
+                  triggerClassName="h-8 text-xs"
+                  choices={[
+                    { value: "Issue", name: "Issue" },
+                    { value: "Bug", name: "Bug" },
+                    { value: "Task", name: "Task" },
+                    { value: "User Story", name: "User Story" },
+                    { value: "Product Backlog Item", name: "PBI" },
+                  ]}
+                />
+              </div>
             )}
             <Input
               placeholder="Title"

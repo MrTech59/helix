@@ -540,6 +540,7 @@ pub fn run() {
             commands::update_project_source_control,
             commands::delete_project_source_control,
             commands::list_pull_requests,
+            commands::list_all_pull_requests,
             commands::get_pull_request,
             commands::get_pull_request_diff,
             commands::create_pull_request,

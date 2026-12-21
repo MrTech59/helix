@@ -2384,6 +2384,15 @@ pub async fn list_pull_requests(
 }
 
 #[tauri::command]
+pub async fn list_all_pull_requests(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    filter: Option<helix_core::source_control::CrossProjectPullRequestFilter>,
+) -> Result<helix_core::source_control::CrossProjectPullRequestPage, String> {
+    service::list_all_pull_requests(&db, &acp_manager, filter).await
+}
+
+#[tauri::command]
 pub async fn get_pull_request(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

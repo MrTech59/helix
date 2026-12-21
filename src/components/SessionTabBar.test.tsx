@@ -930,4 +930,47 @@ describe("SessionTabBar", () => {
     );
     expect(screen.getByTestId("overflow-tabs-status-dot").className).toContain("bg-primary");
   });
+
+  it("renders, focuses, and closes PR workspace tabs alongside session tabs", () => {
+    const onSelectPrTab = vi.fn();
+    const onClosePrTab = vi.fn();
+    const prTabs = [
+      { id: "pr:inbox", kind: "inbox" as const, title: "Pull Requests" },
+      {
+        id: "pr:p1:5",
+        kind: "detail" as const,
+        title: "Voice live controller",
+        projectId: "p1",
+        projectName: "Helix Core",
+        provider: "github" as const,
+        prNumber: 5,
+        state: "open",
+        isDraft: true,
+      },
+    ];
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession]}
+        focusedSessionId="s1"
+        openPrTabs={prTabs}
+        focusedPrTabId="pr:p1:5"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onSelectPrTab={onSelectPrTab}
+        onClosePrTab={onClosePrTab}
+      />,
+    );
+
+    const prTabBtn = screen.getByRole("button", { name: "#5 Voice live controller" });
+    expect(prTabBtn).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pull Requests" }));
+    expect(onSelectPrTab).toHaveBeenCalledWith(prTabs[0]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close tab #5 Voice live controller" }));
+    expect(onClosePrTab).toHaveBeenCalledWith("pr:p1:5");
+  });
 });

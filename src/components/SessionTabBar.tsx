@@ -8,24 +8,47 @@ import {
   Cpu,
   FolderOpen,
   GitBranch,
+  GitPullRequest,
   Plus,
   Search,
   Sparkles,
   X,
 } from "lucide-react";
-import type { AgentConnection, Project, Session } from "../types";
+import type {
+  AgentConnection,
+  Project,
+  Session,
+  SourceControlProviderKind,
+} from "../types";
 import type { SessionActivity } from "./ProjectSidebar";
 import { cn } from "../lib/utils";
+
+export interface PullRequestWorkspaceTab {
+  id: string;
+  kind: "inbox" | "detail";
+  title: string;
+  projectId?: string;
+  projectName?: string;
+  repoPath?: string;
+  provider?: SourceControlProviderKind;
+  prNumber?: number;
+  state?: string;
+  isDraft?: boolean;
+}
 
 interface SessionTabBarProps {
   openSessions: Session[];
   focusedSessionId: string | null;
   visibleSessionIds?: string[];
+  openPrTabs?: PullRequestWorkspaceTab[];
+  focusedPrTabId?: string | null;
   projects: Project[];
   agentConnections: AgentConnection[];
   sessionActivity: Record<string, SessionActivity>;
   onSelectSession: (session: Session) => void;
   onCloseSession: (sessionId: string) => void;
+  onSelectPrTab?: (tab: PullRequestWorkspaceTab) => void;
+  onClosePrTab?: (tabId: string) => void;
   onCloseManySessions?: (sessionIds: string[]) => void;
   onReorderSessions?: (fromIndex: number, toIndex: number) => void;
   onDetachSession?: (session: Session) => void;
@@ -62,11 +85,15 @@ export default function SessionTabBar({
   openSessions,
   focusedSessionId,
   visibleSessionIds = [],
+  openPrTabs = [],
+  focusedPrTabId = null,
   projects,
   agentConnections,
   sessionActivity,
   onSelectSession,
   onCloseSession,
+  onSelectPrTab,
+  onClosePrTab,
   onCloseManySessions,
   onReorderSessions,
   onDetachSession,
@@ -131,13 +158,13 @@ export default function SessionTabBar({
     setCanScrollRight(strip.scrollLeft < maxScrollLeft - 1);
     const availableWidth = header?.clientWidth || strip.clientWidth;
     setIsCompactTabs(
-      availableWidth > 0 && openSessions.length * 110 > availableWidth,
+      availableWidth > 0 && (openSessions.length + openPrTabs.length) * 110 > availableWidth,
     );
-  }, [openSessions.length]);
+  }, [openSessions.length, openPrTabs.length]);
 
   useEffect(() => {
     updateScrollState();
-  }, [updateScrollState, openSessions, focusedSessionId]);
+  }, [updateScrollState, openSessions, openPrTabs, focusedSessionId, focusedPrTabId]);
 
   useEffect(() => {
     if (!isOverflowing && allTabsMenuPos) {
@@ -421,7 +448,7 @@ export default function SessionTabBar({
     }
   };
 
-  if (openSessions.length === 0) {
+  if (openSessions.length === 0 && openPrTabs.length === 0) {
     return null;
   }
 
@@ -628,7 +655,7 @@ export default function SessionTabBar({
           className="flex items-stretch min-w-0 overflow-x-auto no-scrollbar"
         >
           {openSessions.map((s, idx) => {
-            const isFocused = focusedSessionId === s.id;
+            const isFocused = !focusedPrTabId && focusedSessionId === s.id;
             const isVisibleInPane =
               visibleSessionIds.length > 1 &&
               !isFocused &&
@@ -873,6 +900,92 @@ export default function SessionTabBar({
                 >
                   <X className="h-3 w-3" />
                 </button>
+              </div>
+            );
+          })}
+          {openPrTabs.map((tab) => {
+            const isFocused = focusedPrTabId === tab.id;
+            const iconTone =
+              tab.kind === "inbox"
+                ? "text-primary"
+                : tab.isDraft && tab.state === "open"
+                  ? "text-muted-foreground"
+                  : tab.state === "merged"
+                    ? "text-violet-500"
+                    : tab.state === "closed"
+                      ? "text-rose-500"
+                      : "text-emerald-500";
+            const tooltipTitle =
+              tab.kind === "inbox"
+                ? "All Pull Requests"
+                : `${tab.projectName ? `${tab.projectName} · ` : ""}PR #${tab.prNumber}: ${tab.title}`;
+            const label =
+              tab.kind === "inbox"
+                ? tab.title
+                : `#${tab.prNumber} ${tab.title}`;
+            return (
+              <div
+                key={tab.id}
+                data-pr-tab-id={tab.id}
+                title={tooltipTitle}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1 && onClosePrTab) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onClosePrTab(tab.id);
+                  }
+                }}
+                onClick={(e) => {
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest('button[aria-label^="Close tab"]')) {
+                    return;
+                  }
+                  onSelectPrTab?.(tab);
+                }}
+                className={cn(
+                  "group relative flex items-center h-full text-xs transition-colors shrink-0 cursor-pointer min-w-[110px] max-w-[240px] md:flex-[0_1_210px] md:min-w-[60px] border-r border-border/50 border-t-2 border-b",
+                  isCompactTabs
+                    ? "gap-1.5 pl-2.5 pr-1.5"
+                    : "gap-2 pl-3 pr-2",
+                  isFocused
+                    ? "bg-background text-foreground font-medium border-t-primary border-b-transparent z-10"
+                    : "bg-transparent text-muted-foreground hover:text-foreground hover:bg-background/40 border-t-transparent border-b-border",
+                )}
+              >
+                <GitPullRequest className={cn("h-3.5 w-3.5 shrink-0", iconTone)} />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectPrTab?.(tab);
+                  }}
+                  className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
+                >
+                  <span className="truncate">{label}</span>
+                </button>
+                {onClosePrTab && (
+                  <button
+                    type="button"
+                    aria-label={`Close tab ${label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClosePrTab(tab.id);
+                    }}
+                    className={cn(
+                      "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                      isFocused
+                        ? "opacity-80 md:opacity-70 hover:opacity-100"
+                        : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                    )}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
             );
           })}

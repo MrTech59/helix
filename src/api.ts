@@ -27,6 +27,8 @@ import type {
   ContextTransferMode,
   CreateIssueInput,
   CreatePullRequestInput,
+  CrossProjectPullRequestFilter,
+  CrossProjectPullRequestPage,
   DetectedAcpAgent,
   DetectedRepository,
   DetectedShell,
@@ -1370,6 +1372,11 @@ export const listPullRequests = (
   filter?: PullRequestListFilter,
 ): Promise<PullRequestPage> =>
   invoke("list_pull_requests", { projectId, filter: filter ?? null });
+
+export const listAllPullRequests = (
+  filter?: CrossProjectPullRequestFilter,
+): Promise<CrossProjectPullRequestPage> =>
+  invoke("list_all_pull_requests", { filter: filter ?? null });
 
 export const getPullRequest = (
   projectId: string,

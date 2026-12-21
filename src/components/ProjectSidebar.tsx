@@ -13,6 +13,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GitPullRequest,
   Layers,
   Loader2,
   MessageSquare,
@@ -136,6 +137,8 @@ interface ProjectSidebarProps {
   onOpenMcpServers?: () => void;
   onOpenMemory?: () => void;
   onOpenUsageReport?: () => void;
+  onOpenPullRequests?: () => void;
+  isPullRequestsActive?: boolean;
   onOpenSettings?: () => void;
   activeBackendLabel: string;
   darkMode: boolean;
@@ -167,6 +170,8 @@ export default function ProjectSidebar({
   onOpenMcpServers,
   onOpenMemory,
   onOpenUsageReport,
+  onOpenPullRequests,
+  isPullRequestsActive = false,
   onOpenSettings,
   activeBackendLabel,
   darkMode,
@@ -1136,6 +1141,24 @@ export default function ProjectSidebar({
             <FolderPlus className="h-4 w-4" />
           </button>
         </div>
+
+        {onOpenPullRequests && (
+          <button
+            type="button"
+            aria-label="Pull Requests"
+            aria-current={isPullRequestsActive ? "page" : undefined}
+            onClick={onOpenPullRequests}
+            className={cn(
+              "w-full h-8 px-2.5 rounded-lg inline-flex items-center gap-2 text-xs font-medium transition-colors cursor-pointer",
+              isPullRequestsActive
+                ? "bg-primary/10 text-foreground border border-primary/25"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground border border-transparent",
+            )}
+          >
+            <GitPullRequest className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span className="truncate">Pull Requests</span>
+          </button>
+        )}
 
         {/* Row 2: Lightweight View Tabs + Status Filter Dropdown + Collapse/Expand All */}
         <div className="h-7 flex items-center justify-between gap-1.5">
