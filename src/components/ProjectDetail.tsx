@@ -109,6 +109,7 @@ interface ProjectDetailProps {
   onSessionDeleted?: (id: string) => void;
   onOpenMemory?: (projectId: string) => void;
   onOpenPullRequestTab?: (pr: PullRequestSummary, repoPath?: string) => void;
+  onOpenSourceControlSettings?: () => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
   isCreatingSession?: boolean;
 }
@@ -159,6 +160,7 @@ export default function ProjectDetail({
   onSessionDeleted,
   onOpenMemory,
   onOpenPullRequestTab,
+  onOpenSourceControlSettings,
   onStartTeamwork,
   isCreatingSession: externalIsCreatingSession = false,
 }: ProjectDetailProps) {
@@ -1128,7 +1130,10 @@ export default function ProjectDetail({
           <PullRequestsPanel
             projectId={project.id}
             projectName={project.name}
+            projectWorkingDir={project.working_dir}
             binding={sourceControl}
+            onBindingUpdated={(saved) => setSourceControl(saved)}
+            onOpenSettings={onOpenSourceControlSettings}
             onSessionCreated={(sid) => onSessionSelected(sid)}
             onOpenPullRequestTab={
               onOpenPullRequestTab
@@ -1209,21 +1214,23 @@ export default function ProjectDetail({
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <select
-                    aria-label="Source control provider"
+                  <SearchableConfigSelect
+                    ariaLabel="Source control provider"
+                    optionName="Provider"
                     value={scProvider}
-                    onChange={(e) => {
-                      const next = e.target.value;
+                    onChange={(next) => {
                       setScProvider(next);
                       if (next === "github" && scHost === "dev.azure.com") setScHost("github.com");
                       if (next === "azure_devops" && scHost === "github.com")
                         setScHost("dev.azure.com");
                     }}
-                    className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                  >
-                    <option value="github">GitHub</option>
-                    <option value="azure_devops">Azure DevOps</option>
-                  </select>
+                    variant="form"
+                    triggerClassName="h-8 text-xs"
+                    choices={[
+                      { value: "github", name: "GitHub" },
+                      { value: "azure_devops", name: "Azure DevOps" },
+                    ]}
+                  />
                   <Input
                     aria-label="Source control host"
                     placeholder={scProvider === "github" ? "github.com" : "dev.azure.com"}

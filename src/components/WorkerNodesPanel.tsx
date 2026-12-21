@@ -38,7 +38,9 @@ import type {
 } from "../types";
 import {
   getDeviceId,
+  isValidServerUrl,
   listRemoteBackends,
+  validateServerUrl,
   type RemoteBackend,
 } from "../backend";
 import { Badge } from "./ui/badge";
@@ -293,7 +295,9 @@ export default function WorkerNodesPanel() {
     setPairingCode("");
     setAuthToken("");
     setImportedDeviceId(null);
-    setPairedBackends(listRemoteBackends());
+    setPairedBackends(
+      listRemoteBackends().filter((b) => isValidServerUrl(b.url)),
+    );
     setContainerRuntime("docker");
     setContainerImage("");
     setContainerNetwork("");
@@ -333,7 +337,9 @@ export default function WorkerNodesPanel() {
     setPairingCode("");
     setAuthToken("");
     setImportedDeviceId(null);
-    setPairedBackends(listRemoteBackends());
+    setPairedBackends(
+      listRemoteBackends().filter((b) => isValidServerUrl(b.url)),
+    );
     if (resolvedKind === "container_profile") {
       const cfg = parseContainerProfileConfig(node.configJson);
       setContainerRuntime(cfg.runtime);
@@ -420,9 +426,16 @@ export default function WorkerNodesPanel() {
       setError("Worker node name is required.");
       return;
     }
-    if (kind === "remote_helix" && !url.trim()) {
-      setError("Server URL is required for Remote Helix nodes.");
-      return;
+    if (kind === "remote_helix") {
+      if (!url.trim()) {
+        setError("Server URL is required for Remote Helix nodes.");
+        return;
+      }
+      const urlCheck = validateServerUrl(url);
+      if (!urlCheck.ok) {
+        setError(urlCheck.error);
+        return;
+      }
     }
     if (kind === "container_profile" && !containerImage.trim()) {
       setError("Container image is required for container profiles.");
@@ -558,6 +571,14 @@ export default function WorkerNodesPanel() {
     setError(null);
     try {
       const trimmed = coordinatorUrl.trim();
+      if (trimmed) {
+        const urlCheck = validateServerUrl(trimmed);
+        if (!urlCheck.ok) {
+          setError(urlCheck.error);
+          setIsSavingCoordinatorUrl(false);
+          return;
+        }
+      }
       const updated = await setCoordinatorAdvertiseUrl(trimmed || null);
       setCoordinatorUrl(updated ?? "");
       setSavedCoordinatorUrl(updated ?? null);

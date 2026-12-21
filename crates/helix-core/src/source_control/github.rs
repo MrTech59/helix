@@ -18,6 +18,7 @@ use super::{
 pub struct GitHubClient {
     http: reqwest::Client,
     api_base_override: Option<String>,
+    graphql_url_override: Option<String>,
 }
 
 impl GitHubClient {
@@ -25,7 +26,13 @@ impl GitHubClient {
         Self {
             http,
             api_base_override,
+            graphql_url_override: None,
         }
+    }
+
+    pub fn with_graphql_override(mut self, graphql_url: impl Into<String>) -> Self {
+        self.graphql_url_override = Some(graphql_url.into());
+        self
     }
 
     fn api_base(&self, host: &str) -> String {
@@ -38,6 +45,60 @@ impl GitHubClient {
         } else {
             format!("https://{}/api/v3", h)
         }
+    }
+
+    fn graphql_url(&self, host: &str) -> Option<String> {
+        if let Some(override_url) = &self.graphql_url_override {
+            return Some(override_url.clone());
+        }
+        if self.api_base_override.is_some() {
+            return None;
+        }
+        let h = normalize_host(host);
+        if h == "github.com" {
+            Some("https://api.github.com/graphql".to_string())
+        } else {
+            Some(format!("https://{}/api/graphql", h))
+        }
+    }
+
+    async fn send_graphql(
+        &self,
+        host: &str,
+        cred: &ResolvedCredential,
+        query: &str,
+        variables: Value,
+        context: &str,
+    ) -> Result<Value, SourceControlError> {
+        let Some(url) = self.graphql_url(host) else {
+            return Err(SourceControlError::internal(
+                "GraphQL unavailable with custom REST base override",
+            ));
+        };
+        let payload = json!({
+            "query": query,
+            "variables": variables,
+        });
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::POST, &url, cred).json(&payload),
+                context,
+            )
+            .await?;
+        if let Some(errs) = val.get("errors").and_then(Value::as_array) {
+            if !errs.is_empty() && val.get("data").is_none() {
+                let msg = errs
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(SourceControlError::internal(format!(
+                    "GitHub GraphQL {} error: {}",
+                    context, msg
+                )));
+            }
+        }
+        Ok(val)
     }
 
     fn request(
@@ -152,7 +213,113 @@ fn pr_capabilities() -> PullRequestCapabilities {
         diff: true,
         checks: true,
         draft: true,
+        resolve_threads: true,
     }
+}
+
+fn normalize_github_merge_state_status(raw: Option<&str>) -> Option<String> {
+    match raw?.trim().to_ascii_uppercase().as_str() {
+        "CLEAN" | "HAS_HOOKS" => Some("clean".to_string()),
+        "DIRTY" => Some("dirty".to_string()),
+        "BLOCKED" => Some("blocked".to_string()),
+        "BEHIND" => Some("behind".to_string()),
+        "UNSTABLE" => Some("unstable".to_string()),
+        "DRAFT" => Some("draft".to_string()),
+        "UNKNOWN" => Some("unknown".to_string()),
+        _ => None,
+    }
+}
+
+fn parse_graphql_requested_reviewers(nodes: Option<&Value>) -> Vec<PullRequestActor> {
+    nodes
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|rr| {
+                    let rev = rr.get("requestedReviewer")?;
+                    if let Some(login) = rev.get("login").and_then(Value::as_str) {
+                        Some(PullRequestActor {
+                            login: login.to_string(),
+                            display_name: rev
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            avatar_url: rev
+                                .get("avatarUrl")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        })
+                    } else {
+                        let team_login = rev
+                            .get("combinedSlug")
+                            .and_then(Value::as_str)
+                            .or_else(|| rev.get("slug").and_then(Value::as_str))
+                            .or_else(|| rev.get("name").and_then(Value::as_str))?;
+                        Some(PullRequestActor {
+                            login: team_login.to_string(),
+                            display_name: rev
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            avatar_url: None,
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_graphql_checks_counts(
+    rollup: &Value,
+) -> (Option<usize>, Option<usize>, Option<usize>) {
+    let Some(nodes) = rollup.pointer("/contexts/nodes").and_then(Value::as_array) else {
+        return (None, None, None);
+    };
+    let mut passing = 0usize;
+    let mut failing = 0usize;
+    let mut pending = 0usize;
+    for ctx in nodes {
+        if let Some(run_status) = ctx.get("status").and_then(Value::as_str) {
+            if !run_status.eq_ignore_ascii_case("COMPLETED") {
+                pending += 1;
+            } else {
+                match ctx
+                    .get("conclusion")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_ascii_uppercase())
+                    .as_deref()
+                {
+                    Some("SUCCESS") => passing += 1,
+                    Some("NEUTRAL") | Some("SKIPPED") => {}
+                    _ => failing += 1,
+                }
+            }
+        } else if let Some(st) = ctx.get("state").and_then(Value::as_str) {
+            match st.to_ascii_uppercase().as_str() {
+                "SUCCESS" => passing += 1,
+                "FAILURE" | "ERROR" => failing += 1,
+                "PENDING" | "EXPECTED" => pending += 1,
+                _ => {}
+            }
+        }
+    }
+    (Some(passing), Some(failing), Some(pending))
+}
+
+fn count_pr_checks(checks: &[PullRequestCheck]) -> (usize, usize, usize) {
+    let mut passing = 0usize;
+    let mut failing = 0usize;
+    let mut pending = 0usize;
+    for c in checks {
+        match c.status.as_str() {
+            "passing" => passing += 1,
+            "failing" => failing += 1,
+            "pending" => pending += 1,
+            _ => {}
+        }
+    }
+    (passing, failing, pending)
 }
 
 fn issue_capabilities() -> IssueCapabilities {
@@ -222,6 +389,56 @@ fn parse_pr_summary(item: &Value) -> Option<PullRequestSummary> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let head_repo_full_name = item
+        .pointer("/head/repo/full_name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut requested_reviewers: Vec<PullRequestActor> = item
+        .get("requested_reviewers")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(|v| parse_actor(Some(v))).collect())
+        .unwrap_or_default();
+    if let Some(teams) = item.get("requested_teams").and_then(Value::as_array) {
+        for team in teams {
+            let login = team
+                .get("slug")
+                .and_then(Value::as_str)
+                .or_else(|| team.get("name").and_then(Value::as_str));
+            if let Some(login) = login {
+                requested_reviewers.push(PullRequestActor {
+                    login: login.to_string(),
+                    display_name: team
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    avatar_url: None,
+                });
+            }
+        }
+    }
+    let issue_comments = item.get("comments").and_then(Value::as_u64);
+    let review_comments = item.get("review_comments").and_then(Value::as_u64);
+    let comment_count = match (issue_comments, review_comments) {
+        (Some(a), Some(b)) => Some((a + b) as usize),
+        (Some(a), None) => Some(a as usize),
+        (None, Some(b)) => Some(b as usize),
+        (None, None) => None,
+    };
+    let changed_files = item
+        .get("changed_files")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let additions = item
+        .get("additions")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let deletions = item
+        .get("deletions")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let mergeable = item.get("mergeable").and_then(Value::as_bool);
+    let merge_state_status =
+        normalize_github_merge_state_status(item.get("mergeable_state").and_then(Value::as_str));
     let created_at = item
         .get("created_at")
         .and_then(Value::as_str)
@@ -246,6 +463,211 @@ fn parse_pr_summary(item: &Value) -> Option<PullRequestSummary> {
         labels: parse_labels(item.get("labels")),
         checks_state: None,
         review_decision: None,
+        requested_reviewers,
+        is_authored_by_viewer: None,
+        is_review_requested: None,
+        comment_count,
+        changed_files,
+        additions,
+        deletions,
+        mergeable,
+        merge_state_status,
+        unresolved_thread_count: None,
+        checks_passing_count: None,
+        checks_failing_count: None,
+        checks_pending_count: None,
+        linked_session_count: None,
+        head_repo_full_name,
+        created_at,
+        updated_at,
+    })
+}
+
+/// Parse a GitHub GraphQL `PullRequest` node into a rich `PullRequestSummary`.
+pub fn parse_graphql_pr_node(
+    node: &Value,
+    viewer_login: Option<&str>,
+) -> Option<PullRequestSummary> {
+    let number = node.get("number")?.as_u64()?;
+    let title = node.get("title")?.as_str()?.to_string();
+    let url = node
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let raw_state = node.get("state").and_then(Value::as_str).unwrap_or("OPEN");
+    let merged_at = node.get("mergedAt").and_then(Value::as_str);
+    let state = if merged_at.is_some() || raw_state.eq_ignore_ascii_case("MERGED") {
+        "merged".to_string()
+    } else if raw_state.eq_ignore_ascii_case("CLOSED") {
+        "closed".to_string()
+    } else {
+        "open".to_string()
+    };
+    let is_draft = node.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    let head_branch = node
+        .get("headRefName")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let base_branch = node
+        .get("baseRefName")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let head_repo_full_name = node
+        .pointer("/headRepository/nameWithOwner")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let author = node.get("author").and_then(|a| {
+        let login = a.get("login")?.as_str()?.to_string();
+        Some(PullRequestActor {
+            login,
+            display_name: a.get("name").and_then(Value::as_str).map(str::to_string),
+            avatar_url: a
+                .get("avatarUrl")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+    });
+
+    let labels = node
+        .pointer("/labels/nodes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| {
+                    let name = l.get("name")?.as_str()?.to_string();
+                    let color = l
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .map(|c| format!("#{}", c.trim_start_matches('#')));
+                    Some(PullRequestLabel { name, color })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let requested_reviewers =
+        parse_graphql_requested_reviewers(node.pointer("/reviewRequests/nodes"));
+
+    let review_decision = node
+        .get("reviewDecision")
+        .and_then(Value::as_str)
+        .and_then(|d| match d {
+            "APPROVED" => Some("approved".to_string()),
+            "CHANGES_REQUESTED" => Some("changes_requested".to_string()),
+            "REVIEW_REQUIRED" => Some("pending".to_string()),
+            _ => None,
+        });
+
+    let rollup = node.pointer("/commits/nodes/0/commit/statusCheckRollup");
+    let checks_state = rollup
+        .and_then(|r| r.get("state"))
+        .and_then(Value::as_str)
+        .map(|s| match s {
+            "SUCCESS" => "passing".to_string(),
+            "FAILURE" | "ERROR" => "failing".to_string(),
+            "PENDING" | "EXPECTED" => "pending".to_string(),
+            _ => "none".to_string(),
+        });
+    let (checks_passing_count, checks_failing_count, checks_pending_count) = rollup
+        .map(parse_graphql_checks_counts)
+        .unwrap_or((None, None, None));
+
+    let mergeable = node
+        .get("mergeable")
+        .and_then(Value::as_str)
+        .and_then(|m| match m {
+            "MERGEABLE" => Some(true),
+            "CONFLICTING" => Some(false),
+            _ => None,
+        });
+    let merge_state_status =
+        normalize_github_merge_state_status(node.get("mergeStateStatus").and_then(Value::as_str));
+
+    let additions = node
+        .get("additions")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let deletions = node
+        .get("deletions")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let changed_files = node
+        .get("changedFiles")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let issue_comments = node
+        .pointer("/comments/totalCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let review_threads = node
+        .pointer("/reviewThreads/totalCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let unresolved_thread_count = node
+        .pointer("/reviewThreads/nodes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|t| !t.get("isResolved").and_then(Value::as_bool).unwrap_or(false))
+                .count()
+        });
+    let comment_count = Some((issue_comments + review_threads) as usize);
+
+    let is_authored_by_viewer = viewer_login.map(|viewer| {
+        author
+            .as_ref()
+            .map(|a| a.login.eq_ignore_ascii_case(viewer))
+            .unwrap_or(false)
+    });
+    let is_review_requested = viewer_login.map(|viewer| {
+        requested_reviewers
+            .iter()
+            .any(|r| r.login.eq_ignore_ascii_case(viewer))
+    });
+
+    let created_at = node
+        .get("createdAt")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let updated_at = node
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    Some(PullRequestSummary {
+        provider: SourceControlProviderKind::Github,
+        number,
+        title,
+        url,
+        state,
+        is_draft,
+        head_branch,
+        base_branch,
+        author,
+        labels,
+        checks_state,
+        review_decision,
+        requested_reviewers,
+        is_authored_by_viewer,
+        is_review_requested,
+        comment_count,
+        changed_files,
+        additions,
+        deletions,
+        mergeable,
+        merge_state_status,
+        unresolved_thread_count,
+        checks_passing_count,
+        checks_failing_count,
+        checks_pending_count,
+        linked_session_count: None,
+        head_repo_full_name,
         created_at,
         updated_at,
     })
@@ -334,6 +756,34 @@ impl PullRequestProvider for GitHubClient {
 
         let limit = filter.limit.unwrap_or(30).clamp(1, 100);
         let page = filter.page.unwrap_or(1).max(1);
+
+        let has_cursor = filter
+            .cursor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+
+        // Fast rich GraphQL path for real GitHub / GHE (page 1 or cursor-paginated, no head_branch filter).
+        // Returns checksState + counts, reviewDecision, mergeable, mergeStateStatus, unresolved threads,
+        // diff stats, comment counts, requested reviewers (users + teams), and viewer involvement in one request.
+        if self.graphql_url(&target.host).is_some()
+            && (page == 1 || has_cursor)
+            && filter
+                .head_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+        {
+            if let Ok(gql_page) = self
+                .list_pull_requests_graphql(&target.host, &owner, &repo, cred, filter, limit)
+                .await
+            {
+                return Ok(gql_page);
+            }
+        }
+
         let req_state = match filter.state.as_deref().unwrap_or("open") {
             "closed" | "merged" => "closed",
             "all" => "all",
@@ -375,6 +825,7 @@ impl PullRequestProvider for GitHubClient {
             .filter(|s| !s.is_empty());
 
         let want_merged_only = filter.state.as_deref() == Some("merged");
+        let want_unmerged_closed_only = filter.state.as_deref() == Some("closed");
 
         // Resolve viewer login only if involvement filter is active
         let viewer_login = match filter.involvement.as_deref() {
@@ -386,11 +837,27 @@ impl PullRequestProvider for GitHubClient {
 
         let mut items = Vec::new();
         for raw in &raw_items {
-            let Some(summary) = parse_pr_summary(raw) else {
+            let Some(mut summary) = parse_pr_summary(raw) else {
                 continue;
             };
             if want_merged_only && summary.state != "merged" {
                 continue;
+            }
+            if want_unmerged_closed_only && summary.state != "closed" {
+                continue;
+            }
+            if let Some(viewer) = viewer_login.as_deref() {
+                let is_author = summary
+                    .author
+                    .as_ref()
+                    .map(|a| a.login.eq_ignore_ascii_case(viewer))
+                    .unwrap_or(false);
+                let is_rev = summary
+                    .requested_reviewers
+                    .iter()
+                    .any(|r| r.login.eq_ignore_ascii_case(viewer));
+                summary.is_authored_by_viewer = Some(is_author);
+                summary.is_review_requested = Some(is_rev);
             }
             if let Some(q) = &search_lower {
                 let hay = format!(
@@ -421,18 +888,10 @@ impl PullRequestProvider for GitHubClient {
                         }
                     }
                     "review_requested" => {
-                        let requested = raw
-                            .get("requested_reviewers")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter().any(|r| {
-                                    r.get("login")
-                                        .and_then(Value::as_str)
-                                        .map(|l| l.eq_ignore_ascii_case(viewer))
-                                        .unwrap_or(false)
-                                })
-                            })
-                            .unwrap_or(false);
+                        let requested = summary
+                            .requested_reviewers
+                            .iter()
+                            .any(|r| r.login.eq_ignore_ascii_case(viewer));
                         if !requested {
                             continue;
                         }
@@ -446,6 +905,8 @@ impl PullRequestProvider for GitHubClient {
         Ok(PullRequestPage {
             items,
             has_more,
+            next_cursor: None,
+            total_count: None,
             capabilities: pr_capabilities(),
         })
     }
@@ -513,9 +974,134 @@ impl PullRequestProvider for GitHubClient {
             self.request(reqwest::Method::GET, &reviews_url, cred),
             "list PR reviews",
         );
+        let gql_meta_fut = async {
+            if self.graphql_url(&target.host).is_none() {
+                return None;
+            }
+            const DETAIL_META_QUERY: &str = r#"
+                query($owner: String!, $name: String!, $number: Int!) {
+                    viewer { login }
+                    repository(owner: $owner, name: $name) {
+                        pullRequest(number: $number) {
+                            reviewDecision
+                            mergeable
+                            mergeStateStatus
+                            reviewRequests(first: 20) {
+                                nodes {
+                                    requestedReviewer {
+                                        ... on User { login name avatarUrl }
+                                        ... on Team { name slug combinedSlug }
+                                    }
+                                }
+                            }
+                            reviewThreads(first: 100) {
+                                totalCount
+                                nodes {
+                                    id
+                                    isResolved
+                                    isOutdated
+                                    comments(first: 50) {
+                                        nodes {
+                                            databaseId
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            "#;
+            self.send_graphql(
+                &target.host,
+                cred,
+                DETAIL_META_QUERY,
+                json!({ "owner": owner, "name": repo, "number": number as i64 }),
+                "get pull request metadata graphql",
+            )
+            .await
+            .ok()
+        };
 
-        let (issue_comments_res, review_comments_res, reviews_res) =
-            tokio::join!(issue_comments_fut, review_comments_fut, reviews_fut);
+        let (issue_comments_res, review_comments_res, reviews_res, gql_meta_val) =
+            tokio::join!(issue_comments_fut, review_comments_fut, reviews_fut, gql_meta_fut);
+
+        // Extract thread resolution metadata + viewer/merge/review metadata from GraphQL when available.
+        let mut comment_thread_meta: std::collections::HashMap<String, (String, bool, bool)> =
+            std::collections::HashMap::new();
+        let mut unresolved_thread_count: Option<usize> = None;
+        let mut gql_merge_state_status: Option<String> = None;
+        let mut gql_mergeable: Option<bool> = None;
+        let mut gql_review_decision: Option<String> = None;
+        let mut gql_viewer_login: Option<String> = None;
+        let mut gql_requested_reviewers: Vec<PullRequestActor> = Vec::new();
+
+        if let Some(meta) = &gql_meta_val {
+            gql_viewer_login = meta
+                .pointer("/data/viewer/login")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if let Some(pr_node) = meta.pointer("/data/repository/pullRequest") {
+                gql_merge_state_status = normalize_github_merge_state_status(
+                    pr_node.get("mergeStateStatus").and_then(Value::as_str),
+                );
+                gql_mergeable = pr_node
+                    .get("mergeable")
+                    .and_then(Value::as_str)
+                    .and_then(|m| match m {
+                        "MERGEABLE" => Some(true),
+                        "CONFLICTING" => Some(false),
+                        _ => None,
+                    });
+                gql_review_decision = pr_node
+                    .get("reviewDecision")
+                    .and_then(Value::as_str)
+                    .and_then(|d| match d {
+                        "APPROVED" => Some("approved".to_string()),
+                        "CHANGES_REQUESTED" => Some("changes_requested".to_string()),
+                        "REVIEW_REQUIRED" => Some("pending".to_string()),
+                        _ => None,
+                    });
+                gql_requested_reviewers =
+                    parse_graphql_requested_reviewers(pr_node.pointer("/reviewRequests/nodes"));
+
+                if let Some(threads) = pr_node
+                    .pointer("/reviewThreads/nodes")
+                    .and_then(Value::as_array)
+                {
+                    let mut unresolved = 0usize;
+                    for t in threads {
+                        let is_resolved = t
+                            .get("isResolved")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let is_outdated = t
+                            .get("isOutdated")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if !is_resolved {
+                            unresolved += 1;
+                        }
+                        if let Some(tid) = t.get("id").and_then(Value::as_str) {
+                            if let Some(t_comments) =
+                                t.pointer("/comments/nodes").and_then(Value::as_array)
+                            {
+                                for tc in t_comments {
+                                    if let Some(db_id) =
+                                        tc.get("databaseId").and_then(Value::as_u64)
+                                    {
+                                        comment_thread_meta.insert(
+                                            db_id.to_string(),
+                                            (tid.to_string(), is_resolved, is_outdated),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    unresolved_thread_count = Some(unresolved);
+                }
+            }
+        }
 
         let mut comments = Vec::new();
         if let Ok(Value::Array(arr)) = issue_comments_res {
@@ -527,6 +1113,7 @@ impl PullRequestProvider for GitHubClient {
                         .map(|n| n.to_string())
                         .unwrap_or_default(),
                     thread_id: None,
+                    thread_node_id: None,
                     author: parse_actor(c.get("user")),
                     body: c
                         .get("body")
@@ -536,6 +1123,8 @@ impl PullRequestProvider for GitHubClient {
                     file_path: None,
                     line: None,
                     is_resolved: None,
+                    is_outdated: None,
+                    kind: Some("comment".to_string()),
                     created_at: c
                         .get("created_at")
                         .and_then(Value::as_str)
@@ -561,9 +1150,15 @@ impl PullRequestProvider for GitHubClient {
                     .and_then(Value::as_u64)
                     .map(|n| n.to_string())
                     .or_else(|| Some(id_str.clone()));
+                let (thread_node_id, is_resolved, is_outdated) = comment_thread_meta
+                    .get(&id_str)
+                    .or_else(|| thread_id.as_ref().and_then(|tid| comment_thread_meta.get(tid)))
+                    .map(|(nid, res, out)| (Some(nid.clone()), Some(*res), Some(*out)))
+                    .unwrap_or((None, None, None));
                 comments.push(PullRequestComment {
                     id: id_str,
                     thread_id,
+                    thread_node_id,
                     author: parse_actor(c.get("user")),
                     body: c
                         .get("body")
@@ -575,7 +1170,9 @@ impl PullRequestProvider for GitHubClient {
                         .get("line")
                         .and_then(Value::as_u64)
                         .or_else(|| c.get("original_line").and_then(Value::as_u64)),
-                    is_resolved: None,
+                    is_resolved,
+                    is_outdated,
+                    kind: Some("review_comment".to_string()),
                     created_at: c
                         .get("created_at")
                         .and_then(Value::as_str)
@@ -594,18 +1191,17 @@ impl PullRequestProvider for GitHubClient {
         // Aggregate latest review verdict per reviewer
         let mut reviewer_map: std::collections::BTreeMap<String, PullRequestReviewer> =
             std::collections::BTreeMap::new();
-        if let Some(req_arr) = pr_val.get("requested_reviewers").and_then(Value::as_array) {
-            for r in req_arr {
-                if let Some(actor) = parse_actor(Some(r)) {
-                    reviewer_map.insert(
-                        actor.login.to_ascii_lowercase(),
-                        PullRequestReviewer {
-                            actor,
-                            status: "pending".to_string(),
-                        },
-                    );
-                }
-            }
+        if !gql_requested_reviewers.is_empty() {
+            summary.requested_reviewers = gql_requested_reviewers.clone();
+        }
+        for actor in &summary.requested_reviewers {
+            reviewer_map.insert(
+                actor.login.to_ascii_lowercase(),
+                PullRequestReviewer {
+                    actor: actor.clone(),
+                    status: "pending".to_string(),
+                },
+            );
         }
         if let Ok(Value::Array(arr)) = reviews_res {
             for r in arr {
@@ -619,6 +1215,44 @@ impl PullRequestProvider for GitHubClient {
                     "COMMENTED" => "commented",
                     _ => continue,
                 };
+                // Surface non-empty review feedback bodies in the PR conversation timeline
+                let review_body = r
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                if !review_body.is_empty() {
+                    let submitted_at = r
+                        .get("submitted_at")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let kind = match status {
+                        "approved" => "review_approved",
+                        "changes_requested" => "review_changes_requested",
+                        _ => "review_commented",
+                    };
+                    comments.push(PullRequestComment {
+                        id: format!(
+                            "review-{}",
+                            r.get("id")
+                                .and_then(Value::as_u64)
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| submitted_at.clone())
+                        ),
+                        thread_id: None,
+                        thread_node_id: None,
+                        author: Some(actor.clone()),
+                        body: review_body.to_string(),
+                        file_path: None,
+                        line: None,
+                        is_resolved: None,
+                        is_outdated: None,
+                        kind: Some(kind.to_string()),
+                        created_at: submitted_at.clone(),
+                        updated_at: submitted_at,
+                    });
+                }
                 reviewer_map.insert(
                     actor.login.to_ascii_lowercase(),
                     PullRequestReviewer {
@@ -628,29 +1262,56 @@ impl PullRequestProvider for GitHubClient {
                 );
             }
         }
+        comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         let reviewers: Vec<PullRequestReviewer> = reviewer_map.into_values().collect();
-        if reviewers.iter().any(|r| r.status == "changes_requested") {
+        if let Some(dec) = gql_review_decision {
+            summary.review_decision = Some(dec);
+        } else if reviewers.iter().any(|r| r.status == "changes_requested") {
             summary.review_decision = Some("changes_requested".to_string());
         } else if reviewers.iter().any(|r| r.status == "approved") {
             summary.review_decision = Some("approved".to_string());
         } else if !reviewers.is_empty() {
             summary.review_decision = Some("pending".to_string());
         }
+        if let Some(viewer) = gql_viewer_login.as_deref() {
+            summary.is_authored_by_viewer = Some(
+                summary
+                    .author
+                    .as_ref()
+                    .map(|a| a.login.eq_ignore_ascii_case(viewer))
+                    .unwrap_or(false),
+            );
+            summary.is_review_requested = Some(
+                summary
+                    .requested_reviewers
+                    .iter()
+                    .any(|r| r.login.eq_ignore_ascii_case(viewer)),
+            );
+        }
 
-        // Fetch check runs for head_sha
+        // Fetch check runs AND legacy commit statuses for head_sha in parallel
         let mut checks = Vec::new();
+        let mut seen_check_names = std::collections::HashSet::new();
         if let Some(sha) = &head_sha {
             let checks_url = format!(
                 "{}/repos/{}/{}/commits/{}/check-runs?per_page=50",
                 base, owner_enc, repo_enc, sha
             );
-            if let Ok(val) = self
-                .send_json(
+            let status_url = format!(
+                "{}/repos/{}/{}/commits/{}/status",
+                base, owner_enc, repo_enc, sha
+            );
+            let (checks_res, status_res) = tokio::join!(
+                self.send_json(
                     self.request(reqwest::Method::GET, &checks_url, cred),
                     "list check runs",
-                )
-                .await
-            {
+                ),
+                self.send_json(
+                    self.request(reqwest::Method::GET, &status_url, cred),
+                    "get commit status",
+                ),
+            );
+            if let Ok(val) = checks_res {
                 if let Some(arr) = val.get("check_runs").and_then(Value::as_array) {
                     for run in arr {
                         let name = run
@@ -669,6 +1330,7 @@ impl PullRequestProvider for GitHubClient {
                                 _ => "failing",
                             }
                         };
+                        seen_check_names.insert(name.to_ascii_lowercase());
                         checks.push(PullRequestCheck {
                             name,
                             status: status.to_string(),
@@ -681,13 +1343,58 @@ impl PullRequestProvider for GitHubClient {
                     }
                 }
             }
+            if let Ok(val) = status_res {
+                if let Some(arr) = val.get("statuses").and_then(Value::as_array) {
+                    for st in arr {
+                        let name = st
+                            .get("context")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Status")
+                            .to_string();
+                        if !seen_check_names.insert(name.to_ascii_lowercase()) {
+                            continue;
+                        }
+                        let raw_state = st.get("state").and_then(Value::as_str).unwrap_or("");
+                        let status = match raw_state {
+                            "success" => "passing",
+                            "failure" | "error" => "failing",
+                            "pending" => "pending",
+                            _ => "neutral",
+                        };
+                        checks.push(PullRequestCheck {
+                            name,
+                            status: status.to_string(),
+                            detail: st
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            url: st
+                                .get("target_url")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        });
+                    }
+                }
+            }
         }
+        let resolved_mergeable = mergeable.or(gql_mergeable);
+        let resolved_merge_state =
+            gql_merge_state_status.or_else(|| summary.merge_state_status.clone());
+        let (checks_passing, checks_failing, checks_pending) = count_pr_checks(&checks);
         summary.checks_state = aggregate_checks_state(&checks);
+        summary.checks_passing_count = Some(checks_passing);
+        summary.checks_failing_count = Some(checks_failing);
+        summary.checks_pending_count = Some(checks_pending);
+        summary.mergeable = resolved_mergeable;
+        summary.merge_state_status = resolved_merge_state.clone();
+        summary.unresolved_thread_count = unresolved_thread_count;
 
         Ok(PullRequestDetail {
             summary,
             body,
-            mergeable,
+            mergeable: resolved_mergeable,
+            merge_state_status: resolved_merge_state,
+            unresolved_thread_count,
             head_sha,
             reviewers,
             checks,
@@ -841,6 +1548,7 @@ impl PullRequestProvider for GitHubClient {
                 .map(|n| n.to_string())
                 .unwrap_or_default(),
             thread_id: thread_id.map(str::to_string),
+            thread_node_id: None,
             author: parse_actor(val.get("user")),
             body: val
                 .get("body")
@@ -850,6 +1558,12 @@ impl PullRequestProvider for GitHubClient {
             file_path: val.get("path").and_then(Value::as_str).map(str::to_string),
             line: val.get("line").and_then(Value::as_u64),
             is_resolved: None,
+            is_outdated: None,
+            kind: Some(if thread_id.is_some() {
+                "review_comment".to_string()
+            } else {
+                "comment".to_string()
+            }),
             created_at: val
                 .get("created_at")
                 .and_then(Value::as_str)
@@ -937,6 +1651,354 @@ impl PullRequestProvider for GitHubClient {
         )
         .await?;
         Ok(())
+    }
+
+    async fn update_pull_request_state(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        state: &str,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let (owner, repo) = parse_github_repo_path(&target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid GitHub repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let next_state = match state.trim().to_ascii_lowercase().as_str() {
+            "open" | "reopen" => "open",
+            "closed" | "close" => "closed",
+            other => {
+                return Err(SourceControlError::invalid_config(format!(
+                    "Unsupported pull request state '{}'; expected 'open' or 'closed'.",
+                    other
+                )));
+            }
+        };
+        let url = format!(
+            "{}/repos/{}/{}/pulls/{}",
+            self.api_base(&target.host),
+            url_encode_segment(&owner),
+            url_encode_segment(&repo),
+            number
+        );
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::PATCH, &url, cred)
+                    .json(&json!({ "state": next_state })),
+                "update pull request state",
+            )
+            .await?;
+        parse_pr_summary(&val)
+            .ok_or_else(|| SourceControlError::internal("GitHub update PR state response missing fields"))
+    }
+
+    async fn set_pull_request_draft(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        is_draft: bool,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let (owner, repo) = parse_github_repo_path(&target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid GitHub repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let pr_url = format!(
+            "{}/repos/{}/{}/pulls/{}",
+            self.api_base(&target.host),
+            url_encode_segment(&owner),
+            url_encode_segment(&repo),
+            number
+        );
+        let pr_val = self
+            .send_json(
+                self.request(reqwest::Method::GET, &pr_url, cred),
+                "fetch PR for draft update",
+            )
+            .await?;
+        let node_id = pr_val
+            .get("node_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SourceControlError::internal("GitHub PR response missing node_id for draft update")
+            })?;
+
+        let mutation = if is_draft {
+            "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { number isDraft } } }"
+        } else {
+            "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { number isDraft } } }"
+        };
+        let mutation_val = self
+            .send_graphql(
+                &target.host,
+                cred,
+                mutation,
+                json!({ "id": node_id }),
+                "update pull request draft state",
+            )
+            .await?;
+        if let Some(errs) = mutation_val.get("errors").and_then(Value::as_array) {
+            if !errs.is_empty() {
+                let msg = errs
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(SourceControlError::internal(format!(
+                    "GitHub draft update failed: {}",
+                    msg
+                )));
+            }
+        }
+
+        let updated = self
+            .send_json(
+                self.request(reqwest::Method::GET, &pr_url, cred),
+                "reload pull request after draft update",
+            )
+            .await?;
+        parse_pr_summary(&updated)
+            .ok_or_else(|| SourceControlError::internal("GitHub PR payload missing required fields"))
+    }
+
+    async fn resolve_pull_request_thread(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        _number: u64,
+        thread_id: &str,
+        resolved: bool,
+    ) -> Result<(), SourceControlError> {
+        let tid = thread_id.trim();
+        if tid.is_empty() {
+            return Err(SourceControlError::invalid_config(
+                "Review thread ID cannot be empty.",
+            ));
+        }
+        let mutation = if resolved {
+            "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }"
+        } else {
+            "mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }"
+        };
+        let val = self
+            .send_graphql(
+                &target.host,
+                cred,
+                mutation,
+                json!({ "id": tid }),
+                if resolved {
+                    "resolve review thread"
+                } else {
+                    "unresolve review thread"
+                },
+            )
+            .await?;
+        if let Some(errs) = val.get("errors").and_then(Value::as_array) {
+            if !errs.is_empty() {
+                let msg = errs
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(SourceControlError::internal(format!(
+                    "GitHub review thread update failed: {}",
+                    msg
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl GitHubClient {
+    async fn list_pull_requests_graphql(
+        &self,
+        host: &str,
+        owner: &str,
+        repo: &str,
+        cred: &ResolvedCredential,
+        filter: &PullRequestListFilter,
+        limit: usize,
+    ) -> Result<PullRequestPage, SourceControlError> {
+        let inv = filter.involvement.as_deref().unwrap_or("all");
+        let search_text = filter
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let cursor = filter
+            .cursor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        const PR_FIELDS: &str = r#"
+            number
+            title
+            url
+            state
+            isDraft
+            headRefName
+            baseRefName
+            headRepository { nameWithOwner }
+            author { login avatarUrl ... on User { name } }
+            labels(first: 10) { nodes { name color } }
+            reviewDecision
+            mergeable
+            mergeStateStatus
+            additions
+            deletions
+            changedFiles
+            comments { totalCount }
+            reviewThreads(first: 100) {
+                totalCount
+                nodes {
+                    isResolved
+                    isOutdated
+                }
+            }
+            reviewRequests(first: 20) {
+                nodes {
+                    requestedReviewer {
+                        ... on User { login name avatarUrl }
+                        ... on Team { name slug combinedSlug }
+                    }
+                }
+            }
+            commits(last: 1) {
+                nodes {
+                    commit {
+                        statusCheckRollup {
+                            state
+                            contexts(first: 50) {
+                                totalCount
+                                nodes {
+                                    ... on CheckRun { status conclusion }
+                                    ... on StatusContext { state }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            createdAt
+            updatedAt
+            mergedAt
+        "#;
+
+        let use_search = inv == "authored" || inv == "review_requested" || search_text.is_some();
+
+        let (val, nodes_ptr, has_more_ptr, end_cursor_ptr, total_count_ptr) = if use_search {
+            let mut q = format!("is:pr repo:{}/{}", owner, repo);
+            match filter.state.as_deref().unwrap_or("open") {
+                "open" => q.push_str(" is:open"),
+                "merged" => q.push_str(" is:merged"),
+                "closed" => q.push_str(" is:closed is:unmerged"),
+                _ => {}
+            }
+            match inv {
+                "authored" => q.push_str(" author:@me"),
+                "review_requested" => q.push_str(" review-requested:@me"),
+                _ => {}
+            }
+            if let Some(s) = search_text {
+                let sanitized = s.replace('"', " ");
+                q.push(' ');
+                q.push_str(&sanitized);
+            }
+            q.push_str(" sort:updated-desc");
+
+            let query = format!(
+                "query($q: String!, $limit: Int!, $cursor: String) {{ viewer {{ login }} search(query: $q, type: ISSUE, first: $limit, after: $cursor) {{ issueCount pageInfo {{ hasNextPage endCursor }} nodes {{ ... on PullRequest {{ {} }} }} }} }}",
+                PR_FIELDS
+            );
+            let v = self
+                .send_graphql(
+                    host,
+                    cred,
+                    &query,
+                    json!({ "q": q, "limit": limit as i64, "cursor": cursor }),
+                    "search pull requests",
+                )
+                .await?;
+            (
+                v,
+                "/data/search/nodes",
+                "/data/search/pageInfo/hasNextPage",
+                "/data/search/pageInfo/endCursor",
+                "/data/search/issueCount",
+            )
+        } else {
+            let states: Value = match filter.state.as_deref().unwrap_or("open") {
+                "merged" => json!(["MERGED"]),
+                "closed" => json!(["CLOSED"]),
+                "all" => json!(["OPEN", "MERGED", "CLOSED"]),
+                _ => json!(["OPEN"]),
+            };
+            let query = format!(
+                "query($owner: String!, $name: String!, $limit: Int!, $cursor: String, $states: [PullRequestState!]) {{ viewer {{ login }} repository(owner: $owner, name: $name) {{ pullRequests(first: $limit, after: $cursor, states: $states, orderBy: {{ field: UPDATED_AT, direction: DESC }}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {} }} }} }} }}",
+                PR_FIELDS
+            );
+            let v = self
+                .send_graphql(
+                    host,
+                    cred,
+                    &query,
+                    json!({ "owner": owner, "name": repo, "limit": limit as i64, "cursor": cursor, "states": states }),
+                    "list pull requests graphql",
+                )
+                .await?;
+            (
+                v,
+                "/data/repository/pullRequests/nodes",
+                "/data/repository/pullRequests/pageInfo/hasNextPage",
+                "/data/repository/pullRequests/pageInfo/endCursor",
+                "/data/repository/pullRequests/totalCount",
+            )
+        };
+
+        let viewer_login = val.pointer("/data/viewer/login").and_then(Value::as_str);
+        let nodes = val
+            .pointer(nodes_ptr)
+            .and_then(Value::as_array)
+            .ok_or_else(|| SourceControlError::internal("GitHub GraphQL missing PR nodes"))?;
+        let has_more = val
+            .pointer(has_more_ptr)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next_cursor = if has_more {
+            val.pointer(end_cursor_ptr)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            None
+        };
+        let total_count = val
+            .pointer(total_count_ptr)
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+
+        let mut items = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            if let Some(mut summary) = parse_graphql_pr_node(node, viewer_login) {
+                if inv == "review_requested" {
+                    summary.is_review_requested = Some(true);
+                }
+                items.push(summary);
+            }
+        }
+
+        Ok(PullRequestPage {
+            items,
+            has_more,
+            next_cursor,
+            total_count,
+            capabilities: pr_capabilities(),
+        })
     }
 }
 

@@ -1,182 +1,114 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
+  Clock,
   GitPullRequest,
+  Link2,
+  List,
   Loader2,
+  MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Rows2,
   Search,
+  Settings,
+  Sparkles,
+  X,
 } from "lucide-react";
 import type {
   ProjectSourceControl,
   PullRequestSummary,
 } from "../../types";
-import {
-  createPullRequest,
-  getProjectGitBranches,
-  listPullRequests,
-} from "../../api";
+import { listPullRequests } from "../../api";
+import { formatRelativeTime } from "../ProjectSidebar";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
-import { Textarea } from "../ui/textarea";
-import PullRequestDetailView, { prStateBadgeClass } from "./PullRequestDetailView";
+import { cn } from "../../lib/utils";
+import PullRequestDetailView, {
+  providerDisplayLabel,
+} from "./PullRequestDetailView";
+import {
+  CreatePullRequestModal,
+  LinkRepositoryModal,
+  PrChecksSummaryBadge,
+  PrDiffStat,
+  PrLabelPill,
+  PrStateIcon,
+  actionCueClass,
+  comparePrSummaries,
+  formatForkBranchLabel,
+  getPrBlockers,
+  isPrStale,
+  matchesPrQueue,
+  type PrQueueId,
+  type PrSortMode,
+} from "./prUi";
 
 interface PullRequestsPanelProps {
   projectId: string;
   projectName?: string;
+  projectWorkingDir?: string;
   binding: ProjectSourceControl | null;
+  onBindingUpdated?: (binding: ProjectSourceControl) => void;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
   onOpenPullRequestTab?: (pr: PullRequestSummary) => void;
 }
 
-interface BranchComboboxProps {
-  label: string;
-  placeholder: string;
-  value: string;
-  onChange: (next: string) => void;
-  branches: string[];
-  currentBranch?: string | null;
-  defaultBranch?: string | null;
-  required?: boolean;
-}
+type CiFilter = "all" | "failing" | "pending" | "passing";
+type ReviewFilter = "all" | "approved" | "changes_requested" | "pending";
+type DensityMode = "comfortable" | "compact";
 
-function BranchCombobox({
-  label,
-  placeholder,
-  value,
-  onChange,
-  branches,
-  currentBranch,
-  defaultBranch,
-  required,
-}: BranchComboboxProps) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [open]);
-
-  const query = value.trim().toLowerCase();
-  const exactMatch = branches.some((b) => b.toLowerCase() === query);
-  const filtered =
-    !query || exactMatch
-      ? branches
-      : branches.filter((b) => b.toLowerCase().includes(query));
-
-  return (
-    <div ref={containerRef} className="relative">
-      <div className="relative flex items-center">
-        <Input
-          aria-label={label}
-          placeholder={placeholder}
-          value={value}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            onChange(e.target.value);
-            setOpen(true);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setOpen(false);
-          }}
-          className="h-8 text-xs font-mono pr-7"
-          required={required}
-        />
-        {branches.length > 0 && (
-          <button
-            type="button"
-            aria-label={`Toggle ${label} list`}
-            onClick={() => setOpen((v) => !v)}
-            className="absolute right-1.5 p-1 text-muted-foreground hover:text-foreground"
-          >
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-      {open && filtered.length > 0 && (
-        <div
-          role="listbox"
-          aria-label={`${label} options`}
-          className="absolute z-20 mt-1 w-full max-h-48 overflow-auto rounded-md border border-border bg-popover shadow-md py-1"
-        >
-          {filtered.map((branch) => {
-            const isSelected = branch === value;
-            return (
-              <button
-                key={branch}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onChange(branch);
-                  setOpen(false);
-                }}
-                className={`w-full text-left px-2.5 py-1.5 text-xs font-mono flex items-center justify-between gap-2 hover:bg-accent hover:text-accent-foreground ${
-                  isSelected ? "bg-accent/60 font-medium" : ""
-                }`}
-              >
-                <span className="truncate">{branch}</span>
-                <span className="flex items-center gap-1 shrink-0">
-                  {branch === currentBranch && (
-                    <Badge variant="outline" className="text-[10px] font-sans py-0">
-                      current
-                    </Badge>
-                  )}
-                  {branch === defaultBranch && (
-                    <Badge variant="secondary" className="text-[10px] font-sans py-0">
-                      default
-                    </Badge>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+function looksLikeUnlinkedError(msg: string | null): boolean {
+  if (!msg) return false;
+  return /not configured|no source control|no repository|not linked|no github or azure devops|could not detect/i.test(
+    msg,
   );
 }
 
 export default function PullRequestsPanel({
   projectId,
   projectName,
+  projectWorkingDir,
   binding,
+  onBindingUpdated,
   onOpenSettings,
   onSessionCreated,
   onOpenPullRequestTab,
 }: PullRequestsPanelProps) {
+  const [localBinding, setLocalBinding] = useState<ProjectSourceControl | null>(binding);
+  useEffect(() => {
+    setLocalBinding(binding);
+  }, [binding]);
+
   const [items, setItems] = useState<PullRequestSummary[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [queue, setQueue] = useState<PrQueueId>("all");
   const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">("open");
-  const [involvement, setInvolvement] = useState<"all" | "authored" | "review_requested">("all");
+  const [ciFilter, setCiFilter] = useState<CiFilter>("all");
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  const [sortMode, setSortMode] = useState<PrSortMode>("triage");
+  const [density, setDensity] = useState<DensityMode>("comfortable");
   const [search, setSearch] = useState("");
 
   // Fallback inline selected PR detail (when onOpenPullRequestTab is not provided)
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null);
 
-  // Create PR form
-  const [showCreate, setShowCreate] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
-  const [newBody, setNewBody] = useState("");
-  const [newHead, setNewHead] = useState("");
-  const [newBase, setNewBase] = useState(binding?.defaultBranch || "main");
-  const [newDraft, setNewDraft] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [gitBranches, setGitBranches] = useState<string[]>([]);
-  const [currentGitBranch, setCurrentGitBranch] = useState<string | null>(null);
-  const [detectedDefaultBranch, setDetectedDefaultBranch] = useState<string | null>(null);
+  // Portaled modals (z-[60] < z-[100])
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showLinkModal, setShowLinkModal] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -184,50 +116,147 @@ export default function PullRequestsPanel({
     try {
       const page = await listPullRequests(projectId, {
         state: stateFilter,
-        involvement,
-        search: search.trim() || undefined,
-        limit: 40,
+        involvement: "all",
+        limit: 30,
+        page: 1,
       });
       setItems(page.items);
+      setHasMore(page.hasMore);
+      setNextCursor(page.nextCursor ?? null);
+      setTotalCount(page.totalCount ?? null);
+      setCurrentPage(1);
     } catch (err) {
       setError(String(err));
+      setItems([]);
+      setHasMore(false);
+      setNextCursor(null);
+      setTotalCount(null);
     } finally {
       setLoading(false);
     }
-  }, [projectId, stateFilter, involvement, search]);
+  }, [projectId, stateFilter]);
 
   useEffect(() => {
     void loadList();
   }, [loadList]);
 
-  useEffect(() => {
-    if (binding?.defaultBranch) {
-      setNewBase(binding.defaultBranch);
-    }
-  }, [binding?.defaultBranch]);
-
-  const loadGitBranches = useCallback(async () => {
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
     try {
-      const info = await getProjectGitBranches(projectId);
-      setGitBranches(info.branches ?? []);
-      setCurrentGitBranch(info.currentBranch ?? null);
-      setDetectedDefaultBranch(info.defaultBranch ?? null);
-      if (info.currentBranch) {
-        setNewHead((prev) => (prev.trim() ? prev : info.currentBranch!));
-      }
-      if (!binding?.defaultBranch && info.defaultBranch) {
-        setNewBase((prev) => (prev === "main" || !prev.trim() ? info.defaultBranch! : prev));
-      }
-    } catch {
-      // ignore if project is not a local git repo
+      const nextPage = currentPage + 1;
+      const page = await listPullRequests(projectId, {
+        state: stateFilter,
+        involvement: "all",
+        limit: 30,
+        page: nextPage,
+        cursor: nextCursor ?? undefined,
+      });
+      setItems((prev) => {
+        const seen = new Set(prev.map((p) => p.number));
+        const merged = [...prev];
+        for (const pr of page.items) {
+          if (!seen.has(pr.number)) {
+            seen.add(pr.number);
+            merged.push(pr);
+          }
+        }
+        return merged;
+      });
+      setHasMore(page.hasMore);
+      setNextCursor(page.nextCursor ?? null);
+      setTotalCount(page.totalCount ?? totalCount);
+      setCurrentPage(nextPage);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoadingMore(false);
     }
-  }, [projectId, binding?.defaultBranch]);
+  };
 
-  useEffect(() => {
-    if (showCreate) {
-      void loadGitBranches();
+  const facetFilteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((pr) => {
+      if (ciFilter !== "all" && pr.checksState !== ciFilter) return false;
+      if (reviewFilter !== "all") {
+        if (reviewFilter === "pending") {
+          if (pr.reviewDecision === "approved" || pr.reviewDecision === "changes_requested") {
+            return false;
+          }
+        } else if (pr.reviewDecision !== reviewFilter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        pr.title.toLowerCase().includes(q) ||
+        `#${pr.number}`.includes(q) ||
+        String(pr.number) === q ||
+        pr.headBranch.toLowerCase().includes(q) ||
+        pr.baseBranch.toLowerCase().includes(q) ||
+        (pr.author?.displayName?.toLowerCase().includes(q) ?? false) ||
+        (pr.author?.login.toLowerCase().includes(q) ?? false) ||
+        pr.labels.some((l) => l.name.toLowerCase().includes(q))
+      );
+    });
+  }, [items, search, ciFilter, reviewFilter]);
+
+  const queueCounts = useMemo(() => {
+    let needsAction = 0;
+    let toReview = 0;
+    let myPrs = 0;
+    let readyToMerge = 0;
+    let merged = 0;
+    for (const pr of facetFilteredItems) {
+      if (matchesPrQueue(pr, "needs_action")) needsAction++;
+      if (matchesPrQueue(pr, "to_review")) toReview++;
+      if (matchesPrQueue(pr, "my_prs")) myPrs++;
+      if (matchesPrQueue(pr, "ready_to_merge")) readyToMerge++;
+      if (matchesPrQueue(pr, "merged")) merged++;
     }
-  }, [showCreate, loadGitBranches]);
+    return {
+      all: facetFilteredItems.length,
+      needs_action: needsAction,
+      to_review: toReview,
+      my_prs: myPrs,
+      ready_to_merge: readyToMerge,
+      merged,
+    };
+  }, [facetFilteredItems]);
+
+  const visibleItems = useMemo(() => {
+    const queued =
+      queue === "all"
+        ? facetFilteredItems
+        : facetFilteredItems.filter((pr) => matchesPrQueue(pr, queue));
+    return [...queued].sort((a, b) => comparePrSummaries(a, b, sortMode));
+  }, [facetFilteredItems, queue, sortMode]);
+
+  const handleSelectQueue = (nextQueue: PrQueueId) => {
+    setQueue(nextQueue);
+    if (nextQueue === "merged") {
+      if (stateFilter !== "merged" && stateFilter !== "all") {
+        setStateFilter("merged");
+      }
+    } else if (stateFilter === "merged" || stateFilter === "closed") {
+      setStateFilter("open");
+    }
+  };
+
+  const hasAnyFilter =
+    search.trim().length > 0 ||
+    ciFilter !== "all" ||
+    reviewFilter !== "all" ||
+    queue !== "all" ||
+    stateFilter !== "open";
+
+  const resetFilters = () => {
+    setQueue("all");
+    setStateFilter("open");
+    setCiFilter("all");
+    setReviewFilter("all");
+    setSearch("");
+  };
 
   const handleSelectPr = (pr: PullRequestSummary) => {
     if (onOpenPullRequestTab) {
@@ -237,43 +266,12 @@ export default function PullRequestsPanel({
     }
   };
 
-  const handleCreatePr = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim() || !newHead.trim() || !newBase.trim()) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const created = await createPullRequest(projectId, {
-        title: newTitle.trim(),
-        body: newBody,
-        headBranch: newHead.trim(),
-        baseBranch: newBase.trim(),
-        isDraft: newDraft,
-      });
-      setShowCreate(false);
-      setNewTitle("");
-      setNewBody("");
-      setNewHead("");
-      setNewDraft(false);
-      await loadList();
-      if (onOpenPullRequestTab) {
-        onOpenPullRequestTab(created);
-      } else {
-        setSelectedNumber(created.number);
-      }
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setCreating(false);
-    }
-  };
-
   if (selectedNumber !== null) {
     return (
       <PullRequestDetailView
         projectId={projectId}
         projectName={projectName}
-        repoPath={binding?.repoPath}
+        repoPath={localBinding?.repoPath}
         prNumber={selectedNumber}
         onBack={() => setSelectedNumber(null)}
         onOpenInTab={onOpenPullRequestTab}
@@ -283,193 +281,567 @@ export default function PullRequestsPanel({
     );
   }
 
+  const showUnlinkedOnboarding = !localBinding && looksLikeUnlinkedError(error) && items.length === 0;
+
+  const queueTabs: Array<{
+    id: PrQueueId;
+    label: string;
+    count: number | null;
+    badgeTone?: string;
+  }> = [
+    {
+      id: "needs_action",
+      label: "Needs Action",
+      count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.needs_action,
+      badgeTone:
+        queueCounts.needs_action > 0
+          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30"
+          : undefined,
+    },
+    {
+      id: "to_review",
+      label: "To Review",
+      count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.to_review,
+    },
+    {
+      id: "my_prs",
+      label: "My PRs",
+      count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.my_prs,
+    },
+    {
+      id: "ready_to_merge",
+      label: "Ready to Merge",
+      count:
+        stateFilter === "merged" || stateFilter === "closed"
+          ? null
+          : queueCounts.ready_to_merge,
+      badgeTone:
+        queueCounts.ready_to_merge > 0
+          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+          : undefined,
+    },
+    {
+      id: "all",
+      label: stateFilter === "open" ? "All Open" : stateFilter === "closed" ? "Closed" : "All",
+      count: queueCounts.all,
+    },
+    {
+      id: "merged",
+      label: "Merged (Done)",
+      count: stateFilter === "merged" || stateFilter === "all" ? queueCounts.merged : null,
+      badgeTone:
+        queue === "merged"
+          ? "bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/30"
+          : undefined,
+    },
+  ];
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="w-28">
-            <SearchableConfigSelect
-              ariaLabel="PR state filter"
-              optionName="State"
-              value={stateFilter}
-              onChange={(val) =>
-                setStateFilter(val as "open" | "merged" | "closed" | "all")
-              }
-              variant="compact"
-              triggerClassName="h-8 text-xs"
-              choices={[
-                { value: "open", name: "Open" },
-                { value: "merged", name: "Merged" },
-                { value: "closed", name: "Closed" },
-                { value: "all", name: "All" },
-              ]}
-            />
-          </div>
-          <div className="w-36">
-            <SearchableConfigSelect
-              ariaLabel="PR involvement filter"
-              optionName="Involvement"
-              value={involvement}
-              onChange={(val) =>
-                setInvolvement(val as "all" | "authored" | "review_requested")
-              }
-              variant="compact"
-              triggerClassName="h-8 text-xs"
-              choices={[
-                { value: "all", name: "Everyone" },
-                { value: "authored", name: "Created by me" },
-                { value: "review_requested", name: "Review requested" },
-              ]}
-            />
-          </div>
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
-            <Input
-              placeholder="Filter PRs…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-8 pl-8 text-xs w-48"
-            />
-          </div>
+    <div className="space-y-3.5">
+      {/* Repository Binding & Primary Actions Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/40 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          {localBinding ? (
+            <>
+              <Badge variant="secondary" className="text-[10px] font-medium">
+                {providerDisplayLabel(localBinding.provider)}
+              </Badge>
+              <span className="font-mono text-xs text-foreground truncate max-w-[260px]">
+                {localBinding.repoPath}
+              </span>
+              {localBinding.defaultBranch && (
+                <span className="text-[11px] text-muted-foreground font-mono">
+                  ({localBinding.defaultBranch})
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowLinkModal(true)}
+                aria-label="Edit linked repository"
+                title="Edit linked repository"
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <Pencil className="h-3 w-3" />
+                <span>Edit</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowLinkModal(true)}
+              className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>Link Repository</span>
+            </button>
+          )}
+          {totalCount != null && (
+            <Badge variant="outline" className="text-[10px] tabular-nums">
+              {totalCount} total
+            </Badge>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={loadList} disabled={loading}>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() =>
+              setDensity((d) => (d === "comfortable" ? "compact" : "comfortable"))
+            }
+            aria-label={
+              density === "comfortable"
+                ? "Switch to compact density"
+                : "Switch to comfortable density"
+            }
+            title={
+              density === "comfortable"
+                ? "Compact row density"
+                : "Comfortable row density"
+            }
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+          >
+            {density === "comfortable" ? (
+              <List className="h-3.5 w-3.5" />
+            ) : (
+              <Rows2 className="h-3.5 w-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadList()}
+            disabled={loading}
+            aria-label="Refresh pull requests"
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
-          <Button type="button" size="sm" onClick={() => setShowCreate((v) => !v)}>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setShowCreateModal(true)}
+            disabled={showUnlinkedOnboarding}
+          >
             <Plus className="h-3.5 w-3.5 mr-1" />
             New PR
           </Button>
         </div>
       </div>
 
-      {showCreate && (
-        <form
-          onSubmit={handleCreatePr}
-          className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2.5"
-        >
-          <div className="text-xs font-semibold text-foreground">Create Pull Request</div>
-          <Input
-            placeholder="Pull request title"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            className="h-8 text-xs"
-            required
-          />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <BranchCombobox
-              label="Source branch"
-              placeholder="Source branch (e.g. feat/my-change)"
-              value={newHead}
-              onChange={setNewHead}
-              branches={gitBranches}
-              currentBranch={currentGitBranch}
-              defaultBranch={binding?.defaultBranch || detectedDefaultBranch}
-              required
-            />
-            <BranchCombobox
-              label="Target branch"
-              placeholder="Target branch (e.g. main)"
-              value={newBase}
-              onChange={setNewBase}
-              branches={gitBranches}
-              currentBranch={currentGitBranch}
-              defaultBranch={binding?.defaultBranch || detectedDefaultBranch}
-              required
-            />
-          </div>
-          <Textarea
-            placeholder="Description (markdown)…"
-            value={newBody}
-            onChange={(e) => setNewBody(e.target.value)}
-            rows={3}
-            className="text-xs"
-          />
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newDraft}
-                onChange={(e) => setNewDraft(e.target.checked)}
-              />
-              Create as draft
-            </label>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="ghost" size="sm" onClick={() => setShowCreate(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" disabled={creating}>
-                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
-                Create Pull Request
-              </Button>
+      {/* Onboarding state when project has no linked repository */}
+      {showUnlinkedOnboarding ? (
+        <div className="rounded-xl border border-dashed border-border bg-card/30 p-8 text-center space-y-3">
+          <Link2 className="h-7 w-7 mx-auto text-primary/70" />
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-foreground">
+              Link a repository to view Pull Requests
             </div>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">
+              Connect <span className="font-medium text-foreground">{projectName || "this project"}</span>{" "}
+              to GitHub or Azure DevOps by auto-detecting its Git remote or entering the repository
+              path manually.
+            </p>
           </div>
-        </form>
-      )}
-
-      {error && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive space-y-2">
-          <div>{error}</div>
-          {onOpenSettings && (
-            <Button type="button" variant="outline" size="sm" onClick={onOpenSettings}>
-              Open Source Control Settings
+          <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+            <Button type="button" size="sm" onClick={() => setShowLinkModal(true)}>
+              <Link2 className="h-3.5 w-3.5 mr-1" />
+              Link Repository
             </Button>
-          )}
-        </div>
-      )}
-
-      {loading && items.length === 0 ? (
-        <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Loading pull requests…
-        </div>
-      ) : items.length === 0 && !error ? (
-        <div className="rounded-lg border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-          <GitPullRequest className="h-6 w-6 mx-auto mb-2 opacity-50" />
-          No pull requests match the current filter.
+            {onOpenSettings && (
+              <Button type="button" variant="outline" size="sm" onClick={onOpenSettings}>
+                <Settings className="h-3.5 w-3.5 mr-1" />
+                Configure Auth Settings
+              </Button>
+            )}
+          </div>
         </div>
       ) : (
-        <div className="divide-y divide-border/60 rounded-lg border border-border bg-card/40 overflow-hidden">
-          {items.map((pr) => (
-            <button
-              key={pr.number}
-              type="button"
-              onClick={() => handleSelectPr(pr)}
-              className="w-full text-left px-3.5 py-3 hover:bg-muted/40 transition-colors flex items-start justify-between gap-3"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Badge variant="outline" className={prStateBadgeClass(pr.state, pr.isDraft)}>
-                    {pr.isDraft && pr.state === "open" ? "Draft" : pr.state}
-                  </Badge>
-                  <span className="font-mono text-xs text-muted-foreground">#{pr.number}</span>
-                  <span className="text-sm font-medium text-foreground truncate">{pr.title}</span>
-                </div>
-                <div className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
-                  <span className="font-mono">
-                    {pr.headBranch} → {pr.baseBranch}
-                  </span>
-                  {pr.author && <span>• {pr.author.displayName || pr.author.login}</span>}
-                  {pr.reviewDecision && (
-                    <Badge variant="outline" className="text-[10px]">
-                      {pr.reviewDecision.replace("_", " ")}
-                    </Badge>
+        <>
+          {/* Smart Triage Queue Tabs */}
+          <div
+            role="tablist"
+            aria-label="Project pull request triage queues"
+            className="flex items-center gap-1 flex-wrap"
+          >
+            {queueTabs.map((tab) => {
+              const active = queue === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectQueue(tab.id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
+                    active
+                      ? "border-primary/50 bg-primary/12 text-foreground font-medium"
+                      : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                   )}
-                </div>
+                >
+                  <span>{tab.label}</span>
+                  {tab.count !== null && (
+                    <span
+                      className={cn(
+                        "rounded-full border px-1.5 py-0 text-[10px] font-mono tabular-nums leading-4",
+                        tab.badgeTone
+                          ? tab.badgeTone
+                          : active
+                            ? "border-primary/30 bg-primary/10 text-primary"
+                            : "border-border/70 bg-background/60 text-muted-foreground",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search & Multi-Facet Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[180px] max-w-xs">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
+              <Input
+                ref={searchInputRef}
+                aria-label="Filter pull requests"
+                placeholder="Search title, #number, branch, author, label…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-8 pl-8 pr-7 text-xs"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="w-28">
+              <SearchableConfigSelect
+                ariaLabel="PR state filter"
+                optionName="State"
+                value={stateFilter}
+                onChange={(val) => {
+                  const next = val as "open" | "merged" | "closed" | "all";
+                  setStateFilter(next);
+                  if (next === "merged") setQueue("merged");
+                  else if (queue === "merged") setQueue("all");
+                }}
+                variant="compact"
+                triggerClassName="h-8 text-xs"
+                choices={[
+                  { value: "open", name: "Open" },
+                  { value: "merged", name: "Merged" },
+                  { value: "closed", name: "Closed" },
+                  { value: "all", name: "All states" },
+                ]}
+              />
+            </div>
+
+            <div className="w-28">
+              <SearchableConfigSelect
+                ariaLabel="PR CI status filter"
+                optionName="CI Status"
+                value={ciFilter}
+                onChange={(val) => setCiFilter(val as CiFilter)}
+                variant="compact"
+                triggerClassName="h-8 text-xs"
+                choices={[
+                  { value: "all", name: "All CI" },
+                  { value: "failing", name: "CI failing" },
+                  { value: "pending", name: "CI pending" },
+                  { value: "passing", name: "CI passing" },
+                ]}
+              />
+            </div>
+
+            <div className="w-36">
+              <SearchableConfigSelect
+                ariaLabel="PR review filter"
+                optionName="Review"
+                value={reviewFilter}
+                onChange={(val) => setReviewFilter(val as ReviewFilter)}
+                variant="compact"
+                triggerClassName="h-8 text-xs"
+                choices={[
+                  { value: "all", name: "All reviews" },
+                  { value: "approved", name: "Approved" },
+                  { value: "changes_requested", name: "Changes requested" },
+                  { value: "pending", name: "Needs review" },
+                ]}
+              />
+            </div>
+
+            <div className="w-36">
+              <SearchableConfigSelect
+                ariaLabel="PR sort order"
+                optionName="Sort"
+                value={sortMode}
+                onChange={(val) => setSortMode(val as PrSortMode)}
+                variant="compact"
+                triggerClassName="h-8 text-xs"
+                choices={[
+                  { value: "triage", name: "Triage priority" },
+                  { value: "updated", name: "Recently updated" },
+                  { value: "newest", name: "Newest created" },
+                  { value: "oldest", name: "Oldest / Stale" },
+                  { value: "smallest_diff", name: "Smallest diff" },
+                  { value: "most_discussed", name: "Most discussed" },
+                ]}
+              />
+            </div>
+
+            {hasAnyFilter && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={resetFilters}
+                className="h-8 text-xs px-2 text-muted-foreground hover:text-foreground"
+              >
+                <RotateCcw className="h-3 w-3 mr-1" />
+                Reset
+              </Button>
+            )}
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive space-y-2">
+              <div>{error}</div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowLinkModal(true)}
+                >
+                  <Link2 className="h-3.5 w-3.5 mr-1" />
+                  Edit Repository Link
+                </Button>
+                {onOpenSettings && (
+                  <Button type="button" variant="outline" size="sm" onClick={onOpenSettings}>
+                    Open Source Control Settings
+                  </Button>
+                )}
               </div>
-              {pr.labels.length > 0 && (
-                <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
-                  {pr.labels.slice(0, 3).map((l) => (
-                    <Badge key={l.name} variant="secondary" className="text-[10px]">
-                      {l.name}
-                    </Badge>
-                  ))}
+            </div>
+          )}
+
+          {loading && items.length === 0 ? (
+            <div className="flex items-center gap-2 py-8 justify-center text-xs text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading pull requests…
+            </div>
+          ) : visibleItems.length === 0 && !error ? (
+            <div className="rounded-xl border border-dashed border-border bg-card/20 p-8 text-center text-xs text-muted-foreground space-y-2.5">
+              <GitPullRequest className="h-6 w-6 mx-auto opacity-50" />
+              <div className="text-foreground font-medium">
+                {queue === "needs_action"
+                  ? "Nothing needs your immediate action in this repository."
+                  : "No pull requests match the current filter."}
+              </div>
+              {hasAnyFilter && (
+                <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
+                  <RotateCcw className="h-3 w-3 mr-1" />
+                  Reset filters
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="divide-y divide-border/60 rounded-xl border border-border bg-card/40 overflow-hidden">
+                {visibleItems.map((pr) => {
+                  const blockers = getPrBlockers(pr);
+                  const stale = isPrStale(pr);
+                  const updated = formatRelativeTime(pr.updatedAt);
+                  const sessionCount = pr.linkedSessionCount ?? 0;
+                  const isCompact = density === "compact";
+
+                  return (
+                    <button
+                      key={pr.number}
+                      type="button"
+                      onClick={() => handleSelectPr(pr)}
+                      className={cn(
+                        "w-full text-left hover:bg-muted/40 transition-colors flex items-start justify-between gap-3",
+                        isCompact ? "px-3 py-2" : "px-3.5 py-3",
+                      )}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <PrStateIcon
+                          state={pr.state}
+                          isDraft={pr.isDraft}
+                          className="h-4 w-4 mt-0.5"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs text-muted-foreground">
+                              #{pr.number}
+                            </span>
+                            <span
+                              className={cn(
+                                "font-medium text-foreground truncate",
+                                isCompact ? "text-xs" : "text-sm",
+                              )}
+                            >
+                              {pr.title}
+                            </span>
+                            {pr.isAuthoredByViewer && (
+                              <Badge
+                                variant="outline"
+                                className="text-[9px] px-1.5 py-0 border-primary/30 text-primary"
+                              >
+                                Yours
+                              </Badge>
+                            )}
+                          </div>
+
+                          {/* Multi-signal status pills */}
+                          {(blockers.length > 0 || stale || sessionCount > 0) && (
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {blockers.slice(0, 4).map((cue) => (
+                                <span
+                                  key={cue.key ?? cue.label}
+                                  title={cue.title}
+                                  className={cn(
+                                    "inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] font-medium leading-4",
+                                    actionCueClass(cue.tone),
+                                  )}
+                                >
+                                  {cue.label}
+                                </span>
+                              ))}
+                              {stale && (
+                                <span
+                                  title="Open with no updates for more than 7 days"
+                                  className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-400 leading-4"
+                                >
+                                  <Clock className="h-2.5 w-2.5" />
+                                  Stale
+                                </span>
+                              )}
+                              {sessionCount > 0 && (
+                                <span
+                                  title={`${sessionCount} linked Helix agent ${sessionCount === 1 ? "session" : "sessions"}`}
+                                  className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-1.5 py-0 text-[10px] font-medium text-primary leading-4"
+                                >
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
+                            <span className="font-mono truncate max-w-[240px]">
+                              {formatForkBranchLabel(
+                                pr.headBranch,
+                                pr.headRepoFullName,
+                                localBinding?.repoPath,
+                              )}{" "}
+                              → {pr.baseBranch}
+                            </span>
+                            {pr.author && (
+                              <span>• {pr.author.displayName || pr.author.login}</span>
+                            )}
+                            {updated && <span className="tabular-nums">• {updated}</span>}
+                            <PrChecksSummaryBadge pr={pr} />
+                            <PrDiffStat
+                              additions={pr.additions}
+                              deletions={pr.deletions}
+                              changedFiles={pr.changedFiles}
+                            />
+                            {(pr.commentCount ?? 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] tabular-nums">
+                                <MessageSquare className="h-2.5 w-2.5" />
+                                {pr.commentCount}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!isCompact && pr.labels.length > 0 && (
+                        <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end max-w-[180px]">
+                          {pr.labels.slice(0, 3).map((l) => (
+                            <PrLabelPill key={l.name} label={l} />
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasMore && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/30 px-3.5 py-2 text-xs">
+                  <span className="text-muted-foreground">
+                    Showing {items.length}
+                    {totalCount != null ? ` of ${totalCount}` : ""} pull requests
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingMore}
+                    onClick={() => void handleLoadMore()}
+                    className="h-7 text-xs"
+                  >
+                    {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
+                    Load more
+                  </Button>
                 </div>
               )}
-            </button>
-          ))}
-        </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Modals (portaled z-[60] < z-[100]) */}
+      {showCreateModal && (
+        <CreatePullRequestModal
+          projects={[
+            {
+              id: projectId,
+              name: projectName || "Project",
+              defaultBranch: localBinding?.defaultBranch,
+            },
+          ]}
+          initialProjectId={projectId}
+          onClose={() => setShowCreateModal(false)}
+          onCreated={(_pid, created) => {
+            setShowCreateModal(false);
+            void loadList();
+            handleSelectPr(created);
+          }}
+        />
+      )}
+
+      {showLinkModal && (
+        <LinkRepositoryModal
+          project={{
+            id: projectId,
+            name: projectName || "Project",
+            working_dir: projectWorkingDir || "",
+          }}
+          existingBinding={localBinding}
+          onClose={() => setShowLinkModal(false)}
+          onSaved={(saved) => {
+            setLocalBinding(saved);
+            onBindingUpdated?.(saved);
+            setShowLinkModal(false);
+            void loadList();
+          }}
+        />
       )}
     </div>
   );

@@ -504,24 +504,49 @@ pub fn push_git_branch(working_dir: &str, branch: &str) -> Result<String, String
     Ok(branch.to_string())
 }
 
-/// Fetch a branch from origin and create a git worktree for it under `.helix-worktrees/`.
+/// Fetch a branch (or pull request ref for fork PRs) from origin and create a git worktree for it
+/// under `.helix-worktrees/`.
 pub fn checkout_branch_worktree(
     repo_dir: &str,
     head_branch: &str,
     pr_number: u64,
 ) -> Result<(String, String), String> {
-    // Fetch the remote branch first
+    // Try fetching the named branch from origin first; if it doesn't exist (e.g. external fork PR),
+    // fall back to GitHub's `refs/pull/<n>/head` and Azure DevOps's `refs/pull/<n>/merge`.
     let fetch_out = git_cmd(repo_dir)
         .args(["fetch", "origin", head_branch])
         .output()
         .map_err(|e| format!("Failed to run git fetch: {}", e))?;
     if !fetch_out.status.success() {
-        let stderr = String::from_utf8_lossy(&fetch_out.stderr).trim().to_string();
-        return Err(format!(
-            "Failed to fetch branch '{}' from origin: {}",
-            head_branch, stderr
-        ));
+        let gh_pr_ref = format!("refs/pull/{}/head", pr_number);
+        let gh_fetch = git_cmd(repo_dir)
+            .args(["fetch", "origin", &gh_pr_ref])
+            .output()
+            .map_err(|e| format!("Failed to run git fetch: {}", e))?;
+        if !gh_fetch.status.success() {
+            let ado_pr_ref = format!("refs/pull/{}/merge", pr_number);
+            let ado_fetch = git_cmd(repo_dir)
+                .args(["fetch", "origin", &ado_pr_ref])
+                .output()
+                .map_err(|e| format!("Failed to run git fetch: {}", e))?;
+            if !ado_fetch.status.success() {
+                let stderr = String::from_utf8_lossy(&fetch_out.stderr).trim().to_string();
+                let pr_stderr = String::from_utf8_lossy(&gh_fetch.stderr).trim().to_string();
+                return Err(format!(
+                    "Failed to fetch branch '{}' or PR #{} ref from origin: {} ({})",
+                    head_branch, pr_number, stderr, pr_stderr
+                ));
+            }
+        }
     }
+
+    let fetch_sha = git_cmd(repo_dir)
+        .args(["rev-parse", "FETCH_HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let root_out = git_cmd(repo_dir)
         .args(["rev-parse", "--show-toplevel"])
@@ -548,15 +573,30 @@ pub fn checkout_branch_worktree(
     let dir_name = format!("pr-{}-{}", pr_number, sanitized.trim_matches('-'));
     let wt_path = worktrees_parent.join(&dir_name);
     let wt_path_str = wt_path.to_string_lossy().to_string();
+    let local_branch = format!("pr-{}-{}", pr_number, head_branch.replace('/', "-"));
 
     if wt_path.exists() {
-        return Ok((wt_path_str, head_branch.to_string()));
+        // Fast-forward an existing clean worktree to the freshly fetched commit if possible.
+        let is_clean = git_cmd(&wt_path_str)
+            .args(["status", "--porcelain"])
+            .output()
+            .map(|o| o.status.success() && o.stdout.is_empty())
+            .unwrap_or(false);
+        if is_clean {
+            if let Some(sha) = fetch_sha.as_deref() {
+                let _ = git_cmd(&wt_path_str)
+                    .args(["merge", "--ff-only", sha])
+                    .output();
+            }
+        }
+        let actual_branch = current_git_branch(&wt_path_str).unwrap_or(local_branch);
+        return Ok((wt_path_str, actual_branch));
     }
 
-    // Try attaching to existing local branch or creating tracking branch from FETCH_HEAD
-    let local_branch = format!("pr-{}-{}", pr_number, head_branch.replace('/', "-"));
+    // Create or reset the local tracking branch from the fetched commit
+    let start_point = fetch_sha.as_deref().unwrap_or("FETCH_HEAD");
     let add_out = git_cmd(&repo_root)
-        .args(["worktree", "add", "-B", &local_branch, &wt_path_str, "FETCH_HEAD"])
+        .args(["worktree", "add", "-B", &local_branch, &wt_path_str, start_point])
         .output()
         .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
     if !add_out.status.success() {

@@ -138,3 +138,117 @@ fn lists_local_git_branches_with_current_branch_first() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn checkout_branch_worktree_reuses_ff_updates_and_handles_fork_pr_ref() {
+    use helix_core::source_control::remote::checkout_branch_worktree;
+
+    let tmp = std::env::temp_dir().join(format!("helix-wt-test-{}", uuid::Uuid::new_v4()));
+    let bare_dir = tmp.join("origin.git");
+    let seed_dir = tmp.join("seed");
+    let clone_dir = tmp.join("clone");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+
+    let run_git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git -C {:?} {:?} failed: {}",
+            dir,
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    run_git(&bare_dir, &["init", "--bare", "-b", "main"]);
+    run_git(&seed_dir, &["init", "-b", "main"]);
+    run_git(&seed_dir, &["config", "user.email", "test@example.com"]);
+    run_git(&seed_dir, &["config", "user.name", "Test"]);
+    run_git(
+        &seed_dir,
+        &["remote", "add", "origin", &bare_dir.to_string_lossy()],
+    );
+    std::fs::write(seed_dir.join("README.md"), "v1").unwrap();
+    run_git(&seed_dir, &["add", "."]);
+    run_git(&seed_dir, &["commit", "-m", "initial"]);
+    run_git(&seed_dir, &["push", "-u", "origin", "main"]);
+
+    // Create a PR branch and push it
+    run_git(&seed_dir, &["checkout", "-b", "feat/demo"]);
+    std::fs::write(seed_dir.join("feature.txt"), "commit-1").unwrap();
+    run_git(&seed_dir, &["add", "."]);
+    run_git(&seed_dir, &["commit", "-m", "feature commit 1"]);
+    run_git(&seed_dir, &["push", "-u", "origin", "feat/demo"]);
+
+    // Clone into working repo
+    let clone_out = std::process::Command::new("git")
+        .args([
+            "clone",
+            &bare_dir.to_string_lossy(),
+            &clone_dir.to_string_lossy(),
+        ])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success());
+
+    let clone_str = clone_dir.to_string_lossy().to_string();
+
+    // 1. Initial checkout creates worktree on pr-42-feat-demo
+    let (wt_path, branch) = checkout_branch_worktree(&clone_str, "feat/demo", 42).unwrap();
+    assert_eq!(branch, "pr-42-feat-demo");
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&wt_path).join("feature.txt")).unwrap(),
+        "commit-1"
+    );
+
+    // 2. Push commit-2 to origin/feat/demo; calling checkout again must fast-forward clean worktree
+    // and return the actual worktree branch (pr-42-feat-demo, NOT raw feat/demo).
+    std::fs::write(seed_dir.join("feature.txt"), "commit-2").unwrap();
+    run_git(&seed_dir, &["add", "."]);
+    run_git(&seed_dir, &["commit", "-m", "feature commit 2"]);
+    run_git(&seed_dir, &["push", "origin", "feat/demo"]);
+
+    let (wt_path2, branch2) = checkout_branch_worktree(&clone_str, "feat/demo", 42).unwrap();
+    assert_eq!(wt_path2, wt_path);
+    assert_eq!(branch2, "pr-42-feat-demo");
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&wt_path2).join("feature.txt")).unwrap(),
+        "commit-2"
+    );
+
+    // 3. Dirty existing worktree must NOT be clobbered or fail on re-checkout
+    std::fs::write(std::path::Path::new(&wt_path2).join("feature.txt"), "local-wip").unwrap();
+    let (_, branch3) = checkout_branch_worktree(&clone_str, "feat/demo", 42).unwrap();
+    assert_eq!(branch3, "pr-42-feat-demo");
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&wt_path2).join("feature.txt")).unwrap(),
+        "local-wip"
+    );
+
+    // 4. Fork PR fallback: branch does not exist on origin, only refs/pull/99/head does
+    run_git(&seed_dir, &["checkout", "-b", "fork-only-branch", "main"]);
+    std::fs::write(seed_dir.join("fork.txt"), "from-fork").unwrap();
+    run_git(&seed_dir, &["add", "."]);
+    run_git(&seed_dir, &["commit", "-m", "fork commit"]);
+    run_git(
+        &seed_dir,
+        &["push", "origin", "HEAD:refs/pull/99/head"],
+    );
+
+    let (fork_wt, fork_branch) =
+        checkout_branch_worktree(&clone_str, "fork-only-branch", 99).unwrap();
+    assert_eq!(fork_branch, "pr-99-fork-only-branch");
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&fork_wt).join("fork.txt")).unwrap(),
+        "from-fork"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

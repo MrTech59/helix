@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertTriangle,
   Check,
   Copy,
   Laptop,
+  Pencil,
   Plus,
   QrCode,
   Server,
@@ -18,6 +20,7 @@ import {
   getActiveBackendId,
   getActiveRemoteBackend,
   isTauriEnv,
+  isValidServerUrl,
   listRemoteBackends,
   listRemoteDevices,
   pairRemoteBackend,
@@ -25,6 +28,8 @@ import {
   removeRemoteBackend,
   revokeRemoteDevice,
   setActiveBackendId,
+  updateRemoteBackend,
+  validateServerUrl,
   type PairedDeviceInfo,
   type PairingCodeResponse,
   type RemoteBackend,
@@ -74,6 +79,14 @@ export default function BackendSwitcherPanel({
   const [modalError, setModalError] = useState<string | null>(null);
   const [isPairing, setIsPairing] = useState(false);
 
+  // Edit Remote Server modal state
+  const [editingRemote, setEditingRemote] = useState<RemoteBackend | null>(
+    null,
+  );
+  const [editUrl, setEditUrl] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editModalError, setEditModalError] = useState<string | null>(null);
+
   // Main panel error
   const [error, setError] = useState<string | null>(null);
 
@@ -101,6 +114,15 @@ export default function BackendSwitcherPanel({
   );
 
   const activeRemote = getActiveRemoteBackend();
+  const activeRemoteUrlValidation = activeRemote
+    ? validateServerUrl(activeRemote.url)
+    : null;
+  const activeRemoteValid =
+    activeRemote !== null && activeRemoteUrlValidation?.ok === true;
+  const safeDevices = Array.isArray(devices) ? devices : [];
+  const safeEmbeddedDevices = Array.isArray(embeddedDevices)
+    ? embeddedDevices
+    : [];
 
   const closeAddModal = useCallback(() => {
     setCode("");
@@ -109,8 +131,23 @@ export default function BackendSwitcherPanel({
     setIsAddModalOpen(false);
   }, []);
 
+  const openEditModal = useCallback((remote: RemoteBackend) => {
+    setEditingRemote(remote);
+    setEditUrl(remote.url);
+    setEditName(remote.name);
+    setEditModalError(null);
+  }, []);
+
+  const closeEditModal = useCallback(() => {
+    setEditingRemote(null);
+    setEditUrl("");
+    setEditName("");
+    setEditModalError(null);
+  }, []);
+
   const hasSubModal =
     isAddModalOpen ||
+    editingRemote !== null ||
     isEmbeddedConfigOpen ||
     pairingInfo !== null ||
     embeddedPairing !== null;
@@ -122,6 +159,10 @@ export default function BackendSwitcherPanel({
         e.preventDefault();
         e.stopPropagation();
         closeAddModal();
+      } else if (editingRemote !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeEditModal();
       } else if (isEmbeddedConfigOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -143,6 +184,8 @@ export default function BackendSwitcherPanel({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
     closeAddModal,
+    closeEditModal,
+    editingRemote,
     embeddedPairing,
     isAddModalOpen,
     isEmbeddedConfigOpen,
@@ -159,7 +202,7 @@ export default function BackendSwitcherPanel({
       setEmbeddedPort(String(st.port));
       if (st.running) {
         const devs = await listEmbeddedPairedDevices();
-        setEmbeddedDevices(devs);
+        setEmbeddedDevices(Array.isArray(devs) ? devs : []);
       } else {
         setEmbeddedDevices([]);
       }
@@ -188,7 +231,7 @@ export default function BackendSwitcherPanel({
   }, []);
 
   useEffect(() => {
-    const current = listRemoteBackends();
+    const current = listRemoteBackends().filter((b) => isValidServerUrl(b.url));
     if (current.length === 0) return;
     let cancelled = false;
     Promise.all(current.map((b) => refreshRemoteBackendInfo(b)))
@@ -218,16 +261,41 @@ export default function BackendSwitcherPanel({
   };
 
   useEffect(() => {
-    if (!activeRemote) {
+    if (!activeRemote || !isValidServerUrl(activeRemote.url)) {
       setDevices([]);
       return;
     }
+    let cancelled = false;
     listRemoteDevices(activeRemote)
-      .then(setDevices)
-      .catch(() => setDevices([]));
-  }, [activeId]);
+      .then((list) => {
+        if (!cancelled) {
+          setDevices(Array.isArray(list) ? list : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDevices([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, activeRemote?.url]);
 
   const selectBackend = (id: string) => {
+    if (id !== "local") {
+      const target = remotes.find((r) => r.id === id);
+      if (target) {
+        const validation = validateServerUrl(target.url);
+        if (!validation.ok) {
+          setError(
+            `Cannot switch to "${target.name}" because its URL is invalid: ${validation.error}`,
+          );
+          return;
+        }
+      }
+    }
+    setError(null);
     setActiveBackendId(id);
     setActiveId(id);
     setPairingInfo(null);
@@ -238,20 +306,58 @@ export default function BackendSwitcherPanel({
   const handlePair = async (e: React.FormEvent) => {
     e.preventDefault();
     setModalError(null);
-    if (!url.trim() || !code.trim()) {
+    const trimmedUrl = url.trim();
+    const trimmedCode = code.trim();
+    if (!trimmedUrl || !trimmedCode) {
       setModalError("Server URL and pairing code are required.");
+      return;
+    }
+    const validation = validateServerUrl(trimmedUrl);
+    if (!validation.ok) {
+      setModalError(validation.error);
       return;
     }
     setIsPairing(true);
     try {
-      await pairRemoteBackend(url, code, deviceName, serverName);
+      await pairRemoteBackend(
+        validation.normalizedUrl,
+        trimmedCode,
+        deviceName,
+        serverName,
+      );
       closeAddModal();
       refresh();
       onBackendChanged();
     } catch (err) {
-      setModalError(String(err));
+      setModalError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsPairing(false);
+    }
+  };
+
+  const handleEditSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRemote) return;
+    setEditModalError(null);
+    const validation = validateServerUrl(editUrl);
+    if (!validation.ok) {
+      setEditModalError(validation.error);
+      return;
+    }
+    try {
+      updateRemoteBackend(editingRemote.id, {
+        name: editName,
+        url: validation.normalizedUrl,
+      });
+      const editedActive = activeId === editingRemote.id;
+      closeEditModal();
+      setError(null);
+      refresh();
+      if (editedActive) {
+        onBackendChanged();
+      }
+    } catch (err) {
+      setEditModalError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -312,7 +418,7 @@ export default function BackendSwitcherPanel({
         setEmbeddedDevices([]);
       } else {
         const devs = await listEmbeddedPairedDevices().catch(() => []);
-        setEmbeddedDevices(devs);
+        setEmbeddedDevices(Array.isArray(devs) ? devs : []);
       }
     } catch (err) {
       setError(String(err));
@@ -420,22 +526,37 @@ export default function BackendSwitcherPanel({
 
             <div className="p-4 sm:p-5 space-y-3.5">
               {modalError && (
-                <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+                <div
+                  role="alert"
+                  className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30"
+                >
                   {modalError}
                 </div>
               )}
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-muted-foreground">
+                <label
+                  htmlFor="pair-server-url"
+                  className="block text-xs font-medium text-muted-foreground"
+                >
                   Server URL
                 </label>
                 <Input
+                  id="pair-server-url"
                   autoFocus
                   className="font-mono text-xs"
                   placeholder="Server URL (e.g. http://100.x.y.z:7878)"
                   value={url}
-                  onChange={(e) => setUrl(e.target.value)}
+                  onChange={(e) => {
+                    setUrl(e.target.value);
+                    if (modalError) setModalError(null);
+                  }}
                 />
+                <p className="text-[11px] text-muted-foreground">
+                  Include <code className="font-mono">http://</code> or{" "}
+                  <code className="font-mono">https://</code> (e.g.{" "}
+                  <code className="font-mono">http://100.x.y.z:7878</code>).
+                </p>
               </div>
 
               <div className="space-y-1.5">
@@ -487,6 +608,118 @@ export default function BackendSwitcherPanel({
               </Button>
               <Button type="submit" size="sm" disabled={isPairing}>
                 {isPairing ? "Pairing…" : "Pair & Connect"}
+              </Button>
+            </div>
+          </form>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const editServerModal = editingRemote
+    ? createPortal(
+        <div
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit remote Helix server"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeEditModal();
+          }}
+        >
+          <form
+            onSubmit={handleEditSave}
+            className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-border bg-card/60">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                  <Pencil className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Edit Remote Server
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Update the server URL or display label for this remote
+                    backend.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close edit server modal"
+                onClick={closeEditModal}
+                className="h-8 w-8 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {editModalError && (
+                <div
+                  role="alert"
+                  className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30"
+                >
+                  {editModalError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="edit-server-url"
+                  className="block text-xs font-medium text-muted-foreground"
+                >
+                  Server URL
+                </label>
+                <Input
+                  id="edit-server-url"
+                  autoFocus
+                  className="font-mono text-xs"
+                  placeholder="http://100.x.y.z:7878"
+                  value={editUrl}
+                  onChange={(e) => {
+                    setEditUrl(e.target.value);
+                    if (editModalError) setEditModalError(null);
+                  }}
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Must start with <code className="font-mono">http://</code> or{" "}
+                  <code className="font-mono">https://</code>.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="edit-server-label"
+                  className="block text-xs font-medium text-muted-foreground"
+                >
+                  Server label
+                </label>
+                <Input
+                  id="edit-server-label"
+                  className="text-xs"
+                  placeholder="Server label (optional)"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-border bg-card/40">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={closeEditModal}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm">
+                Save Changes
               </Button>
             </div>
           </form>
@@ -809,10 +1042,74 @@ export default function BackendSwitcherPanel({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
           {error && (
-            <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+            <div
+              role="alert"
+              className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30"
+            >
               {error}
             </div>
           )}
+
+          {activeRemote &&
+            activeRemoteUrlValidation &&
+            !activeRemoteUrlValidation.ok && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-destructive/12 border border-destructive/35 text-xs space-y-2"
+              >
+                <div className="flex items-start gap-2 text-destructive">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-semibold">
+                      Active server configuration has an invalid URL
+                    </div>
+                    <p className="text-destructive/90">
+                      &ldquo;{activeRemote.name}&rdquo; (
+                      <code className="font-mono">
+                        {activeRemote.url || "empty"}
+                      </code>
+                      ): {activeRemoteUrlValidation.error}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openEditModal(activeRemote)}
+                    className="h-7 px-2.5 text-xs gap-1"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Fix Server URL
+                  </Button>
+                  {isTauriEnv() && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => selectBackend("local")}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      Switch to Local
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      removeRemoteBackend(activeRemote.id);
+                      refresh();
+                      onBackendChanged();
+                    }}
+                    className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                  >
+                    Remove Server
+                  </Button>
+                </div>
+              </div>
+            )}
 
           {/* Available backends list */}
           <section className="space-y-2.5">
@@ -875,81 +1172,129 @@ export default function BackendSwitcherPanel({
                 </div>
               )}
 
-              {remotes.map((r) => (
-                <div
-                  key={r.id}
-                  className={`flex items-center justify-between gap-3 p-3 rounded-lg border transition-colors ${
-                    activeId === r.id
-                      ? "border-primary/60 bg-primary/8"
-                      : "border-border bg-card/40"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0 text-muted-foreground">
-                      <Server className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium text-sm truncate">
-                          {r.name}
-                        </span>
-                        {r.os && (
-                          <Badge
-                            variant="secondary"
-                            className="text-[10px] h-4.5 font-normal"
-                          >
-                            {r.os}
-                          </Badge>
-                        )}
-                        {formatVersionBadge(r.version) && (
-                          <Badge
-                            variant="secondary"
-                            className="text-[10px] h-4.5 font-mono font-normal"
-                            title={`Helix Server ${formatVersionBadge(r.version)}`}
-                          >
-                            {formatVersionBadge(r.version)}
-                          </Badge>
-                        )}
-                        {activeId === r.id && (
-                          <Badge variant="default" className="text-[10px] h-4.5">
-                            Active
-                          </Badge>
+              {remotes.map((r) => {
+                const urlCheck = validateServerUrl(r.url);
+                const isInvalidUrl = !urlCheck.ok;
+                return (
+                  <div
+                    key={r.id}
+                    className={`flex items-center justify-between gap-3 p-3 rounded-lg border transition-colors ${
+                      isInvalidUrl
+                        ? "border-destructive/50 bg-destructive/5"
+                        : activeId === r.id
+                          ? "border-primary/60 bg-primary/8"
+                          : "border-border bg-card/40"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`h-8 w-8 rounded-md flex items-center justify-center shrink-0 ${
+                          isInvalidUrl
+                            ? "bg-destructive/15 text-destructive"
+                            : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {isInvalidUrl ? (
+                          <AlertTriangle className="h-4 w-4" />
+                        ) : (
+                          <Server className="h-4 w-4" />
                         )}
                       </div>
-                      <div className="text-xs text-muted-foreground font-mono truncate">
-                        {r.url}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-sm truncate">
+                            {r.name}
+                          </span>
+                          {isInvalidUrl && (
+                            <Badge
+                              variant="destructive"
+                              className="text-[10px] h-4.5 font-normal"
+                            >
+                              Invalid URL
+                            </Badge>
+                          )}
+                          {r.os && (
+                            <Badge
+                              variant="secondary"
+                              className="text-[10px] h-4.5 font-normal"
+                            >
+                              {r.os}
+                            </Badge>
+                          )}
+                          {formatVersionBadge(r.version) && (
+                            <Badge
+                              variant="secondary"
+                              className="text-[10px] h-4.5 font-mono font-normal"
+                              title={`Helix Server ${formatVersionBadge(r.version)}`}
+                            >
+                              {formatVersionBadge(r.version)}
+                            </Badge>
+                          )}
+                          {activeId === r.id && (
+                            <Badge
+                              variant="default"
+                              className="text-[10px] h-4.5"
+                            >
+                              Active
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground font-mono truncate">
+                          {r.url || "(empty URL)"}
+                        </div>
+                        {!urlCheck.ok && (
+                          <div className="text-[11px] text-destructive mt-0.5">
+                            {urlCheck.error}
+                          </div>
+                        )}
                       </div>
                     </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={activeId === r.id ? "secondary" : "default"}
+                        onClick={() => selectBackend(r.id)}
+                        disabled={activeId === r.id || isInvalidUrl}
+                        title={
+                          isInvalidUrl
+                            ? "Fix the server URL before switching"
+                            : undefined
+                        }
+                        className="h-7 px-3 text-xs"
+                      >
+                        {activeId === r.id ? "Active" : "Switch"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Edit ${r.name}`}
+                        title={`Edit ${r.name}`}
+                        onClick={() => openEditModal(r)}
+                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Remove ${r.name}`}
+                        title={`Remove ${r.name}`}
+                        onClick={() => {
+                          removeRemoteBackend(r.id);
+                          refresh();
+                          onBackendChanged();
+                        }}
+                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={activeId === r.id ? "secondary" : "default"}
-                      onClick={() => selectBackend(r.id)}
-                      disabled={activeId === r.id}
-                      className="h-7 px-3 text-xs"
-                    >
-                      {activeId === r.id ? "Active" : "Switch"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Remove ${r.name}`}
-                      title={`Remove ${r.name}`}
-                      onClick={() => {
-                        removeRemoteBackend(r.id);
-                        refresh();
-                        onBackendChanged();
-                      }}
-                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
 
               {!isTauriEnv() && remotes.length === 0 && (
                 <div className="p-6 rounded-lg border border-dashed border-border text-center space-y-2">
@@ -1097,7 +1442,7 @@ export default function BackendSwitcherPanel({
 
                   <div className="flex items-center justify-between pt-2 border-t border-border/60">
                     <span className="text-xs text-muted-foreground">
-                      Paired devices ({embeddedDevices.length})
+                      Paired devices ({safeEmbeddedDevices.length})
                     </span>
                     <Button
                       type="button"
@@ -1111,9 +1456,9 @@ export default function BackendSwitcherPanel({
                     </Button>
                   </div>
 
-                  {embeddedDevices.length > 0 && (
+                  {safeEmbeddedDevices.length > 0 && (
                     <div className="space-y-1.5">
-                      {embeddedDevices.map((d) => (
+                      {safeEmbeddedDevices.map((d) => (
                         <div
                           key={d.id}
                           className="flex items-center justify-between text-xs px-2.5 py-2 rounded-md border border-border bg-background/70"
@@ -1124,7 +1469,11 @@ export default function BackendSwitcherPanel({
                               {d.device_name}
                             </span>
                             <span className="text-muted-foreground font-mono text-[11px]">
-                              ({d.device_id.slice(0, 8)}…)
+                              (
+                              {typeof d.device_id === "string"
+                                ? d.device_id.slice(0, 8)
+                                : "unknown"}
+                              …)
                             </span>
                           </div>
                           <Button
@@ -1146,7 +1495,7 @@ export default function BackendSwitcherPanel({
           )}
 
           {/* Devices paired to active remote backend */}
-          {activeRemote && (
+          {activeRemote && activeRemoteValid && (
             <section className="space-y-2.5 border-t border-border pt-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground truncate">
@@ -1164,13 +1513,13 @@ export default function BackendSwitcherPanel({
                 </Button>
               </div>
 
-              {devices.length === 0 ? (
+              {safeDevices.length === 0 ? (
                 <p className="text-xs text-muted-foreground py-2">
                   No other paired devices listed for this server.
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {devices.map((d) => (
+                  {safeDevices.map((d) => (
                     <div
                       key={d.id}
                       className="flex items-center justify-between text-xs px-3 py-2 rounded-lg border border-border bg-card/40"
@@ -1181,7 +1530,11 @@ export default function BackendSwitcherPanel({
                           {d.device_name}
                         </span>
                         <span className="text-muted-foreground font-mono text-[11px]">
-                          ({d.device_id.slice(0, 8)}…)
+                          (
+                          {typeof d.device_id === "string"
+                            ? d.device_id.slice(0, 8)
+                            : "unknown"}
+                          …)
                         </span>
                       </div>
                       <Button
@@ -1202,6 +1555,7 @@ export default function BackendSwitcherPanel({
         </div>
       </div>
       {addServerModal}
+      {editServerModal}
       {embeddedConfigModal}
       {activePairingModal}
     </div>

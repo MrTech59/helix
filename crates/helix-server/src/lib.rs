@@ -2784,6 +2784,73 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(Value::Null)
         }
+        "update_pull_request_state" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let res = service::update_pull_request_state(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                str_arg(args, "state")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_pull_request_draft" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let is_draft = args
+                .get("isDraft")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| "Missing 'isDraft'".to_string())?;
+            let res = service::set_pull_request_draft(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                is_draft,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "resolve_pull_request_thread" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let resolved = args
+                .get("resolved")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| "Missing 'resolved'".to_string())?;
+            service::resolve_pull_request_thread(
+                db,
+                acp,
+                str_arg(args, "projectId")?,
+                number,
+                str_arg(args, "threadId")?,
+                resolved,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "list_sessions_for_pull_request" => {
+            let number = args
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "Missing 'number'".to_string())?;
+            let res = service::list_sessions_for_pull_request(
+                db,
+                str_arg(args, "projectId")?,
+                number,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "checkout_pull_request_session" => {
             let number = args
                 .get("number")

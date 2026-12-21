@@ -12754,6 +12754,64 @@ pub async fn merge_pull_request(
         .map_err(|e| e.message)
 }
 
+pub async fn update_pull_request_state(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+    state: String,
+) -> Result<crate::source_control::PullRequestSummary, String> {
+    acp_manager
+        .source_control
+        .update_pull_request_state(db, &acp_manager.secret_store, &project_id, number, &state)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn set_pull_request_draft(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+    is_draft: bool,
+) -> Result<crate::source_control::PullRequestSummary, String> {
+    acp_manager
+        .source_control
+        .set_pull_request_draft(db, &acp_manager.secret_store, &project_id, number, is_draft)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn resolve_pull_request_thread(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: String,
+    number: u64,
+    thread_id: String,
+    resolved: bool,
+) -> Result<(), String> {
+    acp_manager
+        .source_control
+        .resolve_pull_request_thread(
+            db,
+            &acp_manager.secret_store,
+            &project_id,
+            number,
+            &thread_id,
+            resolved,
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn list_sessions_for_pull_request(
+    db: &Db,
+    project_id: String,
+    number: u64,
+) -> Result<Vec<Session>, String> {
+    crate::source_control::list_sessions_for_pull_request(db, &project_id, number).await
+}
+
 pub async fn checkout_pull_request_session(
     db: &Db,
     acp_manager: &AcpSessionManager,

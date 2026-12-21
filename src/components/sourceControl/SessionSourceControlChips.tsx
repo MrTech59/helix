@@ -1,10 +1,19 @@
 import { useEffect, useState } from "react";
-import { CircleDot, GitPullRequest } from "lucide-react";
+import {
+  CircleDot,
+  ExternalLink,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+} from "lucide-react";
 import type { SessionSourceControlLink } from "../../types";
 import { listSessionSourceControlLinks } from "../../api";
+import { cn } from "../../lib/utils";
 
 interface SessionSourceControlChipsProps {
   sessionId: string;
+  onOpenPullRequest?: (link: SessionSourceControlLink) => void;
 }
 
 export const SESSION_SC_LINKS_CHANGED_EVENT = "helix:sc-links-changed";
@@ -15,8 +24,37 @@ export function notifySessionSourceControlLinksChanged(sessionId: string) {
   );
 }
 
+function chipToneClass(link: SessionSourceControlLink): string {
+  const state = (link.state || "open").toLowerCase();
+  if (state === "merged") {
+    return "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-400 hover:bg-violet-500/20";
+  }
+  if (state === "closed") {
+    return "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-400 hover:bg-rose-500/20";
+  }
+  if (state === "draft") {
+    return "border-border bg-muted/70 text-muted-foreground hover:bg-muted";
+  }
+  if (link.linkType === "pull_request") {
+    return "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20";
+  }
+  return "border-primary/30 bg-primary/10 text-primary hover:bg-primary/20";
+}
+
+function LinkIcon({ link }: { link: SessionSourceControlLink }) {
+  if (link.linkType !== "pull_request") {
+    return <CircleDot className="h-3 w-3 shrink-0" />;
+  }
+  const state = (link.state || "open").toLowerCase();
+  if (state === "merged") return <GitMerge className="h-3 w-3 shrink-0" />;
+  if (state === "closed") return <GitPullRequestClosed className="h-3 w-3 shrink-0" />;
+  if (state === "draft") return <GitPullRequestDraft className="h-3 w-3 shrink-0" />;
+  return <GitPullRequest className="h-3 w-3 shrink-0" />;
+}
+
 export default function SessionSourceControlChips({
   sessionId,
+  onOpenPullRequest,
 }: SessionSourceControlChipsProps) {
   const [links, setLinks] = useState<SessionSourceControlLink[]>([]);
 
@@ -53,20 +91,60 @@ export default function SessionSourceControlChips({
         const isPr = link.linkType === "pull_request";
         const prefix =
           !isPr && link.provider === "azure_devops" ? "AB#" : isPr ? "PR #" : "#";
+        const tooltip = `${link.title || link.itemKey} (${link.state || "open"})`;
+        const tone = chipToneClass(link);
+
+        if (isPr && onOpenPullRequest) {
+          return (
+            <span
+              key={link.id}
+              className={cn(
+                "inline-flex items-center rounded-md border text-[11px] font-mono max-w-[165px] transition-colors overflow-hidden",
+                tone,
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => onOpenPullRequest(link)}
+                title={`${tooltip} — Open in Helix PR tab`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 truncate focus:outline-none"
+              >
+                <LinkIcon link={link} />
+                <span className="truncate">
+                  {prefix}
+                  {link.itemKey}
+                </span>
+              </button>
+              {link.url && (
+                <a
+                  href={link.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`Open ${prefix}${link.itemKey} in browser`}
+                  title="Open in browser"
+                  className="px-1 py-0.5 border-l border-current/20 opacity-70 hover:opacity-100 transition-opacity shrink-0"
+                >
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              )}
+            </span>
+          );
+        }
+
         return (
           <a
             key={link.id}
             href={link.url || undefined}
             target="_blank"
             rel="noreferrer"
-            title={`${link.title || link.itemKey} (${link.state || "open"})`}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-primary/30 bg-primary/10 text-primary text-[11px] font-mono max-w-[130px] truncate hover:bg-primary/20 transition-colors"
-          >
-            {isPr ? (
-              <GitPullRequest className="h-3 w-3 shrink-0" />
-            ) : (
-              <CircleDot className="h-3 w-3 shrink-0" />
+            title={tooltip}
+            className={cn(
+              "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[130px] truncate transition-colors",
+              tone,
             )}
+          >
+            <LinkIcon link={link} />
             <span className="truncate">
               {prefix}
               {link.itemKey}

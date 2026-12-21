@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import AppErrorBoundary from "./components/AppErrorBoundary";
 import DetachedSessionWindow from "./components/DetachedSessionWindow";
 import "./index.css";
 import { applyThemeToDocument, loadAppearance, loadCustomThemes } from "./themes";
@@ -25,10 +26,12 @@ const detachedSessionId =
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {detachedSessionId ? (
-      <DetachedSessionWindow sessionId={detachedSessionId} />
-    ) : (
-      <App />
-    )}
+    <AppErrorBoundary>
+      {detachedSessionId ? (
+        <DetachedSessionWindow sessionId={detachedSessionId} />
+      ) : (
+        <App />
+      )}
+    </AppErrorBoundary>
   </React.StrictMode>,
 );

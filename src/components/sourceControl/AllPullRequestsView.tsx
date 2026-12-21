@@ -1,24 +1,35 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
-  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Filter,
   GitPullRequest,
+  Link2,
+  List,
   Loader2,
+  MessageSquare,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Rows2,
   Search,
   Settings,
-  XCircle,
+  Sparkles,
+  X,
 } from "lucide-react";
 import type {
+  CrossProjectLinkedProject,
   CrossProjectPullRequestError,
   CrossProjectPullRequestItem,
+  CrossProjectUnlinkedProject,
   Project,
   PullRequestSummary,
   SourceControlProviderKind,
 } from "../../types";
-import { listAllPullRequests } from "../../api";
+import { listAllPullRequests, listPullRequests } from "../../api";
 import { formatRelativeTime, projectMonogram } from "../ProjectSidebar";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
@@ -26,9 +37,27 @@ import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
 import PullRequestDetailView, {
-  prStateBadgeClass,
   providerDisplayLabel,
 } from "./PullRequestDetailView";
+import {
+  CreatePullRequestModal,
+  LinkRepositoryModal,
+  PrChecksSummaryBadge,
+  PrDiffStat,
+  PrLabelPill,
+  PrStateIcon,
+  TRIAGE_BUCKET_META,
+  TRIAGE_BUCKET_ORDER,
+  actionCueClass,
+  classifyPrTriage,
+  comparePrSummaries,
+  formatForkBranchLabel,
+  getPrBlockers,
+  isPrStale,
+  matchesPrQueue,
+  type PrQueueId,
+  type PrSortMode,
+} from "./prUi";
 
 export interface OpenPullRequestTabTarget {
   projectId: string;
@@ -45,10 +74,24 @@ interface AllPullRequestsViewProps {
   onSessionCreated?: (sessionId: string) => void;
 }
 
-type GroupMode = "recent" | "project" | "provider";
+type GroupMode = "triage" | "flat" | "project" | "author" | "provider";
+type CiFilter = "all" | "failing" | "pending" | "passing";
+type ReviewFilter = "all" | "approved" | "changes_requested" | "pending";
+type DensityMode = "comfortable" | "compact";
 
 function prItemKey(item: CrossProjectPullRequestItem): string {
   return `${item.projectId}:${item.pr.number}`;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
 }
 
 export default function AllPullRequestsView({
@@ -60,18 +103,40 @@ export default function AllPullRequestsView({
 }: AllPullRequestsViewProps) {
   const [items, setItems] = useState<CrossProjectPullRequestItem[]>([]);
   const [errors, setErrors] = useState<CrossProjectPullRequestError[]>([]);
+  const [linkedProjects, setLinkedProjects] = useState<CrossProjectLinkedProject[]>([]);
+  const [unlinkedProjects, setUnlinkedProjects] = useState<CrossProjectUnlinkedProject[]>([]);
   const [configuredCount, setConfiguredCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [fatalError, setFatalError] = useState<string | null>(null);
+  const [pageByProject, setPageByProject] = useState<Record<string, number>>({});
 
+  // Queue & filter state
+  const [queue, setQueue] = useState<PrQueueId>("all");
   const [stateFilter, setStateFilter] = useState<"open" | "merged" | "closed" | "all">("open");
-  const [involvement, setInvolvement] = useState<"all" | "authored" | "review_requested">("all");
   const [providerFilter, setProviderFilter] = useState<"all" | SourceControlProviderKind>("all");
   const [projectFilter, setProjectFilter] = useState<string>("all");
-  const [groupMode, setGroupMode] = useState<GroupMode>("recent");
+  const [ciFilter, setCiFilter] = useState<CiFilter>("all");
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  const [authorFilter, setAuthorFilter] = useState<string>("all");
+  const [labelFilter, setLabelFilter] = useState<string>("all");
+  const [sortMode, setSortMode] = useState<PrSortMode>("triage");
+  const [groupMode, setGroupMode] = useState<GroupMode>("triage");
+  const [density, setDensity] = useState<DensityMode>("comfortable");
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState("");
 
+  // Preview & modal state
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [linkingProject, setLinkingProject] = useState<Pick<
+    Project,
+    "id" | "name" | "working_dir"
+  > | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -79,7 +144,7 @@ export default function AllPullRequestsView({
     try {
       const page = await listAllPullRequests({
         state: stateFilter,
-        involvement,
+        involvement: "all",
         provider: providerFilter === "all" ? undefined : providerFilter,
         projectIds: projectFilter === "all" ? undefined : [projectFilter],
         limitPerProject: 30,
@@ -87,22 +152,75 @@ export default function AllPullRequestsView({
       setItems(page.items);
       setErrors(page.errors);
       setConfiguredCount(page.configuredProjectCount);
+      setLinkedProjects(page.linkedProjects ?? []);
+      setUnlinkedProjects(page.unlinkedProjects ?? []);
+      setPageByProject({});
     } catch (err) {
       setFatalError(String(err));
     } finally {
       setLoading(false);
     }
-  }, [stateFilter, involvement, providerFilter, projectFilter]);
+  }, [stateFilter, providerFilter, projectFilter]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  const filteredItems = useMemo(() => {
+  // Dynamic author & label choices from loaded items
+  const authorChoices = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of items) {
+      const a = item.pr.author;
+      if (a?.login && !map.has(a.login)) {
+        map.set(a.login, a.displayName ? `${a.displayName} (${a.login})` : a.login);
+      }
+    }
+    return [
+      { value: "all", name: "All authors" },
+      ...Array.from(map.entries())
+        .sort((a, b) => a[1].localeCompare(b[1]))
+        .map(([value, name]) => ({ value, name })),
+    ];
+  }, [items]);
+
+  const labelChoices = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of items) {
+      for (const l of item.pr.labels) {
+        if (l.name) set.add(l.name);
+      }
+    }
+    return [
+      { value: "all", name: "All labels" },
+      ...Array.from(set)
+        .sort((a, b) => a.localeCompare(b))
+        .map((name) => ({ value: name, name })),
+    ];
+  }, [items]);
+
+  // Base facet-filtered items (before queue pill filtering) so queue counts accurately reflect search & facets
+  const facetFilteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return items;
     return items.filter((item) => {
       const pr = item.pr;
+      if (ciFilter !== "all" && pr.checksState !== ciFilter) return false;
+      if (reviewFilter !== "all") {
+        if (reviewFilter === "pending") {
+          if (pr.reviewDecision === "approved" || pr.reviewDecision === "changes_requested") {
+            return false;
+          }
+        } else if (pr.reviewDecision !== reviewFilter) {
+          return false;
+        }
+      }
+      if (authorFilter !== "all" && pr.author?.login !== authorFilter) return false;
+      if (
+        labelFilter !== "all" &&
+        !pr.labels.some((l) => l.name === labelFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
       return (
         pr.title.toLowerCase().includes(q) ||
         `#${pr.number}`.includes(q) ||
@@ -116,23 +234,91 @@ export default function AllPullRequestsView({
         pr.labels.some((l) => l.name.toLowerCase().includes(q))
       );
     });
-  }, [items, search]);
+  }, [items, search, ciFilter, reviewFilter, authorFilter, labelFilter]);
+
+  // Queue counts computed over facetFilteredItems
+  const queueCounts = useMemo(() => {
+    let needsAction = 0;
+    let toReview = 0;
+    let myPrs = 0;
+    let readyToMerge = 0;
+    let merged = 0;
+    for (const item of facetFilteredItems) {
+      if (matchesPrQueue(item.pr, "needs_action")) needsAction++;
+      if (matchesPrQueue(item.pr, "to_review")) toReview++;
+      if (matchesPrQueue(item.pr, "my_prs")) myPrs++;
+      if (matchesPrQueue(item.pr, "ready_to_merge")) readyToMerge++;
+      if (matchesPrQueue(item.pr, "merged")) merged++;
+    }
+    return {
+      all: facetFilteredItems.length,
+      needs_action: needsAction,
+      to_review: toReview,
+      my_prs: myPrs,
+      ready_to_merge: readyToMerge,
+      merged,
+    };
+  }, [facetFilteredItems]);
+
+  // Apply queue filter + sort
+  const filteredItems = useMemo(() => {
+    const queued =
+      queue === "all"
+        ? facetFilteredItems
+        : facetFilteredItems.filter((item) => matchesPrQueue(item.pr, queue));
+    return [...queued].sort((a, b) => comparePrSummaries(a.pr, b.pr, sortMode));
+  }, [facetFilteredItems, queue, sortMode]);
 
   const groupedSections = useMemo(() => {
-    if (groupMode === "recent") {
-      return [{ key: "all", label: null as string | null, items: filteredItems }];
+    if (groupMode === "flat") {
+      return [
+        {
+          key: "all",
+          label: null as string | null,
+          toneClass: "",
+          items: filteredItems,
+        },
+      ];
     }
-    const map = new Map<string, { key: string; label: string; items: CrossProjectPullRequestItem[] }>();
+
+    if (groupMode === "triage") {
+      const byBucket = new Map<string, CrossProjectPullRequestItem[]>();
+      for (const item of filteredItems) {
+        const bucket = classifyPrTriage(item.pr);
+        const list = byBucket.get(bucket);
+        if (list) list.push(item);
+        else byBucket.set(bucket, [item]);
+      }
+      return TRIAGE_BUCKET_ORDER.filter((b) => (byBucket.get(b)?.length ?? 0) > 0).map(
+        (bucket) => ({
+          key: bucket,
+          label: TRIAGE_BUCKET_META[bucket].label,
+          toneClass: TRIAGE_BUCKET_META[bucket].toneClass,
+          items: byBucket.get(bucket)!,
+        }),
+      );
+    }
+
+    const map = new Map<
+      string,
+      { key: string; label: string; toneClass: string; items: CrossProjectPullRequestItem[] }
+    >();
     for (const item of filteredItems) {
       const key =
-        groupMode === "project" ? item.projectId : String(item.pr.provider);
+        groupMode === "project"
+          ? item.projectId
+          : groupMode === "author"
+            ? item.pr.author?.login || "unknown"
+            : String(item.pr.provider);
       const label =
         groupMode === "project"
           ? item.projectName
-          : providerDisplayLabel(item.pr.provider);
+          : groupMode === "author"
+            ? item.pr.author?.displayName || item.pr.author?.login || "Unknown author"
+            : providerDisplayLabel(item.pr.provider);
       let group = map.get(key);
       if (!group) {
-        group = { key, label, items: [] };
+        group = { key, label, toneClass: "text-muted-foreground", items: [] };
         map.set(key, group);
       }
       group.items.push(item);
@@ -140,10 +326,223 @@ export default function AllPullRequestsView({
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [filteredItems, groupMode]);
 
+  // Flat list of currently expanded items for keyboard navigation
+  const visibleFlatItems = useMemo(() => {
+    const out: CrossProjectPullRequestItem[] = [];
+    for (const section of groupedSections) {
+      if (section.label && collapsedSections[section.key]) continue;
+      out.push(...section.items);
+    }
+    return out;
+  }, [groupedSections, collapsedSections]);
+
   const selectedItem = useMemo(
     () => (selectedKey ? items.find((i) => prItemKey(i) === selectedKey) ?? null : null),
     [items, selectedKey],
   );
+
+  // Projects with more pages to load
+  const projectsWithMore = useMemo(
+    () =>
+      linkedProjects.filter(
+        (lp) =>
+          lp.hasMore &&
+          (projectFilter === "all" || lp.projectId === projectFilter) &&
+          (providerFilter === "all" || lp.provider === providerFilter),
+      ),
+    [linkedProjects, projectFilter, providerFilter],
+  );
+
+  const handleLoadMore = async () => {
+    if (loadingMore || projectsWithMore.length === 0) return;
+    setLoadingMore(true);
+    try {
+      const results = await Promise.all(
+        projectsWithMore.map(async (lp) => {
+          const nextPage = (pageByProject[lp.projectId] ?? 1) + 1;
+          try {
+            const page = await listPullRequests(lp.projectId, {
+              state: stateFilter,
+              involvement: "all",
+              limit: 30,
+              page: nextPage,
+              cursor: lp.nextCursor ?? undefined,
+            });
+            return { lp, page, nextPage, error: null as string | null };
+          } catch (err) {
+            return { lp, page: null, nextPage, error: String(err) };
+          }
+        }),
+      );
+
+      setItems((prev) => {
+        const seen = new Set(prev.map(prItemKey));
+        const next = [...prev];
+        for (const r of results) {
+          if (!r.page) continue;
+          for (const pr of r.page.items) {
+            const candidate: CrossProjectPullRequestItem = {
+              projectId: r.lp.projectId,
+              projectName: r.lp.projectName,
+              repoPath: r.lp.repoPath,
+              host: r.lp.host,
+              pr,
+              linkedSessionCount: pr.linkedSessionCount ?? 0,
+            };
+            const k = prItemKey(candidate);
+            if (!seen.has(k)) {
+              seen.add(k);
+              next.push(candidate);
+            }
+          }
+        }
+        return next;
+      });
+
+      setLinkedProjects((prev) =>
+        prev.map((lp) => {
+          const r = results.find((x) => x.lp.projectId === lp.projectId);
+          if (!r || !r.page) return lp;
+          return {
+            ...lp,
+            prCount: lp.prCount + r.page.items.length,
+            hasMore: r.page.hasMore,
+            nextCursor: r.page.nextCursor ?? null,
+            totalCount: r.page.totalCount ?? lp.totalCount,
+          };
+        }),
+      );
+
+      setPageByProject((prev) => {
+        const next = { ...prev };
+        for (const r of results) {
+          if (r.page) next[r.lp.projectId] = r.nextPage;
+        }
+        return next;
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // Keyboard shortcuts (j/k/ArrowDown/ArrowUp, Enter, o/Shift+Enter, /, r, Escape)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showCreateModal || linkingProject) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableElement(e.target)) {
+        if (e.key === "Escape" && document.activeElement === searchInputRef.current) {
+          searchInputRef.current?.blur();
+        }
+        return;
+      }
+
+      if (e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (e.key === "r") {
+        e.preventDefault();
+        void loadAll();
+        return;
+      }
+      if (e.key === "Escape") {
+        if (selectedKey) {
+          e.preventDefault();
+          setSelectedKey(null);
+        }
+        return;
+      }
+      if (visibleFlatItems.length === 0) return;
+
+      if (e.key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const idx = selectedKey
+          ? visibleFlatItems.findIndex((i) => prItemKey(i) === selectedKey)
+          : -1;
+        const nextIdx = Math.min(visibleFlatItems.length - 1, idx + 1);
+        const nextKey = prItemKey(visibleFlatItems[nextIdx]);
+        setSelectedKey(nextKey);
+        rowRefs.current[nextKey]?.scrollIntoView?.({ block: "nearest" });
+        return;
+      }
+      if (e.key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const idx = selectedKey
+          ? visibleFlatItems.findIndex((i) => prItemKey(i) === selectedKey)
+          : visibleFlatItems.length;
+        const nextIdx = Math.max(0, idx - 1);
+        const nextKey = prItemKey(visibleFlatItems[nextIdx]);
+        setSelectedKey(nextKey);
+        rowRefs.current[nextKey]?.scrollIntoView?.({ block: "nearest" });
+        return;
+      }
+      if (e.key === "o" || (e.key === "Enter" && e.shiftKey)) {
+        if (selectedItem) {
+          e.preventDefault();
+          onOpenPullRequestTab({
+            projectId: selectedItem.projectId,
+            projectName: selectedItem.projectName,
+            repoPath: selectedItem.repoPath,
+            pr: selectedItem.pr,
+          });
+        }
+        return;
+      }
+      if (e.key === "Enter" && !selectedKey) {
+        e.preventDefault();
+        setSelectedKey(prItemKey(visibleFlatItems[0]));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    showCreateModal,
+    linkingProject,
+    selectedKey,
+    selectedItem,
+    visibleFlatItems,
+    loadAll,
+    onOpenPullRequestTab,
+  ]);
+
+  const handleSelectQueue = (nextQueue: PrQueueId) => {
+    setQueue(nextQueue);
+    if (nextQueue === "merged") {
+      if (stateFilter !== "merged" && stateFilter !== "all") {
+        setStateFilter("merged");
+      }
+    } else if (stateFilter === "merged" || stateFilter === "closed") {
+      setStateFilter("open");
+    }
+  };
+
+  const activeFacetCount =
+    (projectFilter !== "all" ? 1 : 0) +
+    (providerFilter !== "all" ? 1 : 0) +
+    (ciFilter !== "all" ? 1 : 0) +
+    (reviewFilter !== "all" ? 1 : 0) +
+    (authorFilter !== "all" ? 1 : 0) +
+    (labelFilter !== "all" ? 1 : 0);
+
+  const hasAnyFilter =
+    activeFacetCount > 0 ||
+    search.trim().length > 0 ||
+    queue !== "all" ||
+    stateFilter !== "open";
+
+  const resetAllFilters = () => {
+    setQueue("all");
+    setStateFilter("open");
+    setProjectFilter("all");
+    setProviderFilter("all");
+    setCiFilter("all");
+    setReviewFilter("all");
+    setAuthorFilter("all");
+    setLabelFilter("all");
+    setSearch("");
+  };
 
   const projectChoices = useMemo(
     () => [
@@ -153,18 +552,97 @@ export default function AllPullRequestsView({
     [projects],
   );
 
+  const creatableProjects = useMemo(() => {
+    if (linkedProjects.length > 0) {
+      return linkedProjects.map((lp) => ({
+        id: lp.projectId,
+        name: lp.projectName,
+        defaultBranch: lp.defaultBranch,
+      }));
+    }
+    return projects.map((p) => ({ id: p.id, name: p.name }));
+  }, [linkedProjects, projects]);
+
+  const queueTabs: Array<{
+    id: PrQueueId;
+    label: string;
+    count: number | null;
+    badgeTone?: string;
+  }> = [
+    {
+      id: "needs_action",
+      label: "Needs Action",
+      count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.needs_action,
+      badgeTone:
+        queueCounts.needs_action > 0
+          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30"
+          : undefined,
+    },
+    {
+      id: "to_review",
+      label: "To Review",
+      count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.to_review,
+    },
+    {
+      id: "my_prs",
+      label: "My PRs",
+      count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.my_prs,
+    },
+    {
+      id: "ready_to_merge",
+      label: "Ready to Merge",
+      count:
+        stateFilter === "merged" || stateFilter === "closed"
+          ? null
+          : queueCounts.ready_to_merge,
+      badgeTone:
+        queueCounts.ready_to_merge > 0
+          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+          : undefined,
+    },
+    {
+      id: "all",
+      label: stateFilter === "open" ? "All Open" : stateFilter === "closed" ? "Closed" : "All",
+      count: queueCounts.all,
+    },
+    {
+      id: "merged",
+      label: "Merged (Done)",
+      count: stateFilter === "merged" || stateFilter === "all" ? queueCounts.merged : null,
+      badgeTone:
+        queue === "merged"
+          ? "bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/30"
+          : undefined,
+    },
+  ];
+
+  // Unlinked projects to surface in onboarding when configuredCount === 0
+  const fallbackUnlinkedProjects = useMemo(() => {
+    if (unlinkedProjects.length > 0) return unlinkedProjects;
+    if (configuredCount === 0 && projects.length > 0) {
+      return projects.map((p) => ({
+        projectId: p.id,
+        projectName: p.name,
+        workingDir: p.working_dir,
+      }));
+    }
+    return [];
+  }, [unlinkedProjects, configuredCount, projects]);
+
   return (
     <div className="h-full flex min-h-0 overflow-hidden bg-background">
-      {/* Left column: combined PR list */}
+      {/* Left column: combined PR triage inbox */}
       <div
         className={cn(
           "flex flex-col min-h-0 min-w-0",
           selectedItem
-            ? "hidden lg:flex lg:w-[420px] xl:w-[480px] shrink-0 border-r border-border"
+            ? "hidden lg:flex lg:w-[440px] xl:w-[500px] shrink-0 border-r border-border"
             : "flex-1",
         )}
       >
-        <div className="px-4 py-3 border-b border-border/80 space-y-3 shrink-0 bg-card/30">
+        {/* Header + Queues + Toolbar */}
+        <div className="px-4 py-3 border-b border-border/80 space-y-2.5 shrink-0 bg-card/30">
+          {/* Title row */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <GitPullRequest className="h-4 w-4 text-primary shrink-0" />
@@ -173,16 +651,62 @@ export default function AllPullRequestsView({
               </h1>
               <Badge variant="secondary" className="text-[10px] tabular-nums">
                 {filteredItems.length}
+                {items.length !== filteredItems.length ? ` / ${items.length}` : ""}
               </Badge>
+              <span
+                className="hidden xl:inline-flex items-center gap-1 text-[10px] text-muted-foreground/80 ml-1"
+                title="Keyboard shortcuts: j/k navigate, Enter preview, o open in tab, / search, r refresh, Esc close preview"
+              >
+                <kbd className="rounded border border-border bg-muted/60 px-1 font-mono">j/k</kbd>
+                <kbd className="rounded border border-border bg-muted/60 px-1 font-mono">/</kbd>
+              </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {creatableProjects.length > 0 && configuredCount > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setShowCreateModal(true)}
+                  className="h-7 text-xs px-2.5"
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" />
+                  New PR
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() =>
+                  setDensity((d) => (d === "comfortable" ? "compact" : "comfortable"))
+                }
+                aria-label={
+                  density === "comfortable"
+                    ? "Switch to compact density"
+                    : "Switch to comfortable density"
+                }
+                title={
+                  density === "comfortable"
+                    ? "Compact row density"
+                    : "Comfortable row density"
+                }
+                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              >
+                {density === "comfortable" ? (
+                  <List className="h-3.5 w-3.5" />
+                ) : (
+                  <Rows2 className="h-3.5 w-3.5" />
+                )}
+              </Button>
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="icon"
                 onClick={() => void loadAll()}
                 disabled={loading}
                 aria-label="Refresh all pull requests"
+                title="Refresh (r)"
+                className="h-7 w-7"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               </Button>
@@ -190,10 +714,11 @@ export default function AllPullRequestsView({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
+                  size="icon"
                   onClick={onOpenSettings}
                   aria-label="Source Control Settings"
                   title="Source Control Settings"
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
                 >
                   <Settings className="h-3.5 w-3.5" />
                 </Button>
@@ -201,80 +726,178 @@ export default function AllPullRequestsView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Connected & Unlinked Projects Strip */}
+          {(linkedProjects.length > 0 || unlinkedProjects.length > 0) && (
+            <div
+              aria-label="Connected repositories"
+              className="flex items-center gap-1.5 flex-wrap text-[11px]"
+            >
+              {linkedProjects.map((lp) => {
+                const isActive = projectFilter === lp.projectId;
+                const mono = projectMonogram(lp.projectName);
+                return (
+                  <button
+                    key={lp.projectId}
+                    type="button"
+                    onClick={() =>
+                      setProjectFilter((cur) =>
+                        cur === lp.projectId ? "all" : lp.projectId,
+                      )
+                    }
+                    title={`${lp.projectName} · ${lp.repoPath} (${providerDisplayLabel(lp.provider)})`}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 transition-colors max-w-[200px]",
+                      isActive
+                        ? "border-primary bg-primary/12 text-foreground font-medium"
+                        : "border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:border-border",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-3.5 w-3.5 rounded-sm border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                        mono.colorClass,
+                      )}
+                    >
+                      {mono.initials}
+                    </span>
+                    <span className="truncate">{lp.projectName}</span>
+                    <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                      {lp.totalCount ?? lp.prCount}
+                      {lp.hasMore && lp.totalCount == null ? "+" : ""}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {unlinkedProjects.map((up) => (
+                <button
+                  key={up.projectId}
+                  type="button"
+                  onClick={() =>
+                    setLinkingProject({
+                      id: up.projectId,
+                      name: up.projectName,
+                      working_dir: up.workingDir,
+                    })
+                  }
+                  title={`Link a GitHub or Azure DevOps repository to ${up.projectName}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-border bg-muted/30 px-2 py-0.5 text-muted-foreground hover:text-foreground hover:border-primary/60 hover:bg-primary/5 transition-colors max-w-[200px]"
+                >
+                  <Link2 className="h-3 w-3 shrink-0 text-primary" />
+                  <span className="truncate">Link {up.projectName}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Smart Triage Queue Tabs */}
+          <div
+            role="tablist"
+            aria-label="Pull request triage queues"
+            className="flex items-center gap-1 flex-wrap"
+          >
+            {queueTabs.map((tab) => {
+              const active = queue === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectQueue(tab.id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
+                    active
+                      ? "border-primary/50 bg-primary/12 text-foreground font-medium shadow-2xs"
+                      : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                  )}
+                >
+                  <span>{tab.label}</span>
+                  {tab.count !== null && (
+                    <span
+                      className={cn(
+                        "rounded-full border px-1.5 py-0 text-[10px] font-mono tabular-nums leading-4",
+                        tab.badgeTone
+                          ? tab.badgeTone
+                          : active
+                            ? "border-primary/30 bg-primary/10 text-primary"
+                            : "border-border/70 bg-background/60 text-muted-foreground",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Primary Search / Sort / Group / Filter Row */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative flex-1 min-w-[160px]">
-              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
               <Input
-                placeholder="Search title, #number, branch, project…"
+                ref={searchInputRef}
+                aria-label="Search pull requests"
+                placeholder="Search title, #number, branch, author, label… (/)"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="h-8 pl-8 text-xs"
+                className="h-8 pl-8 pr-7 text-xs"
               />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
+
             <div className="w-24">
               <SearchableConfigSelect
                 ariaLabel="Combined PR state filter"
                 optionName="State"
                 value={stateFilter}
-                onChange={(val) =>
-                  setStateFilter(val as "open" | "merged" | "closed" | "all")
-                }
+                onChange={(val) => {
+                  const next = val as "open" | "merged" | "closed" | "all";
+                  setStateFilter(next);
+                  if (next === "merged") setQueue("merged");
+                  else if (queue === "merged") setQueue("all");
+                }}
                 variant="compact"
                 triggerClassName="h-8 text-xs"
                 choices={[
                   { value: "open", name: "Open" },
                   { value: "merged", name: "Merged" },
                   { value: "closed", name: "Closed" },
-                  { value: "all", name: "All" },
+                  { value: "all", name: "All states" },
                 ]}
               />
             </div>
+
             <div className="w-36">
               <SearchableConfigSelect
-                ariaLabel="Combined PR involvement filter"
-                optionName="Involvement"
-                value={involvement}
-                onChange={(val) =>
-                  setInvolvement(val as "all" | "authored" | "review_requested")
-                }
+                ariaLabel="Sort pull requests"
+                optionName="Sort"
+                value={sortMode}
+                onChange={(val) => setSortMode(val as PrSortMode)}
                 variant="compact"
                 triggerClassName="h-8 text-xs"
                 choices={[
-                  { value: "all", name: "Everyone" },
-                  { value: "authored", name: "Created by me" },
-                  { value: "review_requested", name: "Review requested" },
+                  { value: "triage", name: "Triage priority" },
+                  { value: "updated", name: "Recently updated" },
+                  { value: "newest", name: "Newest created" },
+                  { value: "oldest", name: "Oldest / Stale" },
+                  { value: "smallest_diff", name: "Smallest diff" },
+                  { value: "most_discussed", name: "Most discussed" },
                 ]}
               />
             </div>
+
             <div className="w-36">
-              <SearchableConfigSelect
-                ariaLabel="Combined PR project filter"
-                optionName="Project"
-                value={projectFilter}
-                onChange={(val) => setProjectFilter(val)}
-                variant="compact"
-                triggerClassName="h-8 text-xs"
-                choices={projectChoices}
-              />
-            </div>
-            <div className="w-32">
-              <SearchableConfigSelect
-                ariaLabel="Combined PR provider filter"
-                optionName="Provider"
-                value={providerFilter}
-                onChange={(val) =>
-                  setProviderFilter(val as "all" | SourceControlProviderKind)
-                }
-                variant="compact"
-                triggerClassName="h-8 text-xs"
-                choices={[
-                  { value: "all", name: "All providers" },
-                  { value: "github", name: "GitHub" },
-                  { value: "azure_devops", name: "Azure DevOps" },
-                ]}
-              />
-            </div>
-            <div className="w-32">
               <SearchableConfigSelect
                 ariaLabel="Combined PR group by"
                 optionName="Group by"
@@ -283,18 +906,143 @@ export default function AllPullRequestsView({
                 variant="compact"
                 triggerClassName="h-8 text-xs"
                 choices={[
-                  { value: "recent", name: "Recent" },
+                  { value: "triage", name: "By triage status" },
+                  { value: "flat", name: "Flat list" },
                   { value: "project", name: "By project" },
+                  { value: "author", name: "By author" },
                   { value: "provider", name: "By provider" },
                 ]}
               />
             </div>
+
+            <Button
+              type="button"
+              variant={showMoreFilters || activeFacetCount > 0 ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setShowMoreFilters((v) => !v)}
+              aria-expanded={showMoreFilters}
+              className="h-8 text-xs px-2.5 gap-1"
+            >
+              <Filter className="h-3 w-3" />
+              <span>Filters</span>
+              {activeFacetCount > 0 && (
+                <Badge variant="default" className="text-[10px] px-1 py-0 h-4 min-w-4 justify-center">
+                  {activeFacetCount}
+                </Badge>
+              )}
+            </Button>
+
+            {hasAnyFilter && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={resetAllFilters}
+                className="h-8 text-xs px-2 text-muted-foreground hover:text-foreground"
+              >
+                <RotateCcw className="h-3 w-3 mr-1" />
+                Reset
+              </Button>
+            )}
           </div>
+
+          {/* Expandable Multi-Facet Filter Bar */}
+          {showMoreFilters && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
+              <div className="w-36">
+                <SearchableConfigSelect
+                  ariaLabel="Combined PR project filter"
+                  optionName="Project"
+                  value={projectFilter}
+                  onChange={(val) => setProjectFilter(val)}
+                  variant="compact"
+                  triggerClassName="h-7 text-xs"
+                  choices={projectChoices}
+                />
+              </div>
+              <div className="w-32">
+                <SearchableConfigSelect
+                  ariaLabel="Combined PR provider filter"
+                  optionName="Provider"
+                  value={providerFilter}
+                  onChange={(val) =>
+                    setProviderFilter(val as "all" | SourceControlProviderKind)
+                  }
+                  variant="compact"
+                  triggerClassName="h-7 text-xs"
+                  choices={[
+                    { value: "all", name: "All providers" },
+                    { value: "github", name: "GitHub" },
+                    { value: "azure_devops", name: "Azure DevOps" },
+                  ]}
+                />
+              </div>
+              <div className="w-28">
+                <SearchableConfigSelect
+                  ariaLabel="CI status filter"
+                  optionName="CI Status"
+                  value={ciFilter}
+                  onChange={(val) => setCiFilter(val as CiFilter)}
+                  variant="compact"
+                  triggerClassName="h-7 text-xs"
+                  choices={[
+                    { value: "all", name: "All CI" },
+                    { value: "failing", name: "CI failing" },
+                    { value: "pending", name: "CI pending" },
+                    { value: "passing", name: "CI passing" },
+                  ]}
+                />
+              </div>
+              <div className="w-36">
+                <SearchableConfigSelect
+                  ariaLabel="Review status filter"
+                  optionName="Review"
+                  value={reviewFilter}
+                  onChange={(val) => setReviewFilter(val as ReviewFilter)}
+                  variant="compact"
+                  triggerClassName="h-7 text-xs"
+                  choices={[
+                    { value: "all", name: "All reviews" },
+                    { value: "approved", name: "Approved" },
+                    { value: "changes_requested", name: "Changes requested" },
+                    { value: "pending", name: "Needs review" },
+                  ]}
+                />
+              </div>
+              {authorChoices.length > 1 && (
+                <div className="w-36">
+                  <SearchableConfigSelect
+                    ariaLabel="Author filter"
+                    optionName="Author"
+                    value={authorFilter}
+                    onChange={setAuthorFilter}
+                    variant="compact"
+                    triggerClassName="h-7 text-xs"
+                    choices={authorChoices}
+                  />
+                </div>
+              )}
+              {labelChoices.length > 1 && (
+                <div className="w-32">
+                  <SearchableConfigSelect
+                    ariaLabel="Label filter"
+                    optionName="Label"
+                    value={labelFilter}
+                    onChange={setLabelFilter}
+                    variant="compact"
+                    triggerClassName="h-7 text-xs"
+                    choices={labelChoices}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
+        {/* PR List Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
           {fatalError && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
               {fatalError}
             </div>
           )}
@@ -305,7 +1053,7 @@ export default function AllPullRequestsView({
               className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-foreground space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-amber-500">
+                <span className="inline-flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-400">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   Some projects could not load pull requests ({errors.length})
                 </span>
@@ -338,9 +1086,59 @@ export default function AllPullRequestsView({
               Loading pull requests across projects…
             </div>
           ) : configuredCount === 0 && !fatalError ? (
-            <div className="rounded-lg border border-dashed border-border p-8 text-center text-xs text-muted-foreground space-y-2">
-              <GitPullRequest className="h-6 w-6 mx-auto opacity-50" />
-              <div>No projects have GitHub or Azure DevOps source control configured yet.</div>
+            <div className="rounded-xl border border-dashed border-border bg-card/30 p-6 text-center text-xs text-muted-foreground space-y-4 max-w-lg mx-auto">
+              <div className="space-y-1.5">
+                <GitPullRequest className="h-7 w-7 mx-auto text-primary/70" />
+                <div className="text-sm font-medium text-foreground">
+                  Connect a repository to triage Pull Requests
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Link your Helix projects to GitHub or Azure DevOps to review diffs, monitor CI
+                  checks, and launch isolated agent worktrees directly from PRs.
+                </p>
+              </div>
+              {fallbackUnlinkedProjects.length > 0 && (
+                <div className="space-y-1.5 text-left">
+                  <div className="text-[11px] font-medium text-foreground">
+                    Your Helix projects:
+                  </div>
+                  <div className="divide-y divide-border/60 rounded-lg border border-border bg-background/80 overflow-hidden">
+                    {fallbackUnlinkedProjects.slice(0, 6).map((up) => (
+                      <div
+                        key={up.projectId}
+                        className="flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-foreground truncate">
+                            {up.projectName}
+                          </div>
+                          {up.workingDir && (
+                            <div className="text-[10px] font-mono text-muted-foreground truncate">
+                              {up.workingDir}
+                            </div>
+                          )}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            setLinkingProject({
+                              id: up.projectId,
+                              name: up.projectName,
+                              working_dir: up.workingDir,
+                            })
+                          }
+                          className="h-7 text-xs shrink-0"
+                        >
+                          <Link2 className="h-3 w-3 mr-1" />
+                          Link Repo
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {onOpenSettings && (
                 <Button type="button" variant="outline" size="sm" onClick={onOpenSettings}>
                   Configure Source Control
@@ -348,164 +1146,288 @@ export default function AllPullRequestsView({
               )}
             </div>
           ) : filteredItems.length === 0 && !fatalError ? (
-            <div className="rounded-lg border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-              <GitPullRequest className="h-6 w-6 mx-auto mb-2 opacity-50" />
-              No pull requests match the current filter.
+            <div className="rounded-xl border border-dashed border-border bg-card/20 p-8 text-center text-xs text-muted-foreground space-y-2.5">
+              <GitPullRequest className="h-6 w-6 mx-auto opacity-50" />
+              <div className="text-foreground font-medium">
+                {queue === "needs_action"
+                  ? "All caught up — nothing needs your immediate action!"
+                  : queue === "ready_to_merge"
+                    ? "No pull requests are ready to merge right now."
+                    : "No pull requests match the current filters."}
+              </div>
+              {hasAnyFilter && (
+                <Button type="button" variant="outline" size="sm" onClick={resetAllFilters}>
+                  <RotateCcw className="h-3 w-3 mr-1" />
+                  Reset filters
+                </Button>
+              )}
             </div>
           ) : (
-            <div className="space-y-4">
-              {groupedSections.map((section) => (
-                <div key={section.key} className="space-y-1.5">
-                  {section.label && (
-                    <div className="flex items-center gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      <span>{section.label}</span>
-                      <span className="tabular-nums opacity-70">{section.items.length}</span>
-                    </div>
-                  )}
-                  <div className="divide-y divide-border/60 rounded-lg border border-border bg-card/40 overflow-hidden">
-                    {section.items.map((item) => {
-                      const key = prItemKey(item);
-                      const isSelected = selectedKey === key;
-                      const pr = item.pr;
-                      const mono = projectMonogram(item.projectName);
-                      const updated = formatRelativeTime(pr.updatedAt);
-                      return (
-                        <div
-                          key={key}
-                          onClick={() => setSelectedKey(key)}
-                          onDoubleClick={() =>
-                            onOpenPullRequestTab({
-                              projectId: item.projectId,
-                              projectName: item.projectName,
-                              repoPath: item.repoPath,
-                              pr,
-                            })
-                          }
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setSelectedKey(key);
-                            }
-                          }}
-                          className={cn(
-                            "group w-full text-left px-3.5 py-3 transition-colors flex items-start justify-between gap-2 cursor-pointer",
-                            isSelected
-                              ? "bg-primary/10 border-l-2 border-l-primary"
-                              : "hover:bg-muted/40",
+            <div className="space-y-3.5">
+              {groupedSections.map((section) => {
+                const isCollapsed = Boolean(section.label && collapsedSections[section.key]);
+                return (
+                  <div key={section.key} className="space-y-1.5">
+                    {section.label && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedSections((prev) => ({
+                            ...prev,
+                            [section.key]: !prev[section.key],
+                          }))
+                        }
+                        className="w-full flex items-center justify-between gap-2 px-1 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {isCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
                           )}
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={cn(
-                                  "h-4 w-4 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
-                                  mono.colorClass,
-                                )}
-                                title={item.projectName}
-                              >
-                                {mono.initials}
-                              </span>
-                              <span className="text-[11px] font-medium text-muted-foreground truncate max-w-[140px]">
-                                {item.projectName}
-                              </span>
-                              <Badge
-                                variant="secondary"
-                                className="text-[9px] px-1.5 py-0 font-normal"
-                              >
-                                {providerDisplayLabel(pr.provider)}
-                              </Badge>
-                              <Badge
-                                variant="outline"
-                                className={cn(
-                                  "text-[10px] py-0",
-                                  prStateBadgeClass(pr.state, pr.isDraft),
-                                )}
-                              >
-                                {pr.isDraft && pr.state === "open" ? "Draft" : pr.state}
-                              </Badge>
-                              <span className="font-mono text-[11px] text-muted-foreground">
-                                #{pr.number}
-                              </span>
-                            </div>
+                          <span className={section.toneClass}>{section.label}</span>
+                        </span>
+                        <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                          {section.items.length}
+                        </Badge>
+                      </button>
+                    )}
 
-                            <div className="text-sm font-medium text-foreground truncate">
-                              {pr.title}
-                            </div>
+                    {!isCollapsed && (
+                      <div className="divide-y divide-border/60 rounded-xl border border-border bg-card/40 overflow-hidden">
+                        {section.items.map((item) => {
+                          const key = prItemKey(item);
+                          const isSelected = selectedKey === key;
+                          const pr = item.pr;
+                          const mono = projectMonogram(item.projectName);
+                          const updated = formatRelativeTime(pr.updatedAt);
+                          const blockers = getPrBlockers(pr);
+                          const stale = isPrStale(pr);
+                          const sessionCount =
+                            item.linkedSessionCount ?? pr.linkedSessionCount ?? 0;
+                          const isCompact = density === "compact";
 
-                            <div className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
-                              <span className="font-mono truncate max-w-[220px]">
-                                {pr.headBranch} → {pr.baseBranch}
-                              </span>
-                              {pr.author && (
-                                <span className="truncate">
-                                  • {pr.author.displayName || pr.author.login}
-                                </span>
-                              )}
-                              {updated && <span className="tabular-nums">• {updated}</span>}
-                              {pr.checksState === "passing" && (
-                                <CheckCircle2
-                                  className="h-3 w-3 text-emerald-500 shrink-0"
-                                  aria-label="Checks passing"
-                                />
-                              )}
-                              {pr.checksState === "failing" && (
-                                <XCircle
-                                  className="h-3 w-3 text-rose-500 shrink-0"
-                                  aria-label="Checks failing"
-                                />
-                              )}
-                              {pr.checksState === "pending" && (
-                                <Clock
-                                  className="h-3 w-3 text-amber-500 shrink-0"
-                                  aria-label="Checks pending"
-                                />
-                              )}
-                              {pr.reviewDecision && (
-                                <Badge variant="outline" className="text-[10px] py-0">
-                                  {pr.reviewDecision.replace("_", " ")}
-                                </Badge>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-col items-end gap-1.5 shrink-0">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`Open PR #${pr.number} in tab`}
-                              title="Open in tab"
-                              onClick={(e) => {
-                                e.stopPropagation();
+                          return (
+                            <div
+                              key={key}
+                              ref={(el) => {
+                                rowRefs.current[key] = el;
+                              }}
+                              onClick={() => setSelectedKey(key)}
+                              onDoubleClick={() =>
                                 onOpenPullRequestTab({
                                   projectId: item.projectId,
                                   projectName: item.projectName,
                                   repoPath: item.repoPath,
                                   pr,
-                                });
+                                })
+                              }
+                              role="button"
+                              tabIndex={0}
+                              aria-current={isSelected ? "true" : undefined}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedKey(key);
+                                }
                               }}
-                              className="h-6 w-6 text-muted-foreground hover:text-foreground opacity-75 group-hover:opacity-100"
+                              className={cn(
+                                "group w-full text-left transition-colors flex items-start justify-between gap-2.5 cursor-pointer",
+                                isCompact ? "px-3 py-2" : "px-3.5 py-3",
+                                isSelected
+                                  ? "bg-primary/10 border-l-2 border-l-primary"
+                                  : "hover:bg-muted/40",
+                              )}
                             >
-                              <ArrowUpRight className="h-3.5 w-3.5" />
-                            </Button>
-                            {pr.labels.length > 0 && (
-                              <div className="flex items-center gap-1 flex-wrap justify-end max-w-[140px]">
-                                {pr.labels.slice(0, 2).map((l) => (
-                                  <Badge key={l.name} variant="secondary" className="text-[10px]">
-                                    {l.name}
-                                  </Badge>
-                                ))}
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                <PrStateIcon
+                                  state={pr.state}
+                                  isDraft={pr.isDraft}
+                                  className="h-4 w-4 mt-0.5"
+                                />
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  {/* Top context row */}
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className={cn(
+                                        "h-4 w-4 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                                        mono.colorClass,
+                                      )}
+                                      title={`${item.projectName} (${item.repoPath})`}
+                                    >
+                                      {mono.initials}
+                                    </span>
+                                    <span className="text-[11px] font-medium text-muted-foreground truncate max-w-[140px]">
+                                      {item.projectName}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-muted-foreground">
+                                      #{pr.number}
+                                    </span>
+                                    {!isCompact && (
+                                      <Badge
+                                        variant="secondary"
+                                        className="text-[9px] px-1.5 py-0 font-normal"
+                                      >
+                                        {providerDisplayLabel(pr.provider)}
+                                      </Badge>
+                                    )}
+                                    {pr.isAuthoredByViewer && (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-[9px] px-1.5 py-0 border-primary/30 text-primary"
+                                      >
+                                        Yours
+                                      </Badge>
+                                    )}
+                                  </div>
+
+                                  {/* PR Title */}
+                                  <div
+                                    className={cn(
+                                      "font-medium text-foreground truncate",
+                                      isCompact ? "text-xs" : "text-sm",
+                                    )}
+                                  >
+                                    {pr.title}
+                                  </div>
+
+                                  {/* Multi-signal Done / To-Do status pills */}
+                                  {(blockers.length > 0 || stale || sessionCount > 0) && (
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {blockers.slice(0, 4).map((cue) => (
+                                        <span
+                                          key={cue.key ?? cue.label}
+                                          title={cue.title}
+                                          className={cn(
+                                            "inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] font-medium leading-4",
+                                            actionCueClass(cue.tone),
+                                          )}
+                                        >
+                                          {cue.label}
+                                        </span>
+                                      ))}
+                                      {stale && (
+                                        <span
+                                          title="Open with no updates for more than 7 days"
+                                          className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-400 leading-4"
+                                        >
+                                          <Clock className="h-2.5 w-2.5" />
+                                          Stale
+                                        </span>
+                                      )}
+                                      {sessionCount > 0 && (
+                                        <span
+                                          title={`${sessionCount} linked Helix agent ${sessionCount === 1 ? "session" : "sessions"}`}
+                                          className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-1.5 py-0 text-[10px] font-medium text-primary leading-4"
+                                        >
+                                          <Sparkles className="h-2.5 w-2.5" />
+                                          {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Branch, author, checks, diff stat, comments, time */}
+                                  <div className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
+                                    <span className="font-mono truncate max-w-[220px]">
+                                      {formatForkBranchLabel(
+                                        pr.headBranch,
+                                        pr.headRepoFullName,
+                                        item.repoPath,
+                                      )}{" "}
+                                      → {pr.baseBranch}
+                                    </span>
+                                    {pr.author && (
+                                      <span className="truncate max-w-[130px]">
+                                        • {pr.author.displayName || pr.author.login}
+                                      </span>
+                                    )}
+                                    {updated && <span className="tabular-nums">• {updated}</span>}
+                                    <PrChecksSummaryBadge pr={pr} />
+                                    <PrDiffStat
+                                      additions={pr.additions}
+                                      deletions={pr.deletions}
+                                      changedFiles={pr.changedFiles}
+                                    />
+                                    {(pr.commentCount ?? 0) > 0 && (
+                                      <span
+                                        title={`${pr.commentCount} comments`}
+                                        className="inline-flex items-center gap-0.5 text-[10px] tabular-nums"
+                                      >
+                                        <MessageSquare className="h-2.5 w-2.5" />
+                                        {pr.commentCount}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {!isCompact && pr.labels.length > 0 && (
+                                    <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                      {pr.labels.slice(0, 4).map((l) => (
+                                        <PrLabelPill key={l.name} label={l} />
+                                      ))}
+                                      {pr.labels.length > 4 && (
+                                        <span className="text-[10px] text-muted-foreground">
+                                          +{pr.labels.length - 4}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+
+                              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Open PR #${pr.number} in tab`}
+                                  title="Open in tab (o)"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenPullRequestTab({
+                                      projectId: item.projectId,
+                                      projectName: item.projectName,
+                                      repoPath: item.repoPath,
+                                      pr,
+                                    });
+                                  }}
+                                  className="h-6 w-6 text-muted-foreground hover:text-foreground opacity-75 group-hover:opacity-100"
+                                >
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
+                );
+              })}
+
+              {/* Pagination Load More Footer */}
+              {projectsWithMore.length > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/30 px-3.5 py-2.5 text-xs">
+                  <span className="text-muted-foreground">
+                    More pull requests available in{" "}
+                    <strong className="font-medium text-foreground">
+                      {projectsWithMore.length}{" "}
+                      {projectsWithMore.length === 1 ? "repository" : "repositories"}
+                    </strong>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingMore}
+                    onClick={() => void handleLoadMore()}
+                    className="h-7 text-xs"
+                  >
+                    {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
+                    Load more
+                  </Button>
                 </div>
-              ))}
+              )}
             </div>
           )}
         </div>
@@ -535,6 +1457,44 @@ export default function AllPullRequestsView({
             onPrUpdated={() => void loadAll()}
           />
         </div>
+      )}
+
+      {/* Modals (portaled z-[60] < z-[100]) */}
+      {showCreateModal && creatableProjects.length > 0 && (
+        <CreatePullRequestModal
+          projects={creatableProjects}
+          initialProjectId={projectFilter !== "all" ? projectFilter : undefined}
+          onClose={() => setShowCreateModal(false)}
+          onCreated={(pid, created) => {
+            setShowCreateModal(false);
+            void loadAll();
+            const proj =
+              linkedProjects.find((lp) => lp.projectId === pid) ??
+              projects.find((p) => p.id === pid);
+            onOpenPullRequestTab({
+              projectId: pid,
+              projectName:
+                proj && "projectName" in proj
+                  ? proj.projectName
+                  : proj && "name" in proj
+                    ? proj.name
+                    : "Project",
+              repoPath: proj && "repoPath" in proj ? proj.repoPath : undefined,
+              pr: created,
+            });
+          }}
+        />
+      )}
+
+      {linkingProject && (
+        <LinkRepositoryModal
+          project={linkingProject}
+          onClose={() => setLinkingProject(null)}
+          onSaved={() => {
+            setLinkingProject(null);
+            void loadAll();
+          }}
+        />
       )}
     </div>
   );

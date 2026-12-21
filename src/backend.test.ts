@@ -7,10 +7,15 @@ import {
   formatVersionBadge,
   getActiveRemoteBackend,
   getDeviceId,
+  isValidServerUrl,
   listRemoteBackends,
+  listRemoteDevices,
   pairRemoteBackend,
   refreshRemoteBackendInfo,
   removeRemoteBackend,
+  toWebSocketBaseUrl,
+  updateRemoteBackend,
+  validateServerUrl,
 } from "./backend";
 
 describe("backend transport & device pairing", () => {
@@ -379,5 +384,180 @@ describe("backend transport & device pairing", () => {
 
     fetchMock.mockRejectedValueOnce(new Error("offline"));
     expect(await refreshRemoteBackendInfo(paired)).toBeNull();
+  });
+
+  it("validates http:// and https:// server URLs and rejects missing schemes", () => {
+    expect(validateServerUrl("http://192.168.1.10:7878/")).toEqual({
+      ok: true,
+      normalizedUrl: "http://192.168.1.10:7878",
+      hostname: "192.168.1.10",
+    });
+    expect(validateServerUrl("https://helix.example.com/api")).toEqual({
+      ok: true,
+      normalizedUrl: "https://helix.example.com/api",
+      hostname: "helix.example.com",
+    });
+    expect(isValidServerUrl("http://localhost:7878")).toBe(true);
+    expect(toWebSocketBaseUrl("http://100.64.0.10:7878/")).toBe(
+      "ws://100.64.0.10:7878",
+    );
+    expect(toWebSocketBaseUrl("https://helix.example.com")).toBe(
+      "wss://helix.example.com",
+    );
+
+    const invalidInputs = [
+      "",
+      "   ",
+      "myserver",
+      "myserver:7878",
+      "localhost:7878",
+      "192.168.1.10:7878",
+      "ftp://192.168.1.10:7878",
+      "ws://192.168.1.10:7878",
+      "http://",
+      "http://:7878",
+      "http://my server:7878",
+      "http://192.168.1.10:7878/?pair=ABCD",
+    ];
+    for (const bad of invalidInputs) {
+      expect(validateServerUrl(bad).ok).toBe(false);
+      expect(isValidServerUrl(bad)).toBe(false);
+      expect(toWebSocketBaseUrl(bad)).toBeNull();
+    }
+  });
+
+  it("rejects invalid server URLs without http:// in pairRemoteBackend and never persists them", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      pairRemoteBackend("192.168.1.10:7878", "ABCD-1234", "Desktop", "Broken"),
+    ).rejects.toThrow(/http:\/\/ or https:\/\//i);
+
+    await expect(
+      pairRemoteBackend("myserver", "ABCD-1234", "Desktop", "Broken"),
+    ).rejects.toThrow(/http:\/\/ or https:\/\//i);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(listRemoteBackends()).toEqual([]);
+    expect(getActiveRemoteBackend()).toBeNull();
+  });
+
+  it("rejects non-JSON/HTML 200 OK pairing responses without a token and never persists them", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError("Unexpected token '<'");
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      pairRemoteBackend(
+        "http://192.168.1.10:7878",
+        "ABCD-1234",
+        "Desktop",
+        "SPA Fallback",
+      ),
+    ).rejects.toThrow(/valid pairing token/i);
+
+    expect(listRemoteBackends()).toEqual([]);
+    expect(getActiveRemoteBackend()).toBeNull();
+  });
+
+  it("defensively loads corrupted persisted remote backends and rejects invalid device list payloads", async () => {
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        null,
+        "garbage",
+        { name: "missing-id" },
+        {
+          id: "remote-bad",
+          name: "Bad Server",
+          url: "myserver:7878",
+          token: undefined,
+          version: 123,
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-bad");
+
+    const loaded = listRemoteBackends();
+    expect(loaded).toEqual([
+      {
+        id: "remote-bad",
+        name: "Bad Server",
+        url: "myserver:7878",
+        token: "",
+      },
+    ]);
+    expect(formatVersionBadge(123 as unknown as string)).toBeNull();
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Invalid persisted URL never fires fetch or constructs a throwing WebSocket
+    await expect(listRemoteDevices(loaded[0])).rejects.toThrow(
+      /invalid server url/i,
+    );
+    await expect(backendInvoke("list_projects")).rejects.toThrow(
+      /invalid server url/i,
+    );
+    expect(await refreshRemoteBackendInfo(loaded[0])).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const wsConstructor = vi.fn(() => {
+      throw new SyntaxError("Invalid WebSocket URL");
+    });
+    vi.stubGlobal("WebSocket", wsConstructor);
+    const unlisten = await backendListen("session-updated", vi.fn());
+    expect(wsConstructor).not.toHaveBeenCalled();
+    unlisten();
+
+    // Even for a valid URL, if the server returns HTML/object instead of an array, reject cleanly
+    const validBackend = {
+      id: "remote-ok",
+      name: "OK Server",
+      url: "http://100.64.0.10:7878",
+      token: "tok",
+    };
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ not: "an array" }),
+    });
+    await expect(listRemoteDevices(validBackend)).rejects.toThrow(
+      /invalid device list/i,
+    );
+  });
+
+  it("updates a remote backend URL only after strict URL validation", () => {
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-bad",
+          name: "Bad Server",
+          url: "myserver:7878",
+          token: "tok-1",
+          os: "linux",
+        },
+      ]),
+    );
+
+    expect(() =>
+      updateRemoteBackend("remote-bad", { url: "still-no-scheme:7878" }),
+    ).toThrow(/http:\/\/ or https:\/\//i);
+    expect(listRemoteBackends()[0].url).toBe("myserver:7878");
+
+    const updated = updateRemoteBackend("remote-bad", {
+      name: "Fixed Server",
+      url: "http://myserver:7878/",
+    });
+    expect(updated.url).toBe("http://myserver:7878");
+    expect(updated.name).toBe("Fixed Server");
+    expect(listRemoteBackends()[0].url).toBe("http://myserver:7878");
   });
 });

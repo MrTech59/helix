@@ -113,7 +113,8 @@ pub fn source_control_tool_definitions() -> Value {
                     "involvement": { "type": "string", "enum": ["all", "authored", "review_requested"] },
                     "search": { "type": "string" },
                     "head_branch": { "type": "string" },
-                    "limit": { "type": "integer" }
+                    "limit": { "type": "integer" },
+                    "cursor": { "type": "string" }
                 }
             }
         },
@@ -396,6 +397,10 @@ async fn execute_tool(
                     .and_then(Value::as_u64)
                     .map(|n| n as usize),
                 page: None,
+                cursor: args
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             };
             let page = manager
                 .list_pull_requests(db, secret_store, project_id, &filter)

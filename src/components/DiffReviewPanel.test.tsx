@@ -289,4 +289,85 @@ describe("DiffReviewPanel", () => {
       diffOmittedReason: "lockfile",
     });
   });
+
+  it("supports custom emptyMessage, per-file Viewed progress persisted in localStorage, and per-file comment badges", async () => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+
+    const { rerender } = render(
+      <DiffReviewPanel
+        changes={[]}
+        emptyMessage="No file changes found in this pull request."
+      />,
+    );
+    expect(
+      screen.getByText("No file changes found in this pull request."),
+    ).toBeInTheDocument();
+
+    const prChanges = [
+      {
+        path: "src/app.ts",
+        status: "modified",
+        added: 5,
+        removed: 2,
+        diff: "@@ -1 +1 @@\n-old\n+new",
+      },
+      {
+        path: "src/utils.ts",
+        status: "added",
+        added: 10,
+        removed: 0,
+        diff: "@@ -0,0 +1 @@\n+export const x = 1;",
+      },
+    ];
+
+    rerender(
+      <DiffReviewPanel
+        changes={prChanges}
+        reviewScopeKey="proj-1:5:sha123"
+        commentsByFile={{
+          "src/app.ts": { total: 2, unresolved: 1 },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Viewed 0 / 2")).toBeInTheDocument();
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+
+    // Mark src/app.ts as viewed -> updates progress bar and auto-collapses diff
+    await user.click(screen.getByRole("checkbox", { name: "Mark src/app.ts as viewed" }));
+    expect(screen.getByText("Viewed 1 / 2")).toBeInTheDocument();
+    expect(screen.queryByText("+new")).not.toBeInTheDocument();
+    expect(window.localStorage.getItem("helix:pr-viewed:proj-1:5:sha123")).toContain(
+      "src/app.ts",
+    );
+  });
+
+  it("auto-collapses lockfiles and large diffs on >8-file PRs and offers Jump to file index", async () => {
+    const user = userEvent.setup();
+    const hugeDiff = Array.from({ length: 320 }, (_, i) => `+line ${i}`).join("\n");
+    const manyFiles = [
+      { path: "Cargo.lock", status: "modified", added: 50, removed: 20, diff: "+lock-line" },
+      { path: "src/huge.ts", status: "modified", added: 320, removed: 0, diff: hugeDiff },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        path: `src/file${i}.ts`,
+        status: "modified",
+        added: 2,
+        removed: 1,
+        diff: `+small-change-${i}`,
+      })),
+    ];
+
+    render(<DiffReviewPanel changes={manyFiles} />);
+
+    // Lockfile and >300-line diff are auto-collapsed, normal files stay expanded
+    expect(screen.queryByText("+lock-line")).not.toBeInTheDocument();
+    expect(screen.queryByText("+line 0")).not.toBeInTheDocument();
+    expect(screen.getByText("+small-change-0")).toBeInTheDocument();
+
+    // Jump to file index expands and lets user jump to Cargo.lock (which expands it)
+    await user.click(screen.getByRole("button", { name: /Jump to file/i }));
+    const index = screen.getByLabelText("Changed files index");
+    expect(index).toBeInTheDocument();
+  });
 });

@@ -30,11 +30,12 @@ describe("SourceControlSettingsPanel", () => {
     });
   });
 
-  it("renders default GitHub and Azure DevOps hosts and tests connection", async () => {
-    render(<SourceControlSettingsPanel />);
+  it("renders default GitHub and Azure DevOps hosts without native select elements and tests connection", async () => {
+    const { container } = render(<SourceControlSettingsPanel />);
 
     expect(await screen.findByText("github.com")).toBeInTheDocument();
     expect(screen.getByText("dev.azure.com")).toBeInTheDocument();
+    expect(container.querySelectorAll("select")).toHaveLength(0);
 
     const testButtons = screen.getAllByRole("button", { name: /Test Connection/i });
     fireEvent.click(testButtons[0]);
@@ -47,7 +48,7 @@ describe("SourceControlSettingsPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("allows adding a custom self-hosted host", async () => {
+  it("opens portaled Add Host modal using SearchableConfigSelect and saves a custom host", async () => {
     vi.mocked(api.upsertSourceControlConfig).mockResolvedValue({
       id: "cfg-1",
       provider: "azure_devops",
@@ -63,9 +64,14 @@ describe("SourceControlSettingsPanel", () => {
     await screen.findByText("github.com");
 
     fireEvent.click(screen.getByRole("button", { name: /Add Host/i }));
-    fireEvent.change(screen.getByLabelText("Provider"), {
-      target: { value: "azure_devops" },
-    });
+    const dialog = screen.getByRole("dialog", { name: /Add Source Control Host/i });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.querySelectorAll("select")).toHaveLength(0);
+
+    // Choose Azure DevOps via SearchableConfigSelect
+    fireEvent.click(screen.getByRole("button", { name: "Provider" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Azure DevOps" }));
+
     fireEvent.change(screen.getByPlaceholderText("ado.company.com"), {
       target: { value: "ado.corp.local" },
     });

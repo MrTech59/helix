@@ -453,6 +453,7 @@ interface SessionViewProps {
   onConsumeInitialDraft?: () => void;
   onOpenAgents?: () => void;
   onOpenSession?: (sessionId: string) => void;
+  onOpenPullRequest?: (link: import("../types").SessionSourceControlLink) => void;
   onTeamworkStarted?: () => void;
   onDraftActivity?: () => void;
   onRegisterControlHandle?: (
@@ -731,6 +732,7 @@ export default function SessionView({
   onConsumeInitialDraft,
   onOpenAgents,
   onOpenSession,
+  onOpenPullRequest,
   onTeamworkStarted,
   onDraftActivity,
   onRegisterControlHandle,
@@ -5215,7 +5217,10 @@ export default function SessionView({
               <span className="truncate">{session.worktree_branch}</span>
             </span>
           )}
-          <SessionSourceControlChips sessionId={session.id} />
+          <SessionSourceControlChips
+            sessionId={session.id}
+            onOpenPullRequest={onOpenPullRequest}
+          />
           {agentConnections.find((a) => a.id === selectedAgentId)?.transport ===
             "devin-cloud" && (
             <DevinSessionControls

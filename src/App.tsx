@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
+  AlertTriangle,
   Bot,
   Download,
   FolderKanban,
@@ -46,8 +47,11 @@ import {
   getActiveBackendId,
   getActiveRemoteBackend,
   isTauriEnv,
+  listRemoteBackends,
   pairRemoteBackend,
   removeRemoteBackend,
+  setActiveBackendId,
+  validateServerUrl,
 } from "./backend";
 import type {
   AgentConnection,
@@ -2272,6 +2276,9 @@ function App() {
   };
   jumpAttentionShortcutRef.current = handleJumpToNextAttentionTab;
   const activeRemote = getActiveRemoteBackend();
+  const activeRemoteUrlValidation = activeRemote
+    ? validateServerUrl(activeRemote.url)
+    : null;
   const activeBackendLabel = activeRemote ? activeRemote.name : "Local";
 
   const visibleSessions: Session[] = (() => {
@@ -2515,10 +2522,16 @@ function App() {
   }, [activeBackendId, needsWebPairing]);
 
   if (needsWebPairing) {
+    const hasSavedRemotes = listRemoteBackends().length > 0;
     return (
       <div className="h-dvh w-full flex flex-col overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         <AppTooltipLayer />
-        <TitleBar showWorkspaceControls={false} />
+        <TitleBar
+          showWorkspaceControls={false}
+          onOpenBackends={
+            hasSavedRemotes ? () => setShowBackends(true) : undefined
+          }
+        />
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center p-4">
           <Card className="w-full max-w-md my-auto">
           <CardHeader>
@@ -2563,6 +2576,14 @@ function App() {
           </CardContent>
         </Card>
         </div>
+        {showBackends && (
+          <BackendSwitcherPanel
+            onClose={() => setShowBackends(false)}
+            onBackendChanged={() => {
+              setActiveBackendState(getActiveBackendId());
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -2664,6 +2685,53 @@ function App() {
           void promptPwaInstall();
         }}
       />
+      {activeRemote &&
+        activeRemoteUrlValidation &&
+        !activeRemoteUrlValidation.ok && (
+          <div
+            role="alert"
+            className="px-3 py-2 bg-destructive/12 border-b border-destructive/35 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0 text-destructive">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-medium truncate">
+                Invalid server URL for &ldquo;{activeRemote.name}&rdquo; (
+                <code className="font-mono">
+                  {activeRemote.url || "empty"}
+                </code>
+                ): {activeRemoteUrlValidation.error}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => setShowBackends(true)}
+              >
+                Open Backends &amp; Paired Devices
+              </Button>
+              {isTauriEnv() && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => {
+                    setActiveBackendId("local");
+                    setSelectedProjectId(null);
+                    setOpenSessions([]);
+                    setFocusedSessionId(null);
+                    setSessionActivity({});
+                    setBtwDrafts({});
+                    setActiveBackendState(getActiveBackendId());
+                  }}
+                >
+                  Switch to Local
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
       {availableUpdate && !updateBannerDismissed && (
         <div
           role="status"
@@ -2919,6 +2987,7 @@ function App() {
                   pr,
                 })
               }
+              onOpenSourceControlSettings={() => openSettings("source_control")}
               onStartTeamwork={(pid, initialPrompt) =>
                 void handleStartProjectTeamwork(pid, initialPrompt)
               }
@@ -2995,6 +3064,36 @@ function App() {
                     onSessionUpdated={handleSessionUpdated}
                     onOpenSession={(sid) =>
                       void handleOpenSessionById(sid, sess.project_id)
+                    }
+                    onOpenPullRequest={
+                      sess.project_id
+                        ? (link) => {
+                            const prNum = Number.parseInt(link.itemKey, 10);
+                            if (!Number.isFinite(prNum)) return;
+                            const proj = projects.find((p) => p.id === sess.project_id);
+                            openPullRequestDetailTab({
+                              projectId: sess.project_id!,
+                              projectName: proj?.name || "Project",
+                              repoPath: link.scope || undefined,
+                              pr: {
+                                provider:
+                                  link.provider === "azure_devops"
+                                    ? "azure_devops"
+                                    : "github",
+                                number: prNum,
+                                title: link.title || `PR #${prNum}`,
+                                url: link.url || "",
+                                state: link.state || "open",
+                                isDraft: (link.state || "").toLowerCase() === "draft",
+                                headBranch: "",
+                                baseBranch: "",
+                                labels: [],
+                                createdAt: link.createdAt,
+                                updatedAt: link.updatedAt,
+                              },
+                            });
+                          }
+                        : undefined
                     }
                     onTeamworkStarted={() => {
                       markQuickChatActive(sess.id);

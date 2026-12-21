@@ -199,3 +199,113 @@ async fn project_binding_and_session_links_crud() {
         .unwrap()
         .is_none());
 }
+
+#[tokio::test]
+async fn list_sessions_for_pull_request_and_linked_session_counts() {
+    use helix_core::source_control::{
+        count_linked_sessions_by_pr, count_linked_sessions_for_project,
+        list_sessions_for_pull_request,
+    };
+
+    let db = init_memory_db().await.expect("init memory db");
+    let p1 = create_project(
+        &db,
+        "Project One".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let p2 = create_project(
+        &db,
+        "Project Two".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let s1 = create_session(&db, Some(p1.id.clone()), "S1".into(), None)
+        .await
+        .unwrap();
+    let s2 = create_session(&db, Some(p1.id.clone()), "S2".into(), None)
+        .await
+        .unwrap();
+    let s3 = create_session(&db, Some(p2.id.clone()), "S3".into(), None)
+        .await
+        .unwrap();
+
+    // Link s1 and s2 to PR #5 in p1, plus an issue #5 link that must NOT be counted as a PR
+    for sid in [&s1.id, &s2.id] {
+        upsert_session_source_control_link(
+            &db,
+            sid,
+            "pull_request",
+            SourceControlProviderKind::Github,
+            "github.com",
+            "toolsmith-dev/helix",
+            "5",
+            "PR 5",
+            "https://github.com/toolsmith-dev/helix/pull/5",
+            "open",
+            "checkout",
+        )
+        .await
+        .unwrap();
+    }
+    upsert_session_source_control_link(
+        &db,
+        &s1.id,
+        "issue",
+        SourceControlProviderKind::Github,
+        "github.com",
+        "toolsmith-dev/helix",
+        "5",
+        "Issue 5",
+        "https://github.com/toolsmith-dev/helix/issues/5",
+        "open",
+        "manual",
+    )
+    .await
+    .unwrap();
+    upsert_session_source_control_link(
+        &db,
+        &s3.id,
+        "pull_request",
+        SourceControlProviderKind::Github,
+        "github.com",
+        "other/repo",
+        "5",
+        "Other PR 5",
+        "https://github.com/other/repo/pull/5",
+        "open",
+        "manual",
+    )
+    .await
+    .unwrap();
+
+    let p1_pr5 = list_sessions_for_pull_request(&db, &p1.id, 5).await.unwrap();
+    assert_eq!(p1_pr5.len(), 2);
+    assert!(p1_pr5.iter().any(|s| s.id == s1.id));
+    assert!(p1_pr5.iter().any(|s| s.id == s2.id));
+
+    let p2_pr5 = list_sessions_for_pull_request(&db, &p2.id, 5).await.unwrap();
+    assert_eq!(p2_pr5.len(), 1);
+    assert_eq!(p2_pr5[0].id, s3.id);
+
+    let all_counts = count_linked_sessions_by_pr(&db).await.unwrap();
+    assert_eq!(all_counts.get(&(p1.id.clone(), "5".to_string())), Some(&2));
+    assert_eq!(all_counts.get(&(p2.id.clone(), "5".to_string())), Some(&1));
+
+    let p1_counts = count_linked_sessions_for_project(&db, &p1.id).await.unwrap();
+    assert_eq!(p1_counts.get("5"), Some(&2));
+    assert_eq!(p1_counts.get("99"), None);
+}

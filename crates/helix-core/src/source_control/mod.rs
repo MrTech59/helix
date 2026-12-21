@@ -239,6 +239,8 @@ pub struct PullRequestCapabilities {
     pub diff: bool,
     pub checks: bool,
     pub draft: bool,
+    #[serde(default)]
+    pub resolve_threads: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +273,36 @@ pub struct PullRequestSummary {
     pub labels: Vec<PullRequestLabel>,
     pub checks_state: Option<String>, // "passing" | "failing" | "pending" | "none"
     pub review_decision: Option<String>, // "approved" | "changes_requested" | "pending"
+    #[serde(default)]
+    pub requested_reviewers: Vec<PullRequestActor>,
+    #[serde(default)]
+    pub is_authored_by_viewer: Option<bool>,
+    #[serde(default)]
+    pub is_review_requested: Option<bool>,
+    #[serde(default)]
+    pub comment_count: Option<usize>,
+    #[serde(default)]
+    pub changed_files: Option<usize>,
+    #[serde(default)]
+    pub additions: Option<usize>,
+    #[serde(default)]
+    pub deletions: Option<usize>,
+    #[serde(default)]
+    pub mergeable: Option<bool>,
+    #[serde(default)]
+    pub merge_state_status: Option<String>, // "clean" | "dirty" | "blocked" | "behind" | "unstable" | "draft" | "unknown"
+    #[serde(default)]
+    pub unresolved_thread_count: Option<usize>,
+    #[serde(default)]
+    pub checks_passing_count: Option<usize>,
+    #[serde(default)]
+    pub checks_failing_count: Option<usize>,
+    #[serde(default)]
+    pub checks_pending_count: Option<usize>,
+    #[serde(default)]
+    pub linked_session_count: Option<usize>,
+    #[serde(default)]
+    pub head_repo_full_name: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -296,11 +328,17 @@ pub struct PullRequestCheck {
 pub struct PullRequestComment {
     pub id: String,
     pub thread_id: Option<String>,
+    #[serde(default)]
+    pub thread_node_id: Option<String>,
     pub author: Option<PullRequestActor>,
     pub body: String,
     pub file_path: Option<String>,
     pub line: Option<u64>,
     pub is_resolved: Option<bool>,
+    #[serde(default)]
+    pub is_outdated: Option<bool>,
+    #[serde(default)]
+    pub kind: Option<String>, // "comment" | "review_comment" | "review_approved" | "review_changes_requested" | "review_commented"
     pub created_at: String,
     pub updated_at: String,
 }
@@ -311,6 +349,10 @@ pub struct PullRequestDetail {
     pub summary: PullRequestSummary,
     pub body: String,
     pub mergeable: Option<bool>,
+    #[serde(default)]
+    pub merge_state_status: Option<String>,
+    #[serde(default)]
+    pub unresolved_thread_count: Option<usize>,
     pub head_sha: Option<String>,
     pub reviewers: Vec<PullRequestReviewer>,
     pub checks: Vec<PullRequestCheck>,
@@ -329,6 +371,8 @@ pub struct PullRequestListFilter {
     pub head_branch: Option<String>,
     pub limit: Option<usize>,
     pub page: Option<usize>,
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +380,10 @@ pub struct PullRequestListFilter {
 pub struct PullRequestPage {
     pub items: Vec<PullRequestSummary>,
     pub has_more: bool,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub total_count: Option<usize>,
     pub capabilities: PullRequestCapabilities,
 }
 
@@ -362,6 +410,33 @@ pub struct CrossProjectPullRequestItem {
     pub repo_path: String,
     pub host: String,
     pub pr: PullRequestSummary,
+    #[serde(default)]
+    pub linked_session_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectLinkedProject {
+    pub project_id: String,
+    pub project_name: String,
+    pub provider: String,
+    pub host: String,
+    pub repo_path: String,
+    pub default_branch: String,
+    pub pr_count: usize,
+    pub has_more: bool,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub total_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossProjectUnlinkedProject {
+    pub project_id: String,
+    pub project_name: String,
+    pub working_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +455,10 @@ pub struct CrossProjectPullRequestPage {
     pub items: Vec<CrossProjectPullRequestItem>,
     pub errors: Vec<CrossProjectPullRequestError>,
     pub configured_project_count: usize,
+    #[serde(default)]
+    pub linked_projects: Vec<CrossProjectLinkedProject>,
+    #[serde(default)]
+    pub unlinked_projects: Vec<CrossProjectUnlinkedProject>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -604,6 +683,31 @@ pub trait PullRequestProvider: Send + Sync {
         method: MergeMethod,
         commit_title: Option<&str>,
     ) -> Result<(), SourceControlError>;
+
+    async fn update_pull_request_state(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        state: &str,
+    ) -> Result<PullRequestSummary, SourceControlError>;
+
+    async fn set_pull_request_draft(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        is_draft: bool,
+    ) -> Result<PullRequestSummary, SourceControlError>;
+
+    async fn resolve_pull_request_thread(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        thread_id: &str,
+        resolved: bool,
+    ) -> Result<(), SourceControlError>;
 }
 
 #[async_trait]
@@ -812,16 +916,26 @@ impl SourceControlManager {
             host: binding.host,
             repo_path: binding.repo_path,
         };
-        match provider {
+        let mut page = match provider {
             SourceControlProviderKind::Github => {
-                self.github.list_pull_requests(&target, &cred, filter).await
+                self.github.list_pull_requests(&target, &cred, filter).await?
             }
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .list_pull_requests(&target, &cred, filter)
-                    .await
+                    .await?
+            }
+        };
+        if let Ok(linked_counts) = count_linked_sessions_for_project(db, project_id).await {
+            for pr in &mut page.items {
+                let count = linked_counts
+                    .get(&pr.number.to_string())
+                    .copied()
+                    .unwrap_or(0);
+                pr.linked_session_count = Some(count);
             }
         }
+        Ok(page)
     }
 
     pub async fn list_all_pull_requests(
@@ -853,13 +967,13 @@ impl SourceControlManager {
 
         let mut targets: Vec<(String, String, ProjectSourceControl, SourceControlProviderKind)> =
             Vec::new();
+        let mut unlinked_projects: Vec<CrossProjectUnlinkedProject> = Vec::new();
 
         for project in projects {
-            if let Some(ref allowed) = project_id_filter {
-                if !allowed.contains(project.id.as_str()) {
-                    continue;
-                }
-            }
+            let matches_project_filter = project_id_filter
+                .as_ref()
+                .map(|allowed| allowed.contains(project.id.as_str()))
+                .unwrap_or(true);
 
             let binding = match get_project_source_control(db, &project.id)
                 .await
@@ -867,15 +981,30 @@ impl SourceControlManager {
             {
                 Some(existing) => {
                     if !existing.enabled {
+                        unlinked_projects.push(CrossProjectUnlinkedProject {
+                            project_id: project.id,
+                            project_name: project.name,
+                            working_dir: project.working_dir,
+                        });
                         continue;
                     }
                     existing
                 }
                 None => {
                     if project.working_dir.trim().is_empty() {
+                        unlinked_projects.push(CrossProjectUnlinkedProject {
+                            project_id: project.id,
+                            project_name: project.name,
+                            working_dir: project.working_dir,
+                        });
                         continue;
                     }
                     let Some(detected) = detect_repository_from_dir(&project.working_dir, None) else {
+                        unlinked_projects.push(CrossProjectUnlinkedProject {
+                            project_id: project.id,
+                            project_name: project.name,
+                            working_dir: project.working_dir,
+                        });
                         continue;
                     };
                     match upsert_project_source_control(
@@ -892,7 +1021,14 @@ impl SourceControlManager {
                     .await
                     {
                         Ok(saved) => saved,
-                        Err(_) => continue,
+                        Err(_) => {
+                            unlinked_projects.push(CrossProjectUnlinkedProject {
+                                project_id: project.id,
+                                project_name: project.name,
+                                working_dir: project.working_dir,
+                            });
+                            continue;
+                        }
                     }
                 }
             };
@@ -900,6 +1036,9 @@ impl SourceControlManager {
             let Ok(provider) = SourceControlProviderKind::parse(&binding.provider) else {
                 continue;
             };
+            if !matches_project_filter {
+                continue;
+            }
             if let Some(wanted) = provider_filter {
                 if provider != wanted {
                     continue;
@@ -915,8 +1054,9 @@ impl SourceControlManager {
             involvement: filter.involvement.clone(),
             search: filter.search.clone(),
             head_branch: None,
-            limit: Some(filter.limit_per_project.unwrap_or(25).clamp(1, 100)),
+            limit: Some(filter.limit_per_project.unwrap_or(40).clamp(1, 100)),
             page: Some(1),
+            cursor: None,
         };
 
         let results: Vec<(
@@ -959,23 +1099,58 @@ impl SourceControlManager {
             .collect()
             .await;
 
+        let linked_counts = count_linked_sessions_by_pr(db).await.unwrap_or_default();
+
         let mut items = Vec::new();
         let mut errors = Vec::new();
+        let mut linked_projects = Vec::new();
 
         for (project_id, project_name, binding, provider, res) in results {
             match res {
                 Ok(page) => {
-                    for pr in page.items {
+                    let pr_count = page.items.len();
+                    let has_more = page.has_more;
+                    linked_projects.push(CrossProjectLinkedProject {
+                        project_id: project_id.clone(),
+                        project_name: project_name.clone(),
+                        provider: provider.as_str().to_string(),
+                        host: binding.host.clone(),
+                        repo_path: binding.repo_path.clone(),
+                        default_branch: binding.default_branch.clone(),
+                        pr_count,
+                        has_more,
+                        next_cursor: page.next_cursor,
+                        total_count: page.total_count,
+                    });
+                    for mut pr in page.items {
+                        let linked_session_count = linked_counts
+                            .get(&(project_id.clone(), pr.number.to_string()))
+                            .copied()
+                            .unwrap_or(0);
+                        pr.linked_session_count = Some(linked_session_count);
                         items.push(CrossProjectPullRequestItem {
                             project_id: project_id.clone(),
                             project_name: project_name.clone(),
                             repo_path: binding.repo_path.clone(),
                             host: binding.host.clone(),
                             pr,
+                            linked_session_count,
                         });
                     }
                 }
                 Err(err) => {
+                    linked_projects.push(CrossProjectLinkedProject {
+                        project_id: project_id.clone(),
+                        project_name: project_name.clone(),
+                        provider: provider.as_str().to_string(),
+                        host: binding.host.clone(),
+                        repo_path: binding.repo_path.clone(),
+                        default_branch: binding.default_branch.clone(),
+                        pr_count: 0,
+                        has_more: false,
+                        next_cursor: None,
+                        total_count: None,
+                    });
                     errors.push(CrossProjectPullRequestError {
                         project_id,
                         project_name,
@@ -989,11 +1164,15 @@ impl SourceControlManager {
 
         items.sort_by(|a, b| b.pr.updated_at.cmp(&a.pr.updated_at));
         errors.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+        linked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
+        unlinked_projects.sort_by(|a, b| a.project_name.cmp(&b.project_name));
 
         Ok(CrossProjectPullRequestPage {
             items,
             errors,
             configured_project_count,
+            linked_projects,
+            unlinked_projects,
         })
     }
 
@@ -1186,6 +1365,106 @@ impl SourceControlManager {
             SourceControlProviderKind::AzureDevops => {
                 self.azure_devops
                     .merge_pull_request(&target, &cred, number, method, commit_title)
+                    .await
+            }
+        }
+    }
+
+    pub async fn update_pull_request_state(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+        state: &str,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let binding = self.resolve_project_binding(db, project_id).await?;
+        let provider = SourceControlProviderKind::parse(&binding.provider)
+            .map_err(SourceControlError::invalid_config)?;
+        let cred = self
+            .credentials
+            .resolve(db, secret_store, provider, &binding.host)
+            .await?;
+        let target = RepoTarget {
+            host: binding.host,
+            repo_path: binding.repo_path,
+        };
+        match provider {
+            SourceControlProviderKind::Github => {
+                self.github
+                    .update_pull_request_state(&target, &cred, number, state)
+                    .await
+            }
+            SourceControlProviderKind::AzureDevops => {
+                self.azure_devops
+                    .update_pull_request_state(&target, &cred, number, state)
+                    .await
+            }
+        }
+    }
+
+    pub async fn set_pull_request_draft(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+        is_draft: bool,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let binding = self.resolve_project_binding(db, project_id).await?;
+        let provider = SourceControlProviderKind::parse(&binding.provider)
+            .map_err(SourceControlError::invalid_config)?;
+        let cred = self
+            .credentials
+            .resolve(db, secret_store, provider, &binding.host)
+            .await?;
+        let target = RepoTarget {
+            host: binding.host,
+            repo_path: binding.repo_path,
+        };
+        match provider {
+            SourceControlProviderKind::Github => {
+                self.github
+                    .set_pull_request_draft(&target, &cred, number, is_draft)
+                    .await
+            }
+            SourceControlProviderKind::AzureDevops => {
+                self.azure_devops
+                    .set_pull_request_draft(&target, &cred, number, is_draft)
+                    .await
+            }
+        }
+    }
+
+    pub async fn resolve_pull_request_thread(
+        &self,
+        db: &Db,
+        secret_store: &Arc<SecretStore>,
+        project_id: &str,
+        number: u64,
+        thread_id: &str,
+        resolved: bool,
+    ) -> Result<(), SourceControlError> {
+        let binding = self.resolve_project_binding(db, project_id).await?;
+        let provider = SourceControlProviderKind::parse(&binding.provider)
+            .map_err(SourceControlError::invalid_config)?;
+        let cred = self
+            .credentials
+            .resolve(db, secret_store, provider, &binding.host)
+            .await?;
+        let target = RepoTarget {
+            host: binding.host,
+            repo_path: binding.repo_path,
+        };
+        match provider {
+            SourceControlProviderKind::Github => {
+                self.github
+                    .resolve_pull_request_thread(&target, &cred, number, thread_id, resolved)
+                    .await
+            }
+            SourceControlProviderKind::AzureDevops => {
+                self.azure_devops
+                    .resolve_pull_request_thread(&target, &cred, number, thread_id, resolved)
                     .await
             }
         }
@@ -1577,4 +1856,67 @@ pub async fn delete_session_source_control_link(db: &Db, link_id: &str) -> Resul
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub async fn list_sessions_for_pull_request(
+    db: &Db,
+    project_id: &str,
+    pr_number: u64,
+) -> Result<Vec<crate::models::Session>, String> {
+    query_as::<_, crate::models::Session>(
+        "SELECT DISTINCT s.* \
+         FROM sessions s \
+         INNER JOIN session_source_control_links l ON l.session_id = s.id \
+         WHERE s.project_id = ? AND l.link_type = 'pull_request' AND l.item_key = ? \
+         ORDER BY s.updated_at DESC",
+    )
+    .bind(project_id)
+    .bind(pr_number.to_string())
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn count_linked_sessions_by_pr(
+    db: &Db,
+) -> Result<std::collections::HashMap<(String, String), usize>, String> {
+    let rows: Vec<(String, String, i64)> = query_as(
+        "SELECT s.project_id, l.item_key, COUNT(DISTINCT s.id) \
+         FROM sessions s \
+         INNER JOIN session_source_control_links l ON l.session_id = s.id \
+         WHERE s.project_id IS NOT NULL AND l.link_type = 'pull_request' \
+         GROUP BY s.project_id, l.item_key",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for (project_id, item_key, count) in rows {
+        map.insert((project_id, item_key), count.max(0) as usize);
+    }
+    Ok(map)
+}
+
+pub async fn count_linked_sessions_for_project(
+    db: &Db,
+    project_id: &str,
+) -> Result<std::collections::HashMap<String, usize>, String> {
+    let rows: Vec<(String, i64)> = query_as(
+        "SELECT l.item_key, COUNT(DISTINCT s.id) \
+         FROM sessions s \
+         INNER JOIN session_source_control_links l ON l.session_id = s.id \
+         WHERE s.project_id = ? AND l.link_type = 'pull_request' \
+         GROUP BY l.item_key",
+    )
+    .bind(project_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for (item_key, count) in rows {
+        map.insert(item_key, count.max(0) as usize);
+    }
+    Ok(map)
 }

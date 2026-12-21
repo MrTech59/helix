@@ -5,7 +5,7 @@ import {
   getDeviceId,
   isLocalBackend,
   isTauriEnv,
-  normalizeServerUrl,
+  validateServerUrl,
 } from "./backend";
 import type {
   AcpListedSession,
@@ -317,7 +317,13 @@ export const uploadAttachmentFile = async (
 
   const remote = getActiveRemoteBackend();
   if (remote) {
-    const baseUrl = normalizeServerUrl(remote.url);
+    const validation = validateServerUrl(remote.url);
+    if (!validation.ok) {
+      throw new Error(
+        `Invalid server URL: ${validation.error} Open Backends & Paired Devices to fix or remove it.`,
+      );
+    }
+    const baseUrl = validation.normalizedUrl;
     const form = new FormData();
     form.append("file", file, name);
     form.append("kind", kind);
@@ -375,7 +381,9 @@ export const getAttachmentRemoteUrl = (
 ): string | null => {
   const remote = getActiveRemoteBackend();
   if (!remote) return null;
-  const baseUrl = normalizeServerUrl(remote.url);
+  const validation = validateServerUrl(remote.url);
+  if (!validation.ok) return null;
+  const baseUrl = validation.normalizedUrl;
   const params = new URLSearchParams({
     variant,
     token: remote.token,
@@ -390,7 +398,13 @@ export const fetchRemoteAttachmentBlob = async (
 ): Promise<Blob | null> => {
   const remote = getActiveRemoteBackend();
   if (!remote) return null;
-  const baseUrl = normalizeServerUrl(remote.url);
+  const validation = validateServerUrl(remote.url);
+  if (!validation.ok) {
+    throw new Error(
+      `Invalid server URL: ${validation.error} Open Backends & Paired Devices to fix or remove it.`,
+    );
+  }
+  const baseUrl = validation.normalizedUrl;
   const params = new URLSearchParams({ variant });
   const resp = await fetch(
     `${baseUrl}/api/attachments/${encodeURIComponent(attachmentId)}?${params.toString()}`,
@@ -1439,6 +1453,39 @@ export const mergePullRequest = (
     method: method ?? "squash",
     commitTitle: commitTitle ?? null,
   });
+
+export const updatePullRequestState = (
+  projectId: string,
+  number: number,
+  state: "open" | "closed",
+): Promise<PullRequestSummary> =>
+  invoke("update_pull_request_state", { projectId, number, state });
+
+export const setPullRequestDraft = (
+  projectId: string,
+  number: number,
+  isDraft: boolean,
+): Promise<PullRequestSummary> =>
+  invoke("set_pull_request_draft", { projectId, number, isDraft });
+
+export const resolvePullRequestThread = (
+  projectId: string,
+  number: number,
+  threadId: string,
+  resolved: boolean,
+): Promise<void> =>
+  invoke("resolve_pull_request_thread", {
+    projectId,
+    number,
+    threadId,
+    resolved,
+  });
+
+export const listSessionsForPullRequest = (
+  projectId: string,
+  number: number,
+): Promise<Session[]> =>
+  invoke("list_sessions_for_pull_request", { projectId, number });
 
 export const checkoutPullRequestSession = (
   projectId: string,

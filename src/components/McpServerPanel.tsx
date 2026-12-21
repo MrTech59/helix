@@ -8,6 +8,7 @@ import {
   updateMcpServer,
 } from "../api";
 import type { McpServer, McpTransport, SecretSummary } from "../types";
+import { validateServerUrl } from "../backend";
 import KeyValueSecretsEditor, {
   kvObjectToRows,
   resolveKvRowsToRecord,
@@ -281,9 +282,17 @@ export default function McpServerPanel({
       return;
     }
 
-    if (transport === "http" && !String(parsedCfg.url ?? "").trim()) {
-      setError("HTTP MCP server requires a URL.");
-      return;
+    if (transport === "http") {
+      const httpUrl = String(parsedCfg.url ?? "").trim();
+      if (!httpUrl) {
+        setError("HTTP MCP server requires a URL.");
+        return;
+      }
+      const urlCheck = validateServerUrl(httpUrl);
+      if (!urlCheck.ok) {
+        setError(urlCheck.error);
+        return;
+      }
     }
     if (transport === "stdio" && !String(parsedCfg.command ?? "").trim()) {
       setError("Stdio MCP server requires a command.");

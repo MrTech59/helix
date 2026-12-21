@@ -3053,4 +3053,61 @@ describe("App", () => {
       expect(api.nativeBrowserClose).toHaveBeenCalledWith("sess-delete");
     });
   });
+
+  it("survives a corrupted persisted remote backend URL on startup and allows recovery via Backends & Paired Devices", async () => {
+    const user = userEvent.setup();
+    const brokenRemote = {
+      id: "remote-corrupt-1",
+      name: "Broken Remote",
+      url: "192.168.1.99:7878",
+      token: "",
+    };
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([brokenRemote]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-corrupt-1");
+    vi.mocked(backend.getActiveBackendId).mockImplementation(() => {
+      return localStorage.getItem("helix_active_backend") || "local";
+    });
+    vi.mocked(backend.getActiveRemoteBackend).mockImplementation(() => {
+      const id = localStorage.getItem("helix_active_backend");
+      return (
+        backend.listRemoteBackends().find((b) => b.id === id) ?? null
+      );
+    });
+    vi.mocked(api.listProjects).mockRejectedValue(
+      new Error("Invalid server URL"),
+    );
+
+    render(<App />);
+
+    // App stays alive and shows the recovery banner instead of crashing to a blank screen
+    expect(
+      await screen.findByText(/Invalid server URL for/i),
+    ).toBeInTheDocument();
+
+    // User can open Backends & Paired Devices directly from the banner
+    await user.click(
+      screen.getByRole("button", { name: /Open Backends & Paired Devices/i }),
+    );
+    const backendsDialog = screen.getByRole("dialog", {
+      name: "Backends & Paired Devices",
+    });
+    expect(backendsDialog).toBeInTheDocument();
+    expect(within(backendsDialog).getByText("Broken Remote")).toBeInTheDocument();
+    expect(within(backendsDialog).getByText("Invalid URL")).toBeInTheDocument();
+
+    // Remove the corrupted server and recover back to Local
+    await user.click(
+      within(backendsDialog).getByRole("button", {
+        name: "Remove Broken Remote",
+      }),
+    );
+
+    expect(backend.listRemoteBackends()).toEqual([]);
+    expect(
+      screen.queryByText(/Invalid server URL for/i),
+    ).not.toBeInTheDocument();
+  });
 });

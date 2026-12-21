@@ -26,6 +26,92 @@ export interface PairingCodeResponse {
   qrSvg?: string | null;
 }
 
+export type ServerUrlValidationResult =
+  | { ok: true; normalizedUrl: string; hostname: string }
+  | { ok: false; error: string };
+
+export function validateServerUrl(raw: unknown): ServerUrlValidationResult {
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Server URL is required." };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Server URL is required." };
+  }
+  if (/\s/.test(trimmed)) {
+    return { ok: false, error: "Server URL cannot contain spaces." };
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return {
+      ok: false,
+      error:
+        "Server URL must use http:// or https:// (for example, http://100.x.y.z:7878).",
+    };
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return {
+      ok: false,
+      error:
+        "Server URL must start with http:// or https:// (for example, http://100.x.y.z:7878).",
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error:
+        "Enter a valid http:// or https:// server URL (for example, http://100.x.y.z:7878).",
+    };
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      error:
+        "Server URL must use http:// or https:// (for example, http://100.x.y.z:7878).",
+    };
+  }
+  if (!parsed.hostname) {
+    return {
+      ok: false,
+      error:
+        "Server URL must include a valid hostname or IP address (for example, http://100.x.y.z:7878).",
+    };
+  }
+  if (parsed.search || parsed.hash) {
+    return {
+      ok: false,
+      error:
+        "Server URL must not include a query string or fragment (use the base URL, e.g. http://100.x.y.z:7878).",
+    };
+  }
+
+  return {
+    ok: true,
+    normalizedUrl: normalizeServerUrl(trimmed),
+    hostname: parsed.hostname,
+  };
+}
+
+export function isValidServerUrl(raw: unknown): boolean {
+  return validateServerUrl(raw).ok;
+}
+
+export function toWebSocketBaseUrl(raw: unknown): string | null {
+  const validation = validateServerUrl(raw);
+  if (!validation.ok) return null;
+  try {
+    const parsed = new URL(validation.normalizedUrl);
+    parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 export function extractPairingParams(
   search: string,
 ): { code: string; url?: string } | null {
@@ -55,12 +141,58 @@ export function getDeviceId(): string {
   return generated;
 }
 
+function sanitizeRemoteBackend(item: unknown): RemoteBackend | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const raw = item as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  if (!id) return null;
+  const url = typeof raw.url === "string" ? raw.url.trim() : "";
+  const rawName = typeof raw.name === "string" ? raw.name.trim() : "";
+  const name = rawName || url || "Unnamed Server";
+  const token = typeof raw.token === "string" ? raw.token : "";
+  const os =
+    typeof raw.os === "string" && raw.os.trim() ? raw.os.trim() : undefined;
+  const version =
+    typeof raw.version === "string" && raw.version.trim()
+      ? raw.version.trim()
+      : undefined;
+  return {
+    id,
+    name,
+    url,
+    token,
+    ...(os ? { os } : {}),
+    ...(version ? { version } : {}),
+  };
+}
+
+function sanitizePairedDevice(item: unknown): PairedDeviceInfo | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const raw = item as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id : "";
+  const device_id = typeof raw.device_id === "string" ? raw.device_id : "";
+  if (!id && !device_id) return null;
+  return {
+    id: id || device_id,
+    device_id: device_id || id,
+    device_name:
+      typeof raw.device_name === "string" && raw.device_name.trim()
+        ? raw.device_name
+        : "Unknown Device",
+    created_at: typeof raw.created_at === "string" ? raw.created_at : "",
+    last_seen_at: typeof raw.last_seen_at === "string" ? raw.last_seen_at : "",
+  };
+}
+
 export function listRemoteBackends(): RemoteBackend[] {
   try {
     const raw = localStorage.getItem(BACKENDS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(sanitizeRemoteBackend)
+      .filter((b): b is RemoteBackend => b !== null);
   } catch {
     return [];
   }
@@ -104,6 +236,53 @@ export function removeRemoteBackend(id: string) {
   }
 }
 
+export function updateRemoteBackend(
+  id: string,
+  patch: { name?: string; url?: string },
+): RemoteBackend {
+  const backends = listRemoteBackends();
+  const idx = backends.findIndex((b) => b.id === id);
+  if (idx < 0) {
+    throw new Error("Remote server configuration not found.");
+  }
+  const existing = backends[idx];
+  let nextUrl = existing.url;
+  let hostname: string | null = null;
+  if (patch.url !== undefined) {
+    const validation = validateServerUrl(patch.url);
+    if (!validation.ok) {
+      throw new Error(validation.error);
+    }
+    nextUrl = validation.normalizedUrl;
+    hostname = validation.hostname;
+  } else {
+    const validation = validateServerUrl(existing.url);
+    if (!validation.ok) {
+      throw new Error(validation.error);
+    }
+    nextUrl = validation.normalizedUrl;
+    hostname = validation.hostname;
+  }
+
+  const nextName =
+    patch.name !== undefined
+      ? patch.name.trim() ||
+        `${existing.os ?? "remote"} (${hostname ?? nextUrl})`
+      : existing.name;
+
+  const updated: RemoteBackend = {
+    ...existing,
+    name: nextName,
+    url: nextUrl,
+  };
+  backends[idx] = updated;
+  saveRemoteBackends(backends);
+  if (getActiveBackendId() === id) {
+    closeWs();
+  }
+  return updated;
+}
+
 export function normalizeServerUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
@@ -114,7 +293,11 @@ export async function pairRemoteBackend(
   deviceName: string,
   backendName?: string,
 ): Promise<RemoteBackend> {
-  const baseUrl = normalizeServerUrl(url);
+  const validation = validateServerUrl(url);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  const baseUrl = validation.normalizedUrl;
   const deviceId = getDeviceId();
   const resp = await fetch(`${baseUrl}/api/auth/pair`, {
     method: "POST",
@@ -125,21 +308,49 @@ export async function pairRemoteBackend(
       deviceName: deviceName.trim() || "Helix Client",
     }),
   });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data.error || `Pairing failed (${resp.status})`);
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed = await resp.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      data = parsed as Record<string, unknown>;
+    }
+  } catch {
+    data = null;
   }
+  if (!resp.ok) {
+    const errMsg =
+      data && typeof data.error === "string" && data.error.trim()
+        ? data.error
+        : `Pairing failed (${resp.status})`;
+    throw new Error(errMsg);
+  }
+
+  const token =
+    data && typeof data.token === "string" ? data.token.trim() : "";
+  if (!token) {
+    throw new Error(
+      "Server did not return a valid pairing token. Verify the server URL points to a running Helix server.",
+    );
+  }
+  const os =
+    data && typeof data.os === "string" && data.os.trim()
+      ? data.os.trim()
+      : undefined;
+  const version =
+    data && typeof data.version === "string" && data.version.trim()
+      ? data.version.trim()
+      : undefined;
 
   const backends = listRemoteBackends().filter((b) => b.url !== baseUrl);
   const entry: RemoteBackend = {
     id: `remote-${Date.now()}`,
     name:
       backendName?.trim() ||
-      `${data.os ?? "remote"} (${new URL(baseUrl).hostname})`,
+      `${os ?? "remote"} (${validation.hostname})`,
     url: baseUrl,
-    token: data.token,
-    os: data.os,
-    version: data.version,
+    token,
+    ...(os ? { os } : {}),
+    ...(version ? { version } : {}),
   };
   backends.push(entry);
   saveRemoteBackends(backends);
@@ -147,8 +358,9 @@ export async function pairRemoteBackend(
   return entry;
 }
 
-export function formatVersionBadge(version?: string | null): string | null {
-  const trimmed = version?.trim();
+export function formatVersionBadge(version?: unknown): string | null {
+  if (typeof version !== "string") return null;
+  const trimmed = version.trim();
   if (!trimmed) return null;
   return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
 }
@@ -156,13 +368,16 @@ export function formatVersionBadge(version?: string | null): string | null {
 export async function refreshRemoteBackendInfo(
   backend: RemoteBackend,
 ): Promise<RemoteBackend | null> {
+  const validation = validateServerUrl(backend.url);
+  if (!validation.ok) return null;
+
   const controller =
     typeof AbortController !== "undefined" ? new AbortController() : null;
   const timeoutId = controller
     ? setTimeout(() => controller.abort(), 4000)
     : null;
   try {
-    const resp = await fetch(`${backend.url}/api/health`, {
+    const resp = await fetch(`${validation.normalizedUrl}/api/health`, {
       signal: controller?.signal,
     });
     if (!resp.ok) return null;
@@ -210,39 +425,100 @@ export async function refreshRemoteBackendInfo(
 export async function generateRemotePairingCode(
   backend: RemoteBackend,
 ): Promise<PairingCodeResponse> {
-  const resp = await fetch(`${backend.url}/api/auth/pairing-code`, {
-    method: "POST",
-    headers: authHeaders(backend),
-    body: JSON.stringify({ baseUrl: backend.url }),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data.error || `Failed to generate code (${resp.status})`);
+  const validation = validateServerUrl(backend.url);
+  if (!validation.ok) {
+    throw new Error(`Invalid server URL: ${validation.error}`);
   }
-  return data;
+  const resp = await fetch(
+    `${validation.normalizedUrl}/api/auth/pairing-code`,
+    {
+      method: "POST",
+      headers: authHeaders(backend),
+      body: JSON.stringify({ baseUrl: validation.normalizedUrl }),
+    },
+  );
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed = await resp.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      data = parsed as Record<string, unknown>;
+    }
+  } catch {
+    data = null;
+  }
+  if (!resp.ok) {
+    const errMsg =
+      data && typeof data.error === "string" && data.error.trim()
+        ? data.error
+        : `Failed to generate code (${resp.status})`;
+    throw new Error(errMsg);
+  }
+  if (!data || typeof data.code !== "string" || !data.code.trim()) {
+    throw new Error(
+      "Server returned an invalid pairing code response. Check the server URL in Backends & Paired Devices.",
+    );
+  }
+  return {
+    code: data.code,
+    expiresAt: typeof data.expiresAt === "string" ? data.expiresAt : "",
+    pairingUrl:
+      typeof data.pairingUrl === "string" ? data.pairingUrl : null,
+    qrSvg: typeof data.qrSvg === "string" ? data.qrSvg : null,
+  };
 }
 
 export async function listRemoteDevices(
   backend: RemoteBackend,
 ): Promise<PairedDeviceInfo[]> {
-  const resp = await fetch(`${backend.url}/api/devices`, {
+  const validation = validateServerUrl(backend.url);
+  if (!validation.ok) {
+    throw new Error(`Invalid server URL: ${validation.error}`);
+  }
+  const resp = await fetch(`${validation.normalizedUrl}/api/devices`, {
     headers: authHeaders(backend),
   });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data.error || `Failed to list devices (${resp.status})`);
+  let data: unknown = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
   }
-  return data;
+  if (!resp.ok) {
+    const errMsg =
+      data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      "error" in data &&
+      typeof (data as { error?: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : `Failed to list devices (${resp.status})`;
+    throw new Error(errMsg);
+  }
+  if (!Array.isArray(data)) {
+    throw new Error(
+      "Server returned an invalid device list response. Check the server URL in Backends & Paired Devices.",
+    );
+  }
+  return data
+    .map(sanitizePairedDevice)
+    .filter((d): d is PairedDeviceInfo => d !== null);
 }
 
 export async function revokeRemoteDevice(
   backend: RemoteBackend,
   id: string,
 ): Promise<void> {
-  const resp = await fetch(`${backend.url}/api/devices/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-    headers: authHeaders(backend),
-  });
+  const validation = validateServerUrl(backend.url);
+  if (!validation.ok) {
+    throw new Error(`Invalid server URL: ${validation.error}`);
+  }
+  const resp = await fetch(
+    `${validation.normalizedUrl}/api/devices/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+      headers: authHeaders(backend),
+    },
+  );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
     throw new Error(data.error || `Failed to revoke device (${resp.status})`);
@@ -273,8 +549,15 @@ export async function backendInvoke<T>(
       return result;
     }
 
+    const urlCheck = validateServerUrl(remote.url);
+    if (!urlCheck.ok) {
+      throw new Error(
+        `Invalid server URL (${remote.url || "empty"}): ${urlCheck.error} Open Backends & Paired Devices to fix or remove it.`,
+      );
+    }
+
     const resp = await fetch(
-      `${remote.url}/api/rpc/${encodeURIComponent(command)}`,
+      `${urlCheck.normalizedUrl}/api/rpc/${encodeURIComponent(command)}`,
       {
         method: "POST",
         headers: authHeaders(remote),
@@ -286,7 +569,7 @@ export async function backendInvoke<T>(
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("helix-remote-auth-expired", {
-            detail: { backendId: remote.id, url: remote.url },
+            detail: { backendId: remote.id, url: urlCheck.normalizedUrl },
           }),
         );
       }
@@ -296,11 +579,26 @@ export async function backendInvoke<T>(
     }
 
     const text = await resp.text();
-    const parsed = text ? JSON.parse(text) : null;
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error(
+          `RPC ${command} received a non-JSON response (${resp.status}). Verify the server URL in Backends & Paired Devices.`,
+        );
+      }
+    }
     if (!resp.ok) {
-      throw new Error(
-        parsed?.error || `RPC ${command} failed (${resp.status})`,
-      );
+      const errMsg =
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        "error" in parsed &&
+        typeof (parsed as { error?: unknown }).error === "string"
+          ? (parsed as { error: string }).error
+          : `RPC ${command} failed (${resp.status})`;
+      throw new Error(errMsg);
     }
     trace.finish();
     return parsed as T;
@@ -387,11 +685,23 @@ function ensureWsConnected(remote: RemoteBackend) {
   }
   const sameBackend = wsBackendId === remote.id;
   closeWs(!sameBackend);
+
+  const wsUrl = toWebSocketBaseUrl(remote.url);
+  if (!wsUrl) {
+    // Do not attempt to construct a WebSocket for an invalid server URL;
+    // the user can still open Backends & Paired Devices to fix or remove it.
+    return;
+  }
   wsBackendId = remote.id;
 
-  const wsUrl = remote.url.replace(/^http/, "ws");
-  const fullUrl = `${wsUrl}/api/events?token=${encodeURIComponent(remote.token)}&deviceId=${encodeURIComponent(getDeviceId())}`;
-  const ws = new WebSocket(fullUrl);
+  const fullUrl = `${wsUrl}/api/events?token=${encodeURIComponent(remote.token ?? "")}&deviceId=${encodeURIComponent(getDeviceId())}`;
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(fullUrl);
+  } catch {
+    wsBackendId = null;
+    return;
+  }
   wsInstance = ws;
 
   ws.onopen = () => {

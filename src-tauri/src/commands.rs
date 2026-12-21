@@ -2460,6 +2460,50 @@ pub async fn merge_pull_request(
 }
 
 #[tauri::command]
+pub async fn update_pull_request_state(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+    state: String,
+) -> Result<helix_core::source_control::PullRequestSummary, String> {
+    service::update_pull_request_state(&db, &acp_manager, project_id, number, state).await
+}
+
+#[tauri::command]
+pub async fn set_pull_request_draft(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+    is_draft: bool,
+) -> Result<helix_core::source_control::PullRequestSummary, String> {
+    service::set_pull_request_draft(&db, &acp_manager, project_id, number, is_draft).await
+}
+
+#[tauri::command]
+pub async fn resolve_pull_request_thread(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: String,
+    number: u64,
+    thread_id: String,
+    resolved: bool,
+) -> Result<(), String> {
+    service::resolve_pull_request_thread(&db, &acp_manager, project_id, number, thread_id, resolved)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_sessions_for_pull_request(
+    db: State<'_, Db>,
+    project_id: String,
+    number: u64,
+) -> Result<Vec<Session>, String> {
+    service::list_sessions_for_pull_request(&db, project_id, number).await
+}
+
+#[tauri::command]
 pub async fn checkout_pull_request_session(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

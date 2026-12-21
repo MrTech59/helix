@@ -12,12 +12,16 @@ const mockCheck = vi.fn();
 const mockRelaunch = vi.fn();
 const mockGetVersion = vi.fn();
 
-vi.mock("./backend", () => ({
-  isTauriEnv: vi.fn(),
-  isLocalBackend: vi.fn(),
-  getActiveRemoteBackend: vi.fn(),
-  backendListen: vi.fn(),
-}));
+vi.mock("./backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./backend")>();
+  return {
+    ...actual,
+    isTauriEnv: vi.fn(),
+    isLocalBackend: vi.fn(),
+    getActiveRemoteBackend: vi.fn(),
+    backendListen: vi.fn(),
+  };
+});
 
 vi.mock("./api", () => ({
   checkServerUpdate: vi.fn(),

@@ -5,6 +5,7 @@ import {
   getActiveRemoteBackend,
   isLocalBackend,
   isTauriEnv,
+  isValidServerUrl,
 } from "./backend";
 
 export const FALLBACK_APP_VERSION = pkg.version;
@@ -108,7 +109,7 @@ export async function checkForAppUpdate(): Promise<UpdateInfo | null> {
 
   // 2. Web / PWA or Desktop connected to a remote headless helix-server
   const remote = getActiveRemoteBackend();
-  if (!remote) {
+  if (!remote || !isValidServerUrl(remote.url)) {
     return null;
   }
 

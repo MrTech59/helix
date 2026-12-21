@@ -24,6 +24,43 @@ pub struct AzureDevOpsClient {
     api_base_override: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct AdoViewerIdentity {
+    id: String,
+    display_name: Option<String>,
+    unique_name: Option<String>,
+}
+
+impl AdoViewerIdentity {
+    fn matches_actor(&self, actor_val: Option<&Value>) -> bool {
+        let Some(obj) = actor_val.and_then(Value::as_object) else {
+            return false;
+        };
+        if let Some(id) = obj.get("id").and_then(Value::as_str) {
+            if !self.id.is_empty() && id.eq_ignore_ascii_case(&self.id) {
+                return true;
+            }
+        }
+        if let (Some(u1), Some(u2)) = (
+            self.unique_name.as_deref(),
+            obj.get("uniqueName").and_then(Value::as_str),
+        ) {
+            if !u1.is_empty() && u1.eq_ignore_ascii_case(u2) {
+                return true;
+            }
+        }
+        if let (Some(d1), Some(d2)) = (
+            self.display_name.as_deref(),
+            obj.get("displayName").and_then(Value::as_str),
+        ) {
+            if !d1.is_empty() && d1.eq_ignore_ascii_case(d2) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 impl AzureDevOpsClient {
     pub fn new(http: reqwest::Client, api_base_override: Option<String>) -> Self {
         Self {
@@ -160,11 +197,11 @@ impl AzureDevOpsClient {
         Ok(name.to_string())
     }
 
-    async fn current_user_id(
+    async fn current_user_identity(
         &self,
         org_base: &str,
         cred: &ResolvedCredential,
-    ) -> Result<String, SourceControlError> {
+    ) -> Result<AdoViewerIdentity, SourceControlError> {
         let url = format!("{}/_apis/connectionData?api-version={}", org_base, API_VERSION);
         let val = self
             .send_json(
@@ -172,12 +209,42 @@ impl AzureDevOpsClient {
                 "get connectionData",
             )
             .await?;
-        val.pointer("/authenticatedUser/id")
+        let id = val
+            .pointer("/authenticatedUser/id")
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| {
                 SourceControlError::internal("Azure DevOps connectionData missing authenticatedUser.id")
+            })?;
+        let display_name = val
+            .pointer("/authenticatedUser/providerDisplayName")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                val.pointer("/authenticatedUser/customDisplayName")
+                    .and_then(Value::as_str)
             })
+            .map(str::to_string);
+        let unique_name = val
+            .pointer("/authenticatedUser/properties/Account/$value")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                val.pointer("/authenticatedUser/uniqueName")
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_string);
+        Ok(AdoViewerIdentity {
+            id,
+            display_name,
+            unique_name,
+        })
+    }
+
+    async fn current_user_id(
+        &self,
+        org_base: &str,
+        cred: &ResolvedCredential,
+    ) -> Result<String, SourceControlError> {
+        Ok(self.current_user_identity(org_base, cred).await?.id)
     }
 }
 
@@ -190,6 +257,30 @@ fn pr_capabilities() -> PullRequestCapabilities {
         diff: true,
         checks: true,
         draft: true,
+        resolve_threads: true,
+    }
+}
+
+fn normalize_ado_merge_state_status(raw: Option<&str>, is_draft: bool) -> Option<String> {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("succeeded") => Some("clean".to_string()),
+        Some("conflicts") => Some("dirty".to_string()),
+        Some("rejectedbypolicy") => Some("blocked".to_string()),
+        Some("failure") => Some("unstable".to_string()),
+        Some("queued") | Some("notset") => {
+            if is_draft {
+                Some("draft".to_string())
+            } else {
+                Some("unknown".to_string())
+            }
+        }
+        _ => {
+            if is_draft {
+                Some("draft".to_string())
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -254,6 +345,7 @@ fn parse_ado_pr_summary(
     org_base: &str,
     project: &str,
     repo: &str,
+    viewer: Option<&AdoViewerIdentity>,
 ) -> Option<PullRequestSummary> {
     let number = item.get("pullRequestId")?.as_u64()?;
     let title = item.get("title")?.as_str()?.to_string();
@@ -289,6 +381,10 @@ fn parse_ado_pr_summary(
     let updated_at = item
         .get("closedDate")
         .and_then(Value::as_str)
+        .or_else(|| {
+            item.pointer("/lastMergeSourceCommit/committer/date")
+                .and_then(Value::as_str)
+        })
         .unwrap_or(&created_at)
         .to_string();
     let labels = item
@@ -305,6 +401,8 @@ fn parse_ado_pr_summary(
         .unwrap_or_default();
 
     let mut review_decision = None;
+    let mut requested_reviewers = Vec::new();
+    let mut viewer_is_pending_reviewer = false;
     if let Some(revs) = item.get("reviewers").and_then(Value::as_array) {
         let mut any_approved = false;
         let mut any_rejected = false;
@@ -314,6 +412,15 @@ fn parse_ado_pr_summary(
                 any_rejected = true;
             } else if vote >= 5 {
                 any_approved = true;
+            } else {
+                if let Some(v) = viewer {
+                    if v.matches_actor(Some(r)) {
+                        viewer_is_pending_reviewer = true;
+                    }
+                }
+                if let Some(actor) = parse_ado_actor(Some(r)) {
+                    requested_reviewers.push(actor);
+                }
             }
         }
         if any_rejected {
@@ -324,6 +431,17 @@ fn parse_ado_pr_summary(
             review_decision = Some("pending".to_string());
         }
     }
+
+    let is_authored_by_viewer = viewer.map(|v| v.matches_actor(item.get("createdBy")));
+    let is_review_requested = viewer.map(|_| viewer_is_pending_reviewer);
+
+    let raw_merge_status = item.get("mergeStatus").and_then(Value::as_str);
+    let mergeable = raw_merge_status.and_then(|s| match s.to_ascii_lowercase().as_str() {
+        "succeeded" => Some(true),
+        "conflicts" | "rejectedbypolicy" | "failure" => Some(false),
+        _ => None,
+    });
+    let merge_state_status = normalize_ado_merge_state_status(raw_merge_status, is_draft);
 
     Some(PullRequestSummary {
         provider: SourceControlProviderKind::AzureDevops,
@@ -338,6 +456,21 @@ fn parse_ado_pr_summary(
         labels,
         checks_state: None,
         review_decision,
+        requested_reviewers,
+        is_authored_by_viewer,
+        is_review_requested,
+        comment_count: None,
+        changed_files: None,
+        additions: None,
+        deletions: None,
+        mergeable,
+        merge_state_status,
+        unresolved_thread_count: None,
+        checks_passing_count: None,
+        checks_failing_count: None,
+        checks_pending_count: None,
+        linked_session_count: None,
+        head_repo_full_name: None,
         created_at,
         updated_at,
     })
@@ -444,7 +577,11 @@ impl PullRequestProvider for AzureDevOpsClient {
         let org_base = self.org_base(&coords.org_base_url());
         let limit = filter.limit.unwrap_or(30).clamp(1, 100);
         let page = filter.page.unwrap_or(1).max(1);
-        let skip = (page - 1) * limit;
+        let skip = filter
+            .cursor
+            .as_deref()
+            .and_then(|c| c.trim().parse::<usize>().ok())
+            .unwrap_or_else(|| (page - 1) * limit);
 
         let status_param = match filter.state.as_deref().unwrap_or("open") {
             "merged" => "completed",
@@ -480,25 +617,36 @@ impl PullRequestProvider for AzureDevOpsClient {
             ));
         }
 
-        if let Some(inv) = filter.involvement.as_deref() {
-            if inv == "authored" || inv == "review_requested" {
-                if let Ok(me_id) = self.current_user_id(&org_base, cred).await {
-                    let param = if inv == "authored" {
-                        "searchCriteria.creatorId"
-                    } else {
-                        "searchCriteria.reviewerId"
-                    };
-                    url.push_str(&format!("&{}={}", param, url_encode_segment(&me_id)));
-                }
-            }
-        }
+        let inv = filter.involvement.as_deref();
+        let needs_viewer_for_query = matches!(inv, Some("authored") | Some("review_requested"));
 
-        let val = self
-            .send_json(
-                self.request(reqwest::Method::GET, &url, cred),
-                "list pull requests",
-            )
-            .await?;
+        let (val, viewer) = if needs_viewer_for_query {
+            let viewer = self.current_user_identity(&org_base, cred).await.ok();
+            if let (Some(inv_val), Some(v)) = (inv, viewer.as_ref()) {
+                let param = if inv_val == "authored" {
+                    "searchCriteria.creatorId"
+                } else {
+                    "searchCriteria.reviewerId"
+                };
+                url.push_str(&format!("&{}={}", param, url_encode_segment(&v.id)));
+            }
+            let pr_val = self
+                .send_json(
+                    self.request(reqwest::Method::GET, &url, cred),
+                    "list pull requests",
+                )
+                .await?;
+            (pr_val, viewer)
+        } else {
+            let (pr_res, viewer_res) = tokio::join!(
+                self.send_json(
+                    self.request(reqwest::Method::GET, &url, cred),
+                    "list pull requests",
+                ),
+                self.current_user_identity(&org_base, cred)
+            );
+            (pr_res?, viewer_res.ok())
+        };
 
         let raw_items = val
             .get("value")
@@ -506,6 +654,11 @@ impl PullRequestProvider for AzureDevOpsClient {
             .cloned()
             .unwrap_or_default();
         let has_more = raw_items.len() >= limit;
+        let next_cursor = if has_more {
+            Some((skip + raw_items.len()).to_string())
+        } else {
+            None
+        };
 
         let search_lower = filter
             .search
@@ -515,11 +668,20 @@ impl PullRequestProvider for AzureDevOpsClient {
 
         let mut items = Vec::new();
         for raw in &raw_items {
-            let Some(summary) =
-                parse_ado_pr_summary(raw, &org_base, &coords.project, &coords.repository)
-            else {
+            let Some(mut summary) = parse_ado_pr_summary(
+                raw,
+                &org_base,
+                &coords.project,
+                &coords.repository,
+                viewer.as_ref(),
+            ) else {
                 continue;
             };
+            if inv == Some("authored") {
+                summary.is_authored_by_viewer = Some(true);
+            } else if inv == Some("review_requested") && summary.is_review_requested.is_none() {
+                summary.is_review_requested = Some(true);
+            }
             if let Some(q) = &search_lower {
                 let hay = format!(
                     "#{} {} {} {}",
@@ -542,6 +704,8 @@ impl PullRequestProvider for AzureDevOpsClient {
         Ok(PullRequestPage {
             items,
             has_more,
+            next_cursor,
+            total_count: None,
             capabilities: pr_capabilities(),
         })
     }
@@ -575,7 +739,7 @@ impl PullRequestProvider for AzureDevOpsClient {
             org_base, proj_enc, repo_enc, number, API_VERSION
         );
 
-        let (pr_res, threads_res, statuses_res) = tokio::join!(
+        let (pr_res, threads_res, statuses_res, viewer_res) = tokio::join!(
             self.send_json(
                 self.request(reqwest::Method::GET, &pr_url, cred),
                 "get pull request"
@@ -587,25 +751,36 @@ impl PullRequestProvider for AzureDevOpsClient {
             self.send_json(
                 self.request(reqwest::Method::GET, &statuses_url, cred),
                 "list pull request statuses"
-            )
+            ),
+            self.current_user_identity(&org_base, cred)
         );
 
         let pr_val = pr_res?;
-        let mut summary =
-            parse_ado_pr_summary(&pr_val, &org_base, &coords.project, &coords.repository)
-                .ok_or_else(|| {
-                    SourceControlError::internal("Azure DevOps PR payload missing required fields")
-                })?;
+        let viewer = viewer_res.ok();
+        let mut summary = parse_ado_pr_summary(
+            &pr_val,
+            &org_base,
+            &coords.project,
+            &coords.repository,
+            viewer.as_ref(),
+        )
+        .ok_or_else(|| {
+            SourceControlError::internal("Azure DevOps PR payload missing required fields")
+        })?;
 
         let body = pr_val
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let mergeable = pr_val
-            .get("mergeStatus")
-            .and_then(Value::as_str)
-            .map(|s| s.eq_ignore_ascii_case("succeeded"));
+        let raw_merge_status = pr_val.get("mergeStatus").and_then(Value::as_str);
+        let mergeable = raw_merge_status.and_then(|s| match s.to_ascii_lowercase().as_str() {
+            "succeeded" => Some(true),
+            "conflicts" | "rejectedbypolicy" | "failure" => Some(false),
+            _ => None,
+        });
+        let merge_state_status =
+            normalize_ado_merge_state_status(raw_merge_status, summary.is_draft);
         let head_sha = pr_val
             .pointer("/lastMergeSourceCommit/commitId")
             .and_then(Value::as_str)
@@ -637,8 +812,10 @@ impl PullRequestProvider for AzureDevOpsClient {
 
         // Flatten user comments from threads (skip system-generated status updates)
         let mut comments = Vec::new();
+        let mut unresolved_thread_count: Option<usize> = None;
         if let Ok(val) = threads_res {
             if let Some(threads) = val.get("value").and_then(Value::as_array) {
+                let mut unresolved = 0usize;
                 for thread in threads {
                     let thread_id = thread
                         .get("id")
@@ -658,6 +835,7 @@ impl PullRequestProvider for AzureDevOpsClient {
                         .pointer("/threadContext/rightFileStart/line")
                         .and_then(Value::as_u64);
 
+                    let mut thread_has_user_comment = false;
                     if let Some(thread_comments) = thread.get("comments").and_then(Value::as_array) {
                         for c in thread_comments {
                             let ctype = c
@@ -680,6 +858,7 @@ impl PullRequestProvider for AzureDevOpsClient {
                             if content.trim().is_empty() {
                                 continue;
                             }
+                            thread_has_user_comment = true;
                             comments.push(PullRequestComment {
                                 id: c
                                     .get("id")
@@ -687,11 +866,18 @@ impl PullRequestProvider for AzureDevOpsClient {
                                     .map(|n| n.to_string())
                                     .unwrap_or_default(),
                                 thread_id: thread_id.clone(),
+                                thread_node_id: thread_id.clone(),
                                 author: parse_ado_actor(c.get("author")),
                                 body: content,
                                 file_path: file_path.clone(),
                                 line,
                                 is_resolved,
+                                is_outdated: None,
+                                kind: Some(if file_path.is_some() {
+                                    "review_comment".to_string()
+                                } else {
+                                    "comment".to_string()
+                                }),
                                 created_at: c
                                     .get("publishedDate")
                                     .and_then(Value::as_str)
@@ -705,7 +891,11 @@ impl PullRequestProvider for AzureDevOpsClient {
                             });
                         }
                     }
+                    if thread_has_user_comment && is_resolved == Some(false) {
+                        unresolved += 1;
+                    }
                 }
+                unresolved_thread_count = Some(unresolved);
             }
         }
 
@@ -741,20 +931,32 @@ impl PullRequestProvider for AzureDevOpsClient {
                 }
             }
         }
+        let passing_count = checks.iter().filter(|c| c.status == "passing").count();
+        let failing_count = checks.iter().filter(|c| c.status == "failing").count();
+        let pending_count = checks.iter().filter(|c| c.status == "pending").count();
         summary.checks_state = if checks.is_empty() {
             Some("none".to_string())
-        } else if checks.iter().any(|c| c.status == "failing") {
+        } else if failing_count > 0 {
             Some("failing".to_string())
-        } else if checks.iter().any(|c| c.status == "pending") {
+        } else if pending_count > 0 {
             Some("pending".to_string())
         } else {
             Some("passing".to_string())
         };
+        summary.checks_passing_count = Some(passing_count);
+        summary.checks_failing_count = Some(failing_count);
+        summary.checks_pending_count = Some(pending_count);
+        summary.comment_count = Some(comments.len());
+        summary.unresolved_thread_count = unresolved_thread_count;
+        summary.mergeable = mergeable;
+        summary.merge_state_status = merge_state_status.clone();
 
         Ok(PullRequestDetail {
             summary,
             body,
             mergeable,
+            merge_state_status,
+            unresolved_thread_count,
             head_sha,
             reviewers,
             checks,
@@ -891,7 +1093,7 @@ impl PullRequestProvider for AzureDevOpsClient {
             )
             .await?;
 
-        parse_ado_pr_summary(&val, &org_base, &coords.project, &coords.repository).ok_or_else(
+        parse_ado_pr_summary(&val, &org_base, &coords.project, &coords.repository, None).ok_or_else(
             || SourceControlError::internal("Azure DevOps create PR response missing fields"),
         )
     }
@@ -938,6 +1140,7 @@ impl PullRequestProvider for AzureDevOpsClient {
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
                 thread_id: Some(tid.trim().to_string()),
+                thread_node_id: Some(tid.trim().to_string()),
                 author: parse_ado_actor(val.get("author")),
                 body: val
                     .get("content")
@@ -947,6 +1150,8 @@ impl PullRequestProvider for AzureDevOpsClient {
                 file_path: None,
                 line: None,
                 is_resolved: None,
+                is_outdated: None,
+                kind: Some("review_comment".to_string()),
                 created_at: val
                     .get("publishedDate")
                     .and_then(Value::as_str)
@@ -987,12 +1192,15 @@ impl PullRequestProvider for AzureDevOpsClient {
                 .and_then(Value::as_u64)
                 .map(|n| n.to_string())
                 .unwrap_or_default(),
-            thread_id: new_tid,
+            thread_id: new_tid.clone(),
+            thread_node_id: new_tid,
             author: parse_ado_actor(first_c.and_then(|c| c.get("author"))),
             body: body.to_string(),
             file_path: None,
             line: None,
             is_resolved: Some(false),
+            is_outdated: None,
+            kind: Some("comment".to_string()),
             created_at: first_c
                 .and_then(|c| c.get("publishedDate"))
                 .and_then(Value::as_str)
@@ -1109,6 +1317,128 @@ impl PullRequestProvider for AzureDevOpsClient {
         self.send_json(
             self.request(reqwest::Method::PATCH, &url, cred).json(&payload),
             "complete pull request",
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn update_pull_request_state(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        state: &str,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let ado_status = match state.trim().to_ascii_lowercase().as_str() {
+            "open" | "reopen" | "active" => "active",
+            "closed" | "close" | "abandoned" => "abandoned",
+            other => {
+                return Err(SourceControlError::invalid_config(format!(
+                    "Unsupported pull request state '{}'; expected 'open' or 'closed'.",
+                    other
+                )));
+            }
+        };
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}?api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            number,
+            API_VERSION
+        );
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::PATCH, &url, cred)
+                    .json(&json!({ "status": ado_status })),
+                "update pull request status",
+            )
+            .await?;
+        parse_ado_pr_summary(&val, &org_base, &coords.project, &coords.repository, None).ok_or_else(
+            || SourceControlError::internal("Azure DevOps update PR status response missing fields"),
+        )
+    }
+
+    async fn set_pull_request_draft(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        is_draft: bool,
+    ) -> Result<PullRequestSummary, SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let org_base = self.org_base(&coords.org_base_url());
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}?api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            number,
+            API_VERSION
+        );
+        let val = self
+            .send_json(
+                self.request(reqwest::Method::PATCH, &url, cred)
+                    .json(&json!({ "isDraft": is_draft })),
+                "update pull request draft state",
+            )
+            .await?;
+        parse_ado_pr_summary(&val, &org_base, &coords.project, &coords.repository, None).ok_or_else(
+            || SourceControlError::internal("Azure DevOps update PR draft response missing fields"),
+        )
+    }
+
+    async fn resolve_pull_request_thread(
+        &self,
+        target: &RepoTarget,
+        cred: &ResolvedCredential,
+        number: u64,
+        thread_id: &str,
+        resolved: bool,
+    ) -> Result<(), SourceControlError> {
+        let coords = parse_azure_repo_path(&target.host, &target.repo_path).ok_or_else(|| {
+            SourceControlError::invalid_config(format!(
+                "Invalid Azure DevOps repository '{}'.",
+                target.repo_path
+            ))
+        })?;
+        let tid = thread_id.trim();
+        if tid.is_empty() {
+            return Err(SourceControlError::invalid_config(
+                "Review thread ID cannot be empty.",
+            ));
+        }
+        let org_base = self.org_base(&coords.org_base_url());
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullrequests/{}/threads/{}?api-version={}",
+            org_base,
+            url_encode_segment(&coords.project),
+            url_encode_segment(&coords.repository),
+            number,
+            url_encode_segment(tid),
+            API_VERSION
+        );
+        let status = if resolved { "fixed" } else { "active" };
+        self.send_json(
+            self.request(reqwest::Method::PATCH, &url, cred)
+                .json(&json!({ "status": status })),
+            if resolved {
+                "resolve pull request thread"
+            } else {
+                "reactivate pull request thread"
+            },
         )
         .await?;
         Ok(())

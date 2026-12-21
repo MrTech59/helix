@@ -998,6 +998,7 @@ export interface PullRequestCapabilities {
   diff: boolean;
   checks: boolean;
   draft: boolean;
+  resolveThreads?: boolean;
 }
 
 export interface PullRequestActor {
@@ -1024,6 +1025,30 @@ export interface PullRequestSummary {
   labels: PullRequestLabel[];
   checksState?: "passing" | "failing" | "pending" | "none" | string | null;
   reviewDecision?: "approved" | "changes_requested" | "pending" | string | null;
+  requestedReviewers?: PullRequestActor[];
+  isAuthoredByViewer?: boolean | null;
+  isReviewRequested?: boolean | null;
+  commentCount?: number | null;
+  changedFiles?: number | null;
+  additions?: number | null;
+  deletions?: number | null;
+  mergeable?: boolean | null;
+  mergeStateStatus?:
+    | "clean"
+    | "dirty"
+    | "blocked"
+    | "behind"
+    | "unstable"
+    | "draft"
+    | "unknown"
+    | string
+    | null;
+  unresolvedThreadCount?: number | null;
+  checksPassingCount?: number | null;
+  checksFailingCount?: number | null;
+  checksPendingCount?: number | null;
+  linkedSessionCount?: number | null;
+  headRepoFullName?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1043,11 +1068,21 @@ export interface PullRequestCheck {
 export interface PullRequestComment {
   id: string;
   threadId?: string | null;
+  threadNodeId?: string | null;
   author?: PullRequestActor | null;
   body: string;
   filePath?: string | null;
   line?: number | null;
   isResolved?: boolean | null;
+  isOutdated?: boolean | null;
+  kind?:
+    | "comment"
+    | "review_comment"
+    | "review_approved"
+    | "review_changes_requested"
+    | "review_commented"
+    | string
+    | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1056,6 +1091,17 @@ export interface PullRequestDetail {
   summary: PullRequestSummary;
   body: string;
   mergeable?: boolean | null;
+  mergeStateStatus?:
+    | "clean"
+    | "dirty"
+    | "blocked"
+    | "behind"
+    | "unstable"
+    | "draft"
+    | "unknown"
+    | string
+    | null;
+  unresolvedThreadCount?: number | null;
   headSha?: string | null;
   reviewers: PullRequestReviewer[];
   checks: PullRequestCheck[];
@@ -1070,11 +1116,14 @@ export interface PullRequestListFilter {
   headBranch?: string;
   limit?: number;
   page?: number;
+  cursor?: string | null;
 }
 
 export interface PullRequestPage {
   items: PullRequestSummary[];
   hasMore: boolean;
+  nextCursor?: string | null;
+  totalCount?: number | null;
   capabilities: PullRequestCapabilities;
 }
 
@@ -1093,6 +1142,26 @@ export interface CrossProjectPullRequestItem {
   repoPath: string;
   host: string;
   pr: PullRequestSummary;
+  linkedSessionCount?: number;
+}
+
+export interface CrossProjectLinkedProject {
+  projectId: string;
+  projectName: string;
+  provider: SourceControlProviderKind | string;
+  host: string;
+  repoPath: string;
+  defaultBranch: string;
+  prCount: number;
+  hasMore: boolean;
+  nextCursor?: string | null;
+  totalCount?: number | null;
+}
+
+export interface CrossProjectUnlinkedProject {
+  projectId: string;
+  projectName: string;
+  workingDir: string;
 }
 
 export interface CrossProjectPullRequestError {
@@ -1107,6 +1176,8 @@ export interface CrossProjectPullRequestPage {
   items: CrossProjectPullRequestItem[];
   errors: CrossProjectPullRequestError[];
   configuredProjectCount: number;
+  linkedProjects?: CrossProjectLinkedProject[];
+  unlinkedProjects?: CrossProjectUnlinkedProject[];
 }
 
 export interface CreatePullRequestInput {

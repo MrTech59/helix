@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BackendSwitcherPanel from "./BackendSwitcherPanel";
 import * as backend from "../backend";
@@ -219,5 +219,115 @@ describe("BackendSwitcherPanel", () => {
 
     expect(await screen.findByText("v0.2.1")).toBeInTheDocument();
     expect(backend.refreshRemoteBackendInfo).toHaveBeenCalledWith(initialRemote);
+  });
+
+  it("rejects saving a remote server URL without http:// and never persists invalid config", async () => {
+    const user = userEvent.setup();
+    const onBackendChanged = vi.fn();
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={onBackendChanged}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Add Server/i }));
+
+    const urlInput = screen.getByLabelText("Server URL");
+    await user.clear(urlInput);
+    await user.type(urlInput, "192.168.1.50:7878");
+    await user.type(
+      screen.getByPlaceholderText("Pairing code (e.g. ABCD-1234)"),
+      "ABCD-1234",
+    );
+    await user.click(screen.getByRole("button", { name: "Pair & Connect" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /must start with http:\/\/ or https:\/\//i,
+    );
+    expect(backend.pairRemoteBackend).not.toHaveBeenCalled();
+    expect(onBackendChanged).not.toHaveBeenCalled();
+    expect(backend.listRemoteBackends()).toEqual([]);
+  });
+
+  it("survives corrupted persisted backend config without crashing and allows editing or deleting it", async () => {
+    const user = userEvent.setup();
+    const onBackendChanged = vi.fn();
+
+    // Simulate an already-corrupted persisted server config missing http://
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-broken",
+          name: "Broken Box",
+          url: "myserver:7878",
+          token: "",
+          version: 42,
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-broken");
+
+    // Even if listRemoteDevices were mocked to return a non-array object (the historical crash trigger),
+    // the panel must not crash.
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue(
+      {} as unknown as backend.PairedDeviceInfo[],
+    );
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={onBackendChanged}
+      />,
+    );
+
+    expect(
+      screen.getByRole("dialog", { name: "Backends & Paired Devices" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Broken Box")).toBeInTheDocument();
+    expect(screen.getByText("Invalid URL")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Active server configuration has an invalid URL/i),
+    ).toBeInTheDocument();
+    expect(backend.listRemoteDevices).not.toHaveBeenCalled();
+    expect(backend.refreshRemoteBackendInfo).not.toHaveBeenCalled();
+
+    // Edit modal validates before saving and lets the user fix the URL
+    await user.click(screen.getByRole("button", { name: "Edit Broken Box" }));
+    const editDialog = screen.getByRole("dialog", {
+      name: "Edit remote Helix server",
+    });
+    expect(editDialog).toBeInTheDocument();
+
+    const editUrlInput = within(editDialog).getByLabelText("Server URL");
+    await user.clear(editUrlInput);
+    await user.type(editUrlInput, "still-missing-scheme");
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Save Changes" }),
+    );
+
+    expect(within(editDialog).getByRole("alert")).toHaveTextContent(
+      /Server URL must start with http:\/\/ or https:\/\//i,
+    );
+    expect(backend.listRemoteBackends()[0].url).toBe("myserver:7878");
+
+    // Now provide a valid http:// URL and save
+    await user.clear(editUrlInput);
+    await user.type(editUrlInput, "http://myserver:7878");
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Save Changes" }),
+    );
+
+    await waitFor(() => {
+      expect(backend.listRemoteBackends()[0].url).toBe("http://myserver:7878");
+    });
+    expect(onBackendChanged).toHaveBeenCalled();
+    expect(screen.queryByText("Invalid URL")).not.toBeInTheDocument();
+
+    // User can also delete the server entry cleanly
+    await user.click(screen.getByRole("button", { name: "Remove Broken Box" }));
+    expect(backend.listRemoteBackends()).toEqual([]);
   });
 });

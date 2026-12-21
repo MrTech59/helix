@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CheckCircle2,
   GitBranch,
@@ -6,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
@@ -22,6 +24,7 @@ import {
   upsertSourceControlConfig,
 } from "../../api";
 import SecretFieldInput from "../SecretFieldInput";
+import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Badge } from "../ui/badge";
@@ -49,7 +52,7 @@ export default function SourceControlSettingsPanel() {
   const [probeResults, setProbeResults] = useState<Record<string, AuthProbeResult>>({});
   const [orgHints, setOrgHints] = useState<Record<string, string>>({});
 
-  // Custom host addition
+  // Custom host modal state (portaled z-[60] < z-[100] per AGENTS.md)
   const [addingHost, setAddingHost] = useState(false);
   const [newProvider, setNewProvider] = useState<SourceControlProviderKind>("github");
   const [newHost, setNewHost] = useState("");
@@ -74,6 +77,18 @@ export default function SourceControlSettingsPanel() {
   useEffect(() => {
     void loadAll();
   }, []);
+
+  useEffect(() => {
+    if (!addingHost) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setAddingHost(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [addingHost]);
 
   // Merge built-in defaults (github.com & dev.azure.com) with any saved custom hosts
   const entries: Array<{
@@ -178,7 +193,8 @@ export default function SourceControlSettingsPanel() {
     }
   };
 
-  const handleAddCustomHost = async () => {
+  const handleAddCustomHost = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     const trimmed = newHost.trim();
     if (!trimmed) return;
     await handleSave({
@@ -210,7 +226,7 @@ export default function SourceControlSettingsPanel() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => setAddingHost((v) => !v)}
+          onClick={() => setAddingHost(true)}
           className="shrink-0"
         >
           <Plus className="h-3.5 w-3.5 mr-1" />
@@ -221,36 +237,6 @@ export default function SourceControlSettingsPanel() {
       {error && (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {error}
-        </div>
-      )}
-
-      {addingHost && (
-        <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5">
-          <div className="text-xs font-medium text-foreground">
-            Add GitHub Enterprise or Self-Hosted Azure DevOps Server
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Provider"
-              value={newProvider}
-              onChange={(e) => setNewProvider(e.target.value as SourceControlProviderKind)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-            >
-              <option value="github">GitHub / GHE</option>
-              <option value="azure_devops">Azure DevOps</option>
-            </select>
-            <Input
-              placeholder={
-                newProvider === "github" ? "git.company.com" : "ado.company.com"
-              }
-              value={newHost}
-              onChange={(e) => setNewHost(e.target.value)}
-              className="h-8 text-xs flex-1 min-w-[180px]"
-            />
-            <Button type="button" size="sm" onClick={handleAddCustomHost} disabled={!newHost.trim()}>
-              Save Host
-            </Button>
-          </div>
         </div>
       )}
 
@@ -318,34 +304,41 @@ export default function SourceControlSettingsPanel() {
                     <label className="text-[11px] font-medium text-muted-foreground">
                       Authentication Mode
                     </label>
-                    <select
-                      aria-label={`Auth mode for ${entry.host}`}
+                    <SearchableConfigSelect
+                      ariaLabel={`Auth mode for ${entry.host}`}
+                      optionName="Authentication Mode"
                       value={entry.authMode}
                       disabled={isSaving}
-                      onChange={(e) =>
-                        handleSave({
+                      onChange={(nextMode) =>
+                        void handleSave({
                           provider: entry.provider,
                           host: entry.host,
-                          authMode: e.target.value,
+                          authMode: nextMode,
                           tokenRef: entry.tokenRef,
                           enabled: entry.enabled,
                         })
                       }
-                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                    >
-                      <option value="auto">Auto (PAT → Env → CLI)</option>
-                      <option value="secret">Saved PAT (Helix Secrets)</option>
-                      <option value="cli">
-                        {entry.provider === "github"
-                          ? "GitHub CLI (gh auth)"
-                          : "Azure CLI (az login)"}
-                      </option>
-                      <option value="env">
-                        {entry.provider === "github"
-                          ? "Environment (GH_TOKEN)"
-                          : "Environment (AZURE_DEVOPS_EXT_PAT)"}
-                      </option>
-                    </select>
+                      variant="form"
+                      triggerClassName="h-8 text-xs"
+                      choices={[
+                        { value: "auto", name: "Auto (PAT → Env → CLI)" },
+                        { value: "secret", name: "Saved PAT (Helix Secrets)" },
+                        {
+                          value: "cli",
+                          name:
+                            entry.provider === "github"
+                              ? "GitHub CLI (gh auth)"
+                              : "Azure CLI (az login)",
+                        },
+                        {
+                          value: "env",
+                          name:
+                            entry.provider === "github"
+                              ? "Environment (GH_TOKEN)"
+                              : "Environment (AZURE_DEVOPS_EXT_PAT)",
+                        },
+                      ]}
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -363,7 +356,7 @@ export default function SourceControlSettingsPanel() {
                           : "ADO PAT or select secret"
                       }
                       onChange={(nextVal) =>
-                        handleSave({
+                        void handleSave({
                           provider: entry.provider,
                           host: entry.host,
                           authMode: entry.authMode,
@@ -396,7 +389,7 @@ export default function SourceControlSettingsPanel() {
                   <div
                     className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
                       probe.ok
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                         : "border-destructive/30 bg-destructive/10 text-destructive"
                     }`}
                   >
@@ -413,6 +406,98 @@ export default function SourceControlSettingsPanel() {
           })}
         </div>
       )}
+
+      {/* Portaled Add Host Modal (backdrop z-[60] < z-[100] so SearchableConfigSelect renders above) */}
+      {addingHost &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add Source Control Host"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setAddingHost(false);
+            }}
+          >
+            <form
+              onSubmit={(e) => void handleAddCustomHost(e)}
+              className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border bg-card/60">
+                <div className="flex items-center gap-2 min-w-0">
+                  <GitBranch className="h-4 w-4 text-primary shrink-0" />
+                  <h2 className="text-sm font-semibold text-foreground truncate">
+                    Add Source Control Host
+                  </h2>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close add host dialog"
+                  onClick={() => setAddingHost(false)}
+                  className="h-7 w-7"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+
+              <div className="p-4 space-y-3">
+                <p className="text-xs text-muted-foreground">
+                  Add a GitHub Enterprise Server or Self-Hosted Azure DevOps Server hostname.
+                </p>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-muted-foreground">
+                    Provider
+                  </label>
+                  <SearchableConfigSelect
+                    ariaLabel="Provider"
+                    optionName="Provider"
+                    value={newProvider}
+                    onChange={(val) => setNewProvider(val as SourceControlProviderKind)}
+                    variant="form"
+                    triggerClassName="h-8 text-xs"
+                    choices={[
+                      { value: "github", name: "GitHub / GHE" },
+                      { value: "azure_devops", name: "Azure DevOps" },
+                    ]}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-muted-foreground">
+                    Hostname
+                  </label>
+                  <Input
+                    autoFocus
+                    placeholder={
+                      newProvider === "github" ? "git.company.com" : "ado.company.com"
+                    }
+                    value={newHost}
+                    onChange={(e) => setNewHost(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-border bg-card/40">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setAddingHost(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={!newHost.trim()}>
+                  Save Host
+                </Button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
