@@ -3290,4 +3290,120 @@ describe("App", () => {
       JSON.parse(localStorage.getItem("helix_pinned_sessions")!),
     ).toEqual([]);
   });
+
+  it("opens projects in tabs so users can switch between project settings and chats, and opens project settings from a project chat tab context menu", async () => {
+    const user = userEvent.setup();
+    const project = {
+      id: "p1",
+      name: "Helix",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\dev\\helix-acp",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const projectChat = {
+      id: "s-proj-1",
+      project_id: "p1",
+      title: "Helix Feature Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const quickChat = {
+      id: "s-quick-1",
+      project_id: null,
+      title: "Standalone Quick Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([projectChat]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([quickChat]);
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+
+    render(<App />);
+
+    // Open both a project chat and a quick chat
+    await user.click(
+      await screen.findByRole("button", { name: "Helix Feature Chat" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Standalone Quick Chat" }),
+    );
+
+    const tabStrip = await screen.findByTestId("session-tab-strip");
+
+    // Quick chat tab right-click menu should NOT show "Open project settings"
+    const quickTabBtn = within(tabStrip).getByRole("button", {
+      name: "Standalone Quick Chat",
+    });
+    fireEvent.contextMenu(quickTabBtn.parentElement!, {
+      clientX: 100,
+      clientY: 20,
+    });
+    expect(
+      screen.queryByRole("menuitem", { name: "Open project settings" }),
+    ).not.toBeInTheDocument();
+
+    // Project chat tab right-click menu SHOULD show "Open project settings" and open a project tab
+    const projChatTabBtn = within(tabStrip).getByRole("button", {
+      name: "Helix Feature Chat",
+    });
+    fireEvent.contextMenu(projChatTabBtn.parentElement!, {
+      clientX: 100,
+      clientY: 20,
+    });
+    await user.click(
+      screen.getByRole("menuitem", { name: "Open project settings" }),
+    );
+
+    // Project tab now exists in the tab bar alongside the chat tabs
+    const projectTabBtn = within(tabStrip).getByRole("button", {
+      name: "Helix",
+    });
+    expect(projectTabBtn).toBeInTheDocument();
+    expect(
+      await screen.findByRole("tab", { name: "Configuration" }),
+    ).toBeInTheDocument();
+
+    // Switching back to a chat tab keeps the project tab open
+    await user.click(projChatTabBtn);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("tab", { name: "Configuration" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(tabStrip).getByRole("button", { name: "Helix" }),
+    ).toBeInTheDocument();
+
+    // Clicking the project tab switches back to project settings without losing it
+    await user.click(
+      within(tabStrip).getByRole("button", { name: "Helix" }),
+    );
+    expect(
+      await screen.findByRole("tab", { name: "Configuration" }),
+    ).toBeInTheDocument();
+
+    // Closing the project tab removes it and returns to the active chat tab
+    await user.click(
+      within(tabStrip).getByRole("button", { name: "Close tab Helix" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(tabStrip).queryByRole("button", { name: "Helix" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("tab", { name: "Configuration" }),
+    ).not.toBeInTheDocument();
+  });
 });

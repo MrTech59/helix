@@ -1024,4 +1024,90 @@ describe("SessionTabBar", () => {
     await user.click(screen.getByRole("menuitem", { name: "Unpin chat" }));
     expect(onTogglePinSession).toHaveBeenLastCalledWith("s2");
   });
+
+  it("renders, focuses, and closes open project tabs alongside session tabs", () => {
+    const onSelectProjectTab = vi.fn();
+    const onCloseProjectTab = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession]}
+        focusedSessionId="s1"
+        openProjectTabs={projects}
+        focusedProjectTabId="p1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onSelectProjectTab={onSelectProjectTab}
+        onCloseProjectTab={onCloseProjectTab}
+      />,
+    );
+
+    const projectTabBtn = screen.getByRole("button", { name: "Helix Core" });
+    expect(projectTabBtn).toBeInTheDocument();
+    expect(projectTabBtn.parentElement).toHaveAttribute(
+      "data-project-tab-id",
+      "p1",
+    );
+
+    fireEvent.click(projectTabBtn);
+    expect(onSelectProjectTab).toHaveBeenCalledWith(projects[0]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close tab Helix Core" }),
+    );
+    expect(onCloseProjectTab).toHaveBeenCalledWith("p1");
+
+    // Middle-click also closes the project tab
+    fireEvent(
+      projectTabBtn.parentElement!,
+      new MouseEvent("auxclick", { bubbles: true, button: 1 }),
+    );
+    expect(onCloseProjectTab).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows Open project settings in the tab right-click menu only for project chats", async () => {
+    const user = userEvent.setup();
+    const onOpenProjectSettings = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onOpenProjectSettings={onOpenProjectSettings}
+      />,
+    );
+
+    // Quick chat tab -> no "Open project settings"
+    const quickTabBtn = screen.getByRole("button", {
+      name: quickChatSession.title,
+    });
+    fireEvent.contextMenu(quickTabBtn.parentElement!, {
+      clientX: 120,
+      clientY: 20,
+    });
+    expect(
+      screen.queryByRole("menuitem", { name: "Open project settings" }),
+    ).not.toBeInTheDocument();
+
+    // Project chat tab -> shows "Open project settings" and invokes callback with project_id
+    const projectChatTabBtn = screen.getByRole("button", {
+      name: projectSession.title,
+    });
+    fireEvent.contextMenu(projectChatTabBtn.parentElement!, {
+      clientX: 120,
+      clientY: 20,
+    });
+    await user.click(
+      screen.getByRole("menuitem", { name: "Open project settings" }),
+    );
+    expect(onOpenProjectSettings).toHaveBeenCalledWith("p1");
+  });
 });

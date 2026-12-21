@@ -218,6 +218,10 @@ function App() {
     null,
   );
   const [openSessions, setOpenSessions] = useState<Session[]>([]);
+  const [openProjectTabIds, setOpenProjectTabIds] = useState<string[]>([]);
+  const [focusedProjectTabId, setFocusedProjectTabId] = useState<string | null>(
+    null,
+  );
   const [openPrTabs, setOpenPrTabs] = useState<PullRequestWorkspaceTab[]>([]);
   const [prReviewBadgeCount, setPrReviewBadgeCount] = useState<number>(0);
   const [focusedPrTabId, setFocusedPrTabId] = useState<string | null>(null);
@@ -1373,6 +1377,30 @@ function App() {
     }
   };
 
+  const openProjectTab = (projectId: string) => {
+    setSelectedProjectId(projectId);
+    setOpenProjectTabIds((prev) =>
+      prev.includes(projectId) ? prev : [...prev, projectId],
+    );
+    setFocusedProjectTabId(projectId);
+    setFocusedPrTabId(null);
+    void refreshProjectSessions(projectId);
+    if (isMobile) setSidebarOpen(false);
+  };
+
+  const closeProjectTab = (projectId: string) => {
+    setOpenProjectTabIds((prev) => {
+      const idx = prev.findIndex((id) => id === projectId);
+      const next = prev.filter((id) => id !== projectId);
+      setFocusedProjectTabId((cur) => {
+        if (cur !== projectId) return cur;
+        if (next.length === 0) return null;
+        return next[Math.max(0, idx - 1)] ?? next[0];
+      });
+      return next;
+    });
+  };
+
   const handleWebPair = async (e: React.FormEvent) => {
     e.preventDefault();
     setPairError(null);
@@ -1403,8 +1431,7 @@ function App() {
   ) => {
     const project = await createProject(name, description, "", workingDir);
     await loadProjects();
-    setSelectedProjectId(project.id);
-    setFocusedSessionId(null);
+    openProjectTab(project.id);
   };
 
   const handleCreateProjectFromModal = async (
@@ -1452,8 +1479,7 @@ function App() {
       });
       return;
     }
-    setSelectedProjectId(created.id);
-    setFocusedSessionId(null);
+    openProjectTab(created.id);
   };
 
   const SESSION_CREATE_COOLDOWN_MS = 400;
@@ -1512,9 +1538,9 @@ function App() {
   const handleProjectDeleted = (id: string) => {
     setProjects((prev) => prev.filter((p) => p.id !== id));
     setOpenSessions((prev) => prev.filter((s) => s.project_id !== id));
+    closeProjectTab(id);
     if (selectedProjectId === id) {
       setSelectedProjectId(null);
-      setFocusedSessionId(null);
     }
   };
 
@@ -1789,6 +1815,7 @@ function App() {
         return next;
       });
       setFocusedPrTabId(null);
+      setFocusedProjectTabId(null);
       setFocusedSessionId(session.id);
       if (mode === "focus") {
         requestComposerFocus(session.id);
@@ -1883,6 +1910,8 @@ function App() {
         const exists = prev.some((s) => s.id === target.id);
         return exists ? prev : [...prev, target];
       });
+      setFocusedPrTabId(null);
+      setFocusedProjectTabId(null);
       setFocusedSessionId(target.id);
       requestComposerFocus(target.id);
       if (isMobile) {
@@ -2234,7 +2263,18 @@ function App() {
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== sessionId);
       if (focusedSessionId === sessionId) {
-        setFocusedSessionId(next[next.length - 1]?.id ?? null);
+        const fallbackSessionId = next[next.length - 1]?.id ?? null;
+        setFocusedSessionId(fallbackSessionId);
+        if (
+          !fallbackSessionId &&
+          !focusedProjectTabId &&
+          !focusedPrTabId &&
+          openProjectTabIds.length > 0
+        ) {
+          setFocusedProjectTabId(
+            openProjectTabIds[openProjectTabIds.length - 1],
+          );
+        }
       }
       if (next.length <= 1 && layoutMode !== "single") {
         setLayoutMode("single");
@@ -2266,7 +2306,18 @@ function App() {
     setOpenSessions((prev) => {
       const next = prev.filter((s) => !toClose.has(s.id));
       if (focusedSessionId && toClose.has(focusedSessionId)) {
-        setFocusedSessionId(next[next.length - 1]?.id ?? null);
+        const fallbackSessionId = next[next.length - 1]?.id ?? null;
+        setFocusedSessionId(fallbackSessionId);
+        if (
+          !fallbackSessionId &&
+          !focusedProjectTabId &&
+          !focusedPrTabId &&
+          openProjectTabIds.length > 0
+        ) {
+          setFocusedProjectTabId(
+            openProjectTabIds[openProjectTabIds.length - 1],
+          );
+        }
       }
       if (next.length <= 1 && layoutMode !== "single") {
         setLayoutMode("single");
@@ -2275,7 +2326,6 @@ function App() {
     });
   };
 
-  const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const visibleStandaloneSessions = standaloneSessions.filter(
     (s) => !ephemeralQuickChatIds.includes(s.id),
   );
@@ -2388,6 +2438,7 @@ function App() {
         : [{ id: inboxId, kind: "inbox", title: "Pull Requests" }, ...prev],
     );
     setFocusedPrTabId(inboxId);
+    setFocusedProjectTabId(null);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
@@ -2413,6 +2464,7 @@ function App() {
           : [...prev, nextTab];
       });
       setFocusedPrTabId(tabId);
+      setFocusedProjectTabId(null);
       if (isMobile) setSidebarOpen(false);
     },
     [isMobile],
@@ -2435,10 +2487,15 @@ function App() {
     ? (openPrTabs.find((t) => t.id === focusedPrTabId) ?? null)
     : null;
 
-  const showProjectDetail =
-    !focusedPrTab &&
-    Boolean(selectedProject) &&
-    (focusedSessionId === null || visibleSessions.length === 0);
+  const openProjectTabs = openProjectTabIds
+    .map((id) => projects.find((p) => p.id === id))
+    .filter((p): p is Project => Boolean(p));
+
+  const focusedProjectTab = focusedProjectTabId
+    ? (openProjectTabs.find((p) => p.id === focusedProjectTabId) ?? null)
+    : null;
+
+  const showProjectDetail = !focusedPrTab && Boolean(focusedProjectTab);
 
   const sessionControlRegistryRef = useRef<SessionControlRegistry>(
     new SessionControlRegistry(),
@@ -2525,9 +2582,7 @@ function App() {
     tileSession: (session: Session) => openSession(session, "tile"),
     closeSession: (sessionId: string) => closeSession(sessionId),
     selectProject: (projectId: string) => {
-      setSelectedProjectId(projectId);
-      setFocusedSessionId(null);
-      void refreshProjectSessions(projectId);
+      openProjectTab(projectId);
     },
     createQuickChat: async (title?: string) => {
       const created = await createSession(null, title ?? "Quick chat");
@@ -2775,18 +2830,18 @@ function App() {
       sessionsByProject={visibleSessionsByProject}
       standaloneSessions={visibleStandaloneSessions}
       agentConnections={agentConnections}
-      selectedProjectId={selectedProjectId}
+      selectedProjectId={
+        focusedProjectTabId ?? (focusedPrTabId ? null : selectedProjectId)
+      }
       openSessionIds={openSessions.map((s) => s.id)}
-      focusedSessionId={focusedSessionId}
+      focusedSessionId={
+        focusedPrTabId || focusedProjectTabId ? null : focusedSessionId
+      }
       pinnedSessionIds={pinnedSessionIds}
       onTogglePinSession={togglePinSession}
       sessionActivity={sessionActivity}
       onSelectProject={(id) => {
-        setSelectedProjectId(id);
-        setFocusedSessionId(null);
-        setFocusedPrTabId(null);
-        refreshProjectSessions(id);
-        closeSidebarOnMobile();
+        openProjectTab(id);
       }}
       onCreateProject={handleCreateProject}
       onOpenCreateProject={() => {
@@ -2899,6 +2954,10 @@ function App() {
                     setActiveBackendId("local");
                     setSelectedProjectId(null);
                     setOpenSessions([]);
+                    setOpenProjectTabIds([]);
+                    setFocusedProjectTabId(null);
+                    setOpenPrTabs([]);
+                    setFocusedPrTabId(null);
                     setFocusedSessionId(null);
                     setSessionActivity({});
                     setBtwDrafts({});
@@ -3032,12 +3091,15 @@ function App() {
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
         {(openPrTabs.length > 0 ||
+          openProjectTabs.length > 0 ||
           visibleSessions.length <= 1 ||
           openSessions.length > visibleSessions.length) && (
           <SessionTabBar
             openSessions={openSessions}
             focusedSessionId={focusedSessionId}
             visibleSessionIds={visibleSessions.map((s) => s.id)}
+            openProjectTabs={openProjectTabs}
+            focusedProjectTabId={focusedProjectTabId}
             openPrTabs={openPrTabs}
             focusedPrTabId={focusedPrTabId}
             projects={projects}
@@ -3048,13 +3110,23 @@ function App() {
               startTransition(() => {
                 setSelectedProjectId(s.project_id);
                 setFocusedPrTabId(null);
+                setFocusedProjectTabId(null);
                 setFocusedSessionId(s.id);
                 requestComposerFocus(s.id);
               });
             }}
             onCloseSession={closeSession}
+            onSelectProjectTab={(project) => {
+              setSelectedProjectId(project.id);
+              setFocusedProjectTabId(project.id);
+              setFocusedPrTabId(null);
+              void refreshProjectSessions(project.id);
+            }}
+            onCloseProjectTab={closeProjectTab}
+            onOpenProjectSettings={openProjectTab}
             onSelectPrTab={(tab) => {
               setFocusedPrTabId(tab.id);
+              setFocusedProjectTabId(null);
             }}
             onClosePrTab={closePrTab}
             onCloseManySessions={closeManySessions}
@@ -3075,10 +3147,7 @@ function App() {
                 onOpenPullRequestTab={openPullRequestDetailTab}
                 onReviewCountChange={setPrReviewBadgeCount}
                 onOpenProject={(pid) => {
-                  setSelectedProjectId(pid);
-                  setFocusedPrTabId(null);
-                  setFocusedSessionId(null);
-                  refreshProjectSessions(pid);
+                  openProjectTab(pid);
                 }}
                 onOpenSettings={() => openSettings("source_control")}
                 onSessionCreated={async (sid) => {
@@ -3106,10 +3175,7 @@ function App() {
                 repoPath={focusedPrTab.repoPath}
                 prNumber={focusedPrTab.prNumber}
                 onOpenProject={(pid) => {
-                  setSelectedProjectId(pid);
-                  setFocusedPrTabId(null);
-                  setFocusedSessionId(null);
-                  refreshProjectSessions(pid);
+                  openProjectTab(pid);
                 }}
                 onSessionCreated={async (sid) => {
                   const pid = focusedPrTab.projectId!;
@@ -3134,14 +3200,15 @@ function App() {
                 }}
               />
             ) : null
-          ) : showProjectDetail && selectedProject ? (
+          ) : showProjectDetail && focusedProjectTab ? (
             <ProjectDetail
-              project={selectedProject}
+              key={focusedProjectTab.id}
+              project={focusedProjectTab}
               onProjectUpdated={handleProjectUpdated}
               onProjectDeleted={handleProjectDeleted}
               onSessionSelected={async (id) => {
-                await refreshProjectSessions(selectedProject.id);
-                const list = await listSessionsForProject(selectedProject.id);
+                await refreshProjectSessions(focusedProjectTab.id);
+                const list = await listSessionsForProject(focusedProjectTab.id);
                 const found = list.find((s) => s.id === id);
                 if (found) openSession(found, "focus");
               }}
@@ -3155,7 +3222,7 @@ function App() {
                 if (focusedSessionId === id) {
                   setFocusedSessionId(null);
                 }
-                refreshProjectSessions(selectedProject.id);
+                refreshProjectSessions(focusedProjectTab.id);
               }}
               onOpenMemory={(pid) => {
                 setSelectedProjectId(pid);
@@ -3163,8 +3230,8 @@ function App() {
               }}
               onOpenPullRequestTab={(pr, repoPath) =>
                 openPullRequestDetailTab({
-                  projectId: selectedProject.id,
-                  projectName: selectedProject.name,
+                  projectId: focusedProjectTab.id,
+                  projectName: focusedProjectTab.name,
                   repoPath,
                   pr,
                 })
@@ -3238,8 +3305,7 @@ function App() {
                     onOpenProject={
                       sess.project_id
                         ? () => {
-                            setSelectedProjectId(sess.project_id);
-                            setFocusedSessionId(null);
+                            openProjectTab(sess.project_id!);
                           }
                         : undefined
                     }
@@ -3798,6 +3864,10 @@ function App() {
           onBackendChanged={() => {
             setSelectedProjectId(null);
             setOpenSessions([]);
+            setOpenProjectTabIds([]);
+            setFocusedProjectTabId(null);
+            setOpenPrTabs([]);
+            setFocusedPrTabId(null);
             setFocusedSessionId(null);
             setSessionActivity({});
             setBtwDrafts({});
@@ -3817,10 +3887,7 @@ function App() {
             ) ?? null
           }
           onSelectProject={(id) => {
-            setSelectedProjectId(id);
-            setFocusedSessionId(null);
-            setFocusedPrTabId(null);
-            refreshProjectSessions(id);
+            openProjectTab(id);
           }}
           onSelectSession={(sess) => openSession(sess, "focus")}
           onMoveSessionToProject={handleMoveSessionToProject}
