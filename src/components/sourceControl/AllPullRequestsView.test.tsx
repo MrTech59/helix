@@ -244,7 +244,11 @@ describe("AllPullRequestsView", () => {
     expect(screen.getByText("ADO Hotfix")).toBeInTheDocument();
     expect(screen.getByText("2 sessions")).toBeInTheDocument();
     expect(screen.getByText("Conflicts")).toBeInTheDocument();
-    expect(screen.getByText("CI failing (1/3)")).toBeInTheDocument();
+    // CI status is shown once via the concise right-aligned checks indicator (no duplicate CI pill)
+    expect(screen.queryByText("CI failing (1/3)")).not.toBeInTheDocument();
+    expect(
+      screen.getAllByTitle("1 of 3 checks failing (2 passing)").length,
+    ).toBeGreaterThan(0);
     expect(screen.getByText("2 unresolved")).toBeInTheDocument();
     expect(screen.getByText(/Some projects could not load pull requests/i)).toBeInTheDocument();
     expect(screen.getByText(/Broken Repo/)).toBeInTheDocument();
@@ -365,8 +369,12 @@ describe("AllPullRequestsView", () => {
     });
     expect(await screen.findByText("Paginated Page 2 PR")).toBeInTheDocument();
 
-    // Link unlinked project via modal
-    fireEvent.click(screen.getByRole("button", { name: /Link Gamma Local/i }));
+    // Unlinked projects are collapsed into the single Link Repo dropdown instead of inline filter badges
+    expect(
+      screen.queryByRole("button", { name: /Link Gamma Local/i }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Link repository" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Gamma Local/i }));
     expect(
       screen.getByRole("dialog", { name: /Link repository for Gamma Local/i }),
     ).toBeInTheDocument();

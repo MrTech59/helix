@@ -7,6 +7,7 @@ import {
   Clock,
   Filter,
   GitPullRequest,
+  HelpCircle,
   Link2,
   List,
   Loader2,
@@ -132,6 +133,10 @@ export default function AllPullRequestsView({
   // Preview & modal state
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [linkMenuOpen, setLinkMenuOpen] = useState(false);
+  const [linkMenuSearch, setLinkMenuSearch] = useState("");
+  const linkMenuRef = useRef<HTMLDivElement | null>(null);
+  const linkTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [linkingProject, setLinkingProject] = useState<Pick<
     Project,
     "id" | "name" | "working_dir"
@@ -163,6 +168,42 @@ export default function AllPullRequestsView({
       setLoading(false);
     }
   }, [stateFilter, providerFilter, projectFilter]);
+
+  useEffect(() => {
+    if (!linkMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        linkMenuRef.current &&
+        !linkMenuRef.current.contains(event.target as Node)
+      ) {
+        setLinkMenuOpen(false);
+        setLinkMenuSearch("");
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setLinkMenuOpen(false);
+        setLinkMenuSearch("");
+        linkTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [linkMenuOpen]);
+
+  const filteredUnlinkedProjects = useMemo(() => {
+    const q = linkMenuSearch.trim().toLowerCase();
+    if (!q) return unlinkedProjects;
+    return unlinkedProjects.filter(
+      (up) =>
+        up.projectName.toLowerCase().includes(q) ||
+        (up.workingDir ?? "").toLowerCase().includes(q),
+    );
+  }, [unlinkedProjects, linkMenuSearch]);
 
   useEffect(() => {
     void loadAll();
@@ -665,13 +706,6 @@ export default function AllPullRequestsView({
                 {filteredItems.length}
                 {items.length !== filteredItems.length ? ` / ${items.length}` : ""}
               </Badge>
-              <span
-                className="hidden xl:inline-flex items-center gap-1 text-[10px] text-muted-foreground/80 ml-1"
-                title="Keyboard shortcuts: j/k navigate, Enter preview, o open in tab, / search, r refresh, Esc close preview"
-              >
-                <kbd className="rounded border border-border bg-muted/60 px-1 font-mono">j/k</kbd>
-                <kbd className="rounded border border-border bg-muted/60 px-1 font-mono">/</kbd>
-              </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {creatableProjects.length > 0 && configuredCount > 0 && (
@@ -722,6 +756,14 @@ export default function AllPullRequestsView({
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               </Button>
+              <span
+                role="img"
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts: j/k navigate · Enter preview · o open in tab · / search · r refresh · Esc close preview"
+                className="hidden sm:inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/80 hover:text-foreground hover:bg-accent/50 transition-colors cursor-help"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </span>
               {onOpenSettings && (
                 <Button
                   type="button"
@@ -738,67 +780,154 @@ export default function AllPullRequestsView({
             </div>
           </div>
 
-          {/* Connected & Unlinked Projects Strip */}
+          {/* Connected Repositories Filter Strip (single-row horizontal scroll + contextual + Link pill) */}
           {(linkedProjects.length > 0 || unlinkedProjects.length > 0) && (
             <div
               aria-label="Connected repositories"
-              className="flex items-center gap-1.5 flex-wrap text-[11px]"
+              className="flex items-center gap-1.5 text-[11px] min-w-0"
             >
-              {linkedProjects.map((lp) => {
-                const isActive = projectFilter === lp.projectId;
-                const mono = projectMonogram(lp.projectName);
-                return (
+              {linkedProjects.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {linkedProjects.map((lp) => {
+                    const isActive = projectFilter === lp.projectId;
+                    const mono = projectMonogram(lp.projectName);
+                    return (
+                      <button
+                        key={lp.projectId}
+                        type="button"
+                        onClick={() =>
+                          setProjectFilter((cur) =>
+                            cur === lp.projectId ? "all" : lp.projectId,
+                          )
+                        }
+                        title={`${lp.projectName} · ${lp.repoPath} (${providerDisplayLabel(lp.provider)})`}
+                        className={cn(
+                          "shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 transition-colors max-w-[200px]",
+                          isActive
+                            ? "border-primary bg-primary/12 text-foreground font-medium"
+                            : "border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:border-border",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "h-3.5 w-3.5 rounded-sm border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                            mono.colorClass,
+                          )}
+                        >
+                          {mono.initials}
+                        </span>
+                        <span className="truncate">{lp.projectName}</span>
+                        <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                          {lp.totalCount ?? lp.prCount}
+                          {lp.hasMore && lp.totalCount == null ? "+" : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {unlinkedProjects.length > 0 && (
+                <div ref={linkMenuRef} className="relative shrink-0">
                   <button
-                    key={lp.projectId}
+                    ref={linkTriggerRef}
                     type="button"
-                    onClick={() =>
-                      setProjectFilter((cur) =>
-                        cur === lp.projectId ? "all" : lp.projectId,
-                      )
-                    }
-                    title={`${lp.projectName} · ${lp.repoPath} (${providerDisplayLabel(lp.provider)})`}
+                    aria-label="Link repository"
+                    aria-haspopup="menu"
+                    aria-expanded={linkMenuOpen}
+                    title={`Link a GitHub or Azure DevOps repository (${unlinkedProjects.length} unlinked)`}
+                    onClick={() => {
+                      setLinkMenuOpen((open) => !open);
+                      setLinkMenuSearch("");
+                    }}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 transition-colors max-w-[200px]",
-                      isActive
-                        ? "border-primary bg-primary/12 text-foreground font-medium"
-                        : "border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:border-border",
+                      "inline-flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+                      linkMenuOpen
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-border/80 bg-muted/30 text-muted-foreground hover:text-foreground hover:border-primary/50 hover:bg-primary/5",
                     )}
                   >
-                    <span
-                      className={cn(
-                        "h-3.5 w-3.5 rounded-sm border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
-                        mono.colorClass,
-                      )}
-                    >
-                      {mono.initials}
-                    </span>
-                    <span className="truncate">{lp.projectName}</span>
-                    <span className="font-mono text-[10px] opacity-75 tabular-nums">
-                      {lp.totalCount ?? lp.prCount}
-                      {lp.hasMore && lp.totalCount == null ? "+" : ""}
-                    </span>
+                    <Plus className="h-3 w-3 text-primary shrink-0" />
+                    <span>Link</span>
+                    {unlinkedProjects.length > 1 && (
+                      <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                        {unlinkedProjects.length}
+                      </span>
+                    )}
                   </button>
-                );
-              })}
-
-              {unlinkedProjects.map((up) => (
-                <button
-                  key={up.projectId}
-                  type="button"
-                  onClick={() =>
-                    setLinkingProject({
-                      id: up.projectId,
-                      name: up.projectName,
-                      working_dir: up.workingDir,
-                    })
-                  }
-                  title={`Link a GitHub or Azure DevOps repository to ${up.projectName}`}
-                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-border bg-muted/30 px-2 py-0.5 text-muted-foreground hover:text-foreground hover:border-primary/60 hover:bg-primary/5 transition-colors max-w-[200px]"
-                >
-                  <Link2 className="h-3 w-3 shrink-0 text-primary" />
-                  <span className="truncate">Link {up.projectName}</span>
-                </button>
-              ))}
+                  {linkMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Unlinked projects"
+                      className="absolute right-0 top-full mt-1.5 z-50 w-64 rounded-lg border border-border bg-popover p-1.5 shadow-xl text-popover-foreground text-xs"
+                    >
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Link a project repository
+                      </div>
+                      {unlinkedProjects.length > 5 && (
+                        <div className="px-1 pb-1.5">
+                          <Input
+                            value={linkMenuSearch}
+                            onChange={(e) => setLinkMenuSearch(e.target.value)}
+                            placeholder="Filter projects..."
+                            aria-label="Filter unlinked projects"
+                            className="h-7 text-xs"
+                            autoFocus
+                          />
+                        </div>
+                      )}
+                      <div className="max-h-60 overflow-y-auto space-y-0.5">
+                        {filteredUnlinkedProjects.length === 0 ? (
+                          <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+                            No matching projects
+                          </div>
+                        ) : (
+                          filteredUnlinkedProjects.map((up) => {
+                            const mono = projectMonogram(up.projectName);
+                            return (
+                              <button
+                                key={up.projectId}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setLinkMenuOpen(false);
+                                  setLinkMenuSearch("");
+                                  setLinkingProject({
+                                    id: up.projectId,
+                                    name: up.projectName,
+                                    working_dir: up.workingDir,
+                                  });
+                                }}
+                                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                              >
+                                <span
+                                  className={cn(
+                                    "h-4 w-4 rounded-sm border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
+                                    mono.colorClass,
+                                  )}
+                                >
+                                  {mono.initials}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-medium text-foreground">
+                                    {up.projectName}
+                                  </div>
+                                  {up.workingDir && (
+                                    <div className="truncate text-[10px] text-muted-foreground font-mono">
+                                      {up.workingDir}
+                                    </div>
+                                  )}
+                                </div>
+                                <Link2 className="h-3 w-3 shrink-0 text-primary" />
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -868,28 +997,6 @@ export default function AllPullRequestsView({
               )}
             </div>
 
-            <div className="w-24">
-              <SearchableConfigSelect
-                ariaLabel="Combined PR state filter"
-                optionName="State"
-                value={stateFilter}
-                onChange={(val) => {
-                  const next = val as "open" | "merged" | "closed" | "all";
-                  setStateFilter(next);
-                  if (next === "merged") setQueue("merged");
-                  else if (queue === "merged") setQueue("all");
-                }}
-                variant="compact"
-                triggerClassName="h-8 text-xs"
-                choices={[
-                  { value: "open", name: "Open" },
-                  { value: "merged", name: "Merged" },
-                  { value: "closed", name: "Closed" },
-                  { value: "all", name: "All states" },
-                ]}
-              />
-            </div>
-
             <div className="w-36">
               <SearchableConfigSelect
                 ariaLabel="Sort pull requests"
@@ -945,22 +1052,41 @@ export default function AllPullRequestsView({
             </Button>
 
             {hasAnyFilter && (
-              <Button
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
                 onClick={resetAllFilters}
-                className="h-8 text-xs px-2 text-muted-foreground hover:text-foreground"
+                className="inline-flex items-center gap-1 h-8 px-1.5 text-[11px] text-muted-foreground hover:text-foreground underline-offset-2 hover:underline transition-colors cursor-pointer"
               >
-                <RotateCcw className="h-3 w-3 mr-1" />
+                <RotateCcw className="h-3 w-3" />
                 Reset
-              </Button>
+              </button>
             )}
           </div>
 
           {/* Expandable Multi-Facet Filter Bar */}
           {showMoreFilters && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
+              <div className="w-28">
+                <SearchableConfigSelect
+                  ariaLabel="Combined PR state filter"
+                  optionName="State"
+                  value={stateFilter}
+                  onChange={(val) => {
+                    const next = val as "open" | "merged" | "closed" | "all";
+                    setStateFilter(next);
+                    if (next === "merged") setQueue("merged");
+                    else if (queue === "merged") setQueue("all");
+                  }}
+                  variant="compact"
+                  triggerClassName="h-7 text-xs"
+                  choices={[
+                    { value: "open", name: "Open" },
+                    { value: "merged", name: "Merged" },
+                    { value: "closed", name: "Closed" },
+                    { value: "all", name: "All states" },
+                  ]}
+                />
+              </div>
               <div className="w-36">
                 <SearchableConfigSelect
                   ariaLabel="Combined PR project filter"
@@ -1213,7 +1339,11 @@ export default function AllPullRequestsView({
                           const pr = item.pr;
                           const mono = projectMonogram(item.projectName);
                           const updated = formatRelativeTime(pr.updatedAt);
-                          const blockers = getPrBlockers(pr);
+                          const blockers = getPrBlockers(pr).filter(
+                            (cue) =>
+                              cue.key !== "checks_failing" &&
+                              cue.key !== "checks_pending",
+                          );
                           const stale = isPrStale(pr);
                           const sessionCount =
                             item.linkedSessionCount ?? pr.linkedSessionCount ?? 0;
@@ -1339,9 +1469,21 @@ export default function AllPullRequestsView({
                                     </div>
                                   )}
 
-                                  {/* Branch, author, checks, diff stat, comments, time */}
-                                  <div className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
-                                    <span className="font-mono truncate max-w-[220px]">
+                                  {/* Branch & author */}
+                                  <div className="text-[11px] text-muted-foreground flex items-center gap-2 min-w-0">
+                                    <span
+                                      title={`${formatForkBranchLabel(
+                                        pr.headBranch,
+                                        pr.headRepoFullName,
+                                        item.repoPath,
+                                      )} → ${pr.baseBranch}`}
+                                      className={cn(
+                                        "font-mono truncate",
+                                        selectedItem
+                                          ? "max-w-[240px]"
+                                          : "max-w-[380px] md:max-w-[480px] xl:max-w-[600px]",
+                                      )}
+                                    >
                                       {formatForkBranchLabel(
                                         pr.headBranch,
                                         pr.headRepoFullName,
@@ -1350,26 +1492,34 @@ export default function AllPullRequestsView({
                                       → {pr.baseBranch}
                                     </span>
                                     {pr.author && (
-                                      <span className="truncate max-w-[130px]">
+                                      <span className="truncate max-w-[140px] shrink-0">
                                         • {pr.author.displayName || pr.author.login}
                                       </span>
                                     )}
-                                    {updated && <span className="tabular-nums">• {updated}</span>}
-                                    <PrChecksSummaryBadge pr={pr} />
-                                    <PrDiffStat
-                                      additions={pr.additions}
-                                      deletions={pr.deletions}
-                                      changedFiles={pr.changedFiles}
-                                    />
-                                    {(pr.commentCount ?? 0) > 0 && (
-                                      <span
-                                        title={`${pr.commentCount} comments`}
-                                        className="inline-flex items-center gap-0.5 text-[10px] tabular-nums"
-                                      >
-                                        <MessageSquare className="h-2.5 w-2.5" />
-                                        {pr.commentCount}
-                                      </span>
-                                    )}
+                                    {/* Inline metrics on narrow screens or split preview */}
+                                    <span
+                                      className={cn(
+                                        "items-center gap-2 shrink-0",
+                                        selectedItem ? "inline-flex" : "inline-flex sm:hidden",
+                                      )}
+                                    >
+                                      {updated && <span className="tabular-nums">• {updated}</span>}
+                                      <PrChecksSummaryBadge pr={pr} />
+                                      <PrDiffStat
+                                        additions={pr.additions}
+                                        deletions={pr.deletions}
+                                        changedFiles={pr.changedFiles}
+                                      />
+                                      {(pr.commentCount ?? 0) > 0 && (
+                                        <span
+                                          title={`${pr.commentCount} comments`}
+                                          className="inline-flex items-center gap-0.5 text-[10px] tabular-nums"
+                                        >
+                                          <MessageSquare className="h-2.5 w-2.5" />
+                                          {pr.commentCount}
+                                        </span>
+                                      )}
+                                    </span>
                                   </div>
 
                                   {!isCompact && pr.labels.length > 0 && (
@@ -1387,7 +1537,35 @@ export default function AllPullRequestsView({
                                 </div>
                               </div>
 
-                              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                              <div className="flex items-center gap-2 shrink-0 self-center">
+                                {!selectedItem && (
+                                  <div className="hidden sm:flex items-center gap-2.5 text-[11px] text-muted-foreground tabular-nums">
+                                    <span className="min-w-[5.5rem] inline-flex justify-end">
+                                      <PrDiffStat
+                                        additions={pr.additions}
+                                        deletions={pr.deletions}
+                                        changedFiles={pr.changedFiles}
+                                      />
+                                    </span>
+                                    <span className="min-w-[3.25rem] inline-flex justify-end">
+                                      <PrChecksSummaryBadge pr={pr} />
+                                    </span>
+                                    <span className="min-w-[2rem] inline-flex justify-end">
+                                      {(pr.commentCount ?? 0) > 0 && (
+                                        <span
+                                          title={`${pr.commentCount} comments`}
+                                          className="inline-flex items-center gap-0.5 text-[10px] tabular-nums"
+                                        >
+                                          <MessageSquare className="h-2.5 w-2.5" />
+                                          {pr.commentCount}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="tabular-nums min-w-[2.25rem] text-right">
+                                      {updated}
+                                    </span>
+                                  </div>
+                                )}
                                 <Button
                                   type="button"
                                   variant="ghost"

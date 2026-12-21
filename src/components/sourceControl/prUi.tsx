@@ -405,7 +405,11 @@ export function PrChecksSummaryBadge({
 
   const title =
     total > 0
-      ? `Checks: ${passing} passing, ${failing} failing, ${pending} pending`
+      ? pr.checksState === "failing"
+        ? `${failing} of ${total} checks failing (${passing} passing${pending > 0 ? `, ${pending} pending` : ""})`
+        : pr.checksState === "pending"
+          ? `${pending} of ${total} checks pending (${passing} passing)`
+          : `All ${total} checks passing`
       : `Checks ${pr.checksState}`;
 
   return (
