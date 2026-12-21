@@ -10,7 +10,10 @@ use sha2::{Digest, Sha256};
 use helix_core::db::init_db_at;
 use helix_core::service::AcpSessionManager;
 use helix_server::service_mgr::{
-    render_launchd_plist, render_systemd_unit, render_windows_task_xml, ServiceInstallOptions,
+    is_systemd_user_bus_error, parse_effective_uid_from_proc_status, parse_passwd_home,
+    render_launchd_plist, render_systemd_unit, render_windows_task_xml,
+    resolve_system_service_identity, resolve_systemd_install_scope, resolve_systemd_manage_scope,
+    resolve_systemd_user_bus_env, ServiceInstallOptions, SystemdScope,
 };
 use helix_server::updater::{
     current_platform_key, extract_and_install_archive, is_newer_version, verify_sha256,
@@ -30,6 +33,7 @@ fn systemd_unit_renders_user_and_system_modes() {
         static_dir: None,
         auto_update: true,
         system_wide: false,
+        ..Default::default()
     };
 
     let unit = render_systemd_unit(&opts);
@@ -38,11 +42,85 @@ fn systemd_unit_renders_user_and_system_modes() {
     assert!(unit.contains("\"/opt/helix server/helix-server\""));
     assert!(unit.contains("--auto-update"));
     assert!(unit.contains("WantedBy=default.target"));
+    assert!(!unit.contains("User="));
 
     let mut sys_opts = opts.clone();
     sys_opts.system_wide = true;
+    sys_opts.run_as_user = Some("helix".to_string());
+    sys_opts.run_as_home = Some(PathBuf::from("/home/helix"));
     let sys_unit = render_systemd_unit(&sys_opts);
     assert!(sys_unit.contains("WantedBy=multi-user.target"));
+    assert!(sys_unit.contains("User=helix\n"));
+    assert!(sys_unit.contains("Environment=HOME=/home/helix\n"));
+}
+
+#[test]
+fn systemd_scope_and_identity_helpers_work() {
+    assert_eq!(
+        parse_effective_uid_from_proc_status("Name:\thelix-server\nUid:\t1000\t0\t0\t0\n"),
+        Some(0)
+    );
+    assert_eq!(
+        parse_effective_uid_from_proc_status("Name:\thelix-server\nUid:\t1000\t1000\t1000\t1000\n"),
+        Some(1000)
+    );
+    assert_eq!(parse_effective_uid_from_proc_status("Name:\thelix-server\n"), None);
+
+    let passwd = "root:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n";
+    assert_eq!(parse_passwd_home(passwd, "ubuntu"), Some(PathBuf::from("/home/ubuntu")));
+    assert_eq!(parse_passwd_home(passwd, "root"), Some(PathBuf::from("/root")));
+    assert_eq!(parse_passwd_home(passwd, "missing"), None);
+
+    assert_eq!(resolve_systemd_install_scope(false, false), SystemdScope::User);
+    assert_eq!(resolve_systemd_install_scope(true, false), SystemdScope::System);
+    assert_eq!(resolve_systemd_install_scope(false, true), SystemdScope::System);
+
+    assert_eq!(
+        resolve_systemd_manage_scope(false, false, false, true, true),
+        SystemdScope::System
+    );
+    assert_eq!(
+        resolve_systemd_manage_scope(false, false, true, true, false),
+        SystemdScope::System
+    );
+    assert_eq!(
+        resolve_systemd_manage_scope(false, false, true, true, true),
+        SystemdScope::User
+    );
+
+    assert!(is_systemd_user_bus_error("Failed to connect to bus: No medium found"));
+    assert!(!is_systemd_user_bus_error("Unit helix-server.service not found."));
+
+    let env = resolve_systemd_user_bus_env(1000, None, None, true);
+    assert_eq!(
+        env,
+        vec![
+            ("XDG_RUNTIME_DIR", "/run/user/1000".to_string()),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus".to_string()),
+        ]
+    );
+    assert!(resolve_systemd_user_bus_env(0, None, None, true).is_empty());
+    assert!(resolve_systemd_user_bus_env(1000, None, None, false).is_empty());
+
+    let (user, home) = resolve_system_service_identity(
+        None,
+        Some("ubuntu"),
+        std::path::Path::new("/home/ubuntu/.local/share/helix-server/app/helix-server"),
+        Some(std::path::Path::new("/root")),
+        Some(passwd),
+    );
+    assert_eq!(user.as_deref(), Some("ubuntu"));
+    assert_eq!(home, Some(PathBuf::from("/home/ubuntu")));
+
+    let (root_user, root_home) = resolve_system_service_identity(
+        Some("root"),
+        Some("ubuntu"),
+        std::path::Path::new("/usr/local/bin/helix-server"),
+        Some(std::path::Path::new("/root")),
+        Some(passwd),
+    );
+    assert_eq!(root_user, None);
+    assert_eq!(root_home, Some(PathBuf::from("/root")));
 }
 
 #[test]
@@ -55,6 +133,7 @@ fn launchd_plist_renders_keepalive_and_logs() {
         static_dir: None,
         auto_update: true,
         system_wide: false,
+        ..Default::default()
     };
 
     let plist = render_launchd_plist(&opts, &PathBuf::from("/Users/test/Library/Logs"));
@@ -76,6 +155,7 @@ fn windows_task_xml_renders_logon_trigger_and_args() {
         static_dir: None,
         auto_update: true,
         system_wide: false,
+        ..Default::default()
     };
 
     let xml = render_windows_task_xml(&opts);
