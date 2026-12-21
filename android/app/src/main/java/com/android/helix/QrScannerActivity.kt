@@ -1,4 +1,4 @@
-package com.justim.helix
+package com.android.helix
 
 import android.Manifest
 import android.content.Intent
@@ -25,7 +25,7 @@ import java.util.concurrent.Executors
 
 class QrScannerActivity : AppCompatActivity() {
     companion object {
-        const val EXTRA_RESULT_RAW = "com.justim.helix.QR_RESULT_RAW"
+        const val EXTRA_RESULT_RAW = "com.android.helix.QR_RESULT_RAW"
         private const val TAG = "HelixQrScanner"
     }
 

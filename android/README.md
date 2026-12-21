@@ -67,7 +67,7 @@ Once paired, additional servers can be added or removed under **Settings → Bac
 
 ```
 android/
-  app/src/main/java/com/justim/helix/
+  app/src/main/java/com/android/helix/
     MainActivity.kt          WebView host, insets, back handling, deep links, permissions
     HelixWebView pieces       WebViewClient / WebChromeClient are inner classes in MainActivity
     HelixAssetHandler.kt     Serves assets/www via WebViewAssetLoader

@@ -1,4 +1,4 @@
-package com.justim.helix
+package com.android.helix
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

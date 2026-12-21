@@ -1,4 +1,4 @@
-package com.justim.helix
+package com.android.helix
 
 import android.content.ContentValues
 import android.content.Context

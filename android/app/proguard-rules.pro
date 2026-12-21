@@ -3,4 +3,4 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class com.justim.helix.HelixBridge { *; }
+-keep class com.android.helix.HelixBridge { *; }

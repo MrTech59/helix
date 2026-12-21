@@ -1,4 +1,4 @@
-package com.justim.helix
+package com.android.helix
 
 object ThemeColorParser {
     private val HEX = Regex("^#([0-9a-fA-F]{6})$")

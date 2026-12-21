@@ -1,4 +1,4 @@
-package com.justim.helix
+package com.android.helix
 
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy

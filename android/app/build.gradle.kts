@@ -28,11 +28,11 @@ fun versionCodeFor(version: String): Int {
 }
 
 android {
-    namespace = "com.justim.helix"
+    namespace = "com.android.helix"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.justim.helix"
+        applicationId = "com.android.helix"
         minSdk = 29
         targetSdk = 35
         versionName = helixVersion
