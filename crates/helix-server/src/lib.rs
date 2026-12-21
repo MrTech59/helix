@@ -2161,6 +2161,15 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "update_project_default_worktree" => {
+            let res = service::update_project_default_worktree(
+                db,
+                str_arg(args, "projectId")?,
+                opt_bool_arg(args, "defaultUseWorktree")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "update_session_mcp_servers" => {
             let res = service::update_session_mcp_servers(
                 db,

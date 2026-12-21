@@ -28,6 +28,7 @@ export interface Project {
   default_config_options: string;
   permission_policy: PermissionPolicy;
   secrets_access_mode?: SecretsAccessMode | null;
+  default_use_worktree?: boolean | null;
   memory_provider?: string | null;
   memory_bank_id?: string | null;
   enabled_mcp_server_ids?: string;

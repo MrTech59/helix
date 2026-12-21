@@ -909,6 +909,16 @@ export default function SessionView({
   const [projectGitBranches, setProjectGitBranches] =
     useState<ProjectGitBranches | null>(null);
   const [loadingProjectBranches, setLoadingProjectBranches] = useState(false);
+  const [projectDefaultUseWorktree, setProjectDefaultUseWorktree] = useState<
+    boolean | null
+  >(null);
+  const [projectInfoLoadedForId, setProjectInfoLoadedForId] = useState<
+    string | null
+  >(null);
+  const [projectBranchesLoadedForId, setProjectBranchesLoadedForId] = useState<
+    string | null
+  >(null);
+  const hasManualWorktreeChoiceRef = useRef(false);
   const [pendingWorktree, setPendingWorktree] = useState(false);
   const [switchingProject, setSwitchingProject] = useState(false);
   const [switchingBranch, setSwitchingBranch] = useState(false);
@@ -2509,6 +2519,7 @@ export default function SessionView({
 
   useEffect(() => {
     setHasManuallyChangedAgent(false);
+    hasManualWorktreeChoiceRef.current = false;
     setPendingWorktree(false);
     setBranchSwitchError(null);
   }, [session.id]);
@@ -2519,36 +2530,55 @@ export default function SessionView({
 
   useEffect(() => {
     let cancelled = false;
+    hasManualWorktreeChoiceRef.current = false;
     setPendingWorktree(false);
     setBranchSwitchError(null);
     if (!session.project_id) {
       setProjectMcpIds(null);
       setProjectWorkingDir(null);
+      setProjectDefaultUseWorktree(null);
+      setProjectInfoLoadedForId(null);
       setProjectGitBranches(null);
+      setProjectBranchesLoadedForId(null);
       setLoadingProjectBranches(false);
       return;
     }
     const pid = session.project_id;
+    setProjectInfoLoadedForId(null);
+    setProjectBranchesLoadedForId(null);
+    setProjectGitBranches(null);
+
     getProject(pid)
       .then((proj) => {
         if (cancelled) return;
-        setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids));
-        setProjectWorkingDir(proj.working_dir || null);
+        setProjectMcpIds(parseMcpIdList(proj?.enabled_mcp_server_ids));
+        setProjectWorkingDir(proj?.working_dir || null);
+        setProjectDefaultUseWorktree(proj?.default_use_worktree ?? null);
+        setProjectInfoLoadedForId(pid);
       })
       .catch(() => {
         if (cancelled) return;
         setProjectMcpIds(null);
         setProjectWorkingDir(null);
+        const fallbackProj = projects?.find((p) => p.id === pid);
+        setProjectDefaultUseWorktree(
+          fallbackProj?.default_use_worktree ?? null,
+        );
+        setProjectInfoLoadedForId(pid);
       });
 
     if (messages.length === 0) {
       setLoadingProjectBranches(true);
       getProjectGitBranches(pid)
         .then((branches) => {
-          if (!cancelled) setProjectGitBranches(branches);
+          if (cancelled) return;
+          setProjectGitBranches(branches);
+          setProjectBranchesLoadedForId(pid);
         })
         .catch(() => {
-          if (!cancelled) setProjectGitBranches(null);
+          if (cancelled) return;
+          setProjectGitBranches(null);
+          setProjectBranchesLoadedForId(pid);
         })
         .finally(() => {
           if (!cancelled) setLoadingProjectBranches(false);
@@ -2560,11 +2590,50 @@ export default function SessionView({
     };
   }, [session.id, session.project_id, messages.length === 0]);
 
+  useEffect(() => {
+    if (
+      messages.length > 0 ||
+      !session.project_id ||
+      session.worktree_path ||
+      hasManualWorktreeChoiceRef.current
+    ) {
+      return;
+    }
+    if (
+      projectInfoLoadedForId !== session.project_id ||
+      projectBranchesLoadedForId !== session.project_id
+    ) {
+      return;
+    }
+    const hasGitRepo =
+      Boolean(projectGitBranches?.currentBranch) ||
+      (projectGitBranches?.branches?.length ?? 0) > 0;
+    if (!hasGitRepo) {
+      setPendingWorktree(false);
+      return;
+    }
+    const effectiveDefault =
+      projectDefaultUseWorktree ?? activeSettings.defaultUseWorktree;
+    setPendingWorktree(Boolean(effectiveDefault));
+  }, [
+    session.id,
+    session.project_id,
+    session.worktree_path,
+    messages.length === 0,
+    projectInfoLoadedForId,
+    projectBranchesLoadedForId,
+    projectGitBranches,
+    projectDefaultUseWorktree,
+    activeSettings.defaultUseWorktree,
+  ]);
+
   const handleSelectNewChatProject = async (nextProjectId: string | null) => {
     if (!onChangeSessionProject || switchingProject) return;
     setSwitchingProject(true);
     setBranchSwitchError(null);
     setError(null);
+    hasManualWorktreeChoiceRef.current = false;
+    setPendingWorktree(false);
     try {
       const updated = await onChangeSessionProject(nextProjectId, {
         applyDefaultAgent: !hasManuallyChangedAgent,
@@ -2574,7 +2643,6 @@ export default function SessionView({
         setDraftTitle(updated.title);
         setSelectedAgentId(updated.agent_connection_id);
       }
-      setPendingWorktree(false);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -2586,10 +2654,12 @@ export default function SessionView({
     if (!session.project_id || switchingBranch) return;
     setBranchSwitchError(null);
     if (pendingWorktree && branch === projectGitBranches?.currentBranch) {
+      hasManualWorktreeChoiceRef.current = true;
       setPendingWorktree(false);
       return;
     }
     if (branch === projectGitBranches?.currentBranch) {
+      hasManualWorktreeChoiceRef.current = true;
       return;
     }
     setSwitchingBranch(true);
@@ -2599,6 +2669,7 @@ export default function SessionView({
         branch,
       );
       setProjectGitBranches(updatedBranches);
+      hasManualWorktreeChoiceRef.current = true;
       setPendingWorktree(false);
     } catch (e) {
       setBranchSwitchError(String(e));
@@ -7741,6 +7812,7 @@ export default function SessionView({
                 onSelectBranch={handleSelectNewChatBranch}
                 onSelectWorktree={() => {
                   setBranchSwitchError(null);
+                  hasManualWorktreeChoiceRef.current = true;
                   setPendingWorktree(true);
                 }}
                 branchError={branchSwitchError}

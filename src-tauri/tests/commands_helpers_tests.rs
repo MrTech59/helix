@@ -21,6 +21,7 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         memory_bank_id: None,
         enabled_mcp_server_ids: "[]".to_string(),
         secrets_access_mode: None,
+        default_use_worktree: None,
         created_at: now,
         updated_at: now,
     }

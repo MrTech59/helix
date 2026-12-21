@@ -117,4 +117,28 @@ describe("settings persistence", () => {
       expect(loadSettings().soundAlertVolume).toBe(0.5);
     }
   });
+
+  it("defaults defaultUseWorktree to false and persists round-trip values", () => {
+    expect(DEFAULT_SETTINGS.defaultUseWorktree).toBe(false);
+    expect(loadSettings().defaultUseWorktree).toBe(false);
+
+    saveSettings({ ...DEFAULT_SETTINGS, defaultUseWorktree: true });
+    expect(loadSettings().defaultUseWorktree).toBe(true);
+
+    saveSettings({ ...DEFAULT_SETTINGS, defaultUseWorktree: false });
+    expect(loadSettings().defaultUseWorktree).toBe(false);
+  });
+
+  it("falls back to false when stored defaultUseWorktree is missing or non-boolean", () => {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({}));
+    expect(loadSettings().defaultUseWorktree).toBe(false);
+
+    for (const invalid of ["true", 1, null, {}, []]) {
+      window.localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({ defaultUseWorktree: invalid }),
+      );
+      expect(loadSettings().defaultUseWorktree).toBe(false);
+    }
+  });
 });

@@ -776,6 +776,15 @@ export default function SettingsModal({
                     onUpdateSettings({ rememberOpenSessions: v })
                   }
                 />
+                <ToggleRow
+                  id="setting-default-use-worktree"
+                  label="Use Git worktree by default for new chats"
+                  description="Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings."
+                  checked={settings.defaultUseWorktree}
+                  onChange={(v) =>
+                    onUpdateSettings({ defaultUseWorktree: v })
+                  }
+                />
                 </div>
 
                 <div className="pt-3 space-y-2 border-t border-border/60">

@@ -1220,4 +1220,60 @@ describe("SettingsModal", () => {
     });
     expect(screen.getByRole("status")).toHaveTextContent(/blocked/i);
   });
+
+  it("toggles defaultUseWorktree in the Chat tab and notes Project Settings override", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const worktreeSwitch = screen.getByRole("switch", {
+      name: "Use Git worktree by default for new chats",
+    });
+    expect(worktreeSwitch).toHaveAttribute("id", "setting-default-use-worktree");
+    expect(worktreeSwitch).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(/Project Settings/i),
+    ).toBeInTheDocument();
+
+    await user.click(worktreeSwitch);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ defaultUseWorktree: true });
+
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: true }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const checkedSwitch = screen.getByRole("switch", {
+      name: "Use Git worktree by default for new chats",
+    });
+    expect(checkedSwitch).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("button", { name: "Reset chat settings" }),
+    ).not.toBeDisabled();
+
+    await user.click(checkedSwitch);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      defaultUseWorktree: false,
+    });
+  });
 });

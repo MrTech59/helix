@@ -11170,6 +11170,22 @@ pub async fn update_project_secrets_access(
     get_project(db, project_id).await
 }
 
+pub async fn update_project_default_worktree(
+    db: &Db,
+    project_id: String,
+    default_use_worktree: Option<bool>,
+) -> Result<crate::models::Project, String> {
+    let now = chrono::Utc::now();
+    sqlx::query("UPDATE projects SET default_use_worktree = ?, updated_at = ? WHERE id = ?")
+        .bind(default_use_worktree)
+        .bind(now)
+        .bind(&project_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_project(db, project_id).await
+}
+
 pub async fn update_session_mcp_servers(
     db: &Db,
     session_id: String,

@@ -15,6 +15,7 @@ pub struct Project {
     pub memory_provider: Option<String>,
     pub memory_bank_id: Option<String>,
     pub enabled_mcp_server_ids: String,
+    pub default_use_worktree: Option<bool>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

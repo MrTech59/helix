@@ -627,6 +627,33 @@ describe("api Tauri invoke wrappers", () => {
       secretsAccessMode: null,
     });
 
+    await api.updateProjectDefaultWorktree("p1", true);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_project_default_worktree",
+      {
+        projectId: "p1",
+        defaultUseWorktree: true,
+      },
+    );
+
+    await api.updateProjectDefaultWorktree("p1", false);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_project_default_worktree",
+      {
+        projectId: "p1",
+        defaultUseWorktree: false,
+      },
+    );
+
+    await api.updateProjectDefaultWorktree("p1", null);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_project_default_worktree",
+      {
+        projectId: "p1",
+        defaultUseWorktree: null,
+      },
+    );
+
     await api.listSecretPermissionRules();
     expect(mockedInvoke).toHaveBeenCalledWith("list_secret_permission_rules");
   });

@@ -914,6 +914,12 @@ export const updateProjectSecretsAccess = (
 ): Promise<Project> =>
   invoke("update_project_secrets_access", { projectId, secretsAccessMode });
 
+export const updateProjectDefaultWorktree = (
+  projectId: string,
+  defaultUseWorktree: boolean | null,
+): Promise<Project> =>
+  invoke("update_project_default_worktree", { projectId, defaultUseWorktree });
+
 export const listSecretPermissionRules = (): Promise<PermissionRule[]> =>
   invoke("list_secret_permission_rules");
 

@@ -442,6 +442,7 @@ pub fn run() {
             commands::update_project_mcp_servers,
             commands::update_project_memory,
             commands::update_project_secrets_access,
+            commands::update_project_default_worktree,
             commands::update_session_mcp_servers,
             commands::get_quick_chat_permission_policy,
             commands::update_quick_chat_permission_policy,

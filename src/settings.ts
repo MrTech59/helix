@@ -52,6 +52,7 @@ export interface AppSettings {
   compactMessages: boolean;
   autoOpenBrowserPanel: boolean;
   rememberOpenSessions: boolean;
+  defaultUseWorktree: boolean;
   contextTransferDefault: ContextTransferDefault;
   soundAlertsEnabled: boolean;
   soundAlertOnFinish: boolean;
@@ -74,6 +75,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   compactMessages: false,
   autoOpenBrowserPanel: true,
   rememberOpenSessions: true,
+  defaultUseWorktree: false,
   contextTransferDefault: "ask",
   soundAlertsEnabled: true,
   soundAlertOnFinish: true,
@@ -129,6 +131,10 @@ export function loadSettings(): AppSettings {
         typeof parsed.rememberOpenSessions === "boolean"
           ? parsed.rememberOpenSessions
           : DEFAULT_SETTINGS.rememberOpenSessions,
+      defaultUseWorktree:
+        typeof parsed.defaultUseWorktree === "boolean"
+          ? parsed.defaultUseWorktree
+          : DEFAULT_SETTINGS.defaultUseWorktree,
       contextTransferDefault: parseContextTransferDefault(
         parsed.contextTransferDefault,
       ),

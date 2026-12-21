@@ -48,6 +48,7 @@ import {
   pickDirectory,
   probeAgentConfigOptions,
   updateProject,
+  updateProjectDefaultWorktree,
   updateProjectMcpServers,
   updateProjectMemory,
   updateProjectSecretsAccess,
@@ -245,6 +246,13 @@ export default function ProjectDetail({
   const [secretsAccessMode, setSecretsAccessMode] = useState<string>(
     project.secrets_access_mode ?? "",
   );
+  const [defaultUseWorktree, setDefaultUseWorktree] = useState<string>(
+    project.default_use_worktree === true
+      ? "true"
+      : project.default_use_worktree === false
+        ? "false"
+        : "",
+  );
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
@@ -279,6 +287,13 @@ export default function ProjectDetail({
     setMemoryProvider(project.memory_provider ?? "");
     setMemoryBankId(project.memory_bank_id ?? "");
     setSecretsAccessMode(project.secrets_access_mode ?? "");
+    setDefaultUseWorktree(
+      project.default_use_worktree === true
+        ? "true"
+        : project.default_use_worktree === false
+          ? "false"
+          : "",
+    );
     setProjectError(null);
     setShowSkillForm(false);
     setEditingSkill(null);
@@ -478,6 +493,21 @@ export default function ProjectDetail({
     setSecretsAccessMode(nextValue);
     try {
       const updated = await updateProjectSecretsAccess(project.id, mode);
+      onProjectUpdated(updated);
+    } catch (err) {
+      setProjectError(String(err));
+    }
+  };
+
+  const handleDefaultUseWorktreeChange = async (nextValue: string) => {
+    const nextOverride: boolean | null =
+      nextValue === "true" ? true : nextValue === "false" ? false : null;
+    setDefaultUseWorktree(nextValue);
+    try {
+      const updated = await updateProjectDefaultWorktree(
+        project.id,
+        nextOverride,
+      );
       onProjectUpdated(updated);
     } catch (err) {
       setProjectError(String(err));
@@ -1359,6 +1389,33 @@ export default function ProjectDetail({
                   >
                     Apply
                   </Button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 py-4">
+                <label
+                  htmlFor="project-default-use-worktree"
+                  className="block text-xs font-medium text-muted-foreground select-none"
+                >
+                  Default Git Worktree for New Chats
+                </label>
+                <p className="text-[11px] text-muted-foreground/80">
+                  Override the global default for isolating new chats in a Git worktree.
+                </p>
+                <div className="w-full sm:max-w-[280px]">
+                  <SearchableConfigSelect
+                    id="project-default-use-worktree"
+                    ariaLabel="Default Git Worktree for New Chats"
+                    optionName="Default Git Worktree"
+                    choices={[
+                      { value: "true", name: "Always use Git worktree" },
+                      { value: "false", name: "Never use Git worktree" },
+                    ]}
+                    value={defaultUseWorktree}
+                    emptyOptionLabel="Use global default"
+                    variant="form"
+                    onChange={(val) => void handleDefaultUseWorktreeChange(val)}
+                  />
                 </div>
               </div>
 

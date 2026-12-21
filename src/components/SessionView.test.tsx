@@ -7176,4 +7176,292 @@ describe("SessionView", () => {
       "[overflow-wrap:anywhere]",
     );
   });
+
+  describe("new chat default Git worktree precedence", () => {
+    const projectInherit = {
+      id: "p1",
+      name: "Project Inherit",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\repo1",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      default_use_worktree: null,
+      enabled_mcp_server_ids: "[]",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const projectAlways = {
+      ...projectInherit,
+      id: "p-always",
+      name: "Project Always",
+      default_use_worktree: true,
+    };
+    const projectNever = {
+      ...projectInherit,
+      id: "p-never",
+      name: "Project Never",
+      default_use_worktree: false,
+    };
+
+    it("pre-selects New Worktree when global default is true and project inherits, creating worktree lazily on send", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getProject).mockResolvedValue(projectInherit);
+      vi.mocked(api.getProjectGitBranches).mockResolvedValue({
+        currentBranch: "main",
+        defaultBranch: "main",
+        branches: ["main", "develop"],
+      });
+      vi.mocked(api.createSessionWorktree).mockResolvedValue({
+        ...baseSession,
+        worktree_path: "C:\\repo1\\.helix-worktrees\\helix-s1",
+        worktree_branch: "helix/s1",
+      });
+
+      render(
+        <SessionView
+          session={baseSession}
+          projects={[projectInherit]}
+          onChangeSessionProject={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: true }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const branchTrigger = await screen.findByRole("button", {
+        name: "Select git branch or worktree",
+      });
+      await waitFor(() => {
+        expect(branchTrigger).toHaveTextContent("New Worktree");
+      });
+      // Worktree creation is lazy — not called before sending
+      expect(api.createSessionWorktree).not.toHaveBeenCalled();
+
+      const input = screen.getByPlaceholderText("Type a message...");
+      await user.type(input, "Hello worktree");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.createSessionWorktree).toHaveBeenCalledWith("s1");
+      });
+    });
+
+    it("respects project override (false overrides global true, true overrides global false)", async () => {
+      vi.mocked(api.getProject).mockResolvedValue(projectNever);
+      vi.mocked(api.getProjectGitBranches).mockResolvedValue({
+        currentBranch: "main",
+        defaultBranch: "main",
+        branches: ["main"],
+      });
+
+      const { rerender } = render(
+        <SessionView
+          session={{ ...baseSession, project_id: projectNever.id }}
+          projects={[projectNever, projectAlways]}
+          onChangeSessionProject={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: true }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const branchTrigger = await screen.findByRole("button", {
+        name: "Select git branch or worktree",
+      });
+      await waitFor(() => {
+        expect(branchTrigger).toHaveTextContent("main");
+      });
+      expect(branchTrigger).not.toHaveTextContent("New Worktree");
+
+      // Now project override = true with global = false
+      vi.mocked(api.getProject).mockResolvedValue(projectAlways);
+      rerender(
+        <SessionView
+          session={{ ...baseSession, project_id: projectAlways.id }}
+          projects={[projectNever, projectAlways]}
+          onChangeSessionProject={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: false }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Select git branch or worktree" }),
+        ).toHaveTextContent("New Worktree");
+      });
+    });
+
+    it("allows manual opt-out by selecting a regular branch before sending", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getProject).mockResolvedValue(projectAlways);
+      vi.mocked(api.getProjectGitBranches).mockResolvedValue({
+        currentBranch: "main",
+        defaultBranch: "main",
+        branches: ["main", "feature/x"],
+      });
+
+      render(
+        <SessionView
+          session={{ ...baseSession, project_id: projectAlways.id }}
+          projects={[projectAlways]}
+          onChangeSessionProject={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: false }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const branchTrigger = await screen.findByRole("button", {
+        name: "Select git branch or worktree",
+      });
+      await waitFor(() => {
+        expect(branchTrigger).toHaveTextContent("New Worktree");
+      });
+
+      // Manually opt out by picking the current branch "main"
+      await user.click(branchTrigger);
+      await user.click(screen.getByRole("menuitemradio", { name: "main" }));
+
+      await waitFor(() => {
+        expect(branchTrigger).toHaveTextContent("main");
+      });
+
+      const input = screen.getByPlaceholderText("Type a message...");
+      await user.type(input, "Send on main");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalled();
+      });
+      expect(api.createSessionWorktree).not.toHaveBeenCalled();
+    });
+
+    it("re-evaluates effective default when switching projects in NewChatContextBar before sending", async () => {
+      const user = userEvent.setup();
+      const projectsList = [projectAlways, projectNever];
+      vi.mocked(api.getProject).mockImplementation(async (id) =>
+        id === projectAlways.id ? projectAlways : projectNever,
+      );
+      vi.mocked(api.getProjectGitBranches).mockImplementation(async (id) =>
+        id === projectAlways.id
+          ? { currentBranch: "main", defaultBranch: "main", branches: ["main"] }
+          : {
+              currentBranch: "develop",
+              defaultBranch: "develop",
+              branches: ["develop"],
+            },
+      );
+
+      const { rerender } = render(
+        <SessionView
+          session={{ ...baseSession, project_id: projectAlways.id }}
+          projects={projectsList}
+          onChangeSessionProject={async (nextProjectId) => {
+            const updated: Session = {
+              ...baseSession,
+              project_id: nextProjectId,
+            };
+            rerender(
+              <SessionView
+                session={updated}
+                projects={projectsList}
+                onChangeSessionProject={async (pid2) => {
+                  const updated2: Session = {
+                    ...baseSession,
+                    project_id: pid2,
+                  };
+                  rerender(
+                    <SessionView
+                      session={updated2}
+                      projects={projectsList}
+                      onChangeSessionProject={vi.fn()}
+                      settings={{
+                        ...DEFAULT_SETTINGS,
+                        defaultUseWorktree: false,
+                      }}
+                      onBack={vi.fn()}
+                    />,
+                  );
+                  return updated2;
+                }}
+                settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: false }}
+                onBack={vi.fn()}
+              />,
+            );
+            return updated;
+          }}
+          settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: false }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      // Initially on projectAlways -> New Worktree
+      const branchTrigger = await screen.findByRole("button", {
+        name: "Select git branch or worktree",
+      });
+      await waitFor(() => {
+        expect(branchTrigger).toHaveTextContent("New Worktree");
+      });
+
+      // Switch to projectNever -> develops branch, no New Worktree
+      await user.click(screen.getByRole("button", { name: "Select project" }));
+      await user.click(
+        screen.getByRole("menuitemradio", { name: "Project Never" }),
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Select git branch or worktree" }),
+        ).toHaveTextContent("develop");
+      });
+
+      // Switch back to projectAlways -> New Worktree re-enabled
+      await user.click(screen.getByRole("button", { name: "Select project" }));
+      await user.click(
+        screen.getByRole("menuitemradio", { name: "Project Always" }),
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Select git branch or worktree" }),
+        ).toHaveTextContent("New Worktree");
+      });
+    });
+
+    it("does not enable pendingWorktree or create worktree for non-git projects", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getProject).mockResolvedValue(projectAlways);
+      vi.mocked(api.getProjectGitBranches).mockRejectedValue(
+        new Error("Not a git repository"),
+      );
+
+      render(
+        <SessionView
+          session={{ ...baseSession, project_id: projectAlways.id }}
+          projects={[projectAlways]}
+          onChangeSessionProject={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: true }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.getProjectGitBranches).toHaveBeenCalledWith(
+          projectAlways.id,
+        );
+      });
+      expect(
+        screen.queryByRole("button", { name: "Select git branch or worktree" }),
+      ).not.toBeInTheDocument();
+
+      const input = screen.getByPlaceholderText("Type a message...");
+      await user.type(input, "Non-git message");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalled();
+      });
+      expect(api.createSessionWorktree).not.toHaveBeenCalled();
+    });
+  });
 });

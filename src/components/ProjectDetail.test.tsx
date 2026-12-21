@@ -37,6 +37,7 @@ vi.mock("../api", () => ({
   pickDirectory: vi.fn(),
   probeAgentConfigOptions: vi.fn(),
   updateProject: vi.fn(),
+  updateProjectDefaultWorktree: vi.fn(),
   updateProjectDevinConfig: vi.fn(),
   updateProjectMcpServers: vi.fn(),
   updateProjectMemory: vi.fn(),
@@ -502,5 +503,76 @@ describe("ProjectDetail", () => {
       expect(api.updateProjectSecretsAccess).toHaveBeenCalledWith("p1", null);
       expect(onProjectUpdated).toHaveBeenCalledWith(updatedDefault);
     });
+  });
+
+  it("supports per-project default Git worktree override using SearchableConfigSelect", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    const updatedTrue: Project = {
+      ...project,
+      default_use_worktree: true,
+    };
+    const updatedFalse: Project = {
+      ...project,
+      default_use_worktree: false,
+    };
+    const updatedNull: Project = {
+      ...project,
+      default_use_worktree: null,
+    };
+    vi.mocked(api.updateProjectDefaultWorktree)
+      .mockResolvedValueOnce(updatedTrue)
+      .mockResolvedValueOnce(updatedFalse)
+      .mockResolvedValueOnce(updatedNull);
+
+    render(
+      <ProjectDetail
+        project={{ ...project, default_use_worktree: null }}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+
+    const trigger = screen.getByRole("button", {
+      name: "Default Git Worktree for New Chats",
+    });
+    expect(trigger.tagName).toBe("BUTTON");
+    expect(trigger).toHaveTextContent("Use global default");
+
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: "Always use Git worktree" }),
+    );
+    await waitFor(() => {
+      expect(api.updateProjectDefaultWorktree).toHaveBeenCalledWith("p1", true);
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedTrue);
+    });
+    expect(trigger).toHaveTextContent("Always use Git worktree");
+
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: "Never use Git worktree" }),
+    );
+    await waitFor(() => {
+      expect(api.updateProjectDefaultWorktree).toHaveBeenCalledWith(
+        "p1",
+        false,
+      );
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedFalse);
+    });
+    expect(trigger).toHaveTextContent("Never use Git worktree");
+
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: "Use global default" }),
+    );
+    await waitFor(() => {
+      expect(api.updateProjectDefaultWorktree).toHaveBeenCalledWith("p1", null);
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedNull);
+    });
+    expect(trigger).toHaveTextContent("Use global default");
   });
 });

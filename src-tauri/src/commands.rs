@@ -968,6 +968,15 @@ pub async fn update_project_secrets_access(
 }
 
 #[tauri::command]
+pub async fn update_project_default_worktree(
+    db: State<'_, Db>,
+    project_id: String,
+    default_use_worktree: Option<bool>,
+) -> Result<helix_core::models::Project, String> {
+    service::update_project_default_worktree(&db, project_id, default_use_worktree).await
+}
+
+#[tauri::command]
 pub async fn update_session_mcp_servers(
     db: State<'_, Db>,
     session_id: String,
