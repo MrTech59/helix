@@ -141,11 +141,20 @@ describe("ProjectSidebar", () => {
     await user.click(screen.getByRole("button", { name: /Server:/i }));
     expect(onOpenBackends).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "Toggle theme" }));
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Dark mode" }));
     expect(onToggleDarkMode).toHaveBeenCalledTimes(1);
   });
 
-  it("compacts footer utility buttons so the server pill stays legible", () => {
+  it("renders the minimal bottom bar (Pull Requests + badge, Usage, More popover, Settings) and compacts footer buttons", async () => {
+    const user = userEvent.setup();
+    const onOpenPullRequests = vi.fn();
+    const onOpenMcpServers = vi.fn();
+    const onOpenMemory = vi.fn();
+    const onOpenUsageReport = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onToggleDarkMode = vi.fn();
+
     render(
       <ProjectSidebar
         projects={sampleProjects}
@@ -164,14 +173,16 @@ describe("ProjectSidebar", () => {
         onDeleteSession={vi.fn()}
         onOpenSession={vi.fn()}
         onRenameSession={vi.fn()}
-        onOpenMcpServers={vi.fn()}
-        onOpenMemory={vi.fn()}
-        onOpenUsageReport={vi.fn()}
-        onOpenSettings={vi.fn()}
+        onOpenPullRequests={onOpenPullRequests}
+        pullRequestBadgeCount={3}
+        onOpenMcpServers={onOpenMcpServers}
+        onOpenMemory={onOpenMemory}
+        onOpenUsageReport={onOpenUsageReport}
+        onOpenSettings={onOpenSettings}
         onOpenBackends={vi.fn()}
         activeBackendLabel="windows (127.0.0.1)"
-        darkMode={false}
-        onToggleDarkMode={vi.fn()}
+        darkMode={true}
+        onToggleDarkMode={onToggleDarkMode}
       />,
     );
 
@@ -181,18 +192,39 @@ describe("ProjectSidebar", () => {
     expect(serverBtn.className).toContain("h-7");
     expect(serverBtn).toHaveTextContent("windows (127.0.0.1)");
 
-    for (const name of [
-      "Toggle theme",
-      "MCP Servers",
-      "Memory",
-      "Usage Report",
-      "Settings",
-    ]) {
+    // Top-level bottom bar has only the minimal 4 icon buttons (Pull Requests, Usage Report, More, Settings)
+    for (const name of ["Pull Requests", "Usage Report", "More", "Settings"]) {
       const btn = screen.getByRole("button", { name });
       expect(btn.className).toContain("h-7");
       expect(btn.className).toContain("w-7");
       expect(btn.className).not.toContain("border");
     }
+
+    // Secondary items are tucked inside the More popover, not cluttering the bottom bar
+    expect(screen.queryByRole("button", { name: "Toggle theme" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "MCP Servers" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Memory" })).not.toBeInTheDocument();
+
+    // Pull Requests button displays the numeric review badge and opens PRs
+    expect(screen.getByTestId("pr-review-badge")).toHaveTextContent("3");
+    await user.click(screen.getByRole("button", { name: "Pull Requests" }));
+    expect(onOpenPullRequests).toHaveBeenCalledTimes(1);
+
+    // More (⋯) popover reveals Memory Explorer, MCP Servers, and Light/Dark Mode
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menu", { name: "More actions" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("menuitem", { name: "Memory Explorer" }));
+    expect(onOpenMemory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu", { name: "More actions" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "MCP Servers" }));
+    expect(onOpenMcpServers).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Light mode" }));
+    expect(onToggleDarkMode).toHaveBeenCalledTimes(1);
   });
 
   it("supports status filtering via popover with counts, rich card metadata, and Working strip", async () => {

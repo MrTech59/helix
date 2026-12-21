@@ -157,6 +157,13 @@ vi.mock("./api", () => ({
   deleteChatMacro: vi.fn(),
   listIssues: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
   listPullRequests: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
+  listAllPullRequests: vi.fn().mockResolvedValue({
+    items: [],
+    errors: [],
+    configuredCount: 0,
+    linkedProjects: [],
+    unlinkedProjects: [],
+  }),
   getIssue: vi.fn(),
   getPullRequest: vi.fn(),
   linkSessionSourceControlItem: vi.fn(),

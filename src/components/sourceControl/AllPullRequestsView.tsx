@@ -72,6 +72,7 @@ interface AllPullRequestsViewProps {
   onOpenProject?: (projectId: string) => void;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
+  onReviewCountChange?: (count: number) => void;
 }
 
 type GroupMode = "triage" | "flat" | "project" | "author" | "provider";
@@ -100,6 +101,7 @@ export default function AllPullRequestsView({
   onOpenProject,
   onOpenSettings,
   onSessionCreated,
+  onReviewCountChange,
 }: AllPullRequestsViewProps) {
   const [items, setItems] = useState<CrossProjectPullRequestItem[]>([]);
   const [errors, setErrors] = useState<CrossProjectPullRequestError[]>([]);
@@ -165,6 +167,16 @@ export default function AllPullRequestsView({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!onReviewCountChange) return;
+    if (stateFilter !== "open" && stateFilter !== "all") return;
+    if (providerFilter !== "all" || projectFilter !== "all") return;
+    const reviewCount = items.filter((item) =>
+      matchesPrQueue(item.pr, "to_review"),
+    ).length;
+    onReviewCountChange(reviewCount);
+  }, [items, stateFilter, providerFilter, projectFilter, onReviewCountChange]);
 
   // Dynamic author & label choices from loaded items
   const authorChoices = useMemo(() => {

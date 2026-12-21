@@ -18,6 +18,7 @@ import {
   Loader2,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   Pencil,
   Pin,
   Plug,
@@ -139,6 +140,7 @@ interface ProjectSidebarProps {
   onOpenUsageReport?: () => void;
   onOpenPullRequests?: () => void;
   isPullRequestsActive?: boolean;
+  pullRequestBadgeCount?: number;
   onOpenSettings?: () => void;
   activeBackendLabel: string;
   darkMode: boolean;
@@ -172,6 +174,7 @@ export default function ProjectSidebar({
   onOpenUsageReport,
   onOpenPullRequests,
   isPullRequestsActive = false,
+  pullRequestBadgeCount = 0,
   onOpenSettings,
   activeBackendLabel,
   darkMode,
@@ -217,6 +220,9 @@ export default function ProjectSidebar({
   const statusMenuRef = useRef<HTMLDivElement | null>(null);
   const statusTriggerRef = useRef<HTMLButtonElement | null>(null);
   const statusOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [viewMode, setViewMode] = useState<SidebarViewMode>(() => {
     if (typeof window === "undefined") return "grouped";
     return localStorage.getItem("helix_sidebar_view") === "recent"
@@ -322,6 +328,30 @@ export default function ProjectSidebar({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [statusMenuOpen]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(event.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreMenuOpen(false);
+        moreTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -1142,24 +1172,6 @@ export default function ProjectSidebar({
           </button>
         </div>
 
-        {onOpenPullRequests && (
-          <button
-            type="button"
-            aria-label="Pull Requests"
-            aria-current={isPullRequestsActive ? "page" : undefined}
-            onClick={onOpenPullRequests}
-            className={cn(
-              "w-full h-8 px-2.5 rounded-lg inline-flex items-center gap-2 text-xs font-medium transition-colors cursor-pointer",
-              isPullRequestsActive
-                ? "bg-primary/10 text-foreground border border-primary/25"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground border border-transparent",
-            )}
-          >
-            <GitPullRequest className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span className="truncate">Pull Requests</span>
-          </button>
-        )}
-
         {/* Row 2: Lightweight View Tabs + Status Filter Dropdown + Collapse/Expand All */}
         <div className="h-7 flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1 min-w-0">
@@ -1842,42 +1854,34 @@ export default function ProjectSidebar({
               {activeBackendLabel}
             </span>
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
-            aria-label="Toggle theme"
-            title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
-            onClick={onToggleDarkMode}
-          >
-            {darkMode ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
-          </Button>
-          {onOpenMcpServers && (
+          {onOpenPullRequests && (
             <Button
               variant="ghost"
               size="icon"
-              className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="MCP Servers"
-              title="MCP Servers"
-              onClick={onOpenMcpServers}
+              className={cn(
+                "relative h-9 w-9 md:h-7 md:w-7 shrink-0",
+                isPullRequestsActive
+                  ? "bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              aria-label="Pull Requests"
+              aria-current={isPullRequestsActive ? "page" : undefined}
+              title={
+                pullRequestBadgeCount > 0
+                  ? `Pull Requests (${pullRequestBadgeCount} needing review)`
+                  : "Pull Requests"
+              }
+              onClick={onOpenPullRequests}
             >
-              <Plug className="h-4 w-4" />
-            </Button>
-          )}
-          {onOpenMemory && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="Memory"
-              title="Memory Explorer"
-              onClick={onOpenMemory}
-            >
-              <Brain className="h-4 w-4" />
+              <GitPullRequest className="h-4 w-4" />
+              {pullRequestBadgeCount > 0 && (
+                <span
+                  data-testid="pr-review-badge"
+                  className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] font-semibold leading-none inline-flex items-center justify-center pointer-events-none"
+                >
+                  {pullRequestBadgeCount > 99 ? "99+" : pullRequestBadgeCount}
+                </span>
+              )}
             </Button>
           )}
           {onOpenUsageReport && (
@@ -1892,6 +1896,81 @@ export default function ProjectSidebar({
               <BarChart3 className="h-4 w-4" />
             </Button>
           )}
+          <div ref={moreMenuRef} className="relative shrink-0">
+            <Button
+              ref={moreTriggerRef}
+              variant="ghost"
+              size="icon"
+              className={cn(
+                "h-9 w-9 md:h-7 md:w-7 shrink-0",
+                moreMenuOpen
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              aria-label="More"
+              title="More"
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              onClick={() => setMoreMenuOpen((open) => !open)}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+            {moreMenuOpen && (
+              <div
+                role="menu"
+                aria-label="More actions"
+                className="absolute bottom-full right-0 mb-1.5 z-50 w-48 rounded-lg border border-border bg-popover p-1 shadow-xl text-popover-foreground text-xs"
+              >
+                {onOpenMemory && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenMemory();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                  >
+                    <Brain className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span>Memory Explorer</span>
+                  </button>
+                )}
+                {onOpenMcpServers && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenMcpServers();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                  >
+                    <Plug className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span>MCP Servers</span>
+                  </button>
+                )}
+                {(onOpenMemory || onOpenMcpServers) && (
+                  <div className="my-1 border-t border-border" />
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onToggleDarkMode();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                >
+                  {darkMode ? (
+                    <Sun className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span>{darkMode ? "Light mode" : "Dark mode"}</span>
+                </button>
+              </div>
+            )}
+          </div>
           {onOpenSettings && (
             <Button
               variant="ghost"

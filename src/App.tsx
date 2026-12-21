@@ -26,6 +26,7 @@ import {
   getSession,
   listActiveSessions,
   listAgentConnections,
+  listAllPullRequests,
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
@@ -110,6 +111,7 @@ import SessionTabBar, {
 import AllPullRequestsView, {
   type OpenPullRequestTabTarget,
 } from "./components/sourceControl/AllPullRequestsView";
+import { matchesPrQueue } from "./components/sourceControl/prUi";
 import PullRequestDetailView from "./components/sourceControl/PullRequestDetailView";
 import SessionView from "./components/SessionView";
 import {
@@ -215,6 +217,7 @@ function App() {
   );
   const [openSessions, setOpenSessions] = useState<Session[]>([]);
   const [openPrTabs, setOpenPrTabs] = useState<PullRequestWorkspaceTab[]>([]);
+  const [prReviewBadgeCount, setPrReviewBadgeCount] = useState<number>(0);
   const [focusedPrTabId, setFocusedPrTabId] = useState<string | null>(null);
   const detachedSessionIdsRef = useRef<Set<string>>(new Set());
   const pendingIdleCloseNativeBrowserIdsRef = useRef<Set<string>>(new Set());
@@ -2314,6 +2317,28 @@ function App() {
     visibleSessionLayoutKey,
   ]);
 
+  useEffect(() => {
+    if (projects.length === 0 || typeof listAllPullRequests !== "function") {
+      setPrReviewBadgeCount(0);
+      return;
+    }
+    let cancelled = false;
+    Promise.resolve(listAllPullRequests({ state: "open" }))
+      .then((page) => {
+        if (cancelled || !page || !Array.isArray(page.items)) return;
+        const count = page.items.filter((item) =>
+          matchesPrQueue(item.pr, "to_review"),
+        ).length;
+        setPrReviewBadgeCount(count);
+      })
+      .catch(() => {
+        // Ignore when source control is unconfigured or offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projects.length, activeBackendLabel]);
+
   const openPullRequestInboxTab = useCallback(() => {
     const inboxId = "pr:inbox";
     setOpenPrTabs((prev) =>
@@ -2648,6 +2673,7 @@ function App() {
       }}
       onOpenPullRequests={openPullRequestInboxTab}
       isPullRequestsActive={focusedPrTab?.kind === "inbox"}
+      pullRequestBadgeCount={prReviewBadgeCount}
       onOpenSettings={() => {
         closeSidebarOnMobile();
         openSettings("chat");
@@ -2892,6 +2918,7 @@ function App() {
               <AllPullRequestsView
                 projects={projects}
                 onOpenPullRequestTab={openPullRequestDetailTab}
+                onReviewCountChange={setPrReviewBadgeCount}
                 onOpenProject={(pid) => {
                   setSelectedProjectId(pid);
                   setFocusedPrTabId(null);
