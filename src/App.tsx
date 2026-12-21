@@ -47,15 +47,20 @@ import {
   getActiveBackendId,
   getActiveRemoteBackend,
   isTauriEnv,
+  listRemoteBackends,
   pairRemoteBackend,
   removeRemoteBackend,
+  setActiveBackendId,
+  syncActiveAndroidBackgroundConfig,
 } from "./backend";
 import {
+  consumeAndroidOpenSession,
   getAndroidDeviceName,
   getAndroidLastServerUrl,
   hasAndroidQrScanner,
   isAndroidApp,
   requestAndroidPairingScan,
+  subscribeAndroidOpenSession,
   subscribeAndroidPairing,
 } from "./androidBridge";
 import type {
@@ -308,6 +313,7 @@ function App() {
 
   // Web pairing state when running in a browser with no paired remote backend
   const [pairCode, setPairCode] = useState("");
+  const [pairFallbackUrl, setPairFallbackUrl] = useState("");
   const [pairServerUrl, setPairServerUrl] = useState(() => {
     if (isAndroidApp()) {
       return getAndroidLastServerUrl();
@@ -633,6 +639,47 @@ function App() {
   const openSessionRef = useRef<
     (session: Session, mode: "focus" | "tile") => void
   >(() => {});
+  const openSessionByIdRef = useRef<(sessionId: string) => void>(() => {});
+  const pendingOpenSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (isTauriEnv() || needsWebPairing) return;
+    const handleOpenSession = ({
+      sessionId,
+      backendId,
+    }: {
+      sessionId: string;
+      backendId: string;
+    }) => {
+      if (backendId && backendId !== getActiveBackendId()) {
+        const exists = listRemoteBackends().some((b) => b.id === backendId);
+        if (exists) {
+          setActiveBackendId(backendId);
+          setActiveBackendState(backendId);
+          setSelectedProjectId(null);
+          setOpenSessions([]);
+          setFocusedSessionId(null);
+          setSessionActivity({});
+          setBtwDrafts({});
+          pendingOpenSessionRef.current = sessionId;
+          return;
+        }
+      }
+      pendingOpenSessionRef.current = sessionId;
+      openSessionByIdRef.current(sessionId);
+    };
+    const unsubscribe = subscribeAndroidOpenSession(handleOpenSession);
+    const pending = consumeAndroidOpenSession();
+    if (pending) {
+      handleOpenSession(pending);
+    }
+    return unsubscribe;
+  }, [needsWebPairing]);
+
+  useEffect(() => {
+    if (isTauriEnv()) return;
+    syncActiveAndroidBackgroundConfig();
+  }, [activeBackendId, needsWebPairing]);
 
   const clearSessionCompletion = useCallback(
     (sessionIds: string | string[]) => {
@@ -1334,13 +1381,27 @@ function App() {
           }
         }
       }
-      try {
-        const agents = await listAgentConnections();
-        setAgentConnections(agents);
-      } catch {
-        setAgentConnections([]);
-      }
-    } catch (err) {
+       try {
+         const agents = await listAgentConnections();
+         setAgentConnections(agents);
+       } catch {
+         setAgentConnections([]);
+       }
+       const pendingOpenSession = pendingOpenSessionRef.current;
+       if (pendingOpenSession) {
+         pendingOpenSessionRef.current = null;
+         const pendingSession =
+           Object.values(projectSessionMap)
+             .flat()
+             .find((s) => s.id === pendingOpenSession) ??
+           standaloneList.find((s) => s.id === pendingOpenSession);
+         if (pendingSession) {
+           openSessionRef.current(pendingSession, isMobile ? "focus" : "tile");
+         } else {
+           openSessionByIdRef.current(pendingOpenSession);
+         }
+       }
+     } catch (err) {
       console.error("Failed to load projects:", err);
       setProjects([]);
     }
@@ -1374,12 +1435,21 @@ function App() {
     }
     setIsPairing(true);
     try {
-      await pairRemoteBackend(
-        serverUrl || window.location.origin,
-        pairCode,
-        pairDeviceName,
-      );
+      const baseUrl = serverUrl || window.location.origin;
+      const fallbackUrl = pairFallbackUrl.trim();
+      if (fallbackUrl) {
+        await pairRemoteBackend(
+          baseUrl,
+          pairCode,
+          pairDeviceName,
+          undefined,
+          fallbackUrl,
+        );
+      } else {
+        await pairRemoteBackend(baseUrl, pairCode, pairDeviceName);
+      }
       setPairCode("");
+      setPairFallbackUrl("");
       setActiveBackendState(getActiveBackendId());
     } catch (err) {
       setPairError(err instanceof Error ? err.message : String(err));
@@ -1828,20 +1898,36 @@ function App() {
           }));
         }
       }
-      if (!found) {
-        const standalone = await listStandaloneSessions();
-        found = standalone.find((s) => s.id === sessionId);
-        if (found) {
-          setStandaloneSessions(standalone);
-        }
-      }
-      if (found) {
-        openSession(found, isMobile ? "focus" : "tile");
-      }
-    } catch {
-      // Ignore transient fetch errors
-    }
-  };
+       if (!found) {
+         const fetched = await getSession(sessionId).catch(() => null);
+         if (fetched) {
+           found = fetched;
+           if (fetched.project_id) {
+             void refreshProjectSessions(fetched.project_id);
+           } else {
+             setStandaloneSessions((prev) =>
+               prev.some((s) => s.id === fetched.id) ? prev : [fetched, ...prev],
+             );
+           }
+         }
+       }
+       if (!found) {
+         const standalone = await listStandaloneSessions();
+         found = standalone.find((s) => s.id === sessionId);
+         if (found) {
+           setStandaloneSessions(standalone);
+         }
+       }
+       if (found) {
+         openSession(found, isMobile ? "focus" : "tile");
+       }
+     } catch {
+       // Ignore transient fetch errors
+     }
+   };
+   openSessionByIdRef.current = (sessionId: string) => {
+     void handleOpenSessionById(sessionId);
+   };
 
   const detachSessionToWindow = (session: Session) => {
     markQuickChatActive(session.id);
@@ -2538,6 +2624,24 @@ function App() {
                   <code>http://box.tailnet.ts.net:7878</code>.{" "}
                   <code>https://</code> requires Tailscale Serve or a trusted
                   certificate.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Fallback URL (optional)
+                </label>
+                <Input
+                  className="font-mono"
+                  placeholder="Fallback URL (e.g. https://helix.tail721264.ts.net)"
+                  value={pairFallbackUrl}
+                  onChange={(e) => setPairFallbackUrl(e.target.value)}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  inputMode="url"
+                />
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Helix automatically falls back to this address if the server
+                  URL is unreachable.
                 </p>
               </div>
               <div>

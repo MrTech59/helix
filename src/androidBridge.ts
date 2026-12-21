@@ -20,6 +20,20 @@ export interface AndroidServerProbeResult {
   message?: string;
 }
 
+export interface AndroidBackgroundConfig {
+  backendId: string;
+  url: string;
+  fallbackUrl?: string;
+  token: string;
+  deviceId: string;
+  deviceName?: string;
+}
+
+export interface AndroidOpenSessionResult {
+  sessionId: string;
+  backendId: string;
+}
+
 export interface HelixAndroidBridge {
   getDeviceName?: () => string;
   getAppVersion?: () => string;
@@ -46,11 +60,14 @@ export interface HelixAndroidBridge {
   openDownloads?: () => void;
   setTheme?: (dark: boolean, color: string) => void;
   probeServer?: (url: string) => string;
+  configureBackgroundEvents?: (configJson: string) => void;
+  consumeOpenSession?: () => string;
 }
 
 export const ANDROID_PAIRING_EVENT = "helix-android-pairing";
 export const ANDROID_NOTIFICATION_PERMISSION_EVENT =
   "helix-android-notification-permission";
+export const ANDROID_OPEN_SESSION_EVENT = "helix-android-open-session";
 
 declare global {
   interface Window {
@@ -161,6 +178,85 @@ export function probeAndroidServer(url: string): AndroidServerProbeResult | null
   } catch {
     return null;
   }
+}
+
+export function syncAndroidBackgroundConfig(
+  config: AndroidBackgroundConfig | null,
+): void {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.configureBackgroundEvents !== "function") return;
+  const payload = config
+    ? { ...config, enabled: true }
+    : {
+        enabled: false,
+        backendId: "",
+        url: "",
+        fallbackUrl: "",
+        token: "",
+        deviceId: "",
+        deviceName: "",
+      };
+  try {
+    bridge.configureBackgroundEvents(JSON.stringify(payload));
+  } catch {
+    // Background alerting is best-effort on older bridge builds.
+  }
+}
+
+export function consumeAndroidOpenSession(): AndroidOpenSessionResult | null {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.consumeOpenSession !== "function") return null;
+  try {
+    return parseAndroidOpenSessionRaw(bridge.consumeOpenSession());
+  } catch {
+    return null;
+  }
+}
+
+export function parseAndroidOpenSessionRaw(
+  raw: unknown,
+): AndroidOpenSessionResult | null {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object") return null;
+    const sessionId =
+      "sessionId" in parsed && typeof parsed.sessionId === "string"
+        ? parsed.sessionId.trim()
+        : "";
+    if (!sessionId) return null;
+    const backendId =
+      "backendId" in parsed && typeof parsed.backendId === "string"
+        ? parsed.backendId.trim()
+        : "";
+    return { sessionId, backendId };
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAndroidOpenSession(
+  handler: (result: AndroidOpenSessionResult) => void,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const listener = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
+    const detail: unknown = event.detail;
+    if (!detail || typeof detail !== "object") return;
+    const sessionId =
+      "sessionId" in detail && typeof detail.sessionId === "string"
+        ? detail.sessionId.trim()
+        : "";
+    if (!sessionId) return;
+    const backendId =
+      "backendId" in detail && typeof detail.backendId === "string"
+        ? detail.backendId.trim()
+        : "";
+    handler({ sessionId, backendId });
+  };
+  window.addEventListener(ANDROID_OPEN_SESSION_EVENT, listener);
+  return () => window.removeEventListener(ANDROID_OPEN_SESSION_EVENT, listener);
 }
 
 export function subscribeAndroidPairing(

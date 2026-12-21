@@ -4,6 +4,7 @@ import {
   backendInvoke,
   backendListen,
   extractPairingParams,
+  fetchRemoteBackend,
   formatVersionBadge,
   getActiveRemoteBackend,
   getDeviceId,
@@ -11,7 +12,10 @@ import {
   normalizeServerUrl,
   pairRemoteBackend,
   refreshRemoteBackendInfo,
+  remoteBackendUrls,
   removeRemoteBackend,
+  testRemoteBackendUrls,
+  updateRemoteBackendUrls,
 } from "./backend";
 
 describe("backend transport & device pairing", () => {
@@ -474,6 +478,287 @@ describe("backend transport & device pairing", () => {
 
     window.removeEventListener("helix-remote-auth-expired", listener);
     removeRemoteBackend(backend.id);
+  });
+
+  it("stores a normalized fallback URL when pairing", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          token: "tok-dual",
+          os: "linux",
+          version: "0.1.80",
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          token: "tok-dual-2",
+          os: "linux",
+          version: "0.1.80",
+        }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const paired = await pairRemoteBackend(
+      "192.168.3.182:7878/",
+      "ABCD-1234",
+      "Pixel",
+      "Helix Box",
+      "https://helix.tail721264.ts.net/",
+    );
+
+    expect(paired.url).toBe("http://192.168.3.182:7878");
+    expect(paired.fallbackUrl).toBe("https://helix.tail721264.ts.net");
+    expect(remoteBackendUrls(paired)).toEqual([
+      "http://192.168.3.182:7878",
+      "https://helix.tail721264.ts.net",
+    ]);
+
+    const deduped = await pairRemoteBackend(
+      "http://192.168.3.182:7878",
+      "ABCD-1234",
+      "Pixel",
+    );
+    expect(deduped.fallbackUrl).toBeUndefined();
+    expect(listRemoteBackends()).toHaveLength(1);
+    removeRemoteBackend(deduped.id);
+  });
+
+  it("automatically fails over RPC requests to the fallback URL and persists it", async () => {
+    const configureBackgroundEvents = vi.fn();
+    window.HelixAndroid = { configureBackgroundEvents };
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-failover",
+        os: "linux",
+        version: "0.1.80",
+      }),
+    });
+    const paired = await pairRemoteBackend(
+      "http://192.168.3.182:7878",
+      "ABCD-1234",
+      "Pixel",
+      "Box",
+      "https://helix.tail721264.ts.net",
+    );
+
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify([{ id: "proj-1" }]),
+    });
+
+    const projects = await backendInvoke<Array<{ id: string }>>("list_projects");
+    expect(projects).toEqual([{ id: "proj-1" }]);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "https://helix.tail721264.ts.net/api/rpc/list_projects",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    const stored = listRemoteBackends()[0];
+    expect(stored.url).toBe("https://helix.tail721264.ts.net");
+    expect(stored.fallbackUrl).toBe("http://192.168.3.182:7878");
+    expect(getActiveRemoteBackend()?.url).toBe(
+      "https://helix.tail721264.ts.net",
+    );
+    const latestConfig = JSON.parse(
+      configureBackgroundEvents.mock.calls[
+        configureBackgroundEvents.mock.calls.length - 1
+      ]?.[0] as string,
+    );
+    expect(latestConfig.url).toBe("https://helix.tail721264.ts.net");
+    expect(latestConfig.fallbackUrl).toBe("http://192.168.3.182:7878");
+
+    removeRemoteBackend(paired.id);
+    delete window.HelixAndroid;
+  });
+
+  it("tests both URLs in parallel and selects the reachable one", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-probe",
+        os: "linux",
+        version: "0.1.80",
+      }),
+    });
+    const paired = await pairRemoteBackend(
+      "http://192.168.3.182:7878",
+      "ABCD-1234",
+      "Pixel",
+      "Box",
+      "https://helix.tail721264.ts.net",
+    );
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("http://192.168.3.182")) {
+        throw new TypeError("Failed to fetch");
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "ok", os: "linux", version: "0.1.80" }),
+      };
+    });
+
+    const summary = await testRemoteBackendUrls(paired);
+    expect(summary.selectedUrl).toBe("https://helix.tail721264.ts.net");
+    expect(summary.results).toHaveLength(2);
+    expect(summary.results[0]).toMatchObject({
+      url: "http://192.168.3.182:7878",
+      ok: false,
+    });
+    expect(summary.results[1]).toMatchObject({
+      url: "https://helix.tail721264.ts.net",
+      ok: true,
+      status: 200,
+    });
+
+    removeRemoteBackend(paired.id);
+  });
+
+  it("refreshes metadata using the reachable fallback and preserves both URLs", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-refresh",
+        os: "linux",
+        version: "0.1.0",
+      }),
+    });
+    const paired = await pairRemoteBackend(
+      "http://192.168.3.182:7878",
+      "ABCD-1234",
+      "Pixel",
+      "Box",
+      "https://helix.tail721264.ts.net",
+    );
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("http://192.168.3.182")) {
+        throw new Error("offline");
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          os: "linux",
+          version: "0.2.0",
+        }),
+      };
+    });
+
+    const refreshed = await refreshRemoteBackendInfo(paired);
+    expect(refreshed?.url).toBe("https://helix.tail721264.ts.net");
+    expect(refreshed?.fallbackUrl).toBe("http://192.168.3.182:7878");
+    expect(refreshed?.version).toBe("0.2.0");
+    const stored = listRemoteBackends()[0];
+    expect(stored.url).toBe("https://helix.tail721264.ts.net");
+    expect(stored.fallbackUrl).toBe("http://192.168.3.182:7878");
+
+    removeRemoteBackend(paired.id);
+  });
+
+  it("manually updates, swaps, and validates primary/fallback URLs", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          token: "tok-edit",
+          os: "linux",
+          version: "0.1.80",
+        }),
+      }),
+    );
+    const paired = await pairRemoteBackend(
+      "http://192.168.3.182:7878",
+      "ABCD-1234",
+      "Pixel",
+      "Box",
+    );
+
+    const updated = updateRemoteBackendUrls(
+      paired.id,
+      "https://helix.tail721264.ts.net/",
+      "192.168.3.182:7878/",
+    );
+    expect(updated.url).toBe("https://helix.tail721264.ts.net");
+    expect(updated.fallbackUrl).toBe("http://192.168.3.182:7878");
+
+    const swapped = updateRemoteBackendUrls(
+      paired.id,
+      updated.fallbackUrl!,
+      updated.url,
+    );
+    expect(swapped.url).toBe("http://192.168.3.182:7878");
+    expect(swapped.fallbackUrl).toBe("https://helix.tail721264.ts.net");
+
+    const single = updateRemoteBackendUrls(
+      paired.id,
+      "http://192.168.3.182:7878",
+      "http://192.168.3.182:7878",
+    );
+    expect(single.fallbackUrl).toBeUndefined();
+
+    expect(() =>
+      updateRemoteBackendUrls(paired.id, "ftp://host:7878"),
+    ).toThrow(/Unsupported server URL protocol/);
+    expect(() => updateRemoteBackendUrls(paired.id, "")).toThrow(
+      /Enter the Helix server URL/,
+    );
+
+    removeRemoteBackend(paired.id);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ token: "tok-fetch", os: "linux" }),
+      }),
+    );
+    const another = await pairRemoteBackend(
+      "http://192.168.3.182:7878",
+      "ABCD-1234",
+      "Pixel",
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 503,
+      text: async () => "",
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => "[]",
+    });
+    updateRemoteBackendUrls(
+      another.id,
+      "http://192.168.3.182:7878",
+      "https://helix.tail721264.ts.net",
+    );
+    const resp = await fetchRemoteBackend(
+      another,
+      (base) => `${base}/api/test`,
+    );
+    expect(resp.status).toBe(200);
+    expect(listRemoteBackends()[0].url).toBe(
+      "https://helix.tail721264.ts.net",
+    );
+    removeRemoteBackend(another.id);
   });
 
   it("formats version badges and refreshes remote backend version from /api/health", async () => {

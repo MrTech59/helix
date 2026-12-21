@@ -49,6 +49,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
     private var pendingPairingTarget: PairingTarget? = null
     private var pendingNotificationId: String? = null
+    private var pendingOpenSessionId: String? = null
+    private var pendingOpenBackendId: String? = null
     private var bridgeScript: String? = null
     private var backInFlight = false
 
@@ -86,6 +88,18 @@ class MainActivity : AppCompatActivity() {
         loadInitialContent(intent, savedInstanceState == null)
     }
 
+    override fun onStart() {
+        super.onStart()
+        HelixEventService.appForeground = true
+        notifications.cancelSessionNotifications()
+        HelixEventService.startIfConfigured(this)
+    }
+
+    override fun onStop() {
+        HelixEventService.appForeground = false
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -96,6 +110,22 @@ class MainActivity : AppCompatActivity() {
                 webView.loadUrl(PairingUri.buildAppUrl(target))
             } else {
                 dispatchPairing(target)
+            }
+            return
+        }
+        val openSessionId = intent.getStringExtra(HelixNotifications.EXTRA_SESSION_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (openSessionId != null) {
+            val backendId = intent.getStringExtra(HelixNotifications.EXTRA_BACKEND_ID)
+                ?.trim()
+                .orEmpty()
+            val currentUrl = webView.url
+            if (currentUrl != null && HelixAssets.isAppAssetUrl(currentUrl)) {
+                dispatchOpenSession(openSessionId, backendId)
+            } else {
+                pendingOpenSessionId = openSessionId
+                pendingOpenBackendId = backendId
             }
             return
         }
@@ -217,6 +247,15 @@ class MainActivity : AppCompatActivity() {
         intent?.getStringExtra(HelixNotifications.EXTRA_NOTIFICATION_ID)?.let { id ->
             pendingNotificationId = id
         }
+        intent?.getStringExtra(HelixNotifications.EXTRA_SESSION_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { sessionId ->
+                pendingOpenSessionId = sessionId
+                pendingOpenBackendId = intent.getStringExtra(HelixNotifications.EXTRA_BACKEND_ID)
+                    ?.trim()
+                    .orEmpty()
+            }
         webView.loadUrl(HelixAssets.BASE_URL)
     }
 
@@ -261,6 +300,8 @@ class MainActivity : AppCompatActivity() {
                 pendingNotificationId = null
                 dispatchNotificationClick(id)
             }
+            // Pending notification session ids are consumed by the web app through
+            // HelixAndroid.consumeOpenSession() once its listener is installed.
         }
 
         override fun onReceivedError(
@@ -379,6 +420,28 @@ class MainActivity : AppCompatActivity() {
             val js = "window.dispatchEvent(new CustomEvent('helix-android-pairing',{detail:{url:${
                 JSONObject.quote(target.serverUrl ?: "")
             },code:${JSONObject.quote(target.code)}}}))"
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    @Synchronized
+    fun consumePendingOpenSession(): String {
+        val sessionId = pendingOpenSessionId?.trim().orEmpty()
+        if (sessionId.isEmpty()) return ""
+        val backendId = pendingOpenBackendId.orEmpty()
+        pendingOpenSessionId = null
+        pendingOpenBackendId = null
+        return JSONObject()
+            .put("sessionId", sessionId)
+            .put("backendId", backendId)
+            .toString()
+    }
+
+    private fun dispatchOpenSession(sessionId: String, backendId: String) {
+        runOnUiThread {
+            val js = "window.dispatchEvent(new CustomEvent('helix-android-open-session',{detail:{sessionId:${
+                JSONObject.quote(sessionId)
+            },backendId:${JSONObject.quote(backendId)}}}))"
             webView.evaluateJavascript(js, null)
         }
     }

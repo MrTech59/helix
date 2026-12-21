@@ -766,6 +766,12 @@ describe("App", () => {
         screen.getByPlaceholderText("http://192.168.1.10:7878"),
         "http://10.0.0.8:7878",
       );
+      await user.type(
+        screen.getByPlaceholderText(
+          "Fallback URL (e.g. https://helix.tail721264.ts.net)",
+        ),
+        "https://helix.tail721264.ts.net",
+      );
       await user.type(screen.getByPlaceholderText("XXXX-XXXX"), "ABCD-1234");
       await user.click(
         screen.getByRole("button", { name: "Pair This Device" }),
@@ -775,6 +781,8 @@ describe("App", () => {
           "http://10.0.0.8:7878",
           "ABCD-1234",
           "Android Device",
+          undefined,
+          "https://helix.tail721264.ts.net",
         );
       });
     } finally {
@@ -805,6 +813,85 @@ describe("App", () => {
         screen.getByDisplayValue("http://192.168.1.50:7878"),
       ).toBeInTheDocument();
     } finally {
+      delete window.HelixAndroid;
+    }
+  });
+
+  it("syncs background alerts config and opens the session from an Android notification", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("remote-1");
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue({
+      id: "remote-1",
+      name: "Box",
+      url: "http://192.168.3.182:7878",
+      fallbackUrl: "https://helix.tail721264.ts.net",
+      token: "tok-1",
+    });
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Box",
+          url: "http://192.168.3.182:7878",
+          fallbackUrl: "https://helix.tail721264.ts.net",
+          token: "tok-1",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+    const configureBackgroundEvents = vi.fn();
+    const consumeOpenSession = vi.fn(() =>
+      JSON.stringify({ sessionId: "sess-notify", backendId: "remote-1" }),
+    );
+    window.HelixAndroid = {
+      configureBackgroundEvents,
+      consumeOpenSession,
+      getDeviceName: () => "Pixel",
+      getNotificationPermission: () => "granted",
+    };
+    vi.mocked(api.getSession).mockResolvedValue({
+      id: "sess-notify",
+      project_id: null,
+      title: "Notification Session",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(configureBackgroundEvents).toHaveBeenCalled();
+      });
+      const payload = JSON.parse(
+        configureBackgroundEvents.mock.calls[
+          configureBackgroundEvents.mock.calls.length - 1
+        ]?.[0] as string,
+      );
+      expect(payload).toMatchObject({
+        enabled: true,
+        backendId: "remote-1",
+        url: "http://192.168.3.182:7878",
+        fallbackUrl: "https://helix.tail721264.ts.net",
+        token: "tok-1",
+      });
+      expect(payload.deviceId).toBeTruthy();
+
+      await waitFor(() => {
+        expect(consumeOpenSession).toHaveBeenCalled();
+        expect(api.getSession).toHaveBeenCalledWith("sess-notify");
+      });
+      expect(
+        await screen.findByRole("heading", {
+          level: 2,
+          name: "Notification Session",
+        }),
+      ).toBeInTheDocument();
+    } finally {
+      localStorage.removeItem("helix_remote_backends");
+      localStorage.removeItem("helix_active_backend");
       delete window.HelixAndroid;
     }
   });

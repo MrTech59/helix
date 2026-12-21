@@ -4,8 +4,10 @@ import {
   Check,
   Copy,
   Laptop,
+  Pencil,
   Plus,
   QrCode,
+  RefreshCw,
   Server,
   Settings2,
   Smartphone,
@@ -25,9 +27,12 @@ import {
   removeRemoteBackend,
   revokeRemoteDevice,
   setActiveBackendId,
+  testRemoteBackendUrls,
+  updateRemoteBackendUrls,
   type PairedDeviceInfo,
   type PairingCodeResponse,
   type RemoteBackend,
+  type RemoteBackendProbeResult,
 } from "../backend";
 import { getAppVersion } from "../updater";
 import {
@@ -84,8 +89,20 @@ export default function BackendSwitcherPanel({
       : getAndroidDeviceName("Mobile / Web Browser"),
   );
   const [serverName, setServerName] = useState("");
+  const [fallbackUrl, setFallbackUrl] = useState("");
   const [modalError, setModalError] = useState<string | null>(null);
   const [isPairing, setIsPairing] = useState(false);
+  const [testingRemoteId, setTestingRemoteId] = useState<string | null>(null);
+
+  // Edit server URLs modal state
+  const [editingRemote, setEditingRemote] = useState<RemoteBackend | null>(null);
+  const [editPrimaryUrl, setEditPrimaryUrl] = useState("");
+  const [editFallbackUrl, setEditFallbackUrl] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editTesting, setEditTesting] = useState(false);
+  const [editProbeResults, setEditProbeResults] = useState<
+    RemoteBackendProbeResult[] | null
+  >(null);
 
   // Main panel error
   const [error, setError] = useState<string | null>(null);
@@ -118,15 +135,24 @@ export default function BackendSwitcherPanel({
   const closeAddModal = useCallback(() => {
     setCode("");
     setServerName("");
+    setFallbackUrl("");
     setModalError(null);
     setIsAddModalOpen(false);
   }, []);
+
+  const closeEditModal = () => {
+    setEditingRemote(null);
+    setEditError(null);
+    setEditProbeResults(null);
+    setEditTesting(false);
+  };
 
   const hasSubModal =
     isAddModalOpen ||
     isEmbeddedConfigOpen ||
     pairingInfo !== null ||
-    embeddedPairing !== null;
+    embeddedPairing !== null ||
+    editingRemote !== null;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -139,6 +165,10 @@ export default function BackendSwitcherPanel({
         e.preventDefault();
         e.stopPropagation();
         setIsEmbeddedConfigOpen(false);
+      } else if (editingRemote) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeEditModal();
       } else if (pairingInfo) {
         e.preventDefault();
         e.stopPropagation();
@@ -156,6 +186,7 @@ export default function BackendSwitcherPanel({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
     closeAddModal,
+    editingRemote,
     embeddedPairing,
     isAddModalOpen,
     isEmbeddedConfigOpen,
@@ -211,7 +242,9 @@ export default function BackendSwitcherPanel({
           (updated, i) =>
             updated !== null &&
             (updated.version !== current[i].version ||
-              updated.os !== current[i].os),
+              updated.os !== current[i].os ||
+              updated.url !== current[i].url ||
+              updated.fallbackUrl !== current[i].fallbackUrl),
         );
         if (anyChanged) {
           setRemotes(listRemoteBackends());
@@ -266,7 +299,12 @@ export default function BackendSwitcherPanel({
     }
     setIsPairing(true);
     try {
-      await pairRemoteBackend(url, code, deviceName, serverName);
+      const fallback = fallbackUrl.trim();
+      if (fallback) {
+        await pairRemoteBackend(url, code, deviceName, serverName, fallback);
+      } else {
+        await pairRemoteBackend(url, code, deviceName, serverName);
+      }
       closeAddModal();
       refresh();
       onBackendChanged();
@@ -275,6 +313,94 @@ export default function BackendSwitcherPanel({
     } finally {
       setIsPairing(false);
     }
+  };
+
+  const handleTestRemote = async (remote: RemoteBackend) => {
+    setError(null);
+    setTestingRemoteId(remote.id);
+    try {
+      const summary = await testRemoteBackendUrls(remote);
+      const selected = summary.selectedUrl;
+      if (!selected) {
+        const details = summary.results
+          .map((r) => `${r.url}: ${r.error ?? "unreachable"}`)
+          .join("; ");
+        setError(
+          `No reachable address for ${remote.name}${details ? ` (${details})` : ""}.`,
+        );
+        return;
+      }
+      if (selected !== remote.url) {
+        const updated = updateRemoteBackendUrls(
+          remote.id,
+          selected,
+          remote.url,
+        );
+        refresh();
+        if (getActiveBackendId() === updated.id) {
+          onBackendChanged();
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTestingRemoteId(null);
+    }
+  };
+
+  const openEditRemote = (remote: RemoteBackend) => {
+    setEditingRemote(remote);
+    setEditPrimaryUrl(remote.url);
+    setEditFallbackUrl(remote.fallbackUrl ?? "");
+    setEditError(null);
+    setEditProbeResults(null);
+  };
+
+  const handleSaveEditedUrls = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRemote) return;
+    setEditError(null);
+    try {
+      const updated = updateRemoteBackendUrls(
+        editingRemote.id,
+        editPrimaryUrl,
+        editFallbackUrl,
+      );
+      closeEditModal();
+      refresh();
+      if (getActiveBackendId() === updated.id) {
+        onBackendChanged();
+      }
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTestEditedUrls = async () => {
+    setEditError(null);
+    setEditTesting(true);
+    setEditProbeResults(null);
+    try {
+      const summary = await testRemoteBackendUrls({
+        url: editPrimaryUrl,
+        fallbackUrl: editFallbackUrl || undefined,
+      });
+      setEditProbeResults(summary.results);
+      if (!summary.selectedUrl) {
+        setEditError("Neither address is reachable.");
+      }
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEditTesting(false);
+    }
+  };
+
+  const handleSwapEditedUrls = () => {
+    const primary = editPrimaryUrl;
+    setEditPrimaryUrl(editFallbackUrl);
+    setEditFallbackUrl(primary);
+    setEditProbeResults(null);
   };
 
   const handleGenerateCode = async () => {
@@ -462,6 +588,18 @@ export default function BackendSwitcherPanel({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-muted-foreground">
+                  Fallback URL (optional)
+                </label>
+                <Input
+                  className="font-mono text-xs"
+                  placeholder="Fallback URL (e.g. https://helix.tailnet.ts.net)"
+                  value={fallbackUrl}
+                  onChange={(e) => setFallbackUrl(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
                   Pairing code
                 </label>
                 <Input
@@ -526,6 +664,140 @@ export default function BackendSwitcherPanel({
               </Button>
               <Button type="submit" size="sm" disabled={isPairing}>
                 {isPairing ? "Pairing…" : "Pair & Connect"}
+              </Button>
+            </div>
+          </form>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const editRemoteModal = editingRemote
+    ? createPortal(
+        <div
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit server addresses"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeEditModal();
+          }}
+        >
+          <form
+            onSubmit={handleSaveEditedUrls}
+            className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-border bg-card/60">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                  <Server className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Edit Server Addresses
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Helix automatically falls back between these URLs when one
+                    is unreachable.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close edit server modal"
+                onClick={closeEditModal}
+                className="h-8 w-8 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {editError && (
+                <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30">
+                  {editError}
+                </div>
+              )}
+              <div className="text-xs text-muted-foreground font-medium truncate">
+                {editingRemote.name}
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Primary URL
+                </label>
+                <Input
+                  autoFocus
+                  className="font-mono text-xs"
+                  placeholder="Primary URL"
+                  value={editPrimaryUrl}
+                  onChange={(e) => setEditPrimaryUrl(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Backup URL (optional)
+                </label>
+                <Input
+                  className="font-mono text-xs"
+                  placeholder="Backup URL (optional)"
+                  value={editFallbackUrl}
+                  onChange={(e) => setEditFallbackUrl(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSwapEditedUrls}
+                  disabled={!editFallbackUrl.trim()}
+                >
+                  Swap primary / backup
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleTestEditedUrls()}
+                  disabled={editTesting}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${editTesting ? "animate-spin" : ""}`}
+                  />
+                  {editTesting ? "Testing…" : "Test connection"}
+                </Button>
+              </div>
+              {editProbeResults && (
+                <div className="space-y-1 text-[11px] rounded-md border border-border bg-card/40 p-2">
+                  {editProbeResults.map((result) => (
+                    <div key={result.url} className="flex items-start gap-2">
+                      <span
+                        className={
+                          result.ok ? "text-emerald-500" : "text-destructive"
+                        }
+                      >
+                        {result.ok ? "OK" : "FAIL"}
+                      </span>
+                      <span className="font-mono break-all">{result.url}</span>
+                      <span className="text-muted-foreground shrink-0 ml-auto">
+                        {result.ok
+                          ? `${result.latencyMs ?? 0} ms`
+                          : (result.error ?? "unreachable")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-border bg-card/40">
+              <Button type="button" variant="ghost" size="sm" onClick={closeEditModal}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm">
+                Save addresses
               </Button>
             </div>
           </form>
@@ -958,9 +1230,69 @@ export default function BackendSwitcherPanel({
                       <div className="text-xs text-muted-foreground font-mono truncate">
                         {r.url}
                       </div>
+                      {r.fallbackUrl && (
+                        <div
+                          className="text-[11px] text-muted-foreground/80 font-mono truncate"
+                          title={`Backup URL: ${r.fallbackUrl}`}
+                        >
+                          Backup: {r.fallbackUrl}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
+                    {r.fallbackUrl && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        aria-label={`Use backup URL for ${r.name}`}
+                        title="Switch to backup URL"
+                        onClick={() => {
+                          try {
+                            const updated = updateRemoteBackendUrls(
+                              r.id,
+                              r.fallbackUrl!,
+                              r.url,
+                            );
+                            refresh();
+                            if (getActiveBackendId() === updated.id) {
+                              onBackendChanged();
+                            }
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : String(err));
+                          }
+                        }}
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        Use backup
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Test connection for ${r.name}`}
+                      title={`Test connection for ${r.name}`}
+                      disabled={testingRemoteId === r.id}
+                      onClick={() => void handleTestRemote(r)}
+                      className="h-7 w-7 text-muted-foreground"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${testingRemoteId === r.id ? "animate-spin" : ""}`}
+                      />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Edit addresses for ${r.name}`}
+                      title={`Edit addresses for ${r.name}`}
+                      onClick={() => openEditRemote(r)}
+                      className="h-7 w-7 text-muted-foreground"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
                     <Button
                       type="button"
                       size="sm"
@@ -1240,8 +1572,9 @@ export default function BackendSwitcherPanel({
           )}
         </div>
       </div>
-      {addServerModal}
-      {embeddedConfigModal}
+        {addServerModal}
+        {editRemoteModal}
+        {embeddedConfigModal}
       {activePairingModal}
     </div>
   );

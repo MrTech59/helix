@@ -3,19 +3,24 @@ import { invoke } from "@tauri-apps/api/core";
 import * as api from "./api";
 import {
   ANDROID_NOTIFICATION_PERMISSION_EVENT,
+  ANDROID_OPEN_SESSION_EVENT,
   ANDROID_PAIRING_EVENT,
+  consumeAndroidOpenSession,
   getAndroidBridge,
   getAndroidDeviceName,
   getAndroidLastServerUrl,
   hasAndroidQrScanner,
   isAndroidApp,
+  parseAndroidOpenSessionRaw,
   parseAndroidProbeResult,
   parseAndroidSaveResult,
   probeAndroidServer,
   rememberAndroidServerUrl,
   requestAndroidPairingScan,
   subscribeAndroidNotificationPermission,
+  subscribeAndroidOpenSession,
   subscribeAndroidPairing,
+  syncAndroidBackgroundConfig,
 } from "./androidBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -213,6 +218,96 @@ describe("android bridge helpers", () => {
       },
     };
     expect(probeAndroidServer("http://100.64.0.10:7878")).toBeNull();
+  });
+
+  it("syncs the active backend config for native background alerts", () => {
+    expect(() => syncAndroidBackgroundConfig(null)).not.toThrow();
+
+    const configureBackgroundEvents = vi.fn();
+    window.HelixAndroid = { configureBackgroundEvents };
+
+    syncAndroidBackgroundConfig({
+      backendId: "remote-1",
+      url: "http://192.168.3.182:7878",
+      fallbackUrl: "https://helix.tail721264.ts.net",
+      token: "tok-1",
+      deviceId: "device-1",
+    });
+    expect(
+      JSON.parse(
+        configureBackgroundEvents.mock.calls[
+          configureBackgroundEvents.mock.calls.length - 1
+        ]?.[0] as string,
+      ),
+    ).toEqual({
+      enabled: true,
+      backendId: "remote-1",
+      url: "http://192.168.3.182:7878",
+      fallbackUrl: "https://helix.tail721264.ts.net",
+      token: "tok-1",
+      deviceId: "device-1",
+    });
+
+    syncAndroidBackgroundConfig(null);
+    const cleared = JSON.parse(
+      configureBackgroundEvents.mock.calls[
+        configureBackgroundEvents.mock.calls.length - 1
+      ]?.[0] as string,
+    );
+    expect(cleared.enabled).toBe(false);
+    expect(cleared.url).toBe("");
+    expect(cleared.token).toBe("");
+  });
+
+  it("delivers Android open-session events with valid session ids", () => {
+    const handler = vi.fn();
+    const unsubscribe = subscribeAndroidOpenSession(handler);
+
+    window.dispatchEvent(
+      new CustomEvent(ANDROID_OPEN_SESSION_EVENT, {
+        detail: { sessionId: "sess-1", backendId: "remote-1" },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent(ANDROID_OPEN_SESSION_EVENT, {
+        detail: { sessionId: "  ", backendId: "remote-1" },
+      }),
+    );
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      backendId: "remote-1",
+    });
+
+    unsubscribe();
+    window.dispatchEvent(
+      new CustomEvent(ANDROID_OPEN_SESSION_EVENT, {
+        detail: { sessionId: "sess-2", backendId: "" },
+      }),
+    );
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    expect(parseAndroidOpenSessionRaw("")).toBeNull();
+    expect(parseAndroidOpenSessionRaw("not-json")).toBeNull();
+    expect(parseAndroidOpenSessionRaw('{"sessionId":"  "}')).toBeNull();
+    expect(
+      parseAndroidOpenSessionRaw(
+        JSON.stringify({ sessionId: "sess-3", backendId: "remote-2" }),
+      ),
+    ).toEqual({ sessionId: "sess-3", backendId: "remote-2" });
+
+    window.HelixAndroid = {
+      consumeOpenSession: () =>
+        JSON.stringify({ sessionId: "sess-4", backendId: "remote-1" }),
+    };
+    expect(consumeAndroidOpenSession()).toEqual({
+      sessionId: "sess-4",
+      backendId: "remote-1",
+    });
+    window.HelixAndroid = {
+      consumeOpenSession: () => "",
+    };
+    expect(consumeAndroidOpenSession()).toBeNull();
   });
 
   it("routes file-open actions through the Android bridge instead of Tauri IPC", async () => {

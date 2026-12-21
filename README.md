@@ -100,7 +100,7 @@ curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --deskt
 ```
 
 ### Android App
-The native Android client lives in [`android/`](android/) (Android 10+, API 29+). It bundles the Helix mobile UI inside a hardened WebView and adds QR-code pairing, native session notifications, MediaStore downloads, document uploads, deep links, and system back/inset handling. It connects to a running `helix-server` from the desktop app or headless install.
+The native Android client lives in [`android/`](android/) (Android 10+, API 29+). It bundles the Helix mobile UI inside a hardened WebView and adds QR-code pairing, a foreground background-notification service with Allow/Deny/Open actions and session deep links, primary/backup server URLs with automatic failover, MediaStore downloads, document uploads, deep links, and system back/inset handling. It connects to a running `helix-server` from the desktop app or headless install.
 
 ```bash
 npm ci

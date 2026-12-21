@@ -270,6 +270,36 @@ describe("desktopNotifications", () => {
     expect(cancelNotification).toHaveBeenCalledWith(notificationId);
   });
 
+  it("skips web-view notifications while Android is backgrounded", () => {
+    const showNotification = vi.fn();
+    window.HelixAndroid = {
+      getNotificationPermission: vi.fn(() => "granted"),
+      requestNotificationPermission: vi.fn(),
+      showNotification,
+    };
+    const originalState = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    try {
+      expect(showSessionNotification({ title: "Done" })).toBeNull();
+      expect(showNotification).not.toHaveBeenCalled();
+    } finally {
+      if (originalState) {
+        Object.defineProperty(document, "visibilityState", originalState);
+      } else {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "visible",
+        });
+      }
+    }
+  });
+
   it("does not post Android notifications when permission is denied", () => {
     const showNotification = vi.fn();
     window.HelixAndroid = {

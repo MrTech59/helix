@@ -24,6 +24,7 @@ vi.mock("../backend", async (importOriginal) => {
     generateRemotePairingCode: vi.fn(),
     revokeRemoteDevice: vi.fn(),
     refreshRemoteBackendInfo: vi.fn(),
+    testRemoteBackendUrls: vi.fn(),
   };
 });
 
@@ -35,6 +36,10 @@ describe("BackendSwitcherPanel", () => {
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     vi.mocked(backend.listRemoteDevices).mockResolvedValue([]);
     vi.mocked(backend.refreshRemoteBackendInfo).mockResolvedValue(null);
+    vi.mocked(backend.testRemoteBackendUrls).mockResolvedValue({
+      results: [],
+      selectedUrl: null,
+    });
     vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
       enabled: false,
       running: false,
@@ -92,6 +97,189 @@ describe("BackendSwitcherPanel", () => {
       );
     });
     expect(onBackendChanged).toHaveBeenCalled();
+  });
+
+  it("pairs a remote server with an optional fallback URL", async () => {
+    const user = userEvent.setup();
+    const onBackendChanged = vi.fn();
+    vi.mocked(backend.pairRemoteBackend).mockResolvedValue({
+      id: "remote-1",
+      name: "Helix Box",
+      url: "http://127.0.0.1:7878",
+      fallbackUrl: "https://helix.tail721264.ts.net",
+      token: "tok",
+      os: "linux",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={onBackendChanged}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Add Server/i }));
+    await user.type(
+      screen.getByPlaceholderText("Pairing code (e.g. ABCD-1234)"),
+      "ABCD-1234",
+    );
+    await user.type(
+      screen.getByPlaceholderText(
+        "Fallback URL (e.g. https://helix.tailnet.ts.net)",
+      ),
+      "https://helix.tail721264.ts.net/",
+    );
+    await user.click(screen.getByRole("button", { name: "Pair & Connect" }));
+
+    await waitFor(() => {
+      expect(backend.pairRemoteBackend).toHaveBeenCalledWith(
+        "http://127.0.0.1:7878",
+        "ABCD-1234",
+        "Helix Desktop",
+        "",
+        "https://helix.tail721264.ts.net/",
+      );
+    });
+    expect(onBackendChanged).toHaveBeenCalled();
+  });
+
+  it("edits primary and backup addresses in the dedicated modal", async () => {
+    const user = userEvent.setup();
+    const onBackendChanged = vi.fn();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-edit",
+          name: "Box",
+          url: "http://192.168.3.182:7878",
+          fallbackUrl: "https://helix.tail721264.ts.net",
+          token: "tok",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-edit");
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={onBackendChanged}
+      />,
+    );
+
+    expect(
+      screen.getByText("Backup: https://helix.tail721264.ts.net"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Edit addresses for Box" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Edit server addresses" }),
+    ).toBeInTheDocument();
+    const backupInput = screen.getByPlaceholderText("Backup URL (optional)");
+    await user.clear(backupInput);
+    await user.type(backupInput, "https://backup.example.ts.net");
+    await user.click(screen.getByRole("button", { name: "Save addresses" }));
+
+    await waitFor(() => {
+      expect(
+        backend.getActiveRemoteBackend()?.fallbackUrl,
+      ).toBe("https://backup.example.ts.net");
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Edit server addresses" }),
+    ).not.toBeInTheDocument();
+    expect(onBackendChanged).toHaveBeenCalled();
+  });
+
+  it("tests addresses and switches to the reachable backup URL", async () => {
+    const user = userEvent.setup();
+    const onBackendChanged = vi.fn();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-failover",
+          name: "Box",
+          url: "http://192.168.3.182:7878",
+          fallbackUrl: "https://helix.tail721264.ts.net",
+          token: "tok",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-failover");
+    vi.mocked(backend.testRemoteBackendUrls).mockResolvedValue({
+      results: [
+        { url: "http://192.168.3.182:7878", ok: false, error: "offline" },
+        {
+          url: "https://helix.tail721264.ts.net",
+          ok: true,
+          status: 200,
+          latencyMs: 42,
+        },
+      ],
+      selectedUrl: "https://helix.tail721264.ts.net",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={onBackendChanged}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Test connection for Box" }),
+    );
+
+    await waitFor(() => {
+      const stored = backend.getActiveRemoteBackend();
+      expect(stored?.url).toBe("https://helix.tail721264.ts.net");
+      expect(stored?.fallbackUrl).toBe("http://192.168.3.182:7878");
+    });
+    expect(backend.testRemoteBackendUrls).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "http://192.168.3.182:7878",
+        fallbackUrl: "https://helix.tail721264.ts.net",
+      }),
+    );
+    expect(onBackendChanged).toHaveBeenCalled();
+  });
+
+  it("manually switches to the backup URL", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-manual",
+          name: "Box",
+          url: "http://192.168.3.182:7878",
+          fallbackUrl: "https://helix.tail721264.ts.net",
+          token: "tok",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-manual");
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Use backup URL for Box" }),
+    );
+
+    expect(backend.getActiveRemoteBackend()?.url).toBe(
+      "https://helix.tail721264.ts.net",
+    );
+    expect(backend.getActiveRemoteBackend()?.fallbackUrl).toBe(
+      "http://192.168.3.182:7878",
+    );
   });
 
   it("fills the Android add-server form from QR scans and remembers the last server URL", async () => {

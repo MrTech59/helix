@@ -202,6 +202,14 @@ export function showSessionNotification(
     if (getAndroidPermissionState() !== "granted") {
       return null;
     }
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      // The native background event service owns alerts while the app is
+      // backgrounded, avoiding duplicate notifications.
+      return null;
+    }
     const id = `helix-android-${Date.now()}-${androidNotificationSequence++}`;
     installAndroidNotificationClickListener();
     androidPendingNotifications.set(id, { onClick: options.onClick });

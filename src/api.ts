@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   backendInvoke as invoke,
+  fetchRemoteBackend,
   getActiveRemoteBackend,
   getDeviceId,
   isLocalBackend,
@@ -316,7 +317,6 @@ export const uploadAttachmentFile = async (
 
   const remote = getActiveRemoteBackend();
   if (remote) {
-    const baseUrl = normalizeServerUrl(remote.url);
     const form = new FormData();
     form.append("file", file, name);
     form.append("kind", kind);
@@ -325,14 +325,19 @@ export const uploadAttachmentFile = async (
     if (sessionId) {
       form.append("sessionId", sessionId);
     }
-    const resp = await fetch(`${baseUrl}/api/attachments`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${remote.token}`,
-        "X-Helix-Device-Id": getDeviceId(),
+    const resp = await fetchRemoteBackend(
+      remote,
+      (baseUrl) => `${baseUrl}/api/attachments`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${remote.token}`,
+          "X-Helix-Device-Id": getDeviceId(),
+        },
+        body: form,
       },
-      body: form,
-    });
+      60_000,
+    );
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       throw new Error(errText || `Attachment upload failed (${resp.status})`);
@@ -389,10 +394,11 @@ export const fetchRemoteAttachmentBlob = async (
 ): Promise<Blob | null> => {
   const remote = getActiveRemoteBackend();
   if (!remote) return null;
-  const baseUrl = normalizeServerUrl(remote.url);
   const params = new URLSearchParams({ variant });
-  const resp = await fetch(
-    `${baseUrl}/api/attachments/${encodeURIComponent(attachmentId)}?${params.toString()}`,
+  const resp = await fetchRemoteBackend(
+    remote,
+    (baseUrl) =>
+      `${baseUrl}/api/attachments/${encodeURIComponent(attachmentId)}?${params.toString()}`,
     {
       method: "GET",
       headers: {
@@ -400,6 +406,7 @@ export const fetchRemoteAttachmentBlob = async (
         "X-Helix-Device-Id": getDeviceId(),
       },
     },
+    60_000,
   );
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");

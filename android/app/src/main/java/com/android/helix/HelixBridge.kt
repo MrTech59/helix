@@ -65,6 +65,26 @@ class HelixBridge(
     }
 
     @JavascriptInterface
+    fun consumeOpenSession(): String = activity.consumePendingOpenSession()
+
+    @JavascriptInterface
+    fun configureBackgroundEvents(configJson: String?) {
+        try {
+            val config = HelixBackgroundConfig.fromJson(configJson)
+            if (config == null) {
+                HelixBackgroundConfig.clear(activity)
+                HelixEventService.stop(activity)
+                HelixNotifications(activity.applicationContext).cancelSessionNotifications()
+                return
+            }
+            HelixBackgroundConfig.save(activity, config)
+            HelixEventService.start(activity)
+        } catch (_: Throwable) {
+            // Background alerting is best-effort; never crash the WebView bridge.
+        }
+    }
+
+    @JavascriptInterface
     fun saveBase64File(fileName: String, mimeType: String, base64Data: String): String {
         return try {
             val bytes = HelixFiles.decodeBase64(base64Data)

@@ -4,15 +4,30 @@ import { beginIpcTrace } from "./utils/perfMonitor";
 import {
   probeAndroidServer,
   rememberAndroidServerUrl,
+  syncAndroidBackgroundConfig,
 } from "./androidBridge";
 
 export interface RemoteBackend {
   id: string;
   name: string;
   url: string;
+  fallbackUrl?: string;
   token: string;
   os?: string;
   version?: string;
+}
+
+export interface RemoteBackendProbeResult {
+  url: string;
+  ok: boolean;
+  status?: number;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface RemoteBackendProbeSummary {
+  results: RemoteBackendProbeResult[];
+  selectedUrl: string | null;
 }
 
 export interface PairedDeviceInfo {
@@ -88,6 +103,22 @@ export function getActiveBackendId(): string {
 export function setActiveBackendId(id: string) {
   localStorage.setItem(ACTIVE_BACKEND_KEY, id);
   closeWs();
+  syncActiveAndroidBackgroundConfig();
+}
+
+export function syncActiveAndroidBackgroundConfig(): void {
+  const active = getActiveRemoteBackend();
+  syncAndroidBackgroundConfig(
+    active
+      ? {
+          backendId: active.id,
+          url: active.url,
+          fallbackUrl: active.fallbackUrl ?? "",
+          token: active.token,
+          deviceId: getDeviceId(),
+        }
+      : null,
+  );
 }
 
 export function getActiveRemoteBackend(): RemoteBackend | null {
@@ -105,6 +136,8 @@ export function removeRemoteBackend(id: string) {
   saveRemoteBackends(next);
   if (getActiveBackendId() === id) {
     setActiveBackendId(isTauriEnv() ? "local" : next[0]?.id ?? "");
+  } else {
+    syncActiveAndroidBackgroundConfig();
   }
 }
 
@@ -123,6 +156,236 @@ export function normalizeServerUrl(url: string): string {
     // Fall through so callers surface the invalid URL.
   }
   return withScheme.replace(/\/+$/, "");
+}
+
+function normalizeOptionalServerUrl(url: string | null | undefined): string | undefined {
+  const normalized = normalizeServerUrl(url ?? "");
+  return normalized || undefined;
+}
+
+export function remoteBackendUrls(
+  backend: Pick<RemoteBackend, "url" | "fallbackUrl">,
+): string[] {
+  const urls: string[] = [];
+  for (const candidate of [backend.url, backend.fallbackUrl]) {
+    const normalized = normalizeOptionalServerUrl(candidate);
+    if (normalized && !urls.includes(normalized)) {
+      urls.push(normalized);
+    }
+  }
+  return urls;
+}
+
+export function updateRemoteBackendUrls(
+  backendId: string,
+  primaryUrl: string,
+  fallbackUrl?: string | null,
+): RemoteBackend {
+  const stored = listRemoteBackends();
+  const idx = stored.findIndex((b) => b.id === backendId);
+  if (idx < 0) {
+    throw new Error("Remote server not found.");
+  }
+  const primary = normalizeServerUrl(primaryUrl);
+  parseServerUrl(primary, primaryUrl);
+  let fallback = normalizeOptionalServerUrl(fallbackUrl);
+  if (fallback) {
+    parseServerUrl(fallback, fallbackUrl ?? "");
+    if (fallback === primary) fallback = undefined;
+  }
+  const updated: RemoteBackend = { ...stored[idx], url: primary };
+  if (fallback) {
+    updated.fallbackUrl = fallback;
+  } else {
+    delete updated.fallbackUrl;
+  }
+  stored[idx] = updated;
+  saveRemoteBackends(stored);
+  if (getActiveBackendId() === updated.id) {
+    syncActiveAndroidBackgroundConfig();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("helix-backend-url-changed", {
+          detail: { backendId: updated.id, url: updated.url },
+        }),
+      );
+    }
+  }
+  return updated;
+}
+
+function saveUpdatedRemoteBackend(updated: RemoteBackend): void {
+  const stored = listRemoteBackends();
+  const idx = stored.findIndex((b) => b.id === updated.id);
+  if (idx < 0) return;
+  stored[idx] = updated;
+  saveRemoteBackends(stored);
+  if (getActiveBackendId() === updated.id) {
+    syncActiveAndroidBackgroundConfig();
+  }
+}
+
+function switchRemoteBackendToUrl(
+  backend: RemoteBackend,
+  targetUrl: string,
+): RemoteBackend | null {
+  const normalizedTarget = normalizeOptionalServerUrl(targetUrl);
+  if (!normalizedTarget) return null;
+  const stored = listRemoteBackends();
+  const idx = stored.findIndex((b) => b.id === backend.id);
+  const current = idx >= 0 ? stored[idx] : backend;
+  const currentPrimary = normalizeOptionalServerUrl(current.url) ?? "";
+  if (normalizedTarget === currentPrimary) return current;
+  const existingFallback = normalizeOptionalServerUrl(current.fallbackUrl);
+  let nextFallback: string | undefined;
+  if (existingFallback && existingFallback !== normalizedTarget) {
+    nextFallback = existingFallback;
+  } else if (currentPrimary && currentPrimary !== normalizedTarget) {
+    nextFallback = currentPrimary;
+  }
+  const updated: RemoteBackend = { ...current, url: normalizedTarget };
+  if (nextFallback) {
+    updated.fallbackUrl = nextFallback;
+  } else {
+    delete updated.fallbackUrl;
+  }
+  if (idx >= 0) {
+    stored[idx] = updated;
+    saveRemoteBackends(stored);
+  } else {
+    saveRemoteBackends([...stored, updated]);
+  }
+  if (getActiveBackendId() === updated.id) {
+    syncActiveAndroidBackgroundConfig();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("helix-backend-url-changed", {
+          detail: { backendId: updated.id, url: updated.url },
+        }),
+      );
+    }
+  }
+  return updated;
+}
+
+interface RemoteHealthProbe {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  error?: string;
+  info?: { os?: string; version?: string };
+}
+
+async function probeRemoteHealth(url: string, timeoutMs = 4000): Promise<RemoteHealthProbe> {
+  const started = Date.now();
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : undefined;
+  try {
+    const resp = await fetch(`${url}/api/health`, {
+      signal: controller?.signal,
+    });
+    const latencyMs = Date.now() - started;
+    if (!resp.ok) {
+      return { ok: false, status: resp.status, latencyMs, error: `HTTP ${resp.status}` };
+    }
+    const data = (await resp.json().catch(() => null)) as {
+      os?: unknown;
+      version?: unknown;
+    } | null;
+    if (!data || typeof data !== "object") {
+      return { ok: false, status: resp.status, latencyMs, error: "Invalid health response" };
+    }
+    const info: { os?: string; version?: string } = {};
+    if (typeof data.os === "string" && data.os.trim()) info.os = data.os.trim();
+    if (typeof data.version === "string" && data.version.trim()) {
+      info.version = data.version.trim();
+    }
+    return { ok: true, status: resp.status, latencyMs, info };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: controller?.signal.aborted
+        ? "Timed out"
+        : err instanceof Error
+          ? err.message
+          : String(err),
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function testRemoteBackendUrls(
+  backend: Pick<RemoteBackend, "url" | "fallbackUrl">,
+): Promise<RemoteBackendProbeSummary> {
+  const urls = remoteBackendUrls(backend);
+  const results = await Promise.all(
+    urls.map(async (url): Promise<RemoteBackendProbeResult> => {
+      const probe = await probeRemoteHealth(url);
+      return {
+        url,
+        ok: probe.ok,
+        ...(probe.status !== undefined ? { status: probe.status } : {}),
+        latencyMs: probe.latencyMs,
+        ...(probe.error ? { error: probe.error } : {}),
+      };
+    }),
+  );
+  return {
+    results,
+    selectedUrl: results.find((r) => r.ok)?.url ?? null,
+  };
+}
+
+export async function fetchRemoteBackend(
+  backend: RemoteBackend,
+  buildUrl: (baseUrl: string) => string,
+  init?: RequestInit | ((baseUrl: string) => RequestInit),
+  timeoutMs = 12_000,
+): Promise<Response> {
+  const latest =
+    listRemoteBackends().find((b) => b.id === backend.id) ?? backend;
+  const candidates = remoteBackendUrls(latest);
+  if (candidates.length === 0) candidates.push(normalizeServerUrl(latest.url));
+  let lastError: unknown = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const baseUrl = candidates[i];
+    const requestInit = typeof init === "function" ? init(baseUrl) : init;
+    const controller =
+      typeof AbortController !== "undefined" && timeoutMs > 0
+        ? new AbortController()
+        : null;
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+    try {
+      const resp = await fetch(
+        buildUrl(baseUrl),
+        controller ? { ...requestInit, signal: controller.signal } : requestInit,
+      );
+      if (
+        i < candidates.length - 1 &&
+        (resp.status === 502 || resp.status === 503 || resp.status === 504)
+      ) {
+        continue;
+      }
+      if (i > 0 || baseUrl !== normalizeServerUrl(latest.url)) {
+        switchRemoteBackendToUrl(latest, baseUrl);
+      }
+      return resp;
+    } catch (err) {
+      lastError = controller?.signal.aborted
+        ? new Error(`Timed out reaching ${baseUrl}`)
+        : err;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+  throw lastError ?? new Error(`Could not reach ${latest.url}`);
 }
 
 function parseServerUrl(baseUrl: string, rawUrl: string): URL {
@@ -198,9 +461,15 @@ export async function pairRemoteBackend(
   code: string,
   deviceName: string,
   backendName?: string,
+  fallbackUrl?: string,
 ): Promise<RemoteBackend> {
   const baseUrl = normalizeServerUrl(url);
   const parsedUrl = parseServerUrl(baseUrl, url);
+  let normalizedFallback = normalizeOptionalServerUrl(fallbackUrl);
+  if (normalizedFallback) {
+    parseServerUrl(normalizedFallback, fallbackUrl ?? "");
+    if (normalizedFallback === baseUrl) normalizedFallback = undefined;
+  }
   const deviceId = getDeviceId();
   const controller =
     typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -235,13 +504,18 @@ export async function pairRemoteBackend(
     throw new Error(data.error || `Pairing failed (${resp.status})`);
   }
 
-  const backends = listRemoteBackends().filter((b) => b.url !== baseUrl);
+  const backends = listRemoteBackends().filter(
+    (b) =>
+      b.url !== baseUrl &&
+      normalizeOptionalServerUrl(b.fallbackUrl) !== baseUrl,
+  );
   const entry: RemoteBackend = {
     id: `remote-${Date.now()}`,
     name:
       backendName?.trim() ||
       `${data.os ?? "remote"} (${new URL(baseUrl).hostname})`,
     url: baseUrl,
+    ...(normalizedFallback ? { fallbackUrl: normalizedFallback } : {}),
     token: data.token,
     os: data.os,
     version: data.version,
@@ -262,65 +536,43 @@ export function formatVersionBadge(version?: string | null): string | null {
 export async function refreshRemoteBackendInfo(
   backend: RemoteBackend,
 ): Promise<RemoteBackend | null> {
-  const controller =
-    typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timeoutId = controller
-    ? setTimeout(() => controller.abort(), 4000)
-    : null;
-  try {
-    const resp = await fetch(`${backend.url}/api/health`, {
-      signal: controller?.signal,
-    });
-    if (!resp.ok) return null;
-    const data = (await resp.json().catch(() => null)) as {
-      os?: unknown;
-      version?: unknown;
-    } | null;
-    if (!data || typeof data !== "object") return null;
-
-    const nextOs =
-      typeof data.os === "string" && data.os.trim()
-        ? data.os.trim()
-        : backend.os;
-    const nextVersion =
-      typeof data.version === "string" && data.version.trim()
-        ? data.version.trim()
-        : backend.version;
-
-    const updated: RemoteBackend = {
-      ...backend,
-      ...(nextOs ? { os: nextOs } : {}),
-      ...(nextVersion ? { version: nextVersion } : {}),
-    };
-
-    if (updated.os !== backend.os || updated.version !== backend.version) {
-      const stored = listRemoteBackends();
-      const idx = stored.findIndex((b) => b.id === backend.id);
-      if (idx >= 0) {
-        stored[idx] = {
-          ...stored[idx],
-          os: updated.os,
-          version: updated.version,
-        };
-        saveRemoteBackends(stored);
-      }
+  const candidates = remoteBackendUrls(backend);
+  for (const candidate of candidates) {
+    const probe = await probeRemoteHealth(candidate);
+    if (!probe.ok) continue;
+    const latest =
+      listRemoteBackends().find((b) => b.id === backend.id) ?? backend;
+    let updated: RemoteBackend =
+      candidate !== normalizeServerUrl(latest.url)
+        ? switchRemoteBackendToUrl(latest, candidate) ?? latest
+        : latest;
+    const nextOs = probe.info?.os ?? updated.os;
+    const nextVersion = probe.info?.version ?? updated.version;
+    if (nextOs !== updated.os || nextVersion !== updated.version) {
+      updated = {
+        ...updated,
+        ...(nextOs ? { os: nextOs } : {}),
+        ...(nextVersion ? { version: nextVersion } : {}),
+      };
+      saveUpdatedRemoteBackend(updated);
     }
     return updated;
-  } catch {
-    return null;
-  } finally {
-    if (timeoutId !== null) clearTimeout(timeoutId);
   }
+  return null;
 }
 
 export async function generateRemotePairingCode(
   backend: RemoteBackend,
 ): Promise<PairingCodeResponse> {
-  const resp = await fetch(`${backend.url}/api/auth/pairing-code`, {
-    method: "POST",
-    headers: authHeaders(backend),
-    body: JSON.stringify({ baseUrl: backend.url }),
-  });
+  const resp = await fetchRemoteBackend(
+    backend,
+    (baseUrl) => `${baseUrl}/api/auth/pairing-code`,
+    (baseUrl) => ({
+      method: "POST",
+      headers: authHeaders(backend),
+      body: JSON.stringify({ baseUrl }),
+    }),
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.error || `Failed to generate code (${resp.status})`);
@@ -331,9 +583,11 @@ export async function generateRemotePairingCode(
 export async function listRemoteDevices(
   backend: RemoteBackend,
 ): Promise<PairedDeviceInfo[]> {
-  const resp = await fetch(`${backend.url}/api/devices`, {
-    headers: authHeaders(backend),
-  });
+  const resp = await fetchRemoteBackend(
+    backend,
+    (baseUrl) => `${baseUrl}/api/devices`,
+    { headers: authHeaders(backend) },
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.error || `Failed to list devices (${resp.status})`);
@@ -345,10 +599,14 @@ export async function revokeRemoteDevice(
   backend: RemoteBackend,
   id: string,
 ): Promise<void> {
-  const resp = await fetch(`${backend.url}/api/devices/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-    headers: authHeaders(backend),
-  });
+  const resp = await fetchRemoteBackend(
+    backend,
+    (baseUrl) => `${baseUrl}/api/devices/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+      headers: authHeaders(backend),
+    },
+  );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
     throw new Error(data.error || `Failed to revoke device (${resp.status})`);
@@ -379,8 +637,9 @@ export async function backendInvoke<T>(
       return result;
     }
 
-    const resp = await fetch(
-      `${remote.url}/api/rpc/${encodeURIComponent(command)}`,
+    const resp = await fetchRemoteBackend(
+      remote,
+      (baseUrl) => `${baseUrl}/api/rpc/${encodeURIComponent(command)}`,
       {
         method: "POST",
         headers: authHeaders(remote),
@@ -392,7 +651,10 @@ export async function backendInvoke<T>(
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("helix-remote-auth-expired", {
-            detail: { backendId: remote.id, url: remote.url },
+            detail: {
+              backendId: remote.id,
+              url: getActiveRemoteBackend()?.url ?? remote.url,
+            },
           }),
         );
       }
@@ -530,7 +792,19 @@ function ensureWsConnected(remote: RemoteBackend) {
       if (wsListeners.size > 0 && getActiveRemoteBackend()?.id === remote.id) {
         wsReconnectTimer = setTimeout(() => {
           const current = getActiveRemoteBackend();
-          if (current) ensureWsConnected(current);
+          if (!current) return;
+          if (current.fallbackUrl) {
+            void refreshRemoteBackendInfo(current)
+              .catch(() => null)
+              .then(() => {
+                const latest = getActiveRemoteBackend();
+                if (latest && latest.id === remote.id) {
+                  ensureWsConnected(latest);
+                }
+              });
+          } else {
+            ensureWsConnected(current);
+          }
         }, 2000);
       }
     }
