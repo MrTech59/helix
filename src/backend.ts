@@ -1,7 +1,10 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { beginIpcTrace } from "./utils/perfMonitor";
-import { rememberAndroidServerUrl } from "./androidBridge";
+import {
+  probeAndroidServer,
+  rememberAndroidServerUrl,
+} from "./androidBridge";
 
 export interface RemoteBackend {
   id: string;
@@ -106,7 +109,88 @@ export function removeRemoteBackend(id: string) {
 }
 
 export function normalizeServerUrl(url: string): string {
-  return url.trim().replace(/\/+$/, "");
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : `http://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall through so callers surface the invalid URL.
+  }
+  return withScheme.replace(/\/+$/, "");
+}
+
+function parseServerUrl(baseUrl: string, rawUrl: string): URL {
+  if (!baseUrl) {
+    throw new Error(
+      "Enter the Helix server URL (for example http://100.x.y.z:7878).",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error(
+      `Invalid server URL "${rawUrl.trim()}". Use http://host:7878, e.g. http://100.x.y.z:7878 or http://box.tailnet.ts.net:7878.`,
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Unsupported server URL protocol "${parsed.protocol}". Use http:// or https://.`,
+    );
+  }
+  if (!parsed.hostname) {
+    throw new Error(`Invalid server URL "${rawUrl.trim()}": missing host.`);
+  }
+  return parsed;
+}
+
+function pairingConnectionError(
+  baseUrl: string,
+  parsedUrl: URL,
+  timedOut: boolean,
+): string {
+  const host = parsedUrl.hostname;
+  const port =
+    parsedUrl.port || (parsedUrl.protocol === "https:" ? "443" : "80");
+  const loopback =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "[::1]" ||
+    host === "::1";
+  if (loopback) {
+    return `Could not reach ${baseUrl}. "${host}" refers to the phone itself, not your Helix server — enter the server's LAN or Tailscale address (e.g. http://100.x.y.z:7878).`;
+  }
+  if (timedOut) {
+    return `Timed out connecting to ${baseUrl}. Check Tailscale is connected on the phone and server, helix-server is bound to 0.0.0.0 or the Tailscale IP (not 127.0.0.1), and firewall/tailnet ACLs allow port ${port}.`;
+  }
+  const probe = probeAndroidServer(baseUrl);
+  if (probe?.ok) {
+    return `The server at ${baseUrl} is reachable (HTTP ${probe.status ?? "?"}) but the pairing request failed inside the app. Verify this is a Helix server and try again.`;
+  }
+  const detail = probe?.message ? ` (${probe.message})` : "";
+  switch (probe?.reason) {
+    case "unknown_host":
+      return `Could not resolve "${host}"${detail}. If using a Tailscale MagicDNS name, enable MagicDNS in the Tailscale app or enter the server's 100.x.y.z Tailscale IP.`;
+    case "tls_error":
+      return `TLS handshake failed for ${baseUrl}${detail}. helix-server on port 7878 uses plain http://; use http://${host}:${port}, or expose HTTPS with "tailscale serve" and use https://${host} on port 443.`;
+    case "connection_refused":
+      return `Connection refused at ${baseUrl}${detail}. Make sure helix-server is running, bound to 0.0.0.0 or the Tailscale IP (not 127.0.0.1), and Tailscale is connected on both devices.`;
+    case "timeout":
+      return `Connection to ${baseUrl} timed out${detail}. Check Tailscale is connected and firewall/tailnet ACLs allow port ${port}.`;
+    default:
+      break;
+  }
+  const httpsHint =
+    parsedUrl.protocol === "https:"
+      ? ` If helix-server is listening directly on :${port}, use http:// instead; https:// requires Tailscale Serve or a trusted certificate.`
+      : "";
+  return `Could not reach ${baseUrl}${detail}. Check the phone is connected to Tailscale/LAN, helix-server is running with --host 0.0.0.0, and port ${port} is allowed.${httpsHint}`;
 }
 
 export async function pairRemoteBackend(
@@ -116,16 +200,36 @@ export async function pairRemoteBackend(
   backendName?: string,
 ): Promise<RemoteBackend> {
   const baseUrl = normalizeServerUrl(url);
+  const parsedUrl = parseServerUrl(baseUrl, url);
   const deviceId = getDeviceId();
-  const resp = await fetch(`${baseUrl}/api/auth/pair`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      code: code.trim(),
-      deviceId,
-      deviceName: deviceName.trim() || "Helix Client",
-    }),
-  });
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), 15000)
+    : undefined;
+  let resp: Response;
+  try {
+    resp = await fetch(`${baseUrl}/api/auth/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: code.trim(),
+        deviceId,
+        deviceName: deviceName.trim() || "Helix Client",
+      }),
+      signal: controller?.signal,
+    });
+  } catch {
+    throw new Error(
+      pairingConnectionError(
+        baseUrl,
+        parsedUrl,
+        controller?.signal.aborted ?? false,
+      ),
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.error || `Pairing failed (${resp.status})`);

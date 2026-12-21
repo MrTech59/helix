@@ -4,6 +4,13 @@ import android.content.Context
 import android.os.Build
 import android.webkit.JavascriptInterface
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /**
  * JavaScript bridge exposed to the bundled Helix web UI as window.HelixAndroid.
@@ -99,6 +106,50 @@ class HelixBridge(
         activity.applyWebTheme(dark, cssColor)
     }
 
+    @JavascriptInterface
+    fun probeServer(url: String?): String {
+        val parsed = try {
+            URL(url?.trim().orEmpty())
+        } catch (_: Exception) {
+            return probeFailure("invalid_url", "Invalid URL")
+        }
+        val scheme = parsed.protocol.lowercase()
+        if ((scheme != "http" && scheme != "https") || parsed.host.isNullOrBlank()) {
+            return probeFailure("invalid_url", "Server URL must start with http:// or https://")
+        }
+        val probeUrl = try {
+            URL(parsed, "/api/health")
+        } catch (error: IOException) {
+            return probeFailure("invalid_url", error.message ?: "Invalid URL")
+        }
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (probeUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
+            }
+            val status = connection.responseCode
+            JSONObject().put("ok", true).put("status", status).toString()
+        } catch (_: UnknownHostException) {
+            probeFailure("unknown_host", "Host not found")
+        } catch (_: SocketTimeoutException) {
+            probeFailure("timeout", "Connection timed out")
+        } catch (_: SSLException) {
+            probeFailure("tls_error", "TLS handshake failed")
+        } catch (_: ConnectException) {
+            probeFailure("connection_refused", "Connection refused")
+        } catch (error: IOException) {
+            probeFailure("network_error", error.message ?: "Network error")
+        } catch (error: IllegalArgumentException) {
+            probeFailure("invalid_url", error.message ?: "Invalid URL")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     private fun saveResultJson(saved: SavedDownload): String = JSONObject()
         .put("ok", true)
         .put("uri", saved.uri.toString())
@@ -109,6 +160,12 @@ class HelixBridge(
     private fun failureJson(message: String): String = JSONObject()
         .put("ok", false)
         .put("error", message)
+        .toString()
+
+    private fun probeFailure(reason: String, message: String): String = JSONObject()
+        .put("ok", false)
+        .put("reason", reason)
+        .put("message", message)
         .toString()
 
     private companion object {

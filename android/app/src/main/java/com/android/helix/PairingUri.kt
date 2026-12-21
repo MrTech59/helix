@@ -61,15 +61,16 @@ object PairingUri {
     fun normalizeServerUrl(url: String): String? {
         val trimmed = url.trim().trimEnd('/')
         if (trimmed.isEmpty()) return null
+        val candidate = if (trimmed.contains("://")) trimmed else "http://$trimmed"
         val uri = try {
-            URI(trimmed)
+            URI(candidate)
         } catch (_: URISyntaxException) {
             return null
         }
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
         if (scheme != "http" && scheme != "https") return null
         if (uri.host.isNullOrBlank()) return null
-        return trimmed
+        return normalizedOrigin(uri, scheme)
     }
 
     fun buildAppUrl(target: PairingTarget, baseUrl: String = ASSET_BASE_URL): String {

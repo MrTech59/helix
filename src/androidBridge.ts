@@ -13,6 +13,13 @@ export interface HelixAndroidSaveFileResult {
   error?: string;
 }
 
+export interface AndroidServerProbeResult {
+  ok: boolean;
+  status?: number;
+  reason?: string;
+  message?: string;
+}
+
 export interface HelixAndroidBridge {
   getDeviceName?: () => string;
   getAppVersion?: () => string;
@@ -38,6 +45,7 @@ export interface HelixAndroidBridge {
   openDownloadedFile?: (uri: string) => void;
   openDownloads?: () => void;
   setTheme?: (dark: boolean, color: string) => void;
+  probeServer?: (url: string) => string;
 }
 
 export const ANDROID_PAIRING_EVENT = "helix-android-pairing";
@@ -108,6 +116,50 @@ export function rememberAndroidServerUrl(url: string): void {
     bridge.rememberServerUrl(url);
   } catch {
     // Ignore failures; remembering the URL is a convenience only.
+  }
+}
+
+export function parseAndroidProbeResult(
+  raw: unknown,
+): AndroidServerProbeResult | null {
+  const text = typeof raw === "string" ? raw : "";
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !("ok" in parsed) ||
+      typeof parsed.ok !== "boolean"
+    ) {
+      return null;
+    }
+    return {
+      ok: parsed.ok,
+      status:
+        "status" in parsed && typeof parsed.status === "number"
+          ? parsed.status
+          : undefined,
+      reason:
+        "reason" in parsed && typeof parsed.reason === "string"
+          ? parsed.reason
+          : undefined,
+      message:
+        "message" in parsed && typeof parsed.message === "string"
+          ? parsed.message
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function probeAndroidServer(url: string): AndroidServerProbeResult | null {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.probeServer !== "function") return null;
+  try {
+    return parseAndroidProbeResult(bridge.probeServer(url));
+  } catch {
+    return null;
   }
 }
 

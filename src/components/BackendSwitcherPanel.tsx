@@ -271,7 +271,7 @@ export default function BackendSwitcherPanel({
       refresh();
       onBackendChanged();
     } catch (err) {
-      setModalError(String(err));
+      setModalError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsPairing(false);
     }

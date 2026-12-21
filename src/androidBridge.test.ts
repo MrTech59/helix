@@ -9,7 +9,9 @@ import {
   getAndroidLastServerUrl,
   hasAndroidQrScanner,
   isAndroidApp,
+  parseAndroidProbeResult,
   parseAndroidSaveResult,
+  probeAndroidServer,
   rememberAndroidServerUrl,
   requestAndroidPairingScan,
   subscribeAndroidNotificationPermission,
@@ -161,6 +163,56 @@ describe("android bridge helpers", () => {
       ok: false,
       error: "Invalid native download response.",
     });
+  });
+
+  it("parses native server probe results defensively", () => {
+    expect(parseAndroidProbeResult('{"ok":true,"status":200}')).toEqual({
+      ok: true,
+      status: 200,
+      reason: undefined,
+      message: undefined,
+    });
+    expect(
+      parseAndroidProbeResult(
+        '{"ok":false,"reason":"unknown_host","message":"Host not found"}',
+      ),
+    ).toEqual({
+      ok: false,
+      status: undefined,
+      reason: "unknown_host",
+      message: "Host not found",
+    });
+    expect(parseAndroidProbeResult("not-json")).toBeNull();
+    expect(parseAndroidProbeResult('{"ok":"yes"}')).toBeNull();
+    expect(parseAndroidProbeResult(null)).toBeNull();
+  });
+
+  it("routes server probes through the Android bridge", () => {
+    expect(probeAndroidServer("http://100.64.0.10:7878")).toBeNull();
+
+    const probeServer = vi.fn(() =>
+      JSON.stringify({
+        ok: false,
+        reason: "connection_refused",
+        message: "Connection refused",
+      }),
+    );
+    window.HelixAndroid = { probeServer };
+
+    expect(probeAndroidServer("http://100.64.0.10:7878")).toEqual({
+      ok: false,
+      status: undefined,
+      reason: "connection_refused",
+      message: "Connection refused",
+    });
+    expect(probeServer).toHaveBeenCalledWith("http://100.64.0.10:7878");
+
+    window.HelixAndroid = {
+      probeServer: () => {
+        throw new Error("bridge unavailable");
+      },
+    };
+    expect(probeAndroidServer("http://100.64.0.10:7878")).toBeNull();
   });
 
   it("routes file-open actions through the Android bridge instead of Tauri IPC", async () => {

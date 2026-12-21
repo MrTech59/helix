@@ -8,6 +8,7 @@ import {
   getActiveRemoteBackend,
   getDeviceId,
   listRemoteBackends,
+  normalizeServerUrl,
   pairRemoteBackend,
   refreshRemoteBackendInfo,
   removeRemoteBackend,
@@ -17,6 +18,7 @@ describe("backend transport & device pairing", () => {
   beforeEach(() => {
     __resetWsStateForTest();
     localStorage.clear();
+    delete window.HelixAndroid;
     vi.restoreAllMocks();
   });
 
@@ -101,6 +103,118 @@ describe("backend transport & device pairing", () => {
     } finally {
       delete window.HelixAndroid;
     }
+  });
+
+  it("normalizes scheme-less server URLs before pairing", async () => {
+    expect(normalizeServerUrl("100.64.0.10:7878/")).toBe(
+      "http://100.64.0.10:7878",
+    );
+    expect(
+      normalizeServerUrl("http://box.tailnet.ts.net:7878/?pair=ABCD-1234"),
+    ).toBe("http://box.tailnet.ts.net:7878");
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-scheme",
+        os: "linux",
+        version: "0.1.80",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const backend = await pairRemoteBackend(
+      "100.64.0.10:7878/",
+      "ABCD-1234",
+      "Pixel",
+    );
+
+    expect(backend.url).toBe("http://100.64.0.10:7878");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://100.64.0.10:7878/api/auth/pair",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("rejects invalid or unsupported server URLs before fetching", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      pairRemoteBackend("ftp://host:7878", "ABCD-1234", "Pixel"),
+    ).rejects.toThrow(/Unsupported server URL protocol/);
+    await expect(
+      pairRemoteBackend("", "ABCD-1234", "Pixel"),
+    ).rejects.toThrow(/Enter the Helix server URL/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("explains Tailscale MagicDNS and connection failures on Android", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new TypeError("Failed to fetch")),
+    );
+
+    window.HelixAndroid = {
+      probeServer: () =>
+        JSON.stringify({
+          ok: false,
+          reason: "unknown_host",
+          message: "Host not found",
+        }),
+    };
+    await expect(
+      pairRemoteBackend(
+        "http://box.tailnet.ts.net:7878",
+        "ABCD-1234",
+        "Pixel",
+      ),
+    ).rejects.toThrow(/MagicDNS/);
+
+    window.HelixAndroid = {
+      probeServer: () =>
+        JSON.stringify({
+          ok: false,
+          reason: "connection_refused",
+          message: "Connection refused",
+        }),
+    };
+    await expect(
+      pairRemoteBackend("http://box.tailnet.ts.net:7878", "ABCD-1234", "Pixel"),
+    ).rejects.toThrow(/bound to 0\.0\.0\.0 or the Tailscale IP/);
+  });
+
+  it("explains TLS, loopback, and reachable-server pairing failures", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new TypeError("Failed to fetch")),
+    );
+
+    window.HelixAndroid = {
+      probeServer: () =>
+        JSON.stringify({
+          ok: false,
+          reason: "tls_error",
+          message: "TLS handshake failed",
+        }),
+    };
+    await expect(
+      pairRemoteBackend(
+        "https://box.tailnet.ts.net:7878",
+        "ABCD-1234",
+        "Pixel",
+      ),
+    ).rejects.toThrow(/tailscale serve/);
+
+    await expect(
+      pairRemoteBackend("http://127.0.0.1:7878", "ABCD-1234", "Pixel"),
+    ).rejects.toThrow(/refers to the phone itself/);
+
+    window.HelixAndroid = {
+      probeServer: () => JSON.stringify({ ok: true, status: 200 }),
+    };
+    await expect(
+      pairRemoteBackend("http://box.tailnet.ts.net:7878", "ABCD-1234", "Pixel"),
+    ).rejects.toThrow(/reachable \(HTTP 200\)/);
   });
 
   it("extracts pairing code and optional server url from query string", () => {

@@ -363,7 +363,7 @@ function App() {
         setActiveBackendState(getActiveBackendId());
       })
       .catch((err) => {
-        setPairError(String(err));
+        setPairError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         setIsPairing(false);
@@ -384,7 +384,7 @@ function App() {
             setActiveBackendState(getActiveBackendId());
           })
           .catch((err) => {
-            setPairError(String(err));
+            setPairError(err instanceof Error ? err.message : String(err));
           })
           .finally(() => {
             setIsPairing(false);
@@ -1382,7 +1382,7 @@ function App() {
       setPairCode("");
       setActiveBackendState(getActiveBackendId());
     } catch (err) {
-      setPairError(String(err));
+      setPairError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsPairing(false);
     }
@@ -2532,6 +2532,13 @@ function App() {
                   autoCorrect="off"
                   inputMode="url"
                 />
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  On Tailscale use{" "}
+                  <code>http://100.x.y.z:7878</code> or{" "}
+                  <code>http://box.tailnet.ts.net:7878</code>.{" "}
+                  <code>https://</code> requires Tailscale Serve or a trusted
+                  certificate.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-medium mb-1">

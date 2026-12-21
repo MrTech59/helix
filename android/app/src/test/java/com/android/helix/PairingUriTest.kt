@@ -90,8 +90,21 @@ class PairingUriTest {
     fun normalizesServerUrls() {
         assertEquals("http://host:7878", PairingUri.normalizeServerUrl(" http://host:7878/ "))
         assertEquals("https://host", PairingUri.normalizeServerUrl("https://host///"))
+        assertEquals("http://100.64.0.10:7878", PairingUri.normalizeServerUrl("100.64.0.10:7878/"))
+        assertEquals(
+            "http://box.tailnet.ts.net:7878",
+            PairingUri.normalizeServerUrl("http://box.tailnet.ts.net:7878/?pair=ABCD-1234"),
+        )
         assertNull(PairingUri.normalizeServerUrl(""))
         assertNull(PairingUri.normalizeServerUrl("ftp://host"))
         assertNull(PairingUri.normalizeServerUrl("not a url"))
+    }
+
+    @Test
+    fun parsesHelixDeepLinkWithSchemeLessUrl() {
+        val target = PairingUri.parseScanned(
+            "helix://pair?url=100.64.0.10%3A7878&code=ABCD-1234",
+        )
+        assertEquals(PairingTarget("http://100.64.0.10:7878", "ABCD-1234"), target)
     }
 }
