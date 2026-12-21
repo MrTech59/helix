@@ -115,7 +115,7 @@ class QrScannerActivity : AppCompatActivity() {
                         .setResolutionStrategy(
                             ResolutionStrategy(
                                 Size(1280, 720),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
                             ),
                         )
                         .build()
@@ -164,6 +164,19 @@ class QrScannerActivity : AppCompatActivity() {
                     }
                     provider.unbindAll()
                     val camera = provider.bindToLifecycle(this, selector, preview, analysis)
+                    previewView.post {
+                        if (!isFinishing && !isDestroyed && previewView.width > 0 &&
+                            previewView.height > 0
+                        ) {
+                            val center = previewView.meteringPointFactory.createPoint(
+                                previewView.width / 2f,
+                                previewView.height / 2f,
+                            )
+                            camera.cameraControl.startFocusAndMetering(
+                                FocusMeteringAction.Builder(center).build(),
+                            )
+                        }
+                    }
                     previewView.setOnTouchListener { _, event ->
                         if (event.action == MotionEvent.ACTION_UP) {
                             val point = previewView.meteringPointFactory.createPoint(
