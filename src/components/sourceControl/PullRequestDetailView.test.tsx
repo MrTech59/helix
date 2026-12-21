@@ -14,6 +14,10 @@ vi.mock("../../api", async () => {
     resolvePullRequestThread: vi.fn(),
     setPullRequestDraft: vi.fn(),
     checkoutPullRequestSession: vi.fn(),
+    commentPullRequest: vi.fn(),
+    reviewPullRequest: vi.fn(),
+    mergePullRequest: vi.fn(),
+    updatePullRequestState: vi.fn(),
   };
 });
 
@@ -210,5 +214,230 @@ describe("PullRequestDetailView", () => {
     fireEvent.click(screen.getByRole("button", { name: /Files Changed/i }));
     expect(await screen.findByText("Viewed 0 / 1")).toBeInTheDocument();
     expect(screen.getByText("1 open")).toBeInTheDocument();
+  });
+
+  it("supports Azure DevOps PR lifecycle: checks, reviews without body, threaded replies/resolve, draft toggle, abandon/reactivate, and merge methods", async () => {
+    vi.mocked(api.commentPullRequest).mockResolvedValue({
+      id: "3",
+      threadId: "188",
+      threadNodeId: "188",
+      author: { login: "justim.odendaal@gmail.com", displayName: "Justim Odendaal" },
+      body: "Follow-up reply",
+      isResolved: false,
+      kind: "comment",
+      createdAt: "2026-12-21T16:15:00Z",
+      updatedAt: "2026-12-21T16:15:00Z",
+    });
+    vi.mocked(api.reviewPullRequest).mockResolvedValue();
+    vi.mocked(api.setPullRequestDraft).mockResolvedValue({
+      ...makeDetail().summary,
+      provider: "azure_devops",
+      number: 79,
+      isDraft: true,
+    });
+    vi.mocked(api.updatePullRequestState).mockResolvedValue({
+      ...makeDetail().summary,
+      provider: "azure_devops",
+      number: 79,
+      state: "closed",
+    });
+    vi.mocked(api.mergePullRequest).mockResolvedValue();
+
+    const adoDetail: PullRequestDetail = {
+      summary: {
+        provider: "azure_devops",
+        number: 79,
+        title: "E2E Full Lifecycle PR",
+        url: "https://dev.azure.com/timmysoft/Test%20Helix%20Integrations/_git/Test%20Helix%20Integrations/pullrequest/79",
+        state: "open",
+        isDraft: false,
+        headBranch: "feat/e2e-full-lifecycle",
+        baseBranch: "main",
+        author: { login: "justim.odendaal@gmail.com", displayName: "Justim Odendaal" },
+        labels: [],
+        checksState: "failing",
+        checksPassingCount: 2,
+        checksFailingCount: 1,
+        checksPendingCount: 1,
+        reviewDecision: "approved",
+        isAuthoredByViewer: true,
+        isReviewRequested: false,
+        mergeable: false,
+        mergeStateStatus: "blocked",
+        unresolvedThreadCount: 1,
+        createdAt: "2026-12-21T16:13:26Z",
+        updatedAt: "2026-12-21T16:13:26Z",
+      },
+      body: "Tests diff, checks, comments, threads, reviews.",
+      mergeable: false,
+      mergeStateStatus: "blocked",
+      unresolvedThreadCount: 1,
+      headSha: "c0992d65b94f97e14aa1dc1ecb3ae3ddff50daa2",
+      reviewers: [
+        {
+          actor: { login: "justim.odendaal@gmail.com", displayName: "Justim Odendaal" },
+          status: "approved",
+        },
+      ],
+      checks: [
+        {
+          name: "build",
+          status: "passing",
+          detail: "Build passed",
+          url: "https://dev.azure.com/timmysoft/Test%20Helix%20Integrations/_build",
+        },
+        { name: "lint", status: "pending", detail: "Lint running" },
+        { name: "unit-tests", status: "failing", detail: "Unit tests failed" },
+        { name: "commit-security-scan", status: "passing", detail: "Commit security scan passed" },
+      ],
+      comments: [
+        {
+          id: "1",
+          threadId: "188",
+          threadNodeId: "188",
+          author: { login: "justim.odendaal@gmail.com", displayName: "Justim Odendaal" },
+          body: "Top-level E2E comment from Helix",
+          filePath: null,
+          line: null,
+          isResolved: false,
+          kind: "comment",
+          createdAt: "2026-12-21T16:13:31Z",
+          updatedAt: "2026-12-21T16:13:31Z",
+        },
+        {
+          id: "2",
+          threadId: "189",
+          threadNodeId: "189",
+          author: { login: "justim.odendaal@gmail.com", displayName: "Justim Odendaal" },
+          body: "Statusless ADO comment thread",
+          filePath: null,
+          line: null,
+          isResolved: null,
+          kind: "comment",
+          createdAt: "2026-12-21T16:13:33Z",
+          updatedAt: "2026-12-21T16:13:33Z",
+        },
+      ],
+      capabilities: {
+        create: true,
+        comment: true,
+        review: true,
+        merge: true,
+        diff: true,
+        checks: true,
+        draft: true,
+        resolveThreads: true,
+      },
+    };
+    vi.mocked(api.getPullRequest).mockResolvedValue(adoDetail);
+
+    render(
+      <PullRequestDetailView
+        projectId="proj-ado"
+        projectName="Test Helix ADO"
+        repoPath="timmysoft/Test Helix Integrations/Test Helix Integrations"
+        prNumber={79}
+      />,
+    );
+
+    expect(await screen.findByText("E2E Full Lifecycle PR")).toBeInTheDocument();
+    expect(screen.getByText("Azure DevOps")).toBeInTheDocument();
+
+    // Policy-blocked ADO PR shows policy notice, NOT merge conflicts
+    expect(
+      screen.getByText(/Blocked by repository merge rules or required approvals/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Merge conflicts with/i)).not.toBeInTheDocument();
+
+    // CI checks include PR statuses + commit status
+    expect(screen.getByText("CI Checks (4)")).toBeInTheDocument();
+    expect(screen.getByText("commit-security-scan")).toBeInTheDocument();
+    expect(screen.getByText("Unit tests failed")).toBeInTheDocument();
+
+    // Request Changes works on ADO without requiring a comment body
+    fireEvent.click(screen.getByRole("button", { name: /Request Changes/i }));
+    await waitFor(() => {
+      expect(api.reviewPullRequest).toHaveBeenCalledWith("proj-ado", 79, "request_changes", null);
+    });
+
+    // Both thread 188 (open) and thread 189 (isResolved: null) expose Reply
+    const replyButtons = screen.getAllByRole("button", { name: /^Reply$/i });
+    expect(replyButtons).toHaveLength(2);
+    fireEvent.click(replyButtons[0]);
+    fireEvent.change(screen.getByLabelText("Reply to review thread"), {
+      target: { value: "Follow-up reply" },
+    });
+    // Submit reply via thread 188's composer Reply button (index 1, right after thread 188's header Reply)
+    const submitReplyButtons = screen.getAllByRole("button", { name: /^Reply$/i });
+    expect(submitReplyButtons).toHaveLength(3);
+    fireEvent.click(submitReplyButtons[1]);
+    await waitFor(() => {
+      expect(api.commentPullRequest).toHaveBeenCalledWith(
+        "proj-ado",
+        79,
+        "Follow-up reply",
+        "188",
+      );
+    });
+
+    // Resolve thread 188
+    fireEvent.click(screen.getByRole("button", { name: /^Resolve$/i }));
+    await waitFor(() => {
+      expect(api.resolvePullRequestThread).toHaveBeenCalledWith("proj-ado", 79, "188", true);
+    });
+
+    // Convert to draft
+    fireEvent.click(screen.getByRole("button", { name: /Convert to Draft/i }));
+    await waitFor(() => {
+      expect(api.setPullRequestDraft).toHaveBeenCalledWith("proj-ado", 79, true);
+    });
+
+    // Abandon PR uses ADO-native label and transitions to closed
+    fireEvent.click(screen.getByRole("button", { name: /Abandon PR/i }));
+    await waitFor(() => {
+      expect(api.updatePullRequestState).toHaveBeenCalledWith("proj-ado", 79, "closed");
+    });
+
+    // Merge confirmation supports custom title
+    fireEvent.click(screen.getByRole("button", { name: /Merge PR/i }));
+    const titleInput = screen.getByLabelText("Merge commit title");
+    fireEvent.change(titleInput, { target: { value: "Custom ADO squash title" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Merge/i }));
+    await waitFor(() => {
+      expect(api.mergePullRequest).toHaveBeenCalledWith(
+        "proj-ado",
+        79,
+        "squash",
+        "Custom ADO squash title",
+      );
+    });
+  });
+
+  it("shows Reactivate PR button for abandoned Azure DevOps PRs", async () => {
+    vi.mocked(api.updatePullRequestState).mockResolvedValue({
+      ...makeDetail().summary,
+      provider: "azure_devops",
+      number: 84,
+      state: "open",
+    });
+    vi.mocked(api.getPullRequest).mockResolvedValue(
+      makeDetail({
+        summary: {
+          ...makeDetail().summary,
+          provider: "azure_devops",
+          number: 84,
+          title: "E2E Abandon Only PR",
+          state: "closed",
+          isDraft: false,
+        },
+      }),
+    );
+
+    render(<PullRequestDetailView projectId="proj-ado" prNumber={84} />);
+    expect(await screen.findByText("Abandoned without merging")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Reactivate PR/i }));
+    await waitFor(() => {
+      expect(api.updatePullRequestState).toHaveBeenCalledWith("proj-ado", 84, "open");
+    });
   });
 });

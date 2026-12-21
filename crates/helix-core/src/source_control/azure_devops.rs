@@ -18,6 +18,9 @@ use super::{
 };
 
 const API_VERSION: &str = "7.1";
+const CONNECTION_DATA_API_VERSION: &str = "7.1-preview";
+const MAX_DIFF_BLOB_FILES: usize = 50;
+const MAX_DIFF_BLOB_BYTES: usize = 256 * 1024;
 
 pub struct AzureDevOpsClient {
     http: reqwest::Client,
@@ -162,23 +165,30 @@ impl AzureDevOpsClient {
         cred: &ResolvedCredential,
     ) -> Result<String, SourceControlError> {
         let url = if let Some(override_base) = &self.api_base_override {
-            format!("{}/_apis/connectionData?api-version={}", override_base.trim_end_matches('/'), API_VERSION)
-        } else if let Some(org) = organization_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            format!(
+                "{}/_apis/connectionData?api-version={}",
+                override_base.trim_end_matches('/'),
+                CONNECTION_DATA_API_VERSION
+            )
+        } else {
             let norm = normalize_host(host);
-            if norm.ends_with(".visualstudio.com") {
-                format!("https://{}/_apis/connectionData?api-version={}", norm, API_VERSION)
-            } else {
+            if norm.ends_with(".visualstudio.com") && norm != "app.vssps.visualstudio.com" {
+                format!(
+                    "https://{}/_apis/connectionData?api-version={}",
+                    norm, CONNECTION_DATA_API_VERSION
+                )
+            } else if let Some(org) = organization_hint.map(str::trim).filter(|s| !s.is_empty()) {
                 format!(
                     "https://{}/{}/_apis/connectionData?api-version={}",
                     norm,
                     url_encode_segment(org),
-                    API_VERSION
+                    CONNECTION_DATA_API_VERSION
                 )
+            } else {
+                // Global VSSPS profile endpoint works for dev.azure.com without knowing org name
+                "https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1"
+                    .to_string()
             }
-        } else {
-            // Global VSSPS profile endpoint works for dev.azure.com without knowing org name
-            "https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1"
-                .to_string()
         };
 
         let val = self
@@ -202,7 +212,10 @@ impl AzureDevOpsClient {
         org_base: &str,
         cred: &ResolvedCredential,
     ) -> Result<AdoViewerIdentity, SourceControlError> {
-        let url = format!("{}/_apis/connectionData?api-version={}", org_base, API_VERSION);
+        let url = format!(
+            "{}/_apis/connectionData?api-version={}",
+            org_base, CONNECTION_DATA_API_VERSION
+        );
         let val = self
             .send_json(
                 self.request(reqwest::Method::GET, &url, cred),
@@ -246,6 +259,328 @@ impl AzureDevOpsClient {
     ) -> Result<String, SourceControlError> {
         Ok(self.current_user_identity(org_base, cred).await?.id)
     }
+
+    async fn fetch_blob_text(
+        &self,
+        org_base: &str,
+        proj_enc: &str,
+        repo_enc: &str,
+        object_id: &str,
+        cred: &ResolvedCredential,
+    ) -> BlobFetch {
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/blobs/{}?$format=text&api-version={}",
+            org_base,
+            proj_enc,
+            repo_enc,
+            url_encode_segment(object_id),
+            API_VERSION
+        );
+        let req = apply_auth(self.http.request(reqwest::Method::GET, &url), cred)
+            .header("Accept", "text/plain");
+        let Ok(resp) = req.send().await else {
+            return BlobFetch::Unavailable;
+        };
+        if !resp.status().is_success() {
+            return BlobFetch::Unavailable;
+        }
+        if let Some(len) = resp.content_length() {
+            if len as usize > MAX_DIFF_BLOB_BYTES {
+                return BlobFetch::TooLarge;
+            }
+        }
+        let Ok(bytes) = resp.bytes().await else {
+            return BlobFetch::Unavailable;
+        };
+        if bytes.len() > MAX_DIFF_BLOB_BYTES {
+            return BlobFetch::TooLarge;
+        }
+        if bytes.contains(&0) {
+            return BlobFetch::Binary;
+        }
+        BlobFetch::Text(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+enum BlobFetch {
+    Text(String),
+    Binary,
+    TooLarge,
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
+enum DiffOp<'a> {
+    Keep(&'a str),
+    Delete(&'a str),
+    Insert(&'a str),
+}
+
+fn compute_unified_diff(old_text: &str, new_text: &str) -> (usize, usize, String) {
+    let old_lines: Vec<&str> = if old_text.is_empty() {
+        Vec::new()
+    } else {
+        old_text.lines().collect()
+    };
+    let new_lines: Vec<&str> = if new_text.is_empty() {
+        Vec::new()
+    } else {
+        new_text.lines().collect()
+    };
+
+    if old_lines.is_empty() && new_lines.is_empty() {
+        return (0, 0, String::new());
+    }
+    if old_lines.is_empty() {
+        let added = new_lines.len();
+        let mut out = format!("@@ -0,0 +1,{} @@\n", added);
+        for line in &new_lines {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        return (added, 0, out);
+    }
+    if new_lines.is_empty() {
+        let removed = old_lines.len();
+        let mut out = format!("@@ -1,{} +0,0 @@\n", removed);
+        for line in &old_lines {
+            out.push('-');
+            out.push_str(line);
+            out.push('\n');
+        }
+        return (0, removed, out);
+    }
+
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    if prefix == old_lines.len() && prefix == new_lines.len() {
+        return (0, 0, String::new());
+    }
+
+    let mut suffix = 0usize;
+    while suffix < (old_lines.len() - prefix)
+        && suffix < (new_lines.len() - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mid_old = &old_lines[prefix..old_lines.len() - suffix];
+    let mid_new = &new_lines[prefix..new_lines.len() - suffix];
+
+    let mut ops: Vec<DiffOp<'_>> = Vec::with_capacity(old_lines.len() + new_lines.len());
+    for &line in &old_lines[..prefix] {
+        ops.push(DiffOp::Keep(line));
+    }
+
+    let m = mid_old.len();
+    let n = mid_new.len();
+    if m.saturating_mul(n) <= 2_000_000 {
+        let cols = n + 1;
+        let mut dp = vec![0u32; (m + 1) * cols];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * cols + j] = if mid_old[i] == mid_new[j] {
+                    dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if mid_old[i] == mid_new[j] {
+                ops.push(DiffOp::Keep(mid_old[i]));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                ops.push(DiffOp::Delete(mid_old[i]));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Insert(mid_new[j]));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(DiffOp::Delete(mid_old[i]));
+            i += 1;
+        }
+        while j < n {
+            ops.push(DiffOp::Insert(mid_new[j]));
+            j += 1;
+        }
+    } else {
+        for &line in mid_old {
+            ops.push(DiffOp::Delete(line));
+        }
+        for &line in mid_new {
+            ops.push(DiffOp::Insert(line));
+        }
+    }
+
+    for &line in &old_lines[old_lines.len() - suffix..] {
+        ops.push(DiffOp::Keep(line));
+    }
+
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut change_indices = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        match op {
+            DiffOp::Insert(_) => {
+                added += 1;
+                change_indices.push(idx);
+            }
+            DiffOp::Delete(_) => {
+                removed += 1;
+                change_indices.push(idx);
+            }
+            DiffOp::Keep(_) => {}
+        }
+    }
+    if change_indices.is_empty() {
+        return (0, 0, String::new());
+    }
+
+    const CONTEXT: usize = 3;
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for idx in change_indices {
+        let start = idx.saturating_sub(CONTEXT);
+        let end = (idx + CONTEXT + 1).min(ops.len());
+        if let Some(last) = ranges.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        ranges.push((start, end));
+    }
+
+    // Track 1-based line numbers before each op
+    let mut old_line_at = Vec::with_capacity(ops.len() + 1);
+    let mut new_line_at = Vec::with_capacity(ops.len() + 1);
+    let (mut ol, mut nl) = (1usize, 1usize);
+    for op in &ops {
+        old_line_at.push(ol);
+        new_line_at.push(nl);
+        match op {
+            DiffOp::Keep(_) => {
+                ol += 1;
+                nl += 1;
+            }
+            DiffOp::Delete(_) => ol += 1,
+            DiffOp::Insert(_) => nl += 1,
+        }
+    }
+
+    let mut out = String::new();
+    for (start, end) in ranges {
+        let old_start = old_line_at[start];
+        let new_start = new_line_at[start];
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        for op in &ops[start..end] {
+            match op {
+                DiffOp::Keep(_) => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+                DiffOp::Delete(_) => old_count += 1,
+                DiffOp::Insert(_) => new_count += 1,
+            }
+        }
+        let adj_old_start = if old_count == 0 {
+            old_start.saturating_sub(1)
+        } else {
+            old_start
+        };
+        let adj_new_start = if new_count == 0 {
+            new_start.saturating_sub(1)
+        } else {
+            new_start
+        };
+        out.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            adj_old_start, old_count, adj_new_start, new_count
+        ));
+        for op in &ops[start..end] {
+            match op {
+                DiffOp::Keep(l) => {
+                    out.push(' ');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+                DiffOp::Delete(l) => {
+                    out.push('-');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+                DiffOp::Insert(l) => {
+                    out.push('+');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
+    (added, removed, out)
+}
+
+fn append_ado_status_checks(
+    val: &Value,
+    checks: &mut Vec<PullRequestCheck>,
+    seen_keys: &mut std::collections::HashSet<String>,
+) {
+    let Some(arr) = val.get("value").and_then(Value::as_array) else {
+        return;
+    };
+    for st in arr {
+        let genre = st
+            .pointer("/context/genre")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let name = st
+            .pointer("/context/name")
+            .and_then(Value::as_str)
+            .or_else(|| st.get("description").and_then(Value::as_str))
+            .unwrap_or("Status")
+            .to_string();
+        let dedup_key = format!(
+            "{}::{}",
+            genre.to_ascii_lowercase(),
+            name.trim().to_ascii_lowercase()
+        );
+        if !seen_keys.insert(dedup_key) {
+            continue;
+        }
+        let raw_state = st.get("state").and_then(Value::as_str).unwrap_or("");
+        let status = match raw_state.to_ascii_lowercase().as_str() {
+            "succeeded" => "passing",
+            "failed" | "error" => "failing",
+            "pending" => "pending",
+            _ => "neutral",
+        };
+        checks.push(PullRequestCheck {
+            name,
+            status: status.to_string(),
+            detail: st
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            url: st
+                .get("targetUrl")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
 }
 
 fn pr_capabilities() -> PullRequestCapabilities {
@@ -263,7 +598,13 @@ fn pr_capabilities() -> PullRequestCapabilities {
 
 fn normalize_ado_merge_state_status(raw: Option<&str>, is_draft: bool) -> Option<String> {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("succeeded") => Some("clean".to_string()),
+        Some("succeeded") => {
+            if is_draft {
+                Some("draft".to_string())
+            } else {
+                Some("clean".to_string())
+            }
+        }
         Some("conflicts") => Some("dirty".to_string()),
         Some("rejectedbypolicy") => Some("blocked".to_string()),
         Some("failure") => Some("unstable".to_string()),
@@ -621,8 +962,8 @@ impl PullRequestProvider for AzureDevOpsClient {
         let needs_viewer_for_query = matches!(inv, Some("authored") | Some("review_requested"));
 
         let (val, viewer) = if needs_viewer_for_query {
-            let viewer = self.current_user_identity(&org_base, cred).await.ok();
-            if let (Some(inv_val), Some(v)) = (inv, viewer.as_ref()) {
+            let v = self.current_user_identity(&org_base, cred).await?;
+            if let Some(inv_val) = inv {
                 let param = if inv_val == "authored" {
                     "searchCriteria.creatorId"
                 } else {
@@ -636,7 +977,7 @@ impl PullRequestProvider for AzureDevOpsClient {
                     "list pull requests",
                 )
                 .await?;
-            (pr_val, viewer)
+            (pr_val, Some(v))
         } else {
             let (pr_res, viewer_res) = tokio::join!(
                 self.send_json(
@@ -677,10 +1018,8 @@ impl PullRequestProvider for AzureDevOpsClient {
             ) else {
                 continue;
             };
-            if inv == Some("authored") {
+            if inv == Some("authored") && viewer.is_some() {
                 summary.is_authored_by_viewer = Some(true);
-            } else if inv == Some("review_requested") && summary.is_review_requested.is_none() {
-                summary.is_review_requested = Some(true);
             }
             if let Some(q) = &search_lower {
                 let hay = format!(
@@ -900,35 +1239,27 @@ impl PullRequestProvider for AzureDevOpsClient {
         }
 
         let mut checks = Vec::new();
+        let mut seen_check_keys = std::collections::HashSet::new();
         if let Ok(val) = statuses_res {
-            if let Some(arr) = val.get("value").and_then(Value::as_array) {
-                for st in arr {
-                    let name = st
-                        .pointer("/context/name")
-                        .and_then(Value::as_str)
-                        .or_else(|| st.get("description").and_then(Value::as_str))
-                        .unwrap_or("Status")
-                        .to_string();
-                    let raw_state = st.get("state").and_then(Value::as_str).unwrap_or("");
-                    let status = match raw_state.to_ascii_lowercase().as_str() {
-                        "succeeded" => "passing",
-                        "failed" | "error" => "failing",
-                        "pending" => "pending",
-                        _ => "neutral",
-                    };
-                    checks.push(PullRequestCheck {
-                        name,
-                        status: status.to_string(),
-                        detail: st
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        url: st
-                            .get("targetUrl")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    });
-                }
+            append_ado_status_checks(&val, &mut checks, &mut seen_check_keys);
+        }
+        if let Some(sha) = head_sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let commit_statuses_url = format!(
+                "{}/{}/_apis/git/repositories/{}/commits/{}/statuses?api-version={}",
+                org_base,
+                proj_enc,
+                repo_enc,
+                url_encode_segment(sha),
+                API_VERSION
+            );
+            if let Ok(commit_statuses_val) = self
+                .send_json(
+                    self.request(reqwest::Method::GET, &commit_statuses_url, cred),
+                    "list commit statuses",
+                )
+                .await
+            {
+                append_ado_status_checks(&commit_statuses_val, &mut checks, &mut seen_check_keys);
             }
         }
         let passing_count = checks.iter().filter(|c| c.status == "passing").count();
@@ -1011,12 +1342,33 @@ impl PullRequestProvider for AzureDevOpsClient {
             )
             .await?;
 
-        let mut entries = Vec::new();
+        struct RawAdoChange {
+            path: String,
+            status: String,
+            new_object_id: Option<String>,
+            old_object_id: Option<String>,
+        }
+
+        let mut raw_changes = Vec::new();
         if let Some(arr) = changes_val.get("changeEntries").and_then(Value::as_array) {
             for entry in arr {
+                let is_folder = entry
+                    .pointer("/item/isFolder")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || entry
+                        .pointer("/item/gitObjectType")
+                        .and_then(Value::as_str)
+                        .map(|s| s.eq_ignore_ascii_case("tree"))
+                        .unwrap_or(false);
+                if is_folder {
+                    continue;
+                }
                 let path = entry
                     .pointer("/item/path")
                     .and_then(Value::as_str)
+                    .filter(|p| !p.trim().is_empty())
+                    .or_else(|| entry.get("originalPath").and_then(Value::as_str))
                     .map(|p| p.trim_start_matches('/').to_string())
                     .unwrap_or_default();
                 if path.is_empty() {
@@ -1031,21 +1383,140 @@ impl PullRequestProvider for AzureDevOpsClient {
                     "added"
                 } else if change_type.contains("delete") {
                     "deleted"
+                } else if change_type.contains("rename") {
+                    "renamed"
                 } else {
                     "modified"
                 }
                 .to_string();
-                entries.push(FileChangeEntry {
+                let new_object_id = entry
+                    .pointer("/item/objectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let old_object_id = entry
+                    .pointer("/item/originalObjectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                raw_changes.push(RawAdoChange {
                     path,
                     status,
-                    added: 0,
-                    removed: 0,
-                    diff: String::new(),
-                    pruned: None,
-                    diff_omitted_reason: None,
+                    new_object_id,
+                    old_object_id,
                 });
             }
         }
+
+        use futures::stream::{self, StreamExt};
+        let entries: Vec<FileChangeEntry> = stream::iter(raw_changes.into_iter().enumerate())
+            .map(|(idx, change)| {
+                let org_base = org_base.clone();
+                let proj_enc = proj_enc.clone();
+                let repo_enc = repo_enc.clone();
+                async move {
+                    let has_blobs = change.new_object_id.is_some() || change.old_object_id.is_some();
+                    if !has_blobs {
+                        return (
+                            idx,
+                            FileChangeEntry {
+                                path: change.path,
+                                status: change.status,
+                                added: 0,
+                                removed: 0,
+                                diff: String::new(),
+                                pruned: None,
+                                diff_omitted_reason: None,
+                            },
+                        );
+                    }
+                    if idx >= MAX_DIFF_BLOB_FILES {
+                        return (
+                            idx,
+                            FileChangeEntry {
+                                path: change.path,
+                                status: change.status,
+                                added: 0,
+                                removed: 0,
+                                diff: String::new(),
+                                pruned: Some(true),
+                                diff_omitted_reason: Some("Too many changed files".to_string()),
+                            },
+                        );
+                    }
+
+                    let old_fut = async {
+                        if let Some(sha) = change.old_object_id.as_deref() {
+                            self.fetch_blob_text(&org_base, &proj_enc, &repo_enc, sha, cred)
+                                .await
+                        } else {
+                            BlobFetch::Text(String::new())
+                        }
+                    };
+                    let new_fut = async {
+                        if let Some(sha) = change.new_object_id.as_deref() {
+                            self.fetch_blob_text(&org_base, &proj_enc, &repo_enc, sha, cred)
+                                .await
+                        } else {
+                            BlobFetch::Text(String::new())
+                        }
+                    };
+                    let (old_res, new_res) = tokio::join!(old_fut, new_fut);
+
+                    let entry = match (old_res, new_res) {
+                        (BlobFetch::Binary, _) | (_, BlobFetch::Binary) => FileChangeEntry {
+                            path: change.path,
+                            status: change.status,
+                            added: 0,
+                            removed: 0,
+                            diff: String::new(),
+                            pruned: Some(true),
+                            diff_omitted_reason: Some("Binary file".to_string()),
+                        },
+                        (BlobFetch::TooLarge, _) | (_, BlobFetch::TooLarge) => FileChangeEntry {
+                            path: change.path,
+                            status: change.status,
+                            added: 0,
+                            removed: 0,
+                            diff: String::new(),
+                            pruned: Some(true),
+                            diff_omitted_reason: Some("File too large".to_string()),
+                        },
+                        (BlobFetch::Text(old_txt), BlobFetch::Text(new_txt)) => {
+                            let (added, removed, diff) = compute_unified_diff(&old_txt, &new_txt);
+                            FileChangeEntry {
+                                path: change.path,
+                                status: change.status,
+                                added,
+                                removed,
+                                diff,
+                                pruned: None,
+                                diff_omitted_reason: None,
+                            }
+                        }
+                        _ => FileChangeEntry {
+                            path: change.path,
+                            status: change.status,
+                            added: 0,
+                            removed: 0,
+                            diff: String::new(),
+                            pruned: None,
+                            diff_omitted_reason: None,
+                        },
+                    };
+                    (idx, entry)
+                }
+            })
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<std::collections::BTreeMap<usize, FileChangeEntry>>()
+            .into_values()
+            .collect();
+
         Ok(entries)
     }
 
@@ -1117,14 +1588,14 @@ impl PullRequestProvider for AzureDevOpsClient {
         let repo_enc = url_encode_segment(&coords.repository);
 
         if let Some(tid) = thread_id.filter(|s| !s.trim().is_empty()) {
+            let tid_enc = url_encode_segment(tid.trim());
             let url = format!(
                 "{}/{}/_apis/git/repositories/{}/pullrequests/{}/threads/{}/comments?api-version={}",
-                org_base,
-                proj_enc,
-                repo_enc,
-                number,
-                url_encode_segment(tid.trim()),
-                API_VERSION
+                org_base, proj_enc, repo_enc, number, tid_enc, API_VERSION
+            );
+            let thread_url = format!(
+                "{}/{}/_apis/git/repositories/{}/pullrequests/{}/threads/{}?api-version={}",
+                org_base, proj_enc, repo_enc, number, tid_enc, API_VERSION
             );
             let val = self
                 .send_json(
@@ -1133,6 +1604,37 @@ impl PullRequestProvider for AzureDevOpsClient {
                     "reply to PR thread",
                 )
                 .await?;
+            let thread_meta = self
+                .send_json(
+                    self.request(reqwest::Method::GET, &thread_url, cred),
+                    "get PR thread",
+                )
+                .await
+                .ok();
+            let file_path = thread_meta
+                .as_ref()
+                .and_then(|t| t.pointer("/threadContext/filePath"))
+                .and_then(Value::as_str)
+                .map(|p| p.trim_start_matches('/').to_string());
+            let line = thread_meta
+                .as_ref()
+                .and_then(|t| t.pointer("/threadContext/rightFileStart/line"))
+                .and_then(Value::as_u64);
+            let is_resolved = thread_meta
+                .as_ref()
+                .and_then(|t| t.get("status"))
+                .and_then(Value::as_str)
+                .map(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "fixed" | "wontfix" | "closed" | "bydesign"
+                    )
+                });
+            let kind = if file_path.is_some() {
+                "review_comment"
+            } else {
+                "comment"
+            };
             return Ok(PullRequestComment {
                 id: val
                     .get("id")
@@ -1147,11 +1649,11 @@ impl PullRequestProvider for AzureDevOpsClient {
                     .and_then(Value::as_str)
                     .unwrap_or(body)
                     .to_string(),
-                file_path: None,
-                line: None,
-                is_resolved: None,
+                file_path,
+                line,
+                is_resolved,
                 is_outdated: None,
-                kind: Some("review_comment".to_string()),
+                kind: Some(kind.to_string()),
                 created_at: val
                     .get("publishedDate")
                     .and_then(Value::as_str)
@@ -1314,11 +1816,57 @@ impl PullRequestProvider for AzureDevOpsClient {
             "lastMergeSourceCommit": { "commitId": last_commit },
             "completionOptions": completion_options
         });
-        self.send_json(
-            self.request(reqwest::Method::PATCH, &url, cred).json(&payload),
-            "complete pull request",
-        )
-        .await?;
+        let patched = self
+            .send_json(
+                self.request(reqwest::Method::PATCH, &url, cred).json(&payload),
+                "complete pull request",
+            )
+            .await?;
+
+        let is_completed = patched
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|s| s.eq_ignore_ascii_case("completed"))
+            .unwrap_or(false);
+        if !is_completed {
+            // ADO processes PR completion asynchronously; briefly poll until completed or failed.
+            for _ in 0..8 {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let Ok(polled) = self
+                    .send_json(
+                        self.request(reqwest::Method::GET, &url, cred),
+                        "poll PR completion",
+                    )
+                    .await
+                else {
+                    break;
+                };
+                if polled
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(|s| s.eq_ignore_ascii_case("completed"))
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                if let Some(ms) = polled.get("mergeStatus").and_then(Value::as_str) {
+                    let ms_lower = ms.to_ascii_lowercase();
+                    if matches!(
+                        ms_lower.as_str(),
+                        "conflicts" | "rejectedbypolicy" | "failure"
+                    ) {
+                        let detail = polled
+                            .get("mergeFailureMessage")
+                            .and_then(Value::as_str)
+                            .unwrap_or(ms);
+                        return Err(SourceControlError::internal(format!(
+                            "Azure DevOps pull request merge failed ({}): {}",
+                            ms, detail
+                        )));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

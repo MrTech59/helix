@@ -430,4 +430,56 @@ describe("AllPullRequestsView", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("button", { name: /Close Preview/i })).not.toBeInTheDocument();
   });
+
+  it("derives org/project issueScope when linking an Azure DevOps repo with spaces in LinkRepositoryModal", async () => {
+    vi.mocked(api.updateProjectSourceControl).mockResolvedValue({
+      projectId: "p-unlinked",
+      provider: "azure_devops",
+      host: "dev.azure.com",
+      repoPath: "timmysoft/Test Helix Integrations/Test Helix Integrations",
+      issueScope: "timmysoft/Test Helix Integrations",
+      defaultBranch: "main",
+      autoDetected: false,
+      enabled: true,
+      updatedAt: "",
+    });
+
+    render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+    await screen.findByText("ADO Hotfix");
+
+    fireEvent.click(screen.getByRole("button", { name: "Link repository" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Gamma Local/i }));
+    expect(
+      screen.getByRole("dialog", { name: /Link repository for Gamma Local/i }),
+    ).toBeInTheDocument();
+
+    // Switch provider to Azure DevOps via SearchableConfigSelect
+    fireEvent.click(screen.getByLabelText("Repository provider"));
+    fireEvent.click(await screen.findByRole("option", { name: /Azure DevOps/i }));
+
+    const hostInput = screen.getByLabelText("Repository host") as HTMLInputElement;
+    expect(hostInput.value).toBe("dev.azure.com");
+
+    fireEvent.change(screen.getByLabelText("Repository path"), {
+      target: { value: "timmysoft/Test Helix Integrations/Test Helix Integrations" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Repository/i }));
+
+    await waitFor(() => {
+      expect(api.updateProjectSourceControl).toHaveBeenCalledWith(
+        "p-unlinked",
+        "azure_devops",
+        "dev.azure.com",
+        "timmysoft/Test Helix Integrations/Test Helix Integrations",
+        "timmysoft/Test Helix Integrations",
+        "main",
+        true,
+      );
+    });
+  });
 });

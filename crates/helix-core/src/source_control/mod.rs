@@ -19,7 +19,9 @@ use crate::service::FileChangeEntry;
 use self::azure_devops::AzureDevOpsClient;
 use self::credentials::{CredentialResolver, ResolvedCredential};
 use self::github::GitHubClient;
-use self::remote::{detect_repository_from_dir, normalize_host};
+use self::remote::{
+    detect_repository_from_dir, normalize_host, parse_azure_issue_scope, parse_azure_repo_path,
+};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -813,9 +815,28 @@ impl SourceControlManager {
                     }
                 }
                 SourceControlProviderKind::AzureDevops => {
+                    let effective_org_hint: Option<String> = organization_hint
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            if normalized_host.ends_with(".visualstudio.com")
+                                && normalized_host != "app.vssps.visualstudio.com"
+                            {
+                                normalized_host.split('.').next().map(str::to_string)
+                            } else {
+                                None
+                            }
+                        });
+                    let inferred_org = if effective_org_hint.is_none() {
+                        infer_azure_organization_for_host(db, &normalized_host).await
+                    } else {
+                        None
+                    };
+                    let org_hint = effective_org_hint.as_deref().or(inferred_org.as_deref());
                     match self
                         .azure_devops
-                        .probe_viewer(&normalized_host, organization_hint, &cred)
+                        .probe_viewer(&normalized_host, org_hint, &cred)
                         .await
                     {
                         Ok(account) => AuthProbeResult {
@@ -1723,6 +1744,39 @@ pub async fn get_project_source_control(
     .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())
+}
+
+async fn infer_azure_organization_for_host(db: &Db, normalized_host: &str) -> Option<String> {
+    let rows: Vec<(String, String, String)> = query_as(
+        "SELECT host, repo_path, issue_scope \
+         FROM project_source_control \
+         WHERE provider = 'azure_devops' \
+         ORDER BY CASE WHEN host = ? THEN 0 ELSE 1 END, updated_at DESC",
+    )
+    .bind(normalized_host)
+    .fetch_all(db)
+    .await
+    .ok()?;
+
+    for (row_host, repo_path, issue_scope) in rows {
+        let row_norm = normalize_host(&row_host);
+        let host_matches = row_norm == normalized_host
+            || (normalized_host == "dev.azure.com" && row_norm.ends_with(".visualstudio.com"));
+        if !host_matches {
+            continue;
+        }
+        if let Some(coords) = parse_azure_repo_path(&row_norm, &repo_path) {
+            if !coords.organization.trim().is_empty() {
+                return Some(coords.organization);
+            }
+        }
+        if let Some((_base, org, _proj)) = parse_azure_issue_scope(&row_norm, &issue_scope) {
+            if !org.trim().is_empty() {
+                return Some(org);
+            }
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]

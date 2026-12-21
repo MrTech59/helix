@@ -370,4 +370,52 @@ describe("DiffReviewPanel", () => {
     const index = screen.getByLabelText("Changed files index");
     expect(index).toBeInTheDocument();
   });
+
+  it("renders ADO binary, too-large, and renamed file entries without mislabeling them as storage-pruned", () => {
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "assets/logo.png",
+            status: "added",
+            added: 0,
+            removed: 0,
+            diff: "",
+            pruned: true,
+            diffOmittedReason: "Binary file",
+          },
+          {
+            path: "data/dump.json",
+            status: "modified",
+            added: 0,
+            removed: 0,
+            diff: "",
+            pruned: true,
+            diffOmittedReason: "File too large",
+          },
+          {
+            path: "docs/sub dir/renamed guide.md",
+            status: "renamed",
+            added: 1,
+            removed: 1,
+            diff: "@@ -1 +1 @@\n-old\n+new",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Binary")).toBeInTheDocument();
+    expect(screen.getByText("Too large")).toBeInTheDocument();
+    expect(screen.getByText("Renamed")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Binary file — text diff preview is not available/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/File too large — diff preview skipped/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Pruned")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Raw diff text for this snapshot was pruned/i),
+    ).not.toBeInTheDocument();
+  });
 });

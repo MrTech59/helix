@@ -100,6 +100,40 @@ fn parses_repo_path_and_issue_scope_helpers() {
     assert_eq!(org_base, "https://dev.azure.com/myorg");
     assert_eq!(org, "myorg");
     assert_eq!(proj, "My Project");
+
+    // Legacy *.visualstudio.com + URL-encoded spaces (shorthand, DefaultCollection, 2-segment)
+    let vs_shorthand = parse_remote_url(
+        "https://timmysoft.visualstudio.com/_git/Test%20Helix%20Integrations",
+        None,
+    )
+    .expect("should parse visualstudio.com shorthand with spaces");
+    assert_eq!(vs_shorthand.provider, SourceControlProviderKind::AzureDevops);
+    assert_eq!(vs_shorthand.host, "dev.azure.com");
+    assert_eq!(
+        vs_shorthand.repo_path,
+        "timmysoft/Test Helix Integrations/Test Helix Integrations"
+    );
+    assert_eq!(
+        vs_shorthand.issue_scope,
+        "timmysoft/Test Helix Integrations"
+    );
+
+    let vs_coords_1 =
+        parse_azure_repo_path("timmysoft.visualstudio.com", "_git/Test%20Helix%20Integrations")
+            .expect("should parse 1-segment visualstudio.com shorthand");
+    assert_eq!(vs_coords_1.organization, "timmysoft");
+    assert_eq!(vs_coords_1.project, "Test Helix Integrations");
+    assert_eq!(vs_coords_1.repository, "Test Helix Integrations");
+    assert_eq!(vs_coords_1.org_base_url(), "https://timmysoft.visualstudio.com");
+
+    let vs_coords_dc = parse_azure_repo_path(
+        "timmysoft.visualstudio.com",
+        "DefaultCollection/Test%20Helix%20Integrations/_git/Test%20Helix%20Integrations",
+    )
+    .expect("should parse DefaultCollection visualstudio.com path");
+    assert_eq!(vs_coords_dc.organization, "timmysoft");
+    assert_eq!(vs_coords_dc.project, "Test Helix Integrations");
+    assert_eq!(vs_coords_dc.repository, "Test Helix Integrations");
 }
 
 #[test]

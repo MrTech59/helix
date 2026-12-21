@@ -163,4 +163,34 @@ describe("prUi triage, blockers, queues, and sorting", () => {
       formatForkBranchLabel("feat/ui", "toolsmith-dev/helix", "toolsmith-dev/helix"),
     ).toBe("feat/ui");
   });
+
+  it("does not misclassify ADO policy-blocked or unstable PRs as merge conflicts", () => {
+    const adoPolicyBlocked = makePr({
+      provider: "azure_devops",
+      number: 79,
+      url: "https://dev.azure.com/timmysoft/Test%20Helix%20Integrations/_git/Test%20Helix%20Integrations/pullrequest/79",
+      mergeable: false,
+      mergeStateStatus: "blocked",
+      isAuthoredByViewer: true,
+      isReviewRequested: false,
+    });
+    const labels = getPrBlockers(adoPolicyBlocked).map((b) => b.label);
+    expect(labels).toContain("Blocked");
+    expect(labels).not.toContain("Conflicts");
+    expect(classifyPrTriage(adoPolicyBlocked)).toBe("action_required");
+
+    const adoUnstable = makePr({
+      provider: "azure_devops",
+      mergeable: false,
+      mergeStateStatus: "unstable",
+    });
+    expect(getPrBlockers(adoUnstable).map((b) => b.label)).not.toContain("Conflicts");
+
+    const adoConflicts = makePr({
+      provider: "azure_devops",
+      mergeable: false,
+      mergeStateStatus: "dirty",
+    });
+    expect(getPrBlockers(adoConflicts).map((b) => b.label)).toContain("Conflicts");
+  });
 });

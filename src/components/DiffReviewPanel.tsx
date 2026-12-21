@@ -24,7 +24,14 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { cn } from "../lib/utils";
 
-export type DiffOmissionReason = "pruned" | "lockfile" | "truncated";
+export type DiffOmissionReason =
+  | "pruned"
+  | "lockfile"
+  | "truncated"
+  | "binary"
+  | "too_large"
+  | "too_many_files"
+  | "omitted";
 
 const DIFF_TRUNCATED_MARKER = "... [diff truncated]";
 const LARGE_PR_FILE_THRESHOLD = 8;
@@ -33,9 +40,17 @@ const LARGE_DIFF_LINE_THRESHOLD = 300;
 export function getDiffOmissionReason(
   entry: FileChangeEntry,
 ): DiffOmissionReason | null {
-  if (entry.diffOmittedReason === "lockfile") return "lockfile";
-  if (entry.diffOmittedReason === "pruned") return "pruned";
-  if (entry.diffOmittedReason === "truncated") return "truncated";
+  const raw = entry.diffOmittedReason?.trim();
+  if (raw) {
+    const lower = raw.toLowerCase();
+    if (lower === "lockfile") return "lockfile";
+    if (lower === "pruned") return "pruned";
+    if (lower === "truncated") return "truncated";
+    if (lower.includes("binary")) return "binary";
+    if (lower.includes("too large")) return "too_large";
+    if (lower.includes("too many")) return "too_many_files";
+    return "omitted";
+  }
   if (entry.pruned && !entry.diff) return "pruned";
   if (entry.diff && entry.diff.trimEnd().endsWith(DIFF_TRUNCATED_MARKER)) {
     return "truncated";
@@ -181,7 +196,13 @@ function stripDiffTruncationMarker(diff: string): {
   return { lines: diff.split("\n"), hadMarker: false };
 }
 
-function DiffReasonBadge({ reason }: { reason: DiffOmissionReason }) {
+function DiffReasonBadge({
+  reason,
+  rawReason,
+}: {
+  reason: DiffOmissionReason;
+  rawReason?: string;
+}) {
   if (reason === "lockfile") {
     return (
       <span
@@ -201,6 +222,36 @@ function DiffReasonBadge({ reason }: { reason: DiffOmissionReason }) {
       >
         <Scissors className="h-2.5 w-2.5" />
         Truncated
+      </span>
+    );
+  }
+  if (reason === "binary") {
+    return (
+      <span
+        title="Binary file — text diff not available"
+        className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+      >
+        Binary
+      </span>
+    );
+  }
+  if (reason === "too_large") {
+    return (
+      <span
+        title="File exceeds diff size limit"
+        className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
+      >
+        Too large
+      </span>
+    );
+  }
+  if (reason === "too_many_files" || reason === "omitted") {
+    return (
+      <span
+        title={rawReason || "Diff preview skipped"}
+        className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
+      >
+        {rawReason || "Skipped"}
       </span>
     );
   }
@@ -249,6 +300,9 @@ function StatusIcon({ status }: { status: string }) {
   }
   if (status === "deleted") {
     return <FileX2 className="h-3.5 w-3.5 shrink-0 text-rose-500" />;
+  }
+  if (status === "renamed") {
+    return <FileDiff className="h-3.5 w-3.5 shrink-0 text-amber-500" />;
   }
   return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />;
 }
@@ -712,7 +766,17 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           : `${fileComments.total}`}
                       </span>
                     )}
-                    {omissionReason && <DiffReasonBadge reason={omissionReason} />}
+                    {entry.status === "renamed" && (
+                      <span className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0 font-sans text-[10px] font-medium text-amber-700 dark:text-amber-400 leading-4">
+                        Renamed
+                      </span>
+                    )}
+                    {omissionReason && (
+                      <DiffReasonBadge
+                        reason={omissionReason}
+                        rawReason={entry.diffOmittedReason}
+                      />
+                    )}
                     <span className="text-emerald-600 dark:text-emerald-400">
                       +{entry.added}
                     </span>
@@ -768,6 +832,18 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         <span>
                           Diff omitted because this snapshot exceeded the storage size limit.
                         </span>
+                      </div>
+                    ) : omissionReason === "binary" ? (
+                      <div className="px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
+                        Binary file — text diff preview is not available.
+                      </div>
+                    ) : omissionReason === "too_large" ? (
+                      <div className="px-3 py-2.5 font-sans text-[11px] text-amber-700 dark:text-amber-300/90">
+                        File too large — diff preview skipped.
+                      </div>
+                    ) : omissionReason === "too_many_files" || omissionReason === "omitted" ? (
+                      <div className="px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
+                        {entry.diffOmittedReason || "Diff preview skipped."}
                       </div>
                     ) : (
                       <div className="px-3 py-2 text-muted-foreground">

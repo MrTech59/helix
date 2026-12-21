@@ -89,7 +89,15 @@ export const TRIAGE_BUCKET_META: Record<
 };
 
 export function isPrConflicting(pr: PullRequestSummary): boolean {
-  return pr.mergeable === false || pr.mergeStateStatus === "dirty";
+  if (pr.mergeStateStatus === "dirty") return true;
+  if (
+    pr.mergeStateStatus === "blocked" ||
+    pr.mergeStateStatus === "behind" ||
+    pr.mergeStateStatus === "unstable"
+  ) {
+    return false;
+  }
+  return pr.mergeable === false;
 }
 
 export function isPrMergeBlocked(pr: PullRequestSummary): boolean {
@@ -1007,12 +1015,23 @@ export function LinkRepositoryModal({
     setSaving(true);
     setError(null);
     try {
+      const trimmedRepo = repoPath.trim();
+      let effectiveIssueScope = issueScope.trim();
+      if (!effectiveIssueScope) {
+        if (provider === "azure_devops") {
+          const parts = trimmedRepo.split("/").filter(Boolean);
+          effectiveIssueScope =
+            parts.length >= 2 ? parts.slice(0, 2).join("/") : trimmedRepo;
+        } else {
+          effectiveIssueScope = trimmedRepo;
+        }
+      }
       const saved = await updateProjectSourceControl(
         project.id,
         provider,
         host.trim(),
-        repoPath.trim(),
-        issueScope.trim() || repoPath.trim(),
+        trimmedRepo,
+        effectiveIssueScope,
         defaultBranch.trim() || "main",
         true,
       );
@@ -1114,8 +1133,17 @@ export function LinkRepositoryModal({
                 value={provider}
                 onChange={(next) => {
                   setProvider(next);
-                  if (next === "github" && host === "dev.azure.com") setHost("github.com");
-                  if (next === "azure_devops" && host === "github.com") setHost("dev.azure.com");
+                  const lowerHost = host.trim().toLowerCase();
+                  if (
+                    next === "github" &&
+                    (lowerHost === "dev.azure.com" ||
+                      lowerHost.endsWith(".visualstudio.com"))
+                  ) {
+                    setHost("github.com");
+                  }
+                  if (next === "azure_devops" && lowerHost === "github.com") {
+                    setHost("dev.azure.com");
+                  }
                 }}
                 variant="form"
                 choices={[

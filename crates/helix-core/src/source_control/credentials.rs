@@ -55,9 +55,17 @@ impl CredentialResolver {
         host: &str,
     ) -> Result<ResolvedCredential, SourceControlError> {
         let normalized_host = normalize_host(host);
-        let config = super::get_source_control_config_by_host(db, provider, &normalized_host)
+        let mut config = super::get_source_control_config_by_host(db, provider, &normalized_host)
             .await
             .map_err(SourceControlError::internal)?;
+        if config.is_none()
+            && provider == SourceControlProviderKind::AzureDevops
+            && normalized_host.ends_with(".visualstudio.com")
+        {
+            config = super::get_source_control_config_by_host(db, provider, "dev.azure.com")
+                .await
+                .map_err(SourceControlError::internal)?;
+        }
 
         if let Some(cfg) = &config {
             if !cfg.enabled {

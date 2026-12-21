@@ -372,9 +372,17 @@ export default function PullRequestDetailView({
     try {
       await updatePullRequestState(projectId, prNumber, nextState);
       setConfirmingMerge(false);
+      const isAdo = detail?.summary.provider === "azure_devops";
       setActionMessage({
         tone: "success",
-        text: nextState === "closed" ? "Pull request closed." : "Pull request reopened.",
+        text:
+          nextState === "closed"
+            ? isAdo
+              ? "Pull request abandoned."
+              : "Pull request closed."
+            : isAdo
+              ? "Pull request reactivated."
+              : "Pull request reopened.",
       });
       await loadDetail(true);
     } catch (err) {
@@ -506,10 +514,13 @@ export default function PullRequestDetailView({
       (checkStats.pending.length > 0 || detail.summary.checksState === "pending");
     const checksDone = !checksFailing && !checksPending;
     const threadsDone = threadStats.unresolved === 0;
-    const hasConflicts = detail.mergeable === false || mergeState === "dirty";
     const isBehind = mergeState === "behind";
     const isPolicyBlocked = mergeState === "blocked";
-    const mergeableDone = !hasConflicts && !isBehind && !isPolicyBlocked;
+    const isMergeFailure = mergeState === "unstable";
+    const hasConflicts =
+      mergeState === "dirty" ||
+      (detail.mergeable === false && !isPolicyBlocked && !isBehind && !isMergeFailure);
+    const mergeableDone = !hasConflicts && !isBehind && !isPolicyBlocked && !isMergeFailure;
 
     const steps = [draftDone, reviewDone, checksDone, threadsDone, mergeableDone];
     const doneCount = steps.filter(Boolean).length;
@@ -529,6 +540,7 @@ export default function PullRequestDetailView({
       hasConflicts,
       isBehind,
       isPolicyBlocked,
+      isMergeFailure,
       mergeableDone,
       doneCount,
       todoCount,
@@ -537,12 +549,10 @@ export default function PullRequestDetailView({
   }, [detail, checkStats, threadStats.unresolved]);
 
   const isMergeBlockedByDraft = Boolean(detail?.summary.isDraft && detail?.summary.state === "open");
-  const isMergeBlockedByConflicts =
-    detail?.mergeable === false ||
-    detail?.mergeStateStatus === "dirty" ||
-    detail?.summary.mergeStateStatus === "dirty";
+  const isMergeBlockedByConflicts = Boolean(readiness?.hasConflicts);
   const mergeDisabled =
     actionBusy !== null || isMergeBlockedByDraft || isMergeBlockedByConflicts;
+  const isAzureDevOps = detail?.summary.provider === "azure_devops";
 
   const filesCount = diffFiles?.length ?? detail?.summary.changedFiles ?? null;
   const canResolveThreads = detail?.capabilities.resolveThreads ?? true;
@@ -899,7 +909,9 @@ export default function PullRequestDetailView({
                           {readiness.isMerged
                             ? "Merged (Done)"
                             : !readiness.isOpen
-                              ? "Closed without merging"
+                              ? isAzureDevOps
+                                ? "Abandoned without merging"
+                                : "Closed without merging"
                               : readiness.todoCount === 0
                                 ? "Ready to merge"
                                 : `${readiness.todoCount} ${readiness.todoCount === 1 ? "item" : "items"} to do before merge`}
@@ -908,7 +920,9 @@ export default function PullRequestDetailView({
                           {readiness.isMerged
                             ? `Merged into ${detail.summary.baseBranch}`
                             : !readiness.isOpen
-                              ? "Reopen this pull request to continue review or merge."
+                              ? isAzureDevOps
+                                ? "Reactivate this pull request to continue review or merge."
+                                : "Reopen this pull request to continue review or merge."
                               : readiness.todoCount === 0
                                 ? "All readiness checks, reviews, and threads are complete."
                                 : "Green checks are done; highlighted items still need attention."}
@@ -1129,7 +1143,12 @@ export default function PullRequestDetailView({
                                 <span className="truncate">{c.name}</span>
                               )}
                             </span>
-                            <span className="text-[11px] text-muted-foreground shrink-0 capitalize">
+                            <span
+                              className={cn(
+                                "text-[11px] text-muted-foreground shrink-0",
+                                !c.detail && "capitalize",
+                              )}
+                            >
                               {c.detail || c.status}
                             </span>
                           </div>
@@ -1188,7 +1207,7 @@ export default function PullRequestDetailView({
                       <div className="flex items-center gap-2 min-w-0">
                         {readiness.hasConflicts ? (
                           <ShieldAlert className="h-4 w-4 text-rose-500 shrink-0" />
-                        ) : readiness.isBehind || readiness.isPolicyBlocked ? (
+                        ) : readiness.isBehind || readiness.isPolicyBlocked || readiness.isMergeFailure ? (
                           <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
                         ) : (
                           <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
@@ -1197,7 +1216,7 @@ export default function PullRequestDetailView({
                           className={cn(
                             readiness.hasConflicts
                               ? "text-rose-700 dark:text-rose-400 font-medium"
-                              : readiness.isBehind || readiness.isPolicyBlocked
+                              : readiness.isBehind || readiness.isPolicyBlocked || readiness.isMergeFailure
                                 ? "text-amber-700 dark:text-amber-400 font-medium"
                                 : "text-foreground",
                           )}
@@ -1214,6 +1233,8 @@ export default function PullRequestDetailView({
                             </>
                           ) : readiness.isPolicyBlocked ? (
                             <>Blocked by repository merge rules or required approvals</>
+                          ) : readiness.isMergeFailure ? (
+                            <>Merge status reported a failure — review policies or retry</>
                           ) : (
                             <>
                               <strong className="font-medium">No merge conflicts</strong>{" "}
@@ -1306,7 +1327,7 @@ export default function PullRequestDetailView({
                             className="text-muted-foreground hover:text-rose-500"
                           >
                             <GitPullRequestClosed className="h-3.5 w-3.5 mr-1" />
-                            Close PR
+                            {isAzureDevOps ? "Abandon PR" : "Close PR"}
                           </Button>
                         </div>
 
@@ -1412,7 +1433,9 @@ export default function PullRequestDetailView({
                   ) : detail.summary.state === "closed" ? (
                     <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-card/70">
                       <span className="text-xs text-muted-foreground">
-                        This pull request is closed.
+                        {isAzureDevOps
+                          ? "This pull request is abandoned."
+                          : "This pull request is closed."}
                       </span>
                       <Button
                         type="button"
@@ -1426,7 +1449,7 @@ export default function PullRequestDetailView({
                         ) : (
                           <RotateCcw className="h-3.5 w-3.5 mr-1" />
                         )}
-                        Reopen PR
+                        {isAzureDevOps ? "Reactivate PR" : "Reopen PR"}
                       </Button>
                     </div>
                   ) : null}
@@ -1504,7 +1527,7 @@ export default function PullRequestDetailView({
                         isResolvedThread && "opacity-75",
                       )}
                     >
-                      {(thread.filePath || thread.isResolved !== null) && (
+                      {(thread.filePath || thread.isResolved !== null || thread.threadId) && (
                         <div className="px-3 py-1.5 bg-muted/40 border-b border-border/60 flex items-center justify-between gap-2 text-[11px] flex-wrap">
                           <div className="flex items-center gap-1.5 min-w-0">
                             {thread.filePath ? (
@@ -1514,7 +1537,7 @@ export default function PullRequestDetailView({
                               </span>
                             ) : (
                               <span className="font-medium text-muted-foreground">
-                                Review thread
+                                {thread.isResolved !== null ? "Review thread" : "Comment thread"}
                               </span>
                             )}
                             {thread.isOutdated && (

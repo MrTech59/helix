@@ -104,10 +104,15 @@ pub fn url_decode_segment(segment: &str) -> String {
 /// Parse an ADO `repo_path` (`org/project/repo`) or `issue_scope` (`org/project`) with its host.
 pub fn parse_azure_repo_path(host: &str, repo_path: &str) -> Option<AzureRepoCoords> {
     let h = normalize_host(host);
+    let is_legacy_vs = h.ends_with(".visualstudio.com");
     let parts: Vec<String> = repo_path
         .split('/')
         .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && *s != "_git")
+        .filter(|s| {
+            !s.is_empty()
+                && *s != "_git"
+                && !(is_legacy_vs && s.eq_ignore_ascii_case("DefaultCollection"))
+        })
         .map(url_decode_segment)
         .collect();
     if parts.len() == 3 {
@@ -118,13 +123,22 @@ pub fn parse_azure_repo_path(host: &str, repo_path: &str) -> Option<AzureRepoCoo
             repository: parts[2].clone(),
             collection_prefix: None,
         })
-    } else if parts.len() == 2 && h.ends_with(".visualstudio.com") {
+    } else if parts.len() == 2 && is_legacy_vs {
         let org = h.split('.').next()?.to_string();
         Some(AzureRepoCoords {
             host: h,
             organization: org,
             project: parts[0].clone(),
             repository: parts[1].clone(),
+            collection_prefix: None,
+        })
+    } else if parts.len() == 1 && is_legacy_vs {
+        let org = h.split('.').next()?.to_string();
+        Some(AzureRepoCoords {
+            host: h,
+            organization: org,
+            project: parts[0].clone(),
+            repository: parts[0].clone(),
             collection_prefix: None,
         })
     } else {
