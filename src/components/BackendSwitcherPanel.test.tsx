@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BackendSwitcherPanel from "./BackendSwitcherPanel";
 import * as backend from "../backend";
 import * as api from "../api";
+import { ANDROID_PAIRING_EVENT } from "../androidBridge";
 
 vi.mock("../api", () => ({
   getEmbeddedServerStatus: vi.fn(),
@@ -30,6 +31,8 @@ describe("BackendSwitcherPanel", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
+    delete window.HelixAndroid;
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     vi.mocked(backend.listRemoteDevices).mockResolvedValue([]);
     vi.mocked(backend.refreshRemoteBackendInfo).mockResolvedValue(null);
     vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
@@ -89,6 +92,52 @@ describe("BackendSwitcherPanel", () => {
       );
     });
     expect(onBackendChanged).toHaveBeenCalled();
+  });
+
+  it("fills the Android add-server form from QR scans and remembers the last server URL", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    const scanPairingQr = vi.fn();
+    window.HelixAndroid = {
+      getDeviceName: () => "Pixel 10 Pro XL",
+      getLastServerUrl: () => "http://192.168.1.50:7878",
+      scanPairingQr,
+    };
+
+    try {
+      render(
+        <BackendSwitcherPanel
+          onClose={vi.fn()}
+          onBackendChanged={vi.fn()}
+        />,
+      );
+
+      await user.click(screen.getByRole("button", { name: /Add Server/i }));
+      const urlInput = screen.getByPlaceholderText(
+        "Server URL (e.g. http://100.x.y.z:7878)",
+      );
+      expect(urlInput).toHaveValue("http://192.168.1.50:7878");
+      expect(screen.getByDisplayValue("Pixel 10 Pro XL")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /Scan QR Code/i }));
+      expect(scanPairingQr).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent(ANDROID_PAIRING_EVENT, {
+            detail: { url: "http://10.0.0.9:7878", code: "ABCD-1234" },
+          }),
+        );
+      });
+
+      expect(urlInput).toHaveValue("http://10.0.0.9:7878");
+      expect(
+        screen.getByPlaceholderText("Pairing code (e.g. ABCD-1234)"),
+      ).toHaveValue("ABCD-1234");
+    } finally {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      delete window.HelixAndroid;
+    }
   });
 
   it("generates and displays a pairing URL and QR code for the active remote backend", async () => {

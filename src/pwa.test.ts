@@ -15,6 +15,7 @@ describe("pwa", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete window.HelixAndroid;
     Object.defineProperty(navigator, "serviceWorker", {
       configurable: true,
       value: { register: registerMock },
@@ -31,5 +32,16 @@ describe("pwa", () => {
     vi.mocked(backend.isTauriEnv).mockReturnValue(true);
     registerPwaServiceWorker();
     expect(registerMock).not.toHaveBeenCalled();
+  });
+
+  it("skips service worker registration inside the Android app", () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    window.HelixAndroid = {};
+    try {
+      registerPwaServiceWorker();
+      expect(registerMock).not.toHaveBeenCalled();
+    } finally {
+      delete window.HelixAndroid;
+    }
   });
 });

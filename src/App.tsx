@@ -7,6 +7,7 @@ import {
   GripVertical,
   MessageSquarePlus,
   Plus,
+  QrCode,
   Server,
   Users,
   X,
@@ -49,6 +50,14 @@ import {
   pairRemoteBackend,
   removeRemoteBackend,
 } from "./backend";
+import {
+  getAndroidDeviceName,
+  getAndroidLastServerUrl,
+  hasAndroidQrScanner,
+  isAndroidApp,
+  requestAndroidPairingScan,
+  subscribeAndroidPairing,
+} from "./androidBridge";
 import type {
   AgentConnection,
   AppControlRequestEvent,
@@ -299,7 +308,15 @@ function App() {
 
   // Web pairing state when running in a browser with no paired remote backend
   const [pairCode, setPairCode] = useState("");
-  const [pairDeviceName, setPairDeviceName] = useState("Mobile / Web Browser");
+  const [pairServerUrl, setPairServerUrl] = useState(() => {
+    if (isAndroidApp()) {
+      return getAndroidLastServerUrl();
+    }
+    return typeof window !== "undefined" ? window.location.origin : "";
+  });
+  const [pairDeviceName, setPairDeviceName] = useState(() =>
+    getAndroidDeviceName("Mobile / Web Browser"),
+  );
   const [pairError, setPairError] = useState<string | null>(null);
   const [isPairing, setIsPairing] = useState(false);
   const autoPairAttemptedRef = useRef(false);
@@ -352,6 +369,32 @@ function App() {
         setIsPairing(false);
       });
   }, [needsWebPairing]);
+
+  useEffect(() => {
+    if (isTauriEnv() || !needsWebPairing) return;
+    return subscribeAndroidPairing((result) => {
+      setPairError(null);
+      if (result.url) {
+        setPairServerUrl(result.url);
+        setPairCode(result.code);
+        setIsPairing(true);
+        pairRemoteBackend(result.url, result.code, pairDeviceName)
+          .then(() => {
+            setPairCode("");
+            setActiveBackendState(getActiveBackendId());
+          })
+          .catch((err) => {
+            setPairError(String(err));
+          })
+          .finally(() => {
+            setIsPairing(false);
+          });
+      } else {
+        setPairCode(result.code);
+        setPairServerUrl((prev) => prev || getAndroidLastServerUrl());
+      }
+    });
+  }, [needsWebPairing, pairDeviceName]);
 
   useEffect(() => {
     if (typeof window === "undefined" || isTauriEnv()) return;
@@ -1324,10 +1367,15 @@ function App() {
       setPairError("Pairing code is required.");
       return;
     }
+    const serverUrl = pairServerUrl.trim();
+    if (!serverUrl && isAndroidApp()) {
+      setPairError("Server URL is required.");
+      return;
+    }
     setIsPairing(true);
     try {
       await pairRemoteBackend(
-        window.location.origin,
+        serverUrl || window.location.origin,
         pairCode,
         pairDeviceName,
       );
@@ -2459,9 +2507,9 @@ function App() {
           <CardHeader>
             <CardTitle className="text-2xl">Pair with Helix Server</CardTitle>
             <p className="text-sm text-muted-foreground">
-              Enter the one-time pairing code printed by{" "}
+              Enter the server URL and one-time pairing code printed by{" "}
               <code className="font-mono">helix-server</code> to lock this
-              browser to a device token.
+              device to a device token.
             </p>
           </CardHeader>
           <CardContent>
@@ -2471,6 +2519,20 @@ function App() {
                   {pairError}
                 </div>
               )}
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Server URL
+                </label>
+                <Input
+                  className="font-mono"
+                  placeholder="http://192.168.1.10:7878"
+                  value={pairServerUrl}
+                  onChange={(e) => setPairServerUrl(e.target.value)}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  inputMode="url"
+                />
+              </div>
               <div>
                 <label className="block text-xs font-medium mb-1">
                   Pairing code
@@ -2491,6 +2553,22 @@ function App() {
                   onChange={(e) => setPairDeviceName(e.target.value)}
                 />
               </div>
+              {hasAndroidQrScanner() && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isPairing}
+                  className="w-full"
+                  onClick={() => {
+                    if (!requestAndroidPairingScan()) {
+                      setPairError("QR scanning is unavailable.");
+                    }
+                  }}
+                >
+                  <QrCode className="h-4 w-4" />
+                  Scan QR Code
+                </Button>
+              )}
               <Button type="submit" disabled={isPairing} className="w-full">
                 {isPairing ? "Pairing…" : "Pair This Device"}
               </Button>

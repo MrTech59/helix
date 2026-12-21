@@ -14,6 +14,7 @@ import * as updater from "./updater";
 import * as soundAlerts from "./utils/soundAlerts";
 import * as desktopNotifications from "./utils/desktopNotifications";
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "./settings";
+import { ANDROID_PAIRING_EVENT } from "./androidBridge";
 import type { SessionActivity } from "./components/ProjectSidebar";
 
 let latestTabBarProps: {
@@ -250,6 +251,7 @@ describe("App", () => {
     vi.mocked(backend.getActiveBackendId).mockReturnValue("local");
     vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
     vi.mocked(listen).mockResolvedValue(() => {});
+    delete window.HelixAndroid;
     vi.mocked(api.listActiveSessions).mockResolvedValue({
       promptSessionIds: [],
       teamworkSessionIds: [],
@@ -693,6 +695,117 @@ describe("App", () => {
       ).toBeInTheDocument();
     } finally {
       window.history.replaceState({}, "", originalUrl);
+    }
+  });
+
+  it("shows Android pairing defaults and pairs from a scanned QR payload", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("");
+    vi.mocked(backend.pairRemoteBackend).mockResolvedValue({
+      id: "remote-1",
+      name: "Pixel Server",
+      url: "http://192.168.1.99:7878",
+      token: "tok",
+    });
+    const scanPairingQr = vi.fn();
+    window.HelixAndroid = {
+      getDeviceName: () => "Pixel 10 Pro XL",
+      getLastServerUrl: () => "http://192.168.1.50:7878",
+      scanPairingQr,
+    };
+    try {
+      render(<App />);
+      expect(screen.getByDisplayValue("Pixel 10 Pro XL")).toBeInTheDocument();
+      expect(
+        screen.getByDisplayValue("http://192.168.1.50:7878"),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: /Scan QR Code/i }));
+      expect(scanPairingQr).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent(ANDROID_PAIRING_EVENT, {
+            detail: { url: "http://192.168.1.99:7878", code: "ABCD-1234" },
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(backend.pairRemoteBackend).toHaveBeenCalledWith(
+          "http://192.168.1.99:7878",
+          "ABCD-1234",
+          "Pixel 10 Pro XL",
+        );
+      });
+    } finally {
+      delete window.HelixAndroid;
+    }
+  });
+
+  it("pairs manually on Android using the entered server URL", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("");
+    vi.mocked(backend.pairRemoteBackend).mockResolvedValue({
+      id: "remote-1",
+      name: "Remote",
+      url: "http://10.0.0.8:7878",
+      token: "tok",
+    });
+    window.HelixAndroid = {
+      getDeviceName: () => "Android Device",
+      getLastServerUrl: () => "",
+      scanPairingQr: vi.fn(),
+    };
+    try {
+      render(<App />);
+      await user.type(
+        screen.getByPlaceholderText("http://192.168.1.10:7878"),
+        "http://10.0.0.8:7878",
+      );
+      await user.type(screen.getByPlaceholderText("XXXX-XXXX"), "ABCD-1234");
+      await user.click(
+        screen.getByRole("button", { name: "Pair This Device" }),
+      );
+      await waitFor(() => {
+        expect(backend.pairRemoteBackend).toHaveBeenCalledWith(
+          "http://10.0.0.8:7878",
+          "ABCD-1234",
+          "Android Device",
+        );
+      });
+    } finally {
+      delete window.HelixAndroid;
+    }
+  });
+
+  it("fills the pairing code from a raw Android pairing event", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
+    vi.mocked(backend.getActiveBackendId).mockReturnValue("");
+    window.HelixAndroid = {
+      getDeviceName: () => "Android Device",
+      getLastServerUrl: () => "http://192.168.1.50:7878",
+      scanPairingQr: vi.fn(),
+    };
+    try {
+      render(<App />);
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent(ANDROID_PAIRING_EVENT, {
+            detail: { url: "", code: "WXYZ-9999" },
+          }),
+        );
+      });
+      expect(screen.getByDisplayValue("WXYZ-9999")).toBeInTheDocument();
+      expect(
+        screen.getByDisplayValue("http://192.168.1.50:7878"),
+      ).toBeInTheDocument();
+    } finally {
+      delete window.HelixAndroid;
     }
   });
 

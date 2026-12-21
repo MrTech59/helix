@@ -76,6 +76,33 @@ describe("backend transport & device pairing", () => {
     expect(getActiveRemoteBackend()).toBeNull();
   });
 
+  it("remembers the paired server URL through the Android bridge", async () => {
+    const rememberServerUrl = vi.fn();
+    window.HelixAndroid = { rememberServerUrl };
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        token: "tok-android",
+        deviceId: getDeviceId(),
+        deviceName: "Pixel",
+        os: "linux",
+        version: "0.1.80",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await pairRemoteBackend(
+        "http://192.168.1.50:7878/",
+        "ABCD-1234",
+        "Pixel",
+      );
+      expect(rememberServerUrl).toHaveBeenCalledWith("http://192.168.1.50:7878");
+    } finally {
+      delete window.HelixAndroid;
+    }
+  });
+
   it("extracts pairing code and optional server url from query string", () => {
     expect(extractPairingParams("")).toBeNull();
     expect(extractPairingParams("?foo=bar")).toBeNull();

@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { beginIpcTrace } from "./utils/perfMonitor";
+import { rememberAndroidServerUrl } from "./androidBridge";
 
 export interface RemoteBackend {
   id: string;
@@ -144,6 +145,7 @@ export async function pairRemoteBackend(
   backends.push(entry);
   saveRemoteBackends(backends);
   setActiveBackendId(entry.id);
+  rememberAndroidServerUrl(baseUrl);
   return entry;
 }
 

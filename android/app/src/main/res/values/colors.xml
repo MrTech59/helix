@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="helix_background">#060b14</color>
+    <color name="helix_surface">#09090b</color>
+    <color name="helix_accent">#00d9ff</color>
+    <color name="ic_launcher_background">#09090b</color>
+</resources>

@@ -7,6 +7,7 @@ import {
   isTauriEnv,
   normalizeServerUrl,
 } from "./backend";
+import { getAndroidBridge } from "./androidBridge";
 import type {
   AcpListedSession,
   ActiveSessionsSummary,
@@ -492,8 +493,14 @@ export const listPermissionRules = (
 export const deletePermissionRule = (id: string): Promise<void> =>
   invoke("delete_permission_rule", { id });
 
-export const openFileLink = (path: string): Promise<void> =>
-  invoke("open_file_link", { path });
+export const openFileLink = (path: string): Promise<void> => {
+  const android = getAndroidBridge();
+  if (android && typeof android.openDownloads === "function") {
+    android.openDownloads();
+    return Promise.resolve();
+  }
+  return invoke("open_file_link", { path });
+};
 
 export const sendPrompt = (
   sessionId: string,
@@ -563,8 +570,14 @@ export const readSessionWorkspaceFileForDownload = (
     path,
   });
 
-export const openFileInDefaultApp = (path: string): Promise<void> =>
-  invoke("open_file_in_default_app", { path });
+export const openFileInDefaultApp = (path: string): Promise<void> => {
+  const android = getAndroidBridge();
+  if (android && typeof android.openDownloadedFile === "function") {
+    android.openDownloadedFile(path);
+    return Promise.resolve();
+  }
+  return invoke("open_file_in_default_app", { path });
+};
 
 export const downloadSessionWorkspaceFile = (
   sessionId: string,

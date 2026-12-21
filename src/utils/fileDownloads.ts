@@ -3,6 +3,7 @@ import {
   readSessionWorkspaceFileForDownload,
 } from "../api";
 import { isLocalBackend } from "../backend";
+import { getAndroidBridge, parseAndroidSaveResult } from "../androidBridge";
 
 export interface DownloadToastItem {
   id: string;
@@ -111,25 +112,53 @@ export async function startWorkspaceFileDownload(
       );
     } else {
       const res = await readSessionWorkspaceFileForDownload(sessionId, path);
-      const link = document.createElement("a");
-      link.href = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
-      link.download = res.name || initialName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setItems((prev) =>
-        prev.map((d) =>
-          d.id === id
-            ? {
-                ...d,
-                fileName: res.name || initialName,
-                status: "completed",
-                progress: 100,
-                sizeBytes: res.sizeBytes,
-              }
-            : d,
-        ),
-      );
+      const android = getAndroidBridge();
+      if (android && typeof android.saveBase64File === "function") {
+        const saved = parseAndroidSaveResult(
+          android.saveBase64File(
+            res.name || initialName,
+            res.mimeType || "application/octet-stream",
+            res.base64Data,
+          ),
+        );
+        if (!saved.ok) {
+          throw new Error(saved.error || "Download failed");
+        }
+        setItems((prev) =>
+          prev.map((d) =>
+            d.id === id
+              ? {
+                  ...d,
+                  fileName: saved.name || res.name || initialName,
+                  status: "completed",
+                  progress: 100,
+                  sizeBytes: saved.size ?? res.sizeBytes,
+                  savedPath: saved.uri,
+                }
+              : d,
+          ),
+        );
+      } else {
+        const link = document.createElement("a");
+        link.href = `data:${res.mimeType || "application/octet-stream"};base64,${res.base64Data}`;
+        link.download = res.name || initialName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setItems((prev) =>
+          prev.map((d) =>
+            d.id === id
+              ? {
+                  ...d,
+                  fileName: res.name || initialName,
+                  status: "completed",
+                  progress: 100,
+                  sizeBytes: res.sizeBytes,
+                }
+              : d,
+          ),
+        );
+      }
     }
 
     const timer = setTimeout(() => {

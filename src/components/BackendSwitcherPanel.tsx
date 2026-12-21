@@ -31,6 +31,14 @@ import {
 } from "../backend";
 import { getAppVersion } from "../updater";
 import {
+  getAndroidDeviceName,
+  getAndroidLastServerUrl,
+  hasAndroidQrScanner,
+  isAndroidApp,
+  requestAndroidPairingScan,
+  subscribeAndroidPairing,
+} from "../androidBridge";
+import {
   generateEmbeddedPairingCode,
   getEmbeddedServerStatus,
   listEmbeddedPairedDevices,
@@ -63,12 +71,17 @@ export default function BackendSwitcherPanel({
 
   // Add / Pair Remote Server modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [url, setUrl] = useState(() =>
-    isTauriEnv() ? "http://127.0.0.1:7878" : window.location.origin,
-  );
+  const [url, setUrl] = useState(() => {
+    if (isAndroidApp()) {
+      return getActiveRemoteBackend()?.url || getAndroidLastServerUrl();
+    }
+    return isTauriEnv() ? "http://127.0.0.1:7878" : window.location.origin;
+  });
   const [code, setCode] = useState("");
   const [deviceName, setDeviceName] = useState(() =>
-    isTauriEnv() ? "Helix Desktop" : "Mobile / Web Browser",
+    isTauriEnv()
+      ? "Helix Desktop"
+      : getAndroidDeviceName("Mobile / Web Browser"),
   );
   const [serverName, setServerName] = useState("");
   const [modalError, setModalError] = useState<string | null>(null);
@@ -234,6 +247,15 @@ export default function BackendSwitcherPanel({
     setCopiedUrl(false);
     onBackendChanged();
   };
+
+  useEffect(() => {
+    if (!isAddModalOpen) return;
+    return subscribeAndroidPairing((result) => {
+      if (result.url) setUrl(result.url);
+      if (result.code) setCode(result.code);
+      setModalError(null);
+    });
+  }, [isAddModalOpen]);
 
   const handlePair = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -449,6 +471,23 @@ export default function BackendSwitcherPanel({
                   onChange={(e) => setCode(e.target.value)}
                 />
               </div>
+
+              {hasAndroidQrScanner() && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => {
+                    if (!requestAndroidPairingScan()) {
+                      setModalError("QR scanning is unavailable.");
+                    }
+                  }}
+                >
+                  <QrCode className="h-4 w-4" />
+                  Scan QR Code
+                </Button>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">

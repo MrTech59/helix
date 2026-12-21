@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Helix" parent="Theme.Helix.Base">
+        <item name="android:windowSplashScreenBackground">@color/helix_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_helix_logo</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/helix_background</item>
+        <item name="android:windowSplashScreenAnimationDuration">300</item>
+    </style>
+</resources>

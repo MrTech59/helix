@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { isTauriEnv } from "./backend";
+import { isAndroidApp } from "./androidBridge";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -7,7 +8,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function registerPwaServiceWorker(): void {
-  if (isTauriEnv()) return;
+  if (isTauriEnv() || isAndroidApp()) return;
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
@@ -21,7 +22,7 @@ export function usePwaInstallPrompt(): {
     useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
-    if (isTauriEnv()) return;
+    if (isTauriEnv() || isAndroidApp()) return;
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);

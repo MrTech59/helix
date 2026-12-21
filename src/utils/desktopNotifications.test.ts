@@ -6,6 +6,7 @@ import {
   requestDesktopNotificationPermission,
   showSessionNotification,
 } from "./desktopNotifications";
+import { ANDROID_NOTIFICATION_PERMISSION_EVENT } from "../androidBridge";
 
 const mockIsTauri = vi.hoisted(() => ({ value: false }));
 const mockTauriWindow = vi.hoisted(() => ({
@@ -71,6 +72,8 @@ describe("desktopNotifications", () => {
     mockTauriWindow.unminimize.mockClear();
     mockTauriWindow.setFocus.mockClear();
     window.focus = vi.fn();
+    delete window.HelixAndroid;
+    delete window.__helixAndroidNotificationClick;
   });
 
   afterEach(() => {
@@ -80,6 +83,8 @@ describe("desktopNotifications", () => {
       value: originalNotification,
     });
     window.focus = originalWindowFocus;
+    delete window.HelixAndroid;
+    delete window.__helixAndroidNotificationClick;
   });
 
   it("detects when Notification API is unavailable", async () => {
@@ -197,5 +202,83 @@ describe("desktopNotifications", () => {
     });
 
     expect(showSessionNotification({ title: "Test" })).toBeNull();
+  });
+
+  it("reports support and permission from the Android bridge", () => {
+    window.HelixAndroid = {
+      getNotificationPermission: vi.fn(() => "default"),
+      requestNotificationPermission: vi.fn(),
+      showNotification: vi.fn(),
+    };
+
+    expect(isDesktopNotificationSupported()).toBe(true);
+    expect(getDesktopNotificationPermission()).toBe("default");
+  });
+
+  it("requests Android notification permission and resolves on the native callback", async () => {
+    const requestNotificationPermission = vi.fn(() => {
+      window.dispatchEvent(
+        new CustomEvent(ANDROID_NOTIFICATION_PERMISSION_EVENT, {
+          detail: { permission: "granted" },
+        }),
+      );
+    });
+    window.HelixAndroid = {
+      getNotificationPermission: vi.fn(() => "default"),
+      requestNotificationPermission,
+      showNotification: vi.fn(),
+    };
+
+    await expect(requestDesktopNotificationPermission()).resolves.toBe(
+      "granted",
+    );
+    expect(requestNotificationPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows, routes clicks, and cancels notifications through the Android bridge", () => {
+    const showNotification = vi.fn();
+    const cancelNotification = vi.fn();
+    const onClick = vi.fn();
+    window.HelixAndroid = {
+      getNotificationPermission: vi.fn(() => "granted"),
+      requestNotificationPermission: vi.fn(),
+      showNotification,
+      cancelNotification,
+    };
+
+    const handle = showSessionNotification({
+      title: "Agent finished",
+      body: "Refactor completed",
+      tag: "session-1",
+      silent: true,
+      onClick,
+    });
+
+    expect(handle).not.toBeNull();
+    expect(showNotification).toHaveBeenCalledWith(
+      expect.any(String),
+      "Agent finished",
+      "Refactor completed",
+      "session-1",
+      true,
+    );
+    const notificationId = String(showNotification.mock.calls[0][0]);
+    window.__helixAndroidNotificationClick?.(notificationId);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    handle?.close();
+    expect(cancelNotification).toHaveBeenCalledWith(notificationId);
+  });
+
+  it("does not post Android notifications when permission is denied", () => {
+    const showNotification = vi.fn();
+    window.HelixAndroid = {
+      getNotificationPermission: vi.fn(() => "denied"),
+      requestNotificationPermission: vi.fn(),
+      showNotification,
+    };
+
+    expect(showSessionNotification({ title: "Done" })).toBeNull();
+    expect(showNotification).not.toHaveBeenCalled();
   });
 });

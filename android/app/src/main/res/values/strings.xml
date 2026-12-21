@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Helix</string>
+    <string name="qr_scanner_title">Scan pairing QR code</string>
+    <string name="qr_scanner_hint">Point your camera at the QR code shown by helix-server</string>
+    <string name="qr_scanner_cancel">Cancel</string>
+    <string name="qr_scanner_invalid">That QR code is not a Helix pairing code.</string>
+    <string name="qr_scanner_permission_required">Camera access is required to scan a pairing QR code.</string>
+    <string name="qr_scanner_allow_camera">Allow camera</string>
+    <string name="qr_scanner_open_settings">Open app settings</string>
+    <string name="qr_scanner_camera_unavailable">Camera is unavailable on this device.</string>
+    <string name="choose_file">Select file</string>
+    <string name="notification_channel_sessions">Session updates</string>
+    <string name="notification_channel_sessions_description">Alerts when a Helix agent finishes, errors, or needs permission.</string>
+    <string name="download_complete">Saved %1$s to Downloads</string>
+    <string name="download_failed">Download failed: %1$s</string>
+    <string name="file_open_failed">No app can open this file.</string>
+    <string name="external_link_unavailable">No app can open this link.</string>
+</resources>

@@ -80,7 +80,7 @@
 ### Desktop, Remote Access & Mobile PWA
 - **Native Desktop App**: Built with Tauri v2 for macOS, Linux, and Windows with auto-start, single-instance focus, close-to-tray, and built-in GitHub Releases auto-updater.
 - **Embedded Remote Access Server**: Toggle the HTTP/WebSocket server directly inside the desktop app under **Backends & Paired Devices → Remote Access (This Machine)**, configure bind address and port (`7878`), and pair browsers or phones via a one-click link or QR code.
-- **Headless Server (`helix-server`) & Installable PWA**: Deploy standalone on Linux, macOS, or Windows with disconnect-resilient background execution, live-state reconnect hydration, and an installable mobile PWA with a sticky header and compact composer.
+- **Headless Server (`helix-server`), Android App & Installable PWA**: Deploy standalone on Linux, macOS, or Windows with disconnect-resilient background execution, live-state reconnect hydration, an installable mobile PWA with a sticky header and compact composer, and a native Android client in [`android/`](android/) with QR pairing, notifications, and Downloads integration.
 
 ---
 
@@ -98,6 +98,18 @@ curl -fsSL https://toolsmith-dev.github.io/helix/install.sh | bash -s -- --deskt
 # Windows (PowerShell)
 & ([scriptblock]::Create((irm https://toolsmith-dev.github.io/helix/install.ps1))) -Desktop
 ```
+
+### Android App
+The native Android client lives in [`android/`](android/) (Android 10+, API 29+). It bundles the Helix mobile UI inside a hardened WebView and adds QR-code pairing, native session notifications, MediaStore downloads, document uploads, deep links, and system back/inset handling. It connects to a running `helix-server` from the desktop app or headless install.
+
+```bash
+npm ci
+npm run build
+cd android
+./gradlew testDebugUnitTest assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. See [`android/README.md`](android/README.md) for pairing, deep links, release builds, and architecture.
 
 ### Standalone Headless Server (`helix-server`)
 Installs `helix-server` + pre-built `dist/` web UI and configures automatic startup on reboot (`systemd` on Linux, `launchd` on macOS, Task Scheduler on Windows) with idle-only auto-updates enabled by default:
@@ -133,6 +145,7 @@ Built with **Tauri v2**, **React 19 + TypeScript**, **Tailwind CSS**, **Rust**, 
 - [`crates/helix-core/`](crates/helix-core/): Shared Rust library (ACP client & transports, Teamwork DAG engine, Remote Worker orchestration, SQLite DB & migrations, auth/pairing, memory providers, internal MCP servers, CDP browser/terminal managers, and session services).
 - [`crates/helix-server/`](crates/helix-server/): Multi-OS Axum HTTP/WebSocket server library & headless binary (`--host`, `--port`, `--db`, `--static-dir`, `--auto-update`).
 - [`src-tauri/`](src-tauri/): Tauri v2 desktop wrapper (tray, single-instance, autostart, updater, and embedded remote server).
+- [`android/`](android/): Native Android client (Kotlin WebView shell over the bundled web UI, CameraX/ZXing QR pairing, notifications, MediaStore downloads, and Android system integrations).
 - [`website/`](website/): Documentation & landing site deployed to [GitHub Pages](https://toolsmith-dev.github.io/helix/).
 - [`Dockerfile.worker`](Dockerfile.worker): Container image definition for ephemeral Docker/Podman Remote Worker nodes.
 
