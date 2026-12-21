@@ -56,6 +56,7 @@ import {
 } from "./backend";
 import type {
   AgentConnection,
+  AppControlChangedEvent,
   AppControlRequestEvent,
   NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
@@ -64,6 +65,7 @@ import type {
   TeamworkRun,
 } from "./types";
 import {
+  APP_CONTROL_CHANGED_EVENT,
   APP_CONTROL_REQUEST_EVENT,
   createDefaultAppControlDispatcher,
   SessionControlRegistry,
@@ -553,6 +555,20 @@ function App() {
     });
     saveAppearance(appearance);
   }, [appearance, systemPrefersDarkState, customThemes]);
+
+  const reloadCustomThemes = useCallback(async (): Promise<CustomTheme[]> => {
+    if (needsWebPairing) return loadCustomThemes();
+    try {
+      const remote = await getCustomThemes();
+      const sanitizedRemote = sanitizeCustomThemes(remote);
+      saveCustomThemesToStorage(sanitizedRemote);
+      setCustomThemes(sanitizedRemote);
+      setAppearance((prev) => sanitizeAppearance(prev, sanitizedRemote) ?? prev);
+      return sanitizedRemote;
+    } catch {
+      return loadCustomThemes();
+    }
+  }, [needsWebPairing]);
 
   useEffect(() => {
     if (needsWebPairing) return;
@@ -2413,6 +2429,8 @@ function App() {
   appControlContextRef.current = {
     getDarkMode: () => darkMode,
     getAppearance: () => appearance,
+    getCustomThemes: () => customThemes,
+    reloadCustomThemes,
     getSidebarOpen: () => sidebarOpen,
     getSidebarWidth: () => sidebarWidth,
     getLayoutMode: () => layoutMode,
@@ -2520,29 +2538,137 @@ function App() {
     },
   };
 
+  const handleAppControlChangedRef = useRef<(scope: string) => void>(() => {});
+  handleAppControlChangedRef.current = (scope: string) => {
+    const syncOpenSessionsWithMap = (
+      sessionMap: Map<string, Session>,
+    ) => {
+      setOpenSessions((prev) => {
+        const next = prev
+          .filter((s) => sessionMap.has(s.id))
+          .map((s) => sessionMap.get(s.id) ?? s);
+        setFocusedSessionId((cur) => {
+          if (!cur || next.some((s) => s.id === cur)) return cur;
+          return next[next.length - 1]?.id ?? null;
+        });
+        if (next.length <= 1) {
+          setLayoutMode((mode) => (mode !== "single" ? "single" : mode));
+        }
+        return next;
+      });
+    };
+
+    const refreshSessionsForProjects = async (projectList: Project[]) => {
+      const entries = await Promise.all(
+        projectList.map(async (p) => {
+          try {
+            const list = await listSessionsForProject(p.id);
+            return [p.id, list] as const;
+          } catch {
+            return [p.id, [] as Session[]] as const;
+          }
+        }),
+      );
+      const projectSessionMap: Record<string, Session[]> =
+        Object.fromEntries(entries);
+      setSessionsByProject(projectSessionMap);
+      let standaloneList: Session[] = [];
+      try {
+        standaloneList = await listStandaloneSessions();
+        setStandaloneSessions(standaloneList);
+      } catch {
+        // keep existing standalone sessions on transient error
+      }
+      const sessionMap = new Map<string, Session>();
+      for (const list of Object.values(projectSessionMap)) {
+        for (const s of list) sessionMap.set(s.id, s);
+      }
+      for (const s of standaloneList) {
+        sessionMap.set(s.id, s);
+      }
+      syncOpenSessionsWithMap(sessionMap);
+    };
+
+    if (scope === "projects") {
+      void listProjects()
+        .then(async (nextProjects) => {
+          setProjects(nextProjects);
+          setSelectedProjectId((cur) =>
+            cur && !nextProjects.some((p) => p.id === cur) ? null : cur,
+          );
+          await refreshSessionsForProjects(nextProjects);
+        })
+        .catch(() => {});
+    } else if (scope === "sessions") {
+      void refreshSessionsForProjects(projects).catch(() => {});
+    } else if (scope === "themes") {
+      void reloadCustomThemes();
+    } else if (scope === "agents") {
+      void listAgentConnections()
+        .then(setAgentConnections)
+        .catch(() => {});
+    } else if (scope === "mcp_servers") {
+      void listProjects()
+        .then(setProjects)
+        .catch(() => {});
+    } else if (scope === "settings") {
+      setSettings(loadSettings());
+    }
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("helix-app-control-changed", {
+          detail: { scope },
+        }),
+      );
+    }
+  };
+
   useEffect(() => {
     if (needsWebPairing) return;
     let active = true;
-    let unlisten: (() => void) | null = null;
-    backendListen<AppControlRequestEvent>(APP_CONTROL_REQUEST_EVENT, (event) => {
-      if (!active || !appControlContextRef.current) return;
-      void appControlDispatcherRef.current.handleEvent(
-        event.payload,
-        appControlContextRef.current,
-        respondAppControl,
-      );
-    })
-      .then((fn) => {
-        if (active) {
-          unlisten = fn;
-        } else {
-          fn();
-        }
-      })
-      .catch(() => {});
+    const unlisteners: Array<() => void> = [];
+    const register = (promise: Promise<() => void>) => {
+      promise
+        .then((fn) => {
+          if (active) {
+            unlisteners.push(fn);
+          } else {
+            fn();
+          }
+        })
+        .catch(() => {});
+    };
+
+    register(
+      backendListen<AppControlRequestEvent>(
+        APP_CONTROL_REQUEST_EVENT,
+        (event) => {
+          if (!active || !appControlContextRef.current) return;
+          void appControlDispatcherRef.current.handleEvent(
+            event.payload,
+            appControlContextRef.current,
+            respondAppControl,
+          );
+        },
+      ),
+    );
+
+    register(
+      backendListen<AppControlChangedEvent>(
+        APP_CONTROL_CHANGED_EVENT,
+        (event) => {
+          if (!active || !event.payload?.scope) return;
+          handleAppControlChangedRef.current(event.payload.scope);
+        },
+      ),
+    );
+
     return () => {
       active = false;
-      if (unlisten) unlisten();
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
   }, [activeBackendId, needsWebPairing]);
 

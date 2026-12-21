@@ -361,7 +361,7 @@ impl Transport for CompactionMockTransport {
 #[tokio::test]
 async fn protocol_compaction_persists_message_and_reinjects_project_context_once() {
     let db = init_memory_db().await.expect("init memory db");
-    let acp_manager = AcpSessionManager::default();
+    let acp_manager = Arc::new(AcpSessionManager::default());
 
     let project = create_project(
         &db,
@@ -488,7 +488,7 @@ async fn protocol_compaction_persists_message_and_reinjects_project_context_once
 #[tokio::test]
 async fn slash_compact_without_protocol_update_persists_divider_and_reinjects_context() {
     let db = init_memory_db().await.expect("init memory db");
-    let acp_manager = AcpSessionManager::default();
+    let acp_manager = Arc::new(AcpSessionManager::default());
 
     let project = create_project(
         &db,

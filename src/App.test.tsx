@@ -1841,6 +1841,118 @@ describe("App", () => {
     });
   });
 
+  it("refreshes projects, sessions, themes, and agents live on app-control-changed events", async () => {
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {
+        const cur = handlers.get(event) ?? [];
+        handlers.set(
+          event,
+          cur.filter((item) => item !== cb),
+        );
+      };
+    });
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([]);
+    vi.mocked(api.getCustomThemes).mockResolvedValue([]);
+
+    const observedWindowScopes: string[] = [];
+    const onWindowChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ scope?: string }>).detail;
+      if (detail?.scope) observedWindowScopes.push(detail.scope);
+    };
+    window.addEventListener("helix-app-control-changed", onWindowChanged);
+
+    try {
+      render(<App />);
+      const sidebar = screen.getByRole("complementary");
+
+      await waitFor(() => {
+        expect((handlers.get("app-control-changed") ?? []).length).toBeGreaterThan(0);
+      });
+
+      const emitChanged = (scope: string) => {
+        for (const cb of handlers.get("app-control-changed") ?? []) {
+          cb({ payload: { scope } });
+        }
+      };
+
+      // Projects live refresh
+      vi.mocked(api.listProjects).mockResolvedValueOnce([
+        {
+          id: "p-ai",
+          name: "AI Created Project",
+          description: "",
+          instructions: "",
+          working_dir: "/tmp/ai-proj",
+          default_agent_connection_id: null,
+          default_config_options: "{}",
+          permission_policy: "ask",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      vi.mocked(api.listSessionsForProject).mockResolvedValueOnce([]);
+      emitChanged("projects");
+      expect(
+        await within(sidebar).findByText("AI Created Project"),
+      ).toBeInTheDocument();
+
+      // Sessions live refresh
+      vi.mocked(api.listStandaloneSessions).mockResolvedValueOnce([
+        {
+          id: "s-ai",
+          project_id: null,
+          title: "AI Created Chat",
+          agent_connection_id: null,
+          acp_session_id: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      emitChanged("sessions");
+      expect(
+        await within(sidebar).findByText("AI Created Chat"),
+      ).toBeInTheDocument();
+
+      // Themes, agents, macros, mcp_servers, settings
+      const themesCallsBefore = vi.mocked(api.getCustomThemes).mock.calls.length;
+      const agentsCallsBefore = vi.mocked(api.listAgentConnections).mock.calls.length;
+      emitChanged("themes");
+      emitChanged("agents");
+      emitChanged("macros");
+      emitChanged("mcp_servers");
+      emitChanged("settings");
+
+      await waitFor(() => {
+        expect(vi.mocked(api.getCustomThemes).mock.calls.length).toBeGreaterThan(
+          themesCallsBefore,
+        );
+        expect(
+          vi.mocked(api.listAgentConnections).mock.calls.length,
+        ).toBeGreaterThan(agentsCallsBefore);
+      });
+      expect(observedWindowScopes).toEqual(
+        expect.arrayContaining([
+          "projects",
+          "sessions",
+          "themes",
+          "agents",
+          "macros",
+          "mcp_servers",
+          "settings",
+        ]),
+      );
+    } finally {
+      window.removeEventListener("helix-app-control-changed", onWindowChanged);
+    }
+  });
+
   it("updates session updated_at in Recent sidebar immediately on prompt-update activity", async () => {
     const listeners: Record<string, Array<(e: { payload: unknown }) => void>> =
       {};

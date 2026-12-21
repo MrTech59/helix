@@ -743,7 +743,7 @@ async fn switch_session_context_same_acp_native_compact_runs_in_place() {
 async fn switch_session_context_acp_switch_persists_pending_preserves_across_config_and_consumes_on_send_prompt()
 {
     let db = init_memory_db().await.expect("init db");
-    let acp_manager = AcpSessionManager::default();
+    let acp_manager = Arc::new(AcpSessionManager::default());
 
     let project = create_project(
         &db,
@@ -909,7 +909,7 @@ async fn switch_session_context_acp_switch_persists_pending_preserves_across_con
 #[tokio::test]
 async fn switch_session_context_fresh_skips_history_on_next_send_prompt() {
     let db = init_memory_db().await.expect("init db");
-    let acp_manager = AcpSessionManager::default();
+    let acp_manager = Arc::new(AcpSessionManager::default());
 
     let agent_a = create_agent_connection(
         &db,

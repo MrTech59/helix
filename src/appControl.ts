@@ -12,17 +12,20 @@ import {
   ALL_PRESET_IDS,
   CORNER_RADIUS_IDS,
   FONT_SIZE_SCALE_IDS,
+  isCustomThemeId,
   isDarkPresetId,
   resolvePolarity,
   type AccentColorId,
   type AppearanceSettings,
   type CornerRadiusPreset,
+  type CustomTheme,
   type FontSizeScale,
   type LightThemePresetId,
   type ThemePresetId,
 } from "./themes";
 
 export const APP_CONTROL_REQUEST_EVENT = "app-control-request";
+export const APP_CONTROL_CHANGED_EVENT = "app-control-changed";
 
 export type OpenableSidePanelTab =
   | "files"
@@ -131,6 +134,8 @@ export class SessionControlRegistry {
 export interface AppShellControlContext {
   getDarkMode: () => boolean;
   getAppearance: () => AppearanceSettings;
+  getCustomThemes?: () => CustomTheme[];
+  reloadCustomThemes?: () => Promise<CustomTheme[]>;
   getSidebarOpen: () => boolean;
   getSidebarWidth: () => number;
   getLayoutMode: () => LayoutMode;
@@ -542,9 +547,18 @@ export function createDefaultAppControlDispatcher(): AppControlDispatcher {
     };
   });
 
-  dispatcher.register("app_set_theme", (params, ctx) => {
+  dispatcher.register("app_set_theme", async (params, ctx) => {
+    const hasCustomThemeId = params.customThemeId !== undefined;
     const requested = params.theme;
-    if (typeof requested !== "string" || !VALID_THEMES.has(requested)) {
+
+    if (requested !== undefined) {
+      if (typeof requested !== "string" || !VALID_THEMES.has(requested)) {
+        throw new AppControlActionError(
+          "INVALID_PARAMS",
+          "Parameter 'theme' must be one of: 'light', 'dark', 'system', 'toggle'.",
+        );
+      }
+    } else if (!hasCustomThemeId) {
       throw new AppControlActionError(
         "INVALID_PARAMS",
         "Parameter 'theme' must be one of: 'light', 'dark', 'system', 'toggle'.",
@@ -558,7 +572,7 @@ export function createDefaultAppControlDispatcher(): AppControlDispatcher {
       patch.colorMode = "light";
     } else if (requested === "system") {
       patch.colorMode = "system";
-    } else {
+    } else if (requested === "toggle") {
       patch.colorMode = ctx.getDarkMode() ? "light" : "dark";
     }
 
@@ -577,6 +591,39 @@ export function createDefaultAppControlDispatcher(): AppControlDispatcher {
         patch.colorMode = "dark";
       } else {
         patch.lightPreset = params.preset as LightThemePresetId;
+        patch.colorMode = "light";
+      }
+    }
+
+    let appliedCustomTheme: CustomTheme | null = null;
+    if (hasCustomThemeId) {
+      if (
+        typeof params.customThemeId !== "string" ||
+        !isCustomThemeId(params.customThemeId)
+      ) {
+        throw new AppControlActionError(
+          "INVALID_PARAMS",
+          "Parameter 'customThemeId' must be a valid custom theme ID (e.g., 'custom-...').",
+        );
+      }
+      const targetId = params.customThemeId;
+      let themes = ctx.getCustomThemes?.() ?? [];
+      appliedCustomTheme = themes.find((t) => t.id === targetId) ?? null;
+      if (!appliedCustomTheme && ctx.reloadCustomThemes) {
+        themes = await ctx.reloadCustomThemes();
+        appliedCustomTheme = themes.find((t) => t.id === targetId) ?? null;
+      }
+      if (!appliedCustomTheme) {
+        throw new AppControlActionError(
+          "NOT_FOUND",
+          `Custom theme '${targetId}' was not found.`,
+        );
+      }
+      if (appliedCustomTheme.polarity === "dark") {
+        patch.darkPreset = appliedCustomTheme.id;
+        patch.colorMode = "dark";
+      } else {
+        patch.lightPreset = appliedCustomTheme.id;
         patch.colorMode = "light";
       }
     }
@@ -622,11 +669,18 @@ export function createDefaultAppControlDispatcher(): AppControlDispatcher {
 
     ctx.setAppearance(patch);
     const next: AppearanceSettings = { ...ctx.getAppearance(), ...patch };
-    return {
-      theme: resolvePolarity(next),
-      requested,
-      colorMode: next.colorMode,
-    };
+    return appliedCustomTheme
+      ? {
+          theme: resolvePolarity(next),
+          requested: requested ?? appliedCustomTheme.polarity,
+          colorMode: next.colorMode,
+          customThemeId: appliedCustomTheme.id,
+        }
+      : {
+          theme: resolvePolarity(next),
+          requested,
+          colorMode: next.colorMode,
+        };
   });
 
   dispatcher.register("app_set_sidebar", (params, ctx) => {

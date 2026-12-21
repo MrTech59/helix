@@ -887,10 +887,14 @@ export interface ActiveSessionsSummary {
 
 export interface AppControlConfig {
   enabled: boolean;
+  workspaceActionsEnabled?: boolean;
 }
 
 export type AppControlErrorCode =
   | "APP_CONTROL_DISABLED"
+  | "WORKSPACE_ACTIONS_DISABLED"
+  | "SELF_TARGET_FORBIDDEN"
+  | "PERMISSION_DENIED"
   | "UNKNOWN_TOOL"
   | "INVALID_PARAMS"
   | "NO_FRONTEND_CONNECTED"
@@ -898,6 +902,19 @@ export type AppControlErrorCode =
   | "NOT_FOUND"
   | "ACTION_FAILED"
   | "INTERNAL_ERROR";
+
+export type AppControlChangeScope =
+  | "projects"
+  | "sessions"
+  | "themes"
+  | "settings"
+  | "macros"
+  | "mcp_servers"
+  | "agents";
+
+export interface AppControlChangedEvent {
+  scope: AppControlChangeScope | string;
+}
 
 export interface AppControlRequestEvent {
   requestId: string;

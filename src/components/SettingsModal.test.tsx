@@ -534,9 +534,12 @@ describe("SettingsModal", () => {
     });
   });
 
-  it("loads and persists the opt-in AI agent app shell control toggle in Chat settings", async () => {
+  it("loads and persists the opt-in AI agent app shell control and workspace actions toggles in Chat settings", async () => {
     const user = userEvent.setup();
-    vi.mocked(api.getAppControlConfig).mockResolvedValueOnce({ enabled: false });
+    vi.mocked(api.getAppControlConfig).mockResolvedValueOnce({
+      enabled: false,
+      workspaceActionsEnabled: false,
+    });
 
     const { unmount } = render(
       <SettingsModal
@@ -554,16 +557,36 @@ describe("SettingsModal", () => {
     const toggle = screen.getByRole("switch", {
       name: "Allow AI agents to control app shell",
     });
+    const workspaceToggle = screen.getByRole("switch", {
+      name: "Allow session & workspace actions",
+    });
     expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(workspaceToggle).toHaveAttribute("id", "setting-app-control-workspace-enabled");
+    expect(workspaceToggle).toHaveAttribute("aria-checked", "false");
+    expect(workspaceToggle).toBeDisabled();
 
     await user.click(toggle);
-    expect(api.updateAppControlConfig).toHaveBeenCalledWith({ enabled: true });
+    expect(api.updateAppControlConfig).toHaveBeenCalledWith({
+      enabled: true,
+      workspaceActionsEnabled: false,
+    });
     expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(workspaceToggle).not.toBeDisabled();
+
+    await user.click(workspaceToggle);
+    expect(api.updateAppControlConfig).toHaveBeenCalledWith({
+      enabled: true,
+      workspaceActionsEnabled: true,
+    });
+    expect(workspaceToggle).toHaveAttribute("aria-checked", "true");
 
     unmount();
 
-    // Remount with backend returning persisted enabled=true
-    vi.mocked(api.getAppControlConfig).mockResolvedValueOnce({ enabled: true });
+    // Remount with backend returning persisted enabled=true & workspaceActionsEnabled=true
+    vi.mocked(api.getAppControlConfig).mockResolvedValueOnce({
+      enabled: true,
+      workspaceActionsEnabled: true,
+    });
     render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
@@ -583,6 +606,11 @@ describe("SettingsModal", () => {
           name: "Allow AI agents to control app shell",
         }),
       ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.getByRole("switch", {
+          name: "Allow session & workspace actions",
+        }),
+      ).toHaveAttribute("aria-checked", "true");
     });
 
     await user.click(
@@ -590,7 +618,15 @@ describe("SettingsModal", () => {
         name: "Allow AI agents to control app shell",
       }),
     );
-    expect(api.updateAppControlConfig).toHaveBeenCalledWith({ enabled: false });
+    expect(api.updateAppControlConfig).toHaveBeenCalledWith({
+      enabled: false,
+      workspaceActionsEnabled: true,
+    });
+    expect(
+      screen.getByRole("switch", {
+        name: "Allow session & workspace actions",
+      }),
+    ).toBeDisabled();
 
     // Switching to About tab must not render a duplicate Shell Control toggle
     await user.click(screen.getByRole("tab", { name: "About" }));
@@ -600,6 +636,9 @@ describe("SettingsModal", () => {
       }),
     ).not.toBeInTheDocument();
     expect(document.getElementById("setting-app-control-enabled")).toBeNull();
+    expect(
+      document.getElementById("setting-app-control-workspace-enabled"),
+    ).toBeNull();
   });
 
   it("uses dvh sizing, touch close button, and bottom-bordered mobile tabs", () => {

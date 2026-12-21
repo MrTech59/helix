@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::Mutex as TokioMutex;
@@ -6,8 +6,43 @@ use tokio::sync::Mutex as TokioMutex;
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::internal_mcp_http::InternalMcpHttpServer;
+use crate::service::AcpSessionManager;
+use crate::theme_ai;
 
+use super::workspace::{self, WorkspaceContext};
 use super::{load_app_control_config, AppControlError, AppControlManager};
+
+pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
+    "app_list_sessions",
+    "app_get_session_status",
+    "app_create_session",
+    "app_send_prompt",
+    "app_answer_question",
+    "app_cancel_session",
+    "app_delete_sessions",
+    "app_list_projects",
+    "app_manage_project",
+    "app_list_custom_themes",
+    "app_manage_custom_theme",
+    "app_get_backend_settings",
+    "app_update_backend_settings",
+    "app_list_macros_and_skills",
+    "app_manage_macro_or_skill",
+    "app_list_mcp_servers",
+    "app_manage_mcp_server",
+    "app_list_agents",
+    "app_manage_agent",
+];
+
+pub fn is_workspace_tool(name: &str) -> bool {
+    WORKSPACE_TOOL_NAMES.contains(&name)
+}
+
+const VALID_ACCENT_COLORS: &[&str] = &[
+    "preset", "blue", "violet", "emerald", "amber", "rose", "cyan", "orange", "custom",
+];
+const VALID_FONT_SIZES: &[&str] = &["compact", "default", "comfortable", "large"];
+const VALID_CORNER_RADII: &[&str] = &["sharp", "default", "rounded"];
 
 pub fn extract_session_id_from_request_target(target: &str) -> Option<String> {
     let (_, query) = target.split_once('?')?;
@@ -36,17 +71,37 @@ impl AppControlMcpServer {
         manager: Arc<AppControlManager>,
         sink: Option<Arc<dyn EventSink>>,
     ) -> Result<Arc<Self>, String> {
+        Self::start_with_acp(db, manager, Weak::new(), sink).await
+    }
+
+    pub async fn start_with_acp(
+        db: Db,
+        manager: Arc<AppControlManager>,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+    ) -> Result<Arc<Self>, String> {
         let event_sink = Arc::new(TokioMutex::new(sink));
         let sink_slot = Arc::clone(&event_sink);
 
         let http = InternalMcpHttpServer::start("App Control", move |target, body| {
             let db_clone = db.clone();
             let mgr_clone = Arc::clone(&manager);
+            let acp_clone = Weak::clone(&acp_manager);
             let sink_clone = Arc::clone(&sink_slot);
             async move {
                 let session_id = extract_session_id_from_request_target(&target);
                 let sink = sink_clone.lock().await.clone();
-                Some(handle_jsonrpc(&db_clone, &mgr_clone, sink.as_ref(), session_id, &body).await)
+                Some(
+                    handle_jsonrpc(
+                        &db_clone,
+                        &mgr_clone,
+                        &acp_clone,
+                        sink.as_ref(),
+                        session_id,
+                        &body,
+                    )
+                    .await,
+                )
             }
         })
         .await?;
@@ -94,17 +149,53 @@ pub fn app_control_tool_definitions() -> Value {
         },
         {
             "name": "app_set_theme",
-            "description": "Set or toggle the application color theme.",
+            "description": "Set or toggle the application color theme, built-in preset, custom theme, accent color, font size, or corner radius.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "theme": {
                         "type": "string",
                         "enum": ["light", "dark", "system", "toggle"],
-                        "description": "Target color theme. 'system' follows OS prefers-color-scheme."
+                        "description": "Target color theme. 'system' follows OS prefers-color-scheme. Required unless 'customThemeId' is provided."
+                    },
+                    "preset": {
+                        "type": "string",
+                        "enum": [
+                            "tron-grid",
+                            "helix-oled",
+                            "midnight-slate",
+                            "tokyo-night",
+                            "catppuccin-mocha",
+                            "nord",
+                            "high-contrast-dark",
+                            "helix-paper",
+                            "warm-alabaster",
+                            "catppuccin-latte",
+                            "rose-pine-dawn",
+                            "high-contrast-light"
+                        ],
+                        "description": "Built-in theme preset ID."
+                    },
+                    "accentColor": {
+                        "type": "string",
+                        "enum": ["preset", "blue", "violet", "emerald", "amber", "rose", "cyan", "orange", "custom"],
+                        "description": "Accent color swatch."
+                    },
+                    "fontSize": {
+                        "type": "string",
+                        "enum": ["compact", "default", "comfortable", "large"],
+                        "description": "UI font size scale."
+                    },
+                    "cornerRadius": {
+                        "type": "string",
+                        "enum": ["sharp", "default", "rounded"],
+                        "description": "UI corner radius preset."
+                    },
+                    "customThemeId": {
+                        "type": "string",
+                        "description": "Saved custom theme ID (e.g. 'custom-...')."
                     }
-                },
-                "required": ["theme"]
+                }
             }
         },
         {
@@ -201,7 +292,7 @@ pub fn app_control_tool_definitions() -> Value {
         },
         {
             "name": "app_navigate",
-            "description": "Navigate between projects and sessions, open/tile/close session tabs, create a new chat, or rename a session.",
+            "description": "Navigate between projects and sessions, open/tile/close session tabs, create a new chat, or rename a session. Supports fuzzy projectName and session title resolution.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -217,8 +308,9 @@ pub fn app_control_tool_definitions() -> Value {
                             "rename_session"
                         ]
                     },
-                    "sessionId": { "type": "string" },
-                    "projectId": { "type": "string" },
+                    "sessionId": { "type": "string", "description": "Session ID or fuzzy session title." },
+                    "projectId": { "type": "string", "description": "Project ID or fuzzy project name." },
+                    "projectName": { "type": "string", "description": "Optional fuzzy project name (for selecting a project or disambiguating a session title)." },
                     "title": { "type": "string" }
                 },
                 "required": ["action"]
@@ -289,9 +381,350 @@ pub fn app_control_tool_definitions() -> Value {
     ])
 }
 
+pub fn app_control_workspace_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "app_list_sessions",
+            "description": "List Helix chat sessions with live running state and pending permission counts. Supports filtering by project, standalone/quick-chat, search query, and age.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string", "description": "Project name or 'standalone' / 'quick chat'." },
+                    "standalone": { "type": "boolean" },
+                    "query": { "type": "string" },
+                    "olderThanDays": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            }
+        },
+        {
+            "name": "app_get_session_status",
+            "description": "Inspect a session's live running state, pending permissions, pending ask_question prompt, streaming preview, and recent messages.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "query": { "type": "string" },
+                    "title": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "messageLimit": { "type": "integer", "minimum": 0, "maximum": 50 }
+                }
+            }
+        },
+        {
+            "name": "app_create_session",
+            "description": "Create a new project or standalone quick-chat session, optionally dispatching an initial prompt and/or focusing it in the UI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "standalone": { "type": "boolean" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "title": { "type": "string" },
+                    "agentId": { "type": "string" },
+                    "agentName": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "focus": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "app_send_prompt",
+            "description": "Send a prompt asynchronously to another Helix session (cannot target the calling session itself).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "query": { "type": "string" },
+                    "title": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "focus": { "type": "boolean" }
+                },
+                "required": ["prompt"]
+            }
+        },
+        {
+            "name": "app_answer_question",
+            "description": "Answer a pending ask_question prompt in another Helix session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "query": { "type": "string" },
+                    "title": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "answer": { "type": "string" },
+                    "focus": { "type": "boolean" }
+                },
+                "required": ["answer"]
+            }
+        },
+        {
+            "name": "app_cancel_session",
+            "description": "Cancel an in-flight turn in another Helix session. Requires explicit user approval via inline permission card.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "query": { "type": "string" },
+                    "title": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_delete_sessions",
+            "description": "Delete one or multiple Helix sessions (bulk cleanup). Cannot target the calling session; shows a single inline approval card listing all targets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "sessionIds": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "projectName": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_list_projects",
+            "description": "List Helix projects with working directory, default agent, MCP server IDs, memory settings, and session counts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_manage_project",
+            "description": "Create, update, configure (MCP servers/memory/default agent), or delete a Helix project. Deleting requires inline user approval.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "update", "update_config", "delete"]
+                    },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "instructions": { "type": "string" },
+                    "workingDir": { "type": "string" },
+                    "defaultAgentId": { "type": ["string", "null"] },
+                    "defaultAgentName": { "type": "string" },
+                    "mcpServerIds": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "memoryEnabled": { "type": "boolean" },
+                    "memoryProvider": { "type": ["string", "null"] },
+                    "memoryBankId": { "type": ["string", "null"] },
+                    "reason": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_list_custom_themes",
+            "description": "List saved Helix custom themes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_manage_custom_theme",
+            "description": "Save (create/update), delete (with inline approval), or apply a custom theme.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["save", "delete", "apply"]
+                    },
+                    "themeId": { "type": "string" },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "polarity": { "type": "string", "enum": ["dark", "light"] },
+                    "basePresetId": { "type": "string" },
+                    "overrides": { "type": "object" },
+                    "glass": { "type": ["object", "null"] },
+                    "apply": { "type": "boolean" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_get_backend_settings",
+            "description": "Read backend terminal shell config (plus detected shells), storage retention config, browser config, and memory config (secrets masked).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "app_update_backend_settings",
+            "description": "Update backend terminal, storage retention, browser, or memory settings. Never permitted to modify app_control or secrets_access.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal": { "type": "object" },
+                    "storageRetention": { "type": "object" },
+                    "browser": { "type": "object" },
+                    "memory": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "app_list_macros_and_skills",
+            "description": "List chat macros, project skills, and agent SKILL.md skills.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["all", "macro", "project_skill", "agent_skill"]
+                    },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_manage_macro_or_skill",
+            "description": "Create, update, or delete (with inline approval) a chat macro, project skill, or agent skill.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["macro", "project_skill", "agent_skill"]
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "update", "delete"]
+                    },
+                    "id": { "type": "string" },
+                    "trigger": { "type": "string" },
+                    "description": { "type": "string" },
+                    "template": { "type": "string" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "content": { "type": "string" },
+                    "body": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["global", "project"] },
+                    "license": { "type": "string" },
+                    "compatibility": { "type": "string" },
+                    "allowedTools": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "metadata": { "type": "object" },
+                    "disableModelInvocation": { "type": "boolean" },
+                    "originalName": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["kind", "action"]
+            }
+        },
+        {
+            "name": "app_list_mcp_servers",
+            "description": "List configured MCP servers (env var and header secrets are masked).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_manage_mcp_server",
+            "description": "Create, update, or delete an MCP server (all require inline user approval), or assign MCP servers to a project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "update", "delete", "assign_project"]
+                    },
+                    "serverId": { "type": "string" },
+                    "id": { "type": "string" },
+                    "serverName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "transport": { "type": "string", "enum": ["stdio", "http"] },
+                    "config": { "type": ["object", "string"] },
+                    "enabledByDefault": { "type": "boolean" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "mcpServerIds": { "type": "array", "items": { "type": "string" } },
+                    "reason": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_list_agents",
+            "description": "List configured agent connections (env var secrets are masked).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_manage_agent",
+            "description": "Create, update, or delete an agent connection (all require inline user approval).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "update", "delete"]
+                    },
+                    "agentId": { "type": "string" },
+                    "id": { "type": "string" },
+                    "agentName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "transport": { "type": "string", "enum": ["stdio", "websocket", "http"] },
+                    "config": { "type": ["object", "string"] },
+                    "defaultConfigOptions": { "type": ["object", "string"] },
+                    "setDefault": { "type": "boolean" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        }
+    ])
+}
+
+pub fn app_control_tool_definitions_for_config(workspace_actions_enabled: bool) -> Value {
+    let mut tools = app_control_tool_definitions()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if workspace_actions_enabled {
+        if let Some(ws) = app_control_workspace_tool_definitions().as_array() {
+            tools.extend(ws.iter().cloned());
+        }
+    }
+    Value::Array(tools)
+}
+
 async fn handle_jsonrpc(
     db: &Db,
     manager: &AppControlManager,
+    acp_manager: &Weak<AcpSessionManager>,
     sink: Option<&Arc<dyn EventSink>>,
     session_id: Option<String>,
     body: &[u8],
@@ -317,25 +750,28 @@ async fn handle_jsonrpc(
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "helix-app", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Helix application control MCP server. Use these tools to adjust UI theme, layout, side panels, and open workspace files inside the Helix desktop/web app."
+                "instructions": "Helix application and workspace control MCP server. Use UI shell tools to adjust theme, presets, custom themes, layout, side panels, navigation, and workspace files. When workspace actions are enabled in Settings -> Chat -> Shell Control, you can also inspect/manage sessions, projects, custom themes, backend settings, chat macros/skills, MCP servers, and agent connections (destructive and executable-config actions require explicit user approval)."
             }
         })
         .to_string(),
         "notifications/initialized" => {
             json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()
         }
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "tools": app_control_tool_definitions()
-            }
-        })
-        .to_string(),
+        "tools/list" => {
+            let cfg = load_app_control_config(db).await;
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": app_control_tool_definitions_for_config(cfg.workspace_actions_enabled)
+                }
+            })
+            .to_string()
+        }
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match call_tool(db, manager, sink, session_id, name, &args).await {
+            match call_tool(db, manager, acp_manager, sink, session_id, name, &args).await {
                 Ok(data) => {
                     let payload = json!({ "ok": true, "data": data });
                     let text =
@@ -374,9 +810,57 @@ async fn handle_jsonrpc(
     }
 }
 
+async fn resolve_navigate_params(db: &Db, validated: &mut Value) -> Result<(), AppControlError> {
+    let Some(obj) = validated.as_object_mut() else {
+        return Ok(());
+    };
+    let action = obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let project_name = obj
+        .get("projectName")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    match action.as_str() {
+        "select_project" | "new_project_session" => {
+            let query = obj
+                .get("projectId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| project_name.clone());
+            if let Some(q) = query {
+                let proj = workspace::resolve_project(db, &q).await?;
+                obj.insert("projectId".to_string(), json!(proj.id));
+            }
+            obj.remove("projectName");
+        }
+        "focus_session" | "tile_session" | "close_session" | "rename_session" => {
+            if let Some(sid_query) = obj
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            {
+                let sess =
+                    workspace::resolve_session(db, &sid_query, project_name.as_deref()).await?;
+                obj.insert("sessionId".to_string(), json!(sess.id));
+            }
+            obj.remove("projectName");
+        }
+        _ => {
+            obj.remove("projectName");
+        }
+    }
+
+    Ok(())
+}
+
 async fn call_tool(
     db: &Db,
     manager: &AppControlManager,
+    acp_manager: &Weak<AcpSessionManager>,
     sink: Option<&Arc<dyn EventSink>>,
     session_id: Option<String>,
     name: &str,
@@ -387,7 +871,28 @@ async fn call_tool(
         return Err(AppControlError::disabled());
     }
 
-    let validated = validate_tool_params(name, args)?;
+    if is_workspace_tool(name) {
+        if !cfg.workspace_actions_enabled {
+            return Err(AppControlError::workspace_actions_disabled());
+        }
+        let validated = validate_tool_params(name, args)?;
+        let acp = workspace::upgrade_acp_manager(acp_manager)?;
+        let ctx = WorkspaceContext {
+            db,
+            acp_manager: acp,
+            app_control: manager,
+            sink,
+            calling_session_id: session_id.as_deref(),
+        };
+        let obj = as_object(&validated)?;
+        return workspace::call_workspace_tool(&ctx, name, obj).await;
+    }
+
+    let mut validated = validate_tool_params(name, args)?;
+
+    if name == "app_navigate" {
+        resolve_navigate_params(db, &mut validated).await?;
+    }
 
     let Some(sink) = sink else {
         return Err(AppControlError::no_frontend());
@@ -399,6 +904,10 @@ async fn call_tool(
         if let Some(obj) = data.as_object_mut() {
             let term_cfg = crate::terminal::load_terminal_config(db).await;
             obj.insert("appControlEnabled".to_string(), json!(cfg.enabled));
+            obj.insert(
+                "workspaceActionsEnabled".to_string(),
+                json!(cfg.workspace_actions_enabled),
+            );
             obj.insert(
                 "preferredShell".to_string(),
                 json!(term_cfg.preferred_shell),
@@ -564,11 +1073,76 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             Ok(json!({}))
         }
         "app_set_theme" => {
-            reject_unknown_keys(obj, &["theme"])?;
-            let theme = opt_non_empty_str(obj, "theme")?
-                .ok_or_else(|| AppControlError::invalid_params("Missing required 'theme'."))?;
-            validate_enum(&theme, "theme", &["light", "dark", "system", "toggle"])?;
-            Ok(json!({ "theme": theme }))
+            reject_unknown_keys(
+                obj,
+                &[
+                    "theme",
+                    "preset",
+                    "accentColor",
+                    "fontSize",
+                    "cornerRadius",
+                    "customThemeId",
+                ],
+            )?;
+            let theme = opt_non_empty_str(obj, "theme")?;
+            if let Some(ref t) = theme {
+                validate_enum(t, "theme", &["light", "dark", "system", "toggle"])?;
+            }
+            let preset = opt_non_empty_str(obj, "preset")?;
+            if let Some(ref p) = preset {
+                if !theme_ai::is_valid_preset_id(p) {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'preset' value '{}'.",
+                        p
+                    )));
+                }
+            }
+            let accent_color = opt_non_empty_str(obj, "accentColor")?;
+            if let Some(ref a) = accent_color {
+                validate_enum(a, "accentColor", VALID_ACCENT_COLORS)?;
+            }
+            let font_size = opt_non_empty_str(obj, "fontSize")?;
+            if let Some(ref f) = font_size {
+                validate_enum(f, "fontSize", VALID_FONT_SIZES)?;
+            }
+            let corner_radius = opt_non_empty_str(obj, "cornerRadius")?;
+            if let Some(ref c) = corner_radius {
+                validate_enum(c, "cornerRadius", VALID_CORNER_RADII)?;
+            }
+            let custom_theme_id = opt_non_empty_str(obj, "customThemeId")?;
+            if let Some(ref cid) = custom_theme_id {
+                if !theme_ai::is_valid_custom_theme_id(cid) {
+                    return Err(AppControlError::invalid_params(
+                        "Invalid 'customThemeId': must start with 'custom-' followed by 4-64 alphanumeric, '-' or '_' characters.",
+                    ));
+                }
+            }
+            if theme.is_none() && custom_theme_id.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'theme' (or 'customThemeId').",
+                ));
+            }
+
+            let mut out = Map::new();
+            if let Some(v) = theme {
+                out.insert("theme".to_string(), json!(v));
+            }
+            if let Some(v) = preset {
+                out.insert("preset".to_string(), json!(v));
+            }
+            if let Some(v) = accent_color {
+                out.insert("accentColor".to_string(), json!(v));
+            }
+            if let Some(v) = font_size {
+                out.insert("fontSize".to_string(), json!(v));
+            }
+            if let Some(v) = corner_radius {
+                out.insert("cornerRadius".to_string(), json!(v));
+            }
+            if let Some(v) = custom_theme_id {
+                out.insert("customThemeId".to_string(), json!(v));
+            }
+            Ok(Value::Object(out))
         }
         "app_set_sidebar" => {
             reject_unknown_keys(obj, &["open", "toggle", "width"])?;
@@ -758,7 +1332,10 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             Ok(Value::Object(out))
         }
         "app_navigate" => {
-            reject_unknown_keys(obj, &["action", "sessionId", "projectId", "title"])?;
+            reject_unknown_keys(
+                obj,
+                &["action", "sessionId", "projectId", "projectName", "title"],
+            )?;
             let action = opt_non_empty_str(obj, "action")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
             validate_enum(
@@ -776,6 +1353,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             )?;
             let session_id = opt_non_empty_str(obj, "sessionId")?;
             let project_id = opt_non_empty_str(obj, "projectId")?;
+            let project_name = opt_non_empty_str(obj, "projectName")?;
             let title = opt_non_empty_str(obj, "title")?;
             if let Some(ref t) = title {
                 if t.chars().count() > 200 {
@@ -795,9 +1373,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     }
                 }
                 "select_project" | "new_project_session" => {
-                    if project_id.is_none() {
+                    if project_id.is_none() && project_name.is_none() {
                         return Err(AppControlError::invalid_params(format!(
-                            "Action '{}' requires 'projectId'.",
+                            "Action '{}' requires 'projectId' or 'projectName'.",
                             action
                         )));
                     }
@@ -819,6 +1397,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             }
             if let Some(v) = project_id {
                 out.insert("projectId".to_string(), json!(v));
+            }
+            if let Some(v) = project_name {
+                out.insert("projectName".to_string(), json!(v));
             }
             if let Some(v) = title {
                 out.insert("title".to_string(), json!(v));
@@ -901,6 +1482,365 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 ));
             }
             Ok(Value::Object(out))
+        }
+        // -------------------------------------------------------------------
+        // Workspace & Config Tools (19 tools)
+        // -------------------------------------------------------------------
+        "app_list_sessions" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "projectId",
+                    "projectName",
+                    "standalone",
+                    "query",
+                    "olderThanDays",
+                    "limit",
+                ],
+            )?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_bool(obj, "standalone")?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            let _ = opt_int_in_range(obj, "olderThanDays", 0, 36_500)?;
+            let _ = opt_int_in_range(obj, "limit", 1, 100)?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_session_status" => {
+            reject_unknown_keys(
+                obj,
+                &["sessionId", "query", "title", "projectName", "messageLimit"],
+            )?;
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            let _ = opt_non_empty_str(obj, "title")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_int_in_range(obj, "messageLimit", 0, 50)?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_create_session" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "standalone",
+                    "projectId",
+                    "projectName",
+                    "title",
+                    "agentId",
+                    "agentName",
+                    "prompt",
+                    "focus",
+                ],
+            )?;
+            let _ = opt_bool(obj, "standalone")?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            if let Some(ref t) = opt_non_empty_str(obj, "title")? {
+                if t.chars().count() > 200 {
+                    return Err(AppControlError::invalid_params(
+                        "'title' must be at most 200 characters.",
+                    ));
+                }
+            }
+            let _ = opt_non_empty_str(obj, "agentId")?;
+            let _ = opt_non_empty_str(obj, "agentName")?;
+            let _ = opt_non_empty_str(obj, "prompt")?;
+            let _ = opt_bool(obj, "focus")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_send_prompt" => {
+            reject_unknown_keys(
+                obj,
+                &["sessionId", "query", "title", "projectName", "prompt", "focus"],
+            )?;
+            let sid = opt_non_empty_str(obj, "sessionId")?;
+            let q = opt_non_empty_str(obj, "query")?;
+            let t = opt_non_empty_str(obj, "title")?;
+            if sid.is_none() && q.is_none() && t.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'sessionId', 'query', or 'title'.",
+                ));
+            }
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "prompt")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'prompt'."))?;
+            let _ = opt_bool(obj, "focus")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_answer_question" => {
+            reject_unknown_keys(
+                obj,
+                &["sessionId", "query", "title", "projectName", "answer", "focus"],
+            )?;
+            let sid = opt_non_empty_str(obj, "sessionId")?;
+            let q = opt_non_empty_str(obj, "query")?;
+            let t = opt_non_empty_str(obj, "title")?;
+            if sid.is_none() && q.is_none() && t.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'sessionId', 'query', or 'title'.",
+                ));
+            }
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "answer")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'answer'."))?;
+            let _ = opt_bool(obj, "focus")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_cancel_session" => {
+            reject_unknown_keys(
+                obj,
+                &["sessionId", "query", "title", "projectName", "reason"],
+            )?;
+            let sid = opt_non_empty_str(obj, "sessionId")?;
+            let q = opt_non_empty_str(obj, "query")?;
+            let t = opt_non_empty_str(obj, "title")?;
+            if sid.is_none() && q.is_none() && t.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'sessionId', 'query', or 'title'.",
+                ));
+            }
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "reason")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_delete_sessions" => {
+            reject_unknown_keys(obj, &["sessionId", "sessionIds", "projectName", "reason"])?;
+            let sid = opt_non_empty_str(obj, "sessionId")?;
+            let has_list = match obj.get("sessionIds") {
+                None | Some(Value::Null) => false,
+                Some(Value::Array(arr)) => {
+                    for item in arr {
+                        let ok = item
+                            .as_str()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false);
+                        if !ok {
+                            return Err(AppControlError::invalid_params(
+                                "'sessionIds' entries must be non-empty strings.",
+                            ));
+                        }
+                    }
+                    !arr.is_empty()
+                }
+                Some(_) => {
+                    return Err(AppControlError::invalid_params(
+                        "'sessionIds' must be an array of strings.",
+                    ));
+                }
+            };
+            if sid.is_none() && !has_list {
+                return Err(AppControlError::invalid_params(
+                    "Must provide 'sessionId' or a non-empty 'sessionIds' array.",
+                ));
+            }
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "reason")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_projects" => {
+            reject_unknown_keys(obj, &["query"])?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_project" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "projectId",
+                    "projectName",
+                    "name",
+                    "description",
+                    "instructions",
+                    "workingDir",
+                    "defaultAgentId",
+                    "defaultAgentName",
+                    "mcpServerIds",
+                    "memoryEnabled",
+                    "memoryProvider",
+                    "memoryBankId",
+                    "reason",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["create", "update", "update_config", "delete"])?;
+            let _ = opt_bool(obj, "memoryEnabled")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_custom_themes" => {
+            reject_unknown_keys(obj, &["query"])?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_custom_theme" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "themeId",
+                    "id",
+                    "name",
+                    "polarity",
+                    "basePresetId",
+                    "overrides",
+                    "glass",
+                    "apply",
+                    "reason",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["save", "delete", "apply"])?;
+            if let Some(pol) = opt_non_empty_str(obj, "polarity")? {
+                validate_enum(&pol, "polarity", &["dark", "light"])?;
+            }
+            let _ = opt_bool(obj, "apply")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_backend_settings" => {
+            reject_unknown_keys(obj, &[])?;
+            Ok(json!({}))
+        }
+        "app_update_backend_settings" => {
+            for forbidden in ["appControl", "app_control", "secretsAccess", "secrets_access"] {
+                if obj.contains_key(forbidden) {
+                    return Err(AppControlError::permission_denied(
+                        "Modifying 'app_control' or 'secrets_access' settings via helix-app is forbidden.",
+                    ));
+                }
+            }
+            reject_unknown_keys(obj, &["terminal", "storageRetention", "browser", "memory"])?;
+            if obj.is_empty() {
+                return Err(AppControlError::invalid_params(
+                    "At least one of 'terminal', 'storageRetention', 'browser', or 'memory' must be provided.",
+                ));
+            }
+            for key in ["terminal", "storageRetention", "browser", "memory"] {
+                if let Some(v) = obj.get(key) {
+                    if !v.is_object() {
+                        return Err(AppControlError::invalid_params(format!(
+                            "'{}' must be a JSON object.",
+                            key
+                        )));
+                    }
+                }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_macros_and_skills" => {
+            reject_unknown_keys(obj, &["kind", "projectId", "projectName", "query"])?;
+            if let Some(kind) = opt_non_empty_str(obj, "kind")? {
+                validate_enum(&kind, "kind", &["all", "macro", "project_skill", "agent_skill"])?;
+            }
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_macro_or_skill" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "kind",
+                    "action",
+                    "id",
+                    "trigger",
+                    "description",
+                    "template",
+                    "projectId",
+                    "projectName",
+                    "name",
+                    "content",
+                    "body",
+                    "scope",
+                    "license",
+                    "compatibility",
+                    "allowedTools",
+                    "paths",
+                    "metadata",
+                    "disableModelInvocation",
+                    "originalName",
+                    "reason",
+                ],
+            )?;
+            let kind = opt_non_empty_str(obj, "kind")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'kind'."))?;
+            validate_enum(&kind, "kind", &["macro", "project_skill", "agent_skill"])?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["create", "update", "delete"])?;
+            if let Some(scope) = opt_non_empty_str(obj, "scope")? {
+                validate_enum(&scope, "scope", &["global", "project"])?;
+            }
+            let _ = opt_bool(obj, "disableModelInvocation")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_mcp_servers" => {
+            reject_unknown_keys(obj, &["query"])?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_mcp_server" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "serverId",
+                    "id",
+                    "serverName",
+                    "name",
+                    "transport",
+                    "config",
+                    "enabledByDefault",
+                    "projectId",
+                    "projectName",
+                    "mcpServerIds",
+                    "reason",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(
+                &action,
+                "action",
+                &["create", "update", "delete", "assign_project"],
+            )?;
+            if let Some(tr) = opt_non_empty_str(obj, "transport")? {
+                validate_enum(&tr, "transport", &["stdio", "http"])?;
+            }
+            let _ = opt_bool(obj, "enabledByDefault")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_agents" => {
+            reject_unknown_keys(obj, &["query"])?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_agent" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "agentId",
+                    "id",
+                    "agentName",
+                    "name",
+                    "transport",
+                    "config",
+                    "defaultConfigOptions",
+                    "setDefault",
+                    "reason",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["create", "update", "delete"])?;
+            if let Some(tr) = opt_non_empty_str(obj, "transport")? {
+                validate_enum(&tr, "transport", &["stdio", "websocket", "http"])?;
+            }
+            let _ = opt_bool(obj, "setDefault")?;
+            Ok(Value::Object(obj.clone()))
         }
         _ => Err(AppControlError::unknown_tool(name)),
     }

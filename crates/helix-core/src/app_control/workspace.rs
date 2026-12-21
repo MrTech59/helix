@@ -1,0 +1,3569 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Weak};
+
+use chrono::{Duration, Utc};
+use serde_json::{json, Map, Value};
+use sqlx::query_as;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use crate::acp::protocol::PermissionOption;
+use crate::db::Db;
+use crate::events::EventSink;
+use crate::memory::{
+    HindsightRecallBudget, HindsightScoping, HindsightTimeouts, ProviderKind, RetrievalMode,
+};
+use crate::models::{AgentConnection, ChatMacro, McpServer, Message, Project, Session, Skill};
+use crate::service::{self, emit_console, AcpSessionManager, PendingPermission};
+use crate::skills::{SaveAgentSkillInput, SkillScope};
+use crate::teamwork::TeamworkSessionBinding;
+use crate::terminal::TerminalConfig;
+use crate::theme_ai::{self, CustomThemeGlass, CustomThemeRecord};
+
+use super::{AppControlError, AppControlManager, APP_CONTROL_CHANGED_EVENT};
+
+pub const REDACTED_SECRET: &str = "••••••••";
+const DEFAULT_SESSION_LIST_LIMIT: usize = 25;
+const MAX_SESSION_LIST_LIMIT: usize = 100;
+const DEFAULT_STATUS_MESSAGE_LIMIT: usize = 10;
+const MAX_STATUS_MESSAGE_LIMIT: usize = 50;
+const STREAMING_PREVIEW_MAX_CHARS: usize = 2000;
+const MESSAGE_PREVIEW_MAX_CHARS: usize = 1500;
+
+/// Execution context for backend workspace and configuration tools.
+pub struct WorkspaceContext<'a> {
+    pub db: &'a Db,
+    pub acp_manager: Arc<AcpSessionManager>,
+    pub app_control: &'a AppControlManager,
+    pub sink: Option<&'a Arc<dyn EventSink>>,
+    pub calling_session_id: Option<&'a str>,
+}
+
+/// Upgrade a `Weak<AcpSessionManager>` stored in `AppControlMcpServer` without
+/// creating an `Arc` reference cycle.
+pub fn upgrade_acp_manager(
+    weak: &Weak<AcpSessionManager>,
+) -> Result<Arc<AcpSessionManager>, AppControlError> {
+    weak.upgrade()
+        .ok_or_else(|| AppControlError::internal("ACP session manager is unavailable."))
+}
+
+/// Emit a lightweight `app-control-changed` event so connected frontends refresh
+/// the affected UI store slice immediately.
+pub fn emit_app_control_changed(sink: Option<&Arc<dyn EventSink>>, scope: &str) {
+    if let Some(s) = sink {
+        s.emit(APP_CONTROL_CHANGED_EVENT, json!({ "scope": scope }));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secret Redaction Helpers
+// ---------------------------------------------------------------------------
+
+pub fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("pwd")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("access_key")
+        || lower.contains("private_key")
+        || lower.contains("signing_key")
+        || lower.contains("credential")
+        || lower.contains("authorization")
+        || lower.contains("bearer")
+        || lower.contains("cookie")
+        || lower == "auth"
+        || lower == "key"
+        || lower.ends_with("_key")
+        || lower.ends_with("key")
+}
+
+pub fn redact_env_map(map: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::with_capacity(map.len());
+    for (k, v) in map {
+        let masked = match v {
+            Value::Null => Value::Null,
+            Value::String(s) if s.is_empty() => Value::String(String::new()),
+            _ => Value::String(REDACTED_SECRET.to_string()),
+        };
+        out.insert(k.clone(), masked);
+    }
+    out
+}
+
+pub fn redact_headers_map(map: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::with_capacity(map.len());
+    for (k, v) in map {
+        let masked = match v {
+            Value::Null => Value::Null,
+            Value::String(s) if s.is_empty() => Value::String(String::new()),
+            _ if is_sensitive_key(k) => Value::String(REDACTED_SECRET.to_string()),
+            _ => Value::String(REDACTED_SECRET.to_string()),
+        };
+        out.insert(k.clone(), masked);
+    }
+    out
+}
+
+pub fn redact_json_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if lower == "env" || lower == "environment" {
+                    if let Value::Object(env_map) = v {
+                        out.insert(k.clone(), Value::Object(redact_env_map(env_map)));
+                    } else {
+                        out.insert(k.clone(), redact_json_value(v));
+                    }
+                } else if lower == "headers" || lower == "http_headers" || lower == "httpheaders" {
+                    if let Value::Object(hdr_map) = v {
+                        out.insert(k.clone(), Value::Object(redact_headers_map(hdr_map)));
+                    } else if let Value::Array(items) = v {
+                        let redacted_arr: Vec<Value> = items
+                            .iter()
+                            .map(|item| {
+                                if let Value::Object(item_obj) = item {
+                                    let mut next = item_obj.clone();
+                                    if let Some(val) = next.get_mut("value") {
+                                        if !val.is_null() {
+                                            *val = Value::String(REDACTED_SECRET.to_string());
+                                        }
+                                    }
+                                    Value::Object(next)
+                                } else {
+                                    redact_json_value(item)
+                                }
+                            })
+                            .collect();
+                        out.insert(k.clone(), Value::Array(redacted_arr));
+                    } else {
+                        out.insert(k.clone(), redact_json_value(v));
+                    }
+                } else if is_sensitive_key(k) {
+                    let masked = match v {
+                        Value::Null => Value::Null,
+                        Value::String(s) if s.is_empty() => Value::String(String::new()),
+                        Value::Bool(_) => v.clone(),
+                        _ => Value::String(REDACTED_SECRET.to_string()),
+                    };
+                    out.insert(k.clone(), masked);
+                } else {
+                    out.insert(k.clone(), redact_json_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_json_value).collect()),
+        other => other.clone(),
+    }
+}
+
+pub fn redact_config_json(config_str: &str) -> Value {
+    match serde_json::from_str::<Value>(config_str) {
+        Ok(val) => redact_json_value(&val),
+        Err(_) => json!({}),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fuzzy Resolvers
+// ---------------------------------------------------------------------------
+
+pub fn normalize_lookup_key(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.trim().chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+pub fn is_standalone_alias(query: &str) -> bool {
+    let norm = normalize_lookup_key(query);
+    matches!(
+        norm.as_str(),
+        "standalone" | "quick chat" | "quickchat" | "quick chats" | "none" | "unassigned"
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum ProjectTarget {
+    Standalone,
+    Project(Project),
+}
+
+pub async fn resolve_project(db: &Db, query: &str) -> Result<Project, AppControlError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Project identifier or name must not be empty.",
+        ));
+    }
+
+    let projects = service::list_projects(db)
+        .await
+        .map_err(AppControlError::internal)?;
+
+    // 1. Exact ID match
+    if let Some(p) = projects.iter().find(|p| p.id == trimmed) {
+        return Ok(p.clone());
+    }
+
+    // 2. Exact case-insensitive name match
+    let exact_name: Vec<&Project> = projects
+        .iter()
+        .filter(|p| p.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact_name.len() == 1 {
+        return Ok(exact_name[0].clone());
+    } else if exact_name.len() > 1 {
+        let choices = exact_name
+            .iter()
+            .map(|p| format!("'{}' ({})", p.name, p.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppControlError::invalid_params(format!(
+            "Ambiguous project '{}'. Matching projects: {}. Please specify projectId.",
+            trimmed, choices
+        )));
+    }
+
+    // 3. Normalized slug/key match
+    let norm_query = normalize_lookup_key(trimmed);
+    if !norm_query.is_empty() {
+        let norm_matches: Vec<&Project> = projects
+            .iter()
+            .filter(|p| normalize_lookup_key(&p.name) == norm_query)
+            .collect();
+        if norm_matches.len() == 1 {
+            return Ok(norm_matches[0].clone());
+        } else if norm_matches.len() > 1 {
+            let choices = norm_matches
+                .iter()
+                .map(|p| format!("'{}' ({})", p.name, p.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous project '{}'. Matching projects: {}. Please specify projectId.",
+                trimmed, choices
+            )));
+        }
+
+        // 4. Unique substring match
+        let sub_matches: Vec<&Project> = projects
+            .iter()
+            .filter(|p| {
+                p.name
+                    .to_ascii_lowercase()
+                    .contains(&trimmed.to_ascii_lowercase())
+                    || normalize_lookup_key(&p.name).contains(&norm_query)
+            })
+            .collect();
+        if sub_matches.len() == 1 {
+            return Ok(sub_matches[0].clone());
+        } else if sub_matches.len() > 1 {
+            let choices = sub_matches
+                .iter()
+                .map(|p| format!("'{}' ({})", p.name, p.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous project '{}'. Matching projects: {}. Please specify projectId.",
+                trimmed, choices
+            )));
+        }
+    }
+
+    Err(AppControlError::not_found(format!(
+        "Project '{}' was not found.",
+        trimmed
+    )))
+}
+
+pub async fn resolve_project_or_standalone(
+    db: &Db,
+    query: &str,
+) -> Result<ProjectTarget, AppControlError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Project identifier or name must not be empty.",
+        ));
+    }
+    if is_standalone_alias(trimmed) {
+        return Ok(ProjectTarget::Standalone);
+    }
+    Ok(ProjectTarget::Project(resolve_project(db, trimmed).await?))
+}
+
+async fn list_all_sessions(db: &Db) -> Result<Vec<Session>, AppControlError> {
+    query_as::<_, Session>("SELECT * FROM sessions ORDER BY updated_at DESC")
+        .fetch_all(db)
+        .await
+        .map_err(|e| AppControlError::internal(e.to_string()))
+}
+
+pub async fn resolve_session(
+    db: &Db,
+    session_query: &str,
+    project_name: Option<&str>,
+) -> Result<Session, AppControlError> {
+    let trimmed = session_query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Session identifier or title must not be empty.",
+        ));
+    }
+
+    // 1. Direct exact ID lookup (unambiguous across projects)
+    if let Ok(session) = service::get_session(db, trimmed.to_string()).await {
+        return Ok(session);
+    }
+
+    // 2. Scope candidate sessions by optional project_name
+    let candidates = match project_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pname) => match resolve_project_or_standalone(db, pname).await? {
+            ProjectTarget::Standalone => service::list_standalone_sessions(db)
+                .await
+                .map_err(AppControlError::internal)?,
+            ProjectTarget::Project(proj) => service::list_sessions_for_project(db, proj.id)
+                .await
+                .map_err(AppControlError::internal)?,
+        },
+        None => list_all_sessions(db).await?,
+    };
+
+    // 3. Exact case-insensitive title match
+    let exact_title: Vec<&Session> = candidates
+        .iter()
+        .filter(|s| s.title.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact_title.len() == 1 {
+        return Ok(exact_title[0].clone());
+    } else if exact_title.len() > 1 {
+        let choices = exact_title
+            .iter()
+            .take(5)
+            .map(|s| format!("'{}' ({})", s.title, s.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppControlError::invalid_params(format!(
+            "Ambiguous session '{}'. Matching sessions: {}. Please specify sessionId or projectName.",
+            trimmed, choices
+        )));
+    }
+
+    // 4. Normalized title match
+    let norm_query = normalize_lookup_key(trimmed);
+    if !norm_query.is_empty() {
+        let norm_matches: Vec<&Session> = candidates
+            .iter()
+            .filter(|s| normalize_lookup_key(&s.title) == norm_query)
+            .collect();
+        if norm_matches.len() == 1 {
+            return Ok(norm_matches[0].clone());
+        } else if norm_matches.len() > 1 {
+            let choices = norm_matches
+                .iter()
+                .take(5)
+                .map(|s| format!("'{}' ({})", s.title, s.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous session '{}'. Matching sessions: {}. Please specify sessionId or projectName.",
+                trimmed, choices
+            )));
+        }
+
+        // 5. Unique substring match on title
+        let sub_matches: Vec<&Session> = candidates
+            .iter()
+            .filter(|s| {
+                s.title
+                    .to_ascii_lowercase()
+                    .contains(&trimmed.to_ascii_lowercase())
+                    || normalize_lookup_key(&s.title).contains(&norm_query)
+            })
+            .collect();
+        if sub_matches.len() == 1 {
+            return Ok(sub_matches[0].clone());
+        } else if sub_matches.len() > 1 {
+            let choices = sub_matches
+                .iter()
+                .take(5)
+                .map(|s| format!("'{}' ({})", s.title, s.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous session '{}'. Matching sessions: {}. Please specify sessionId or projectName.",
+                trimmed, choices
+            )));
+        }
+    }
+
+    Err(AppControlError::not_found(format!(
+        "Session '{}' was not found.",
+        trimmed
+    )))
+}
+
+pub async fn resolve_agent_connection(
+    db: &Db,
+    query: &str,
+) -> Result<AgentConnection, AppControlError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Agent connection identifier or name must not be empty.",
+        ));
+    }
+
+    let agents = service::list_agent_connections(db)
+        .await
+        .map_err(AppControlError::internal)?;
+
+    // 1. Exact ID match
+    if let Some(agent) = agents.iter().find(|a| a.id == trimmed) {
+        return Ok(agent.clone());
+    }
+
+    // 2. Exact case-insensitive name match
+    let exact_name: Vec<&AgentConnection> = agents
+        .iter()
+        .filter(|a| a.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact_name.len() == 1 {
+        return Ok(exact_name[0].clone());
+    } else if exact_name.len() > 1 {
+        let choices = exact_name
+            .iter()
+            .map(|a| format!("'{}' ({})", a.name, a.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppControlError::invalid_params(format!(
+            "Ambiguous agent '{}'. Matching agents: {}. Please specify agentId.",
+            trimmed, choices
+        )));
+    }
+
+    // 3. Normalized name match
+    let norm_query = normalize_lookup_key(trimmed);
+    if !norm_query.is_empty() {
+        let norm_matches: Vec<&AgentConnection> = agents
+            .iter()
+            .filter(|a| normalize_lookup_key(&a.name) == norm_query)
+            .collect();
+        if norm_matches.len() == 1 {
+            return Ok(norm_matches[0].clone());
+        } else if norm_matches.len() > 1 {
+            let choices = norm_matches
+                .iter()
+                .map(|a| format!("'{}' ({})", a.name, a.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous agent '{}'. Matching agents: {}. Please specify agentId.",
+                trimmed, choices
+            )));
+        }
+
+        // 4. Unique substring match
+        let sub_matches: Vec<&AgentConnection> = agents
+            .iter()
+            .filter(|a| {
+                a.name
+                    .to_ascii_lowercase()
+                    .contains(&trimmed.to_ascii_lowercase())
+                    || normalize_lookup_key(&a.name).contains(&norm_query)
+            })
+            .collect();
+        if sub_matches.len() == 1 {
+            return Ok(sub_matches[0].clone());
+        } else if sub_matches.len() > 1 {
+            let choices = sub_matches
+                .iter()
+                .map(|a| format!("'{}' ({})", a.name, a.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous agent '{}'. Matching agents: {}. Please specify agentId.",
+                trimmed, choices
+            )));
+        }
+    }
+
+    Err(AppControlError::not_found(format!(
+        "Agent connection '{}' was not found.",
+        trimmed
+    )))
+}
+
+// ---------------------------------------------------------------------------
+// Inline Permission Approval Gate
+// ---------------------------------------------------------------------------
+
+/// Requests explicit one-shot user approval via the native inline permission card
+/// (`acp-permission-request` + `acp_manager.pending_permissions`), offering only
+/// `allow_once` and `reject_once`.
+///
+/// Fails closed with `PERMISSION_DENIED` if either `calling_session_id` or `sink`
+/// is missing, or if the user rejects or closes the approval prompt.
+pub async fn request_inline_approval(
+    ctx: &WorkspaceContext<'_>,
+    tool_name: &str,
+    title: String,
+    raw_input: Value,
+) -> Result<(), AppControlError> {
+    let Some(sid) = ctx
+        .calling_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(AppControlError::permission_denied(format!(
+            "Cannot request user approval for '{}': missing calling session context.",
+            tool_name
+        )));
+    };
+
+    let Some(sink) = ctx.sink else {
+        return Err(AppControlError::permission_denied(format!(
+            "Cannot request user approval for '{}': no frontend event sink is connected.",
+            tool_name
+        )));
+    };
+
+    let project_id: Option<String> =
+        query_as::<_, (Option<String>,)>("SELECT project_id FROM sessions WHERE id = ?")
+            .bind(sid)
+            .fetch_optional(ctx.db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|(pid,)| pid)
+            .filter(|s| !s.trim().is_empty());
+
+    let request_id = Uuid::new_v4().to_string();
+    let (tx, rx) = oneshot::channel();
+
+    let options = vec![
+        PermissionOption {
+            option_id: "allow".to_string(),
+            name: "Allow".to_string(),
+            kind: Some("allow_once".to_string()),
+        },
+        PermissionOption {
+            option_id: "deny".to_string(),
+            name: "Deny".to_string(),
+            kind: Some("reject_once".to_string()),
+        },
+    ];
+
+    let mut event_payload = json!({
+        "requestId": request_id,
+        "sessionId": sid,
+        "title": title,
+        "toolName": tool_name,
+        "kind": "app_control",
+        "rawInput": raw_input,
+        "options": options,
+    });
+
+    if let Some(TeamworkSessionBinding::Worker {
+        run_id,
+        task_key,
+        role,
+        parent_session_id,
+        ..
+    }) = ctx
+        .acp_manager
+        .teamwork_session_bindings
+        .lock()
+        .await
+        .get(sid)
+        .cloned()
+    {
+        if let Some(obj) = event_payload.as_object_mut() {
+            obj.insert(
+                "parentSessionId".to_string(),
+                Value::String(parent_session_id),
+            );
+            obj.insert("teamworkRunId".to_string(), Value::String(run_id));
+            obj.insert("taskKey".to_string(), Value::String(task_key));
+            obj.insert("workerRole".to_string(), Value::String(role));
+        }
+    }
+
+    ctx.acp_manager.pending_permissions.lock().await.insert(
+        request_id.clone(),
+        PendingPermission {
+            session_id: sid.to_string(),
+            project_id,
+            tool_name: tool_name.to_string(),
+            event_payload: event_payload.clone(),
+            tx,
+        },
+    );
+
+    emit_console(
+        Some(sink),
+        Some(&ctx.acp_manager.session_console_logs),
+        sid,
+        "info",
+        Some(tool_name.to_string()),
+        format!("Permission requested: {}", title),
+    );
+
+    sink.emit("acp-permission-request", event_payload);
+
+    let approved = matches!(rx.await, Ok(Some(ref opt)) if opt == "allow");
+    if !approved {
+        emit_console(
+            Some(sink),
+            Some(&ctx.acp_manager.session_console_logs),
+            sid,
+            "info",
+            Some(tool_name.to_string()),
+            format!("Denied app control action: {}", title),
+        );
+        return Err(AppControlError::permission_denied(format!(
+            "User denied action '{}': {}",
+            tool_name, title
+        )));
+    }
+
+    emit_console(
+        Some(sink),
+        Some(&ctx.acp_manager.session_console_logs),
+        sid,
+        "info",
+        Some(tool_name.to_string()),
+        format!("Approved app control action: {}", title),
+    );
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Internal Argument & Formatting Helpers
+// ---------------------------------------------------------------------------
+
+fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn opt_bool_val(args: &Map<String, Value>, key: &str) -> Option<bool> {
+    args.get(key).and_then(Value::as_bool)
+}
+
+fn opt_i64_val(args: &Map<String, Value>, key: &str) -> Option<i64> {
+    args.get(key).and_then(Value::as_i64)
+}
+
+fn opt_string_vec(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<String>>, AppControlError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                    AppControlError::invalid_params(format!(
+                        "'{}' entries must be non-empty strings.",
+                        key
+                    ))
+                })?;
+                out.push(s.to_string());
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(AppControlError::invalid_params(format!(
+            "'{}' must be an array of strings.",
+            key
+        ))),
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", collected)
+    } else {
+        collected
+    }
+}
+
+fn is_self_session(ctx: &WorkspaceContext<'_>, target_session_id: &str) -> bool {
+    ctx.calling_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|cid| cid == target_session_id)
+        .unwrap_or(false)
+}
+
+async fn project_name_map(db: &Db) -> Result<HashMap<String, String>, AppControlError> {
+    let projects = service::list_projects(db)
+        .await
+        .map_err(AppControlError::internal)?;
+    Ok(projects.into_iter().map(|p| (p.id, p.name)).collect())
+}
+
+async fn best_effort_focus_session(ctx: &WorkspaceContext<'_>, session_id: &str) -> bool {
+    let Some(sink) = ctx.sink else {
+        return false;
+    };
+    ctx.app_control
+        .dispatch(
+            sink,
+            ctx.calling_session_id.map(str::to_string),
+            "app_navigate",
+            json!({
+                "action": "focus_session",
+                "sessionId": session_id,
+            }),
+        )
+        .await
+        .is_ok()
+}
+
+async fn best_effort_close_session_tab(ctx: &WorkspaceContext<'_>, session_id: &str) {
+    let Some(sink) = ctx.sink else {
+        return;
+    };
+    let _ = ctx
+        .app_control
+        .dispatch(
+            sink,
+            ctx.calling_session_id.map(str::to_string),
+            "app_navigate",
+            json!({
+                "action": "close_session",
+                "sessionId": session_id,
+            }),
+        )
+        .await;
+}
+
+async fn dispatch_prompt_async(
+    ctx: &WorkspaceContext<'_>,
+    session_id: String,
+    prompt: String,
+) -> Result<(), AppControlError> {
+    service::create_message(ctx.db, session_id.clone(), "user".to_string(), prompt.clone(), None)
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+    let db = ctx.db.clone();
+    let acp = Arc::clone(&ctx.acp_manager);
+    let sink = ctx.sink.cloned();
+    tokio::spawn(async move {
+        let _ = service::send_prompt(sink, &db, &acp, session_id, prompt, None).await;
+    });
+    Ok(())
+}
+
+fn serialize_session_summary(
+    session: &Session,
+    project_names: &HashMap<String, String>,
+    is_running: bool,
+    pending_permission_count: usize,
+) -> Value {
+    let project_name = session
+        .project_id
+        .as_deref()
+        .and_then(|pid| project_names.get(pid))
+        .cloned();
+    json!({
+        "id": session.id,
+        "title": session.title,
+        "projectId": session.project_id,
+        "projectName": project_name,
+        "agentConnectionId": session.agent_connection_id,
+        "isRunning": is_running,
+        "pendingPermissionCount": pending_permission_count,
+        "createdAt": session.created_at.to_rfc3339(),
+        "updatedAt": session.updated_at.to_rfc3339(),
+    })
+}
+
+fn serialize_project_summary(project: &Project, session_count: Option<usize>) -> Value {
+    let enabled_mcp_server_ids: Vec<String> =
+        serde_json::from_str(&project.enabled_mcp_server_ids).unwrap_or_default();
+    let memory_enabled = project
+        .memory_provider
+        .as_deref()
+        .map(|p| !p.eq_ignore_ascii_case("none"))
+        .unwrap_or(true);
+    let mut obj = json!({
+        "id": project.id,
+        "name": project.name,
+        "description": project.description,
+        "instructions": project.instructions,
+        "workingDir": project.working_dir,
+        "defaultAgentId": project.default_agent_connection_id,
+        "mcpServerIds": enabled_mcp_server_ids,
+        "memoryEnabled": memory_enabled,
+        "memoryProvider": project.memory_provider,
+        "memoryBankId": project.memory_bank_id,
+        "createdAt": project.created_at.to_rfc3339(),
+        "updatedAt": project.updated_at.to_rfc3339(),
+    });
+    if let (Some(count), Some(map)) = (session_count, obj.as_object_mut()) {
+        map.insert("sessionCount".to_string(), json!(count));
+    }
+    obj
+}
+
+fn extract_pending_ask_questions(messages: &[Message]) -> Option<Value> {
+    for msg in messages.iter().rev() {
+        if msg.role == "user" {
+            return None;
+        }
+        if msg.role == "tool" {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&msg.content) {
+                let is_ask = parsed
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| n.eq_ignore_ascii_case("ask_question"))
+                    .unwrap_or(false)
+                    || parsed
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(|t| t.to_ascii_lowercase().contains("ask_question"))
+                        .unwrap_or(false);
+                if is_ask {
+                    if let Some(cmd_str) = parsed.get("command").and_then(Value::as_str) {
+                        if let Ok(cmd_val) = serde_json::from_str::<Value>(cmd_str) {
+                            return Some(cmd_val);
+                        }
+                    }
+                    return Some(parsed);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Session Domain Handlers (7 tools)
+// ---------------------------------------------------------------------------
+
+pub async fn handle_list_sessions(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let project_id_arg = opt_str(args, "projectId");
+    let project_name_arg = opt_str(args, "projectName");
+    let standalone_arg = opt_bool_val(args, "standalone");
+    let query_arg = opt_str(args, "query");
+    let older_than_days = opt_i64_val(args, "olderThanDays");
+    let limit = opt_i64_val(args, "limit")
+        .map(|n| n.clamp(1, MAX_SESSION_LIST_LIMIT as i64) as usize)
+        .unwrap_or(DEFAULT_SESSION_LIST_LIMIT);
+
+    if let Some(days) = older_than_days {
+        if days < 0 {
+            return Err(AppControlError::invalid_params(
+                "'olderThanDays' must be a non-negative integer.",
+            ));
+        }
+    }
+
+    let mut sessions = if standalone_arg == Some(true) {
+        service::list_standalone_sessions(ctx.db)
+            .await
+            .map_err(AppControlError::internal)?
+    } else if let Some(pid) = project_id_arg {
+        let proj = resolve_project(ctx.db, pid).await?;
+        service::list_sessions_for_project(ctx.db, proj.id)
+            .await
+            .map_err(AppControlError::internal)?
+    } else if let Some(pname) = project_name_arg {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Standalone => service::list_standalone_sessions(ctx.db)
+                .await
+                .map_err(AppControlError::internal)?,
+            ProjectTarget::Project(proj) => service::list_sessions_for_project(ctx.db, proj.id)
+                .await
+                .map_err(AppControlError::internal)?,
+        }
+    } else {
+        list_all_sessions(ctx.db).await?
+    };
+
+    if standalone_arg == Some(false) {
+        sessions.retain(|s| s.project_id.is_some());
+    }
+
+    let project_names = project_name_map(ctx.db).await?;
+
+    if let Some(days) = older_than_days {
+        let cutoff = Utc::now() - Duration::days(days);
+        sessions.retain(|s| s.updated_at < cutoff);
+    }
+
+    if let Some(q) = query_arg {
+        let q_lower = q.to_ascii_lowercase();
+        let q_norm = normalize_lookup_key(q);
+        sessions.retain(|s| {
+            let proj_match = s
+                .project_id
+                .as_deref()
+                .and_then(|pid| project_names.get(pid))
+                .map(|pname| {
+                    pname.to_ascii_lowercase().contains(&q_lower)
+                        || (!q_norm.is_empty() && normalize_lookup_key(pname).contains(&q_norm))
+                })
+                .unwrap_or(false);
+            s.id.eq_ignore_ascii_case(q)
+                || s.title.to_ascii_lowercase().contains(&q_lower)
+                || (!q_norm.is_empty() && normalize_lookup_key(&s.title).contains(&q_norm))
+                || proj_match
+        });
+    }
+
+    let total_matching = sessions.len();
+    sessions.truncate(limit);
+
+    let active_ids: HashSet<String> = ctx
+        .acp_manager
+        .active_turns
+        .lock()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+
+    let mut perm_counts: HashMap<String, usize> = HashMap::new();
+    {
+        let perms = ctx.acp_manager.pending_permissions.lock().await;
+        for perm in perms.values() {
+            *perm_counts.entry(perm.session_id.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let items: Vec<Value> = sessions
+        .iter()
+        .map(|s| {
+            let is_running = active_ids.contains(&s.id);
+            let pending_count = perm_counts.get(&s.id).copied().unwrap_or(0);
+            serialize_session_summary(s, &project_names, is_running, pending_count)
+        })
+        .collect();
+
+    Ok(json!({
+        "sessions": items,
+        "totalMatching": total_matching,
+        "limit": limit,
+    }))
+}
+
+pub async fn handle_get_session_status(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let session_query = opt_str(args, "sessionId")
+        .or_else(|| opt_str(args, "query"))
+        .or_else(|| opt_str(args, "title"))
+        .or(ctx.calling_session_id)
+        .ok_or_else(|| {
+            AppControlError::invalid_params(
+                "Must provide 'sessionId' or 'query' (or call from an active session).",
+            )
+        })?;
+    let project_name = opt_str(args, "projectName");
+    let message_limit = opt_i64_val(args, "messageLimit")
+        .map(|n| n.clamp(0, MAX_STATUS_MESSAGE_LIMIT as i64) as usize)
+        .unwrap_or(DEFAULT_STATUS_MESSAGE_LIMIT);
+
+    let session = resolve_session(ctx.db, session_query, project_name).await?;
+    let project_names = project_name_map(ctx.db).await?;
+    let live_state = service::get_session_live_state(&ctx.acp_manager, session.id.clone()).await;
+
+    let all_messages = service::list_messages_for_session(ctx.db, session.id.clone())
+        .await
+        .map_err(AppControlError::internal)?;
+    let pending_questions = extract_pending_ask_questions(&all_messages);
+
+    let start_idx = all_messages.len().saturating_sub(message_limit);
+    let recent_messages: Vec<Value> = all_messages[start_idx..]
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "role": m.role,
+                "content": truncate_chars(&m.content, MESSAGE_PREVIEW_MAX_CHARS),
+                "createdAt": m.created_at.to_rfc3339(),
+            })
+        })
+        .collect();
+
+    let is_running = live_state.as_ref().map(|ls| ls.is_running).unwrap_or(false);
+    let pending_permissions = live_state
+        .as_ref()
+        .map(|ls| ls.pending_permissions.clone())
+        .unwrap_or_default();
+    let streaming_text_preview = live_state
+        .as_ref()
+        .map(|ls| truncate_chars(&ls.streaming_text, STREAMING_PREVIEW_MAX_CHARS))
+        .unwrap_or_default();
+    let streaming_thought_preview = live_state
+        .as_ref()
+        .map(|ls| truncate_chars(&ls.streaming_thought, STREAMING_PREVIEW_MAX_CHARS))
+        .unwrap_or_default();
+
+    Ok(json!({
+        "session": serialize_session_summary(
+            &session,
+            &project_names,
+            is_running,
+            pending_permissions.len(),
+        ),
+        "isRunning": is_running,
+        "pendingPermissionCount": pending_permissions.len(),
+        "pendingPermissions": pending_permissions,
+        "pendingQuestions": pending_questions,
+        "streamingTextPreview": streaming_text_preview,
+        "streamingThoughtPreview": streaming_thought_preview,
+        "totalMessageCount": all_messages.len(),
+        "recentMessages": recent_messages,
+    }))
+}
+
+pub async fn handle_create_session(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let standalone = opt_bool_val(args, "standalone").unwrap_or(false);
+    let project_id_arg = opt_str(args, "projectId");
+    let project_name_arg = opt_str(args, "projectName");
+    let title_arg = opt_str(args, "title");
+    let agent_id_arg = opt_str(args, "agentId");
+    let agent_name_arg = opt_str(args, "agentName");
+    let prompt_arg = opt_str(args, "prompt");
+    let focus = opt_bool_val(args, "focus").unwrap_or(false);
+
+    let resolved_project: Option<Project> = if standalone {
+        None
+    } else if let Some(pid) = project_id_arg {
+        Some(resolve_project(ctx.db, pid).await?)
+    } else if let Some(pname) = project_name_arg {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Standalone => None,
+            ProjectTarget::Project(p) => Some(p),
+        }
+    } else {
+        None
+    };
+
+    let resolved_agent_id: Option<String> = if let Some(aid) = agent_id_arg {
+        Some(resolve_agent_connection(ctx.db, aid).await?.id)
+    } else if let Some(aname) = agent_name_arg {
+        Some(resolve_agent_connection(ctx.db, aname).await?.id)
+    } else {
+        None
+    };
+
+    let title = title_arg
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if resolved_project.is_some() {
+                "New chat".to_string()
+            } else {
+                "Quick chat".to_string()
+            }
+        });
+
+    let session = service::create_session(
+        ctx.db,
+        resolved_project.as_ref().map(|p| p.id.clone()),
+        title,
+        resolved_agent_id,
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+
+    emit_app_control_changed(ctx.sink, "sessions");
+
+    let mut prompt_dispatched = false;
+    if let Some(prompt) = prompt_arg {
+        dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+        prompt_dispatched = true;
+    }
+
+    let focused = if focus {
+        best_effort_focus_session(ctx, &session.id).await
+    } else {
+        false
+    };
+
+    let mut project_names = HashMap::new();
+    if let Some(proj) = resolved_project {
+        project_names.insert(proj.id, proj.name);
+    }
+
+    Ok(json!({
+        "session": serialize_session_summary(&session, &project_names, prompt_dispatched, 0),
+        "promptDispatched": prompt_dispatched,
+        "focused": focused,
+    }))
+}
+
+pub async fn handle_send_prompt(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let session_query = opt_str(args, "sessionId")
+        .or_else(|| opt_str(args, "query"))
+        .or_else(|| opt_str(args, "title"))
+        .ok_or_else(|| {
+            AppControlError::invalid_params("Missing required 'sessionId' or 'query'.")
+        })?;
+    let project_name = opt_str(args, "projectName");
+    let prompt = opt_str(args, "prompt")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required non-empty 'prompt'."))?;
+    let focus = opt_bool_val(args, "focus").unwrap_or(false);
+
+    let session = resolve_session(ctx.db, session_query, project_name).await?;
+    if is_self_session(ctx, &session.id) {
+        return Err(AppControlError::self_target_forbidden("app_send_prompt"));
+    }
+
+    dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
+    emit_app_control_changed(ctx.sink, "sessions");
+
+    let focused = if focus {
+        best_effort_focus_session(ctx, &session.id).await
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "sessionId": session.id,
+        "title": session.title,
+        "dispatched": true,
+        "focused": focused,
+    }))
+}
+
+pub async fn handle_answer_question(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let session_query = opt_str(args, "sessionId")
+        .or_else(|| opt_str(args, "query"))
+        .or_else(|| opt_str(args, "title"))
+        .ok_or_else(|| {
+            AppControlError::invalid_params("Missing required 'sessionId' or 'query'.")
+        })?;
+    let project_name = opt_str(args, "projectName");
+    let answer = opt_str(args, "answer")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required non-empty 'answer'."))?;
+    let focus = opt_bool_val(args, "focus").unwrap_or(false);
+
+    let session = resolve_session(ctx.db, session_query, project_name).await?;
+    if is_self_session(ctx, &session.id) {
+        return Err(AppControlError::self_target_forbidden(
+            "app_answer_question",
+        ));
+    }
+
+    dispatch_prompt_async(ctx, session.id.clone(), answer.to_string()).await?;
+    emit_app_control_changed(ctx.sink, "sessions");
+
+    let focused = if focus {
+        best_effort_focus_session(ctx, &session.id).await
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "sessionId": session.id,
+        "title": session.title,
+        "answered": true,
+        "focused": focused,
+    }))
+}
+
+pub async fn handle_cancel_session(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let session_query = opt_str(args, "sessionId")
+        .or_else(|| opt_str(args, "query"))
+        .or_else(|| opt_str(args, "title"))
+        .ok_or_else(|| {
+            AppControlError::invalid_params("Missing required 'sessionId' or 'query'.")
+        })?;
+    let project_name = opt_str(args, "projectName");
+    let reason = opt_str(args, "reason");
+
+    let session = resolve_session(ctx.db, session_query, project_name).await?;
+    if is_self_session(ctx, &session.id) {
+        return Err(AppControlError::self_target_forbidden("app_cancel_session"));
+    }
+
+    let project_names = project_name_map(ctx.db).await?;
+    let proj_label = session
+        .project_id
+        .as_deref()
+        .and_then(|pid| project_names.get(pid))
+        .map(String::as_str)
+        .unwrap_or("Quick chat");
+
+    let title = format!("Cancel session '{}' ({})", session.title, proj_label);
+    let mut raw_input = json!({
+        "sessionId": session.id,
+        "title": session.title,
+        "projectName": proj_label,
+    });
+    if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+        obj.insert("reason".to_string(), json!(r));
+    }
+
+    request_inline_approval(ctx, "app_cancel_session", title, raw_input).await?;
+
+    service::cancel_prompt(ctx.sink.cloned(), &ctx.acp_manager, session.id.clone())
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+    emit_app_control_changed(ctx.sink, "sessions");
+
+    Ok(json!({
+        "sessionId": session.id,
+        "title": session.title,
+        "cancelled": true,
+    }))
+}
+
+pub async fn handle_delete_sessions(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let single_id = opt_str(args, "sessionId");
+    let list_ids = opt_string_vec(args, "sessionIds")?;
+    let project_name = opt_str(args, "projectName");
+    let reason = opt_str(args, "reason");
+
+    let mut raw_queries: Vec<String> = Vec::new();
+    if let Some(id) = single_id {
+        raw_queries.push(id.to_string());
+    }
+    if let Some(ids) = list_ids {
+        raw_queries.extend(ids);
+    }
+    if raw_queries.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Must provide 'sessionId' or a non-empty 'sessionIds' array.",
+        ));
+    }
+
+    let mut seen_ids = HashSet::new();
+    let mut targets: Vec<Session> = Vec::new();
+    for q in &raw_queries {
+        let session = resolve_session(ctx.db, q, project_name).await?;
+        if seen_ids.insert(session.id.clone()) {
+            targets.push(session);
+        }
+    }
+
+    for target in &targets {
+        if is_self_session(ctx, &target.id) {
+            return Err(AppControlError::self_target_forbidden(
+                "app_delete_sessions",
+            ));
+        }
+    }
+
+    let project_names = project_name_map(ctx.db).await?;
+    let summary_entries: Vec<String> = targets
+        .iter()
+        .map(|s| {
+            let pname = s
+                .project_id
+                .as_deref()
+                .and_then(|pid| project_names.get(pid))
+                .map(String::as_str)
+                .unwrap_or("Quick chat");
+            format!("'{}' ({})", s.title, pname)
+        })
+        .collect();
+
+    let title = if targets.len() == 1 {
+        format!("Delete session {}", summary_entries[0])
+    } else {
+        let preview = if summary_entries.len() <= 5 {
+            summary_entries.join(", ")
+        } else {
+            format!(
+                "{}, and {} more",
+                summary_entries[..5].join(", "),
+                summary_entries.len() - 5
+            )
+        };
+        format!("Delete {} sessions: {}", targets.len(), preview)
+    };
+
+    let target_details: Vec<Value> = targets
+        .iter()
+        .map(|s| {
+            let pname = s
+                .project_id
+                .as_deref()
+                .and_then(|pid| project_names.get(pid))
+                .cloned();
+            json!({
+                "id": s.id,
+                "title": s.title,
+                "projectId": s.project_id,
+                "projectName": pname,
+            })
+        })
+        .collect();
+
+    let mut raw_input = json!({
+        "count": targets.len(),
+        "sessions": target_details,
+    });
+    if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+        obj.insert("reason".to_string(), json!(r));
+    }
+
+    request_inline_approval(ctx, "app_delete_sessions", title, raw_input).await?;
+
+    let mut deleted: Vec<Value> = Vec::with_capacity(targets.len());
+    for target in targets {
+        service::delete_session(ctx.db, &ctx.acp_manager, target.id.clone())
+            .await
+            .map_err(AppControlError::action_failed)?;
+        best_effort_close_session_tab(ctx, &target.id).await;
+        let pname = target
+            .project_id
+            .as_deref()
+            .and_then(|pid| project_names.get(pid))
+            .cloned();
+        deleted.push(json!({
+            "id": target.id,
+            "title": target.title,
+            "projectId": target.project_id,
+            "projectName": pname,
+        }));
+    }
+
+    emit_app_control_changed(ctx.sink, "sessions");
+
+    Ok(json!({
+        "deletedCount": deleted.len(),
+        "deletedSessions": deleted,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Project Domain Handlers (2 tools)
+// ---------------------------------------------------------------------------
+
+pub async fn handle_list_projects(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let query_arg = opt_str(args, "query");
+    let mut projects = service::list_projects(ctx.db)
+        .await
+        .map_err(AppControlError::internal)?;
+
+    if let Some(q) = query_arg {
+        let q_lower = q.to_ascii_lowercase();
+        let q_norm = normalize_lookup_key(q);
+        projects.retain(|p| {
+            p.id.eq_ignore_ascii_case(q)
+                || p.name.to_ascii_lowercase().contains(&q_lower)
+                || p.description.to_ascii_lowercase().contains(&q_lower)
+                || (!q_norm.is_empty() && normalize_lookup_key(&p.name).contains(&q_norm))
+        });
+    }
+
+    let counts_rows: Vec<(String, i64)> = query_as(
+        "SELECT project_id, COUNT(*) FROM sessions WHERE project_id IS NOT NULL GROUP BY project_id",
+    )
+    .fetch_all(ctx.db)
+    .await
+    .unwrap_or_default();
+    let counts: HashMap<String, usize> = counts_rows
+        .into_iter()
+        .map(|(pid, c)| (pid, c.max(0) as usize))
+        .collect();
+
+    let items: Vec<Value> = projects
+        .iter()
+        .map(|p| serialize_project_summary(p, Some(counts.get(&p.id).copied().unwrap_or(0))))
+        .collect();
+
+    Ok(json!({
+        "projects": items,
+        "total": items.len(),
+    }))
+}
+
+pub async fn handle_manage_project(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    match action {
+        "create" => {
+            let name = opt_str(args, "name")
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Action 'create' requires non-empty 'name'.")
+                })?
+                .to_string();
+            let description = opt_str(args, "description").unwrap_or("").to_string();
+            let instructions = opt_str(args, "instructions").unwrap_or("").to_string();
+            let working_dir = opt_str(args, "workingDir").unwrap_or("").to_string();
+            let default_agent_id = if let Some(aid) = opt_str(args, "defaultAgentId") {
+                Some(resolve_agent_connection(ctx.db, aid).await?.id)
+            } else if let Some(aname) = opt_str(args, "defaultAgentName") {
+                Some(resolve_agent_connection(ctx.db, aname).await?.id)
+            } else {
+                None
+            };
+
+            let mut project = service::create_project(
+                ctx.db,
+                name,
+                description,
+                instructions,
+                working_dir,
+                default_agent_id,
+                None,
+                None,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            project = apply_project_config_updates(ctx.db, project, args).await?;
+            emit_app_control_changed(ctx.sink, "projects");
+
+            Ok(json!({
+                "action": "create",
+                "project": serialize_project_summary(&project, Some(0)),
+            }))
+        }
+        "update" => {
+            let project_query = opt_str(args, "projectId")
+                .or_else(|| opt_str(args, "projectName"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'update' requires 'projectId' or 'projectName'.",
+                    )
+                })?;
+            let existing = resolve_project(ctx.db, project_query).await?;
+
+            let name = opt_str(args, "name")
+                .map(str::to_string)
+                .unwrap_or_else(|| existing.name.clone());
+            let description = match args.get("description") {
+                Some(Value::String(s)) => s.clone(),
+                _ => existing.description.clone(),
+            };
+            let instructions = match args.get("instructions") {
+                Some(Value::String(s)) => s.clone(),
+                _ => existing.instructions.clone(),
+            };
+            let working_dir = match args.get("workingDir") {
+                Some(Value::String(s)) => s.trim().to_string(),
+                _ => existing.working_dir.clone(),
+            };
+            let default_agent_id = if args.contains_key("defaultAgentId") {
+                match args.get("defaultAgentId") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(s)) if s.trim().is_empty() => None,
+                    Some(Value::String(s)) => Some(resolve_agent_connection(ctx.db, s).await?.id),
+                    _ => {
+                        return Err(AppControlError::invalid_params(
+                            "'defaultAgentId' must be a string or null.",
+                        ));
+                    }
+                }
+            } else if let Some(aname) = opt_str(args, "defaultAgentName") {
+                Some(resolve_agent_connection(ctx.db, aname).await?.id)
+            } else {
+                existing.default_agent_connection_id.clone()
+            };
+
+            let mut project = service::update_project(
+                ctx.db,
+                &ctx.acp_manager,
+                existing.id,
+                name,
+                description,
+                instructions,
+                working_dir,
+                default_agent_id,
+                None,
+                None,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            project = apply_project_config_updates(ctx.db, project, args).await?;
+            emit_app_control_changed(ctx.sink, "projects");
+
+            Ok(json!({
+                "action": "update",
+                "project": serialize_project_summary(&project, None),
+            }))
+        }
+        "update_config" => {
+            let project_query = opt_str(args, "projectId")
+                .or_else(|| opt_str(args, "projectName"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'update_config' requires 'projectId' or 'projectName'.",
+                    )
+                })?;
+            let existing = resolve_project(ctx.db, project_query).await?;
+
+            let mut project = if args.contains_key("defaultAgentId")
+                || args.contains_key("defaultAgentName")
+            {
+                let default_agent_id = if args.contains_key("defaultAgentId") {
+                    match args.get("defaultAgentId") {
+                        Some(Value::Null) => None,
+                        Some(Value::String(s)) if s.trim().is_empty() => None,
+                        Some(Value::String(s)) => {
+                            Some(resolve_agent_connection(ctx.db, s).await?.id)
+                        }
+                        _ => {
+                            return Err(AppControlError::invalid_params(
+                                "'defaultAgentId' must be a string or null.",
+                            ));
+                        }
+                    }
+                } else if let Some(aname) = opt_str(args, "defaultAgentName") {
+                    Some(resolve_agent_connection(ctx.db, aname).await?.id)
+                } else {
+                    existing.default_agent_connection_id.clone()
+                };
+                service::update_project(
+                    ctx.db,
+                    &ctx.acp_manager,
+                    existing.id.clone(),
+                    existing.name.clone(),
+                    existing.description.clone(),
+                    existing.instructions.clone(),
+                    existing.working_dir.clone(),
+                    default_agent_id,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(AppControlError::action_failed)?
+            } else {
+                existing
+            };
+
+            project = apply_project_config_updates(ctx.db, project, args).await?;
+            emit_app_control_changed(ctx.sink, "projects");
+
+            Ok(json!({
+                "action": "update_config",
+                "project": serialize_project_summary(&project, None),
+            }))
+        }
+        "delete" => {
+            let project_query = opt_str(args, "projectId")
+                .or_else(|| opt_str(args, "projectName"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'delete' requires 'projectId' or 'projectName'.",
+                    )
+                })?;
+            let project = resolve_project(ctx.db, project_query).await?;
+            let sessions = service::list_sessions_for_project(ctx.db, project.id.clone())
+                .await
+                .unwrap_or_default();
+            let reason = opt_str(args, "reason");
+
+            let title = if sessions.is_empty() {
+                format!("Delete project '{}'", project.name)
+            } else {
+                format!(
+                    "Delete project '{}' (and {} session{})",
+                    project.name,
+                    sessions.len(),
+                    if sessions.len() == 1 { "" } else { "s" }
+                )
+            };
+
+            let mut raw_input = json!({
+                "projectId": project.id,
+                "name": project.name,
+                "workingDir": project.working_dir,
+                "sessionCount": sessions.len(),
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_project", title, raw_input).await?;
+
+            service::delete_project(ctx.db, &ctx.acp_manager, project.id.clone())
+                .await
+                .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "projects");
+            emit_app_control_changed(ctx.sink, "sessions");
+
+            Ok(json!({
+                "action": "delete",
+                "deletedProject": {
+                    "id": project.id,
+                    "name": project.name,
+                },
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Invalid project action '{}'. Allowed values: create, update, update_config, delete.",
+            other
+        ))),
+    }
+}
+
+async fn apply_project_config_updates(
+    db: &Db,
+    mut project: Project,
+    args: &Map<String, Value>,
+) -> Result<Project, AppControlError> {
+    if let Some(mcp_ids) = opt_string_vec(args, "mcpServerIds")? {
+        project = service::update_project_mcp_servers(db, project.id.clone(), mcp_ids)
+            .await
+            .map_err(AppControlError::action_failed)?;
+    }
+
+    let has_memory_update = args.contains_key("memoryEnabled")
+        || args.contains_key("memoryProvider")
+        || args.contains_key("memoryBankId");
+    if has_memory_update {
+        let mut next_provider = project.memory_provider.clone();
+        if let Some(enabled) = opt_bool_val(args, "memoryEnabled") {
+            if !enabled {
+                next_provider = Some("none".to_string());
+            } else if next_provider
+                .as_deref()
+                .map(|p| p.eq_ignore_ascii_case("none"))
+                .unwrap_or(false)
+            {
+                next_provider = None;
+            }
+        }
+        if args.contains_key("memoryProvider") {
+            next_provider = match args.get("memoryProvider") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                _ => {
+                    return Err(AppControlError::invalid_params(
+                        "'memoryProvider' must be a string or null.",
+                    ));
+                }
+            };
+        }
+        let next_bank = if args.contains_key("memoryBankId") {
+            match args.get("memoryBankId") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                _ => {
+                    return Err(AppControlError::invalid_params(
+                        "'memoryBankId' must be a string or null.",
+                    ));
+                }
+            }
+        } else {
+            project.memory_bank_id.clone()
+        };
+
+        project = service::update_project_memory(db, project.id.clone(), next_provider, next_bank)
+            .await
+            .map_err(AppControlError::action_failed)?;
+    }
+
+    Ok(project)
+}
+
+// ---------------------------------------------------------------------------
+// Custom Themes Domain Handlers (2 tools)
+// ---------------------------------------------------------------------------
+
+fn resolve_custom_theme(
+    themes: &[CustomThemeRecord],
+    query: &str,
+) -> Result<CustomThemeRecord, AppControlError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Custom theme identifier or name must not be empty.",
+        ));
+    }
+
+    if let Some(t) = themes.iter().find(|t| t.id == trimmed) {
+        return Ok(t.clone());
+    }
+
+    let exact_name: Vec<&CustomThemeRecord> = themes
+        .iter()
+        .filter(|t| t.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact_name.len() == 1 {
+        return Ok(exact_name[0].clone());
+    } else if exact_name.len() > 1 {
+        let choices = exact_name
+            .iter()
+            .map(|t| format!("'{}' ({})", t.name, t.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppControlError::invalid_params(format!(
+            "Ambiguous custom theme '{}'. Matches: {}. Please specify themeId.",
+            trimmed, choices
+        )));
+    }
+
+    let norm_q = normalize_lookup_key(trimmed);
+    if !norm_q.is_empty() {
+        let norm_matches: Vec<&CustomThemeRecord> = themes
+            .iter()
+            .filter(|t| normalize_lookup_key(&t.name) == norm_q)
+            .collect();
+        if norm_matches.len() == 1 {
+            return Ok(norm_matches[0].clone());
+        } else if norm_matches.len() > 1 {
+            let choices = norm_matches
+                .iter()
+                .map(|t| format!("'{}' ({})", t.name, t.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous custom theme '{}'. Matches: {}. Please specify themeId.",
+                trimmed, choices
+            )));
+        }
+
+        let sub_matches: Vec<&CustomThemeRecord> = themes
+            .iter()
+            .filter(|t| {
+                t.name
+                    .to_ascii_lowercase()
+                    .contains(&trimmed.to_ascii_lowercase())
+                    || normalize_lookup_key(&t.name).contains(&norm_q)
+            })
+            .collect();
+        if sub_matches.len() == 1 {
+            return Ok(sub_matches[0].clone());
+        } else if sub_matches.len() > 1 {
+            let choices = sub_matches
+                .iter()
+                .map(|t| format!("'{}' ({})", t.name, t.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppControlError::invalid_params(format!(
+                "Ambiguous custom theme '{}'. Matches: {}. Please specify themeId.",
+                trimmed, choices
+            )));
+        }
+    }
+
+    Err(AppControlError::not_found(format!(
+        "Custom theme '{}' was not found.",
+        trimmed
+    )))
+}
+
+pub async fn handle_list_custom_themes(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let query_arg = opt_str(args, "query");
+    let mut themes = service::get_custom_themes(ctx.db).await;
+
+    if let Some(q) = query_arg {
+        let q_lower = q.to_ascii_lowercase();
+        let q_norm = normalize_lookup_key(q);
+        themes.retain(|t| {
+            t.id.eq_ignore_ascii_case(q)
+                || t.name.to_ascii_lowercase().contains(&q_lower)
+                || (!q_norm.is_empty() && normalize_lookup_key(&t.name).contains(&q_norm))
+        });
+    }
+
+    let total = themes.len();
+    Ok(json!({
+        "themes": themes,
+        "total": total,
+    }))
+}
+
+pub async fn handle_manage_custom_theme(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    match action {
+        "save" => {
+            let mut themes = service::get_custom_themes(ctx.db).await;
+            let requested_id = opt_str(args, "themeId").or_else(|| opt_str(args, "id"));
+            if let Some(id) = requested_id {
+                if !theme_ai::is_valid_custom_theme_id(id) {
+                    return Err(AppControlError::invalid_params(
+                        "Custom theme ID must start with 'custom-' followed by 4-64 alphanumeric, '-' or '_' characters.",
+                    ));
+                }
+            }
+
+            let existing_idx = requested_id
+                .and_then(|id| themes.iter().position(|t| t.id == id));
+            let existing = existing_idx.map(|i| themes[i].clone());
+
+            let id = match requested_id {
+                Some(id) => id.to_string(),
+                None => format!("custom-{}", Uuid::new_v4()),
+            };
+
+            let raw_name = opt_str(args, "name")
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|e| e.name.clone()))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Action 'save' requires non-empty 'name'.")
+                })?;
+            let name = theme_ai::sanitize_custom_theme_name(&raw_name, "Custom Theme");
+
+            let base_preset_arg = opt_str(args, "basePresetId");
+            if let Some(bp) = base_preset_arg {
+                if !theme_ai::is_valid_preset_id(bp) {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'basePresetId' '{}'.",
+                        bp
+                    )));
+                }
+            }
+
+            let polarity = if let Some(pol) = opt_str(args, "polarity") {
+                if pol != "dark" && pol != "light" {
+                    return Err(AppControlError::invalid_params(
+                        "'polarity' must be 'dark' or 'light'.",
+                    ));
+                }
+                pol.to_string()
+            } else if let Some(bp) = base_preset_arg {
+                if theme_ai::LIGHT_PRESET_IDS.contains(&bp) {
+                    "light".to_string()
+                } else {
+                    "dark".to_string()
+                }
+            } else if let Some(ref ex) = existing {
+                ex.polarity.clone()
+            } else {
+                "dark".to_string()
+            };
+
+            let base_preset_id = base_preset_arg
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|e| e.base_preset_id.clone()))
+                .unwrap_or_else(|| theme_ai::default_preset_for_polarity(&polarity).to_string());
+
+            let overrides: HashMap<String, String> = match args.get("overrides") {
+                None | Some(Value::Null) => existing
+                    .as_ref()
+                    .map(|e| e.overrides.clone())
+                    .unwrap_or_default(),
+                Some(Value::Object(map)) => {
+                    let mut parsed = HashMap::with_capacity(map.len());
+                    for (k, v) in map {
+                        if !theme_ai::THEME_TOKEN_KEYS.contains(&k.as_str()) {
+                            return Err(AppControlError::invalid_params(format!(
+                                "Unknown theme token key '{}'.",
+                                k
+                            )));
+                        }
+                        let raw_val = v.as_str().ok_or_else(|| {
+                            AppControlError::invalid_params(format!(
+                                "Theme token '{}' value must be an HSL triplet string (e.g. '220 50% 10%').",
+                                k
+                            ))
+                        })?;
+                        if theme_ai::parse_hsl_triplet(raw_val).is_none() {
+                            return Err(AppControlError::invalid_params(format!(
+                                "Theme token '{}' value '{}' is not a valid HSL triplet ('H S% L%').",
+                                k, raw_val
+                            )));
+                        }
+                        parsed.insert(k.clone(), raw_val.trim().to_string());
+                    }
+                    parsed
+                }
+                Some(_) => {
+                    return Err(AppControlError::invalid_params(
+                        "'overrides' must be an object mapping token keys to HSL triplet strings.",
+                    ));
+                }
+            };
+
+            let glass: Option<CustomThemeGlass> = match args.get("glass") {
+                None => existing.as_ref().and_then(|e| e.glass.clone()),
+                Some(Value::Null) => None,
+                Some(v) => {
+                    let g: CustomThemeGlass = serde_json::from_value(v.clone()).map_err(|e| {
+                        AppControlError::invalid_params(format!(
+                            "Invalid 'glass' settings object: {}",
+                            e
+                        ))
+                    })?;
+                    Some(theme_ai::sanitize_glass_settings(g))
+                }
+            };
+
+            let now = Utc::now().to_rfc3339();
+            let created_at = existing
+                .as_ref()
+                .map(|e| e.created_at.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| now.clone());
+
+            let record = CustomThemeRecord {
+                id: id.clone(),
+                name,
+                polarity,
+                base_preset_id,
+                overrides,
+                glass,
+                created_at,
+                updated_at: now,
+            };
+
+            if let Some(idx) = existing_idx {
+                themes[idx] = record;
+            } else {
+                themes.push(record);
+            }
+
+            let saved_list = service::save_custom_themes(ctx.db, themes)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            let saved = saved_list
+                .into_iter()
+                .find(|t| t.id == id)
+                .ok_or_else(|| {
+                    AppControlError::action_failed("Saved custom theme could not be reloaded.")
+                })?;
+
+            emit_app_control_changed(ctx.sink, "themes");
+
+            let apply_now = opt_bool_val(args, "apply").unwrap_or(false);
+            let applied = if apply_now {
+                if let Some(sink) = ctx.sink {
+                    ctx.app_control
+                        .dispatch(
+                            sink,
+                            ctx.calling_session_id.map(str::to_string),
+                            "app_set_theme",
+                            json!({ "customThemeId": saved.id }),
+                        )
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            Ok(json!({
+                "action": "save",
+                "theme": saved,
+                "applied": applied,
+            }))
+        }
+        "delete" => {
+            let query = opt_str(args, "themeId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'delete' requires 'themeId', 'id', or 'name'.",
+                    )
+                })?;
+            let themes = service::get_custom_themes(ctx.db).await;
+            let target = resolve_custom_theme(&themes, query)?;
+            let reason = opt_str(args, "reason");
+
+            let title = format!("Delete custom theme '{}'", target.name);
+            let mut raw_input = json!({
+                "themeId": target.id,
+                "name": target.name,
+                "polarity": target.polarity,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_custom_theme", title, raw_input).await?;
+
+            let remaining: Vec<CustomThemeRecord> =
+                themes.into_iter().filter(|t| t.id != target.id).collect();
+            service::save_custom_themes(ctx.db, remaining)
+                .await
+                .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "themes");
+
+            Ok(json!({
+                "action": "delete",
+                "deletedTheme": {
+                    "id": target.id,
+                    "name": target.name,
+                },
+            }))
+        }
+        "apply" => {
+            let query = opt_str(args, "themeId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'apply' requires 'themeId', 'id', or 'name'.",
+                    )
+                })?;
+            let themes = service::get_custom_themes(ctx.db).await;
+            let target = resolve_custom_theme(&themes, query)?;
+
+            let Some(sink) = ctx.sink else {
+                return Err(AppControlError::no_frontend());
+            };
+
+            let frontend_result = ctx
+                .app_control
+                .dispatch(
+                    sink,
+                    ctx.calling_session_id.map(str::to_string),
+                    "app_set_theme",
+                    json!({ "customThemeId": target.id }),
+                )
+                .await?;
+
+            Ok(json!({
+                "action": "apply",
+                "theme": target,
+                "applied": true,
+                "frontendResult": frontend_result,
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Invalid custom theme action '{}'. Allowed values: save, delete, apply.",
+            other
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backend App Settings Domain Handlers (2 tools)
+// ---------------------------------------------------------------------------
+
+pub async fn handle_get_backend_settings(
+    ctx: &WorkspaceContext<'_>,
+    _args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let terminal_cfg = service::get_terminal_config(ctx.db).await;
+    let available_shells = crate::terminal::detect_available_shells();
+    let storage_cfg = service::get_storage_retention_config(ctx.db).await;
+    let browser_cfg = service::get_browser_config(ctx.db).await;
+    let memory_cfg = crate::memory::load_memory_config(ctx.db).await;
+    let memory_json =
+        redact_json_value(&serde_json::to_value(&memory_cfg).unwrap_or_else(|_| json!({})));
+
+    Ok(json!({
+        "terminal": {
+            "preferredShell": terminal_cfg.preferred_shell,
+            "availableShells": available_shells,
+        },
+        "storageRetention": storage_cfg,
+        "browser": browser_cfg,
+        "memory": memory_json,
+    }))
+}
+
+pub async fn handle_update_backend_settings(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    for forbidden in ["appControl", "app_control", "secretsAccess", "secrets_access"] {
+        if args.contains_key(forbidden) {
+            return Err(AppControlError::permission_denied(
+                "Modifying 'app_control' or 'secrets_access' settings via helix-app is forbidden.",
+            ));
+        }
+    }
+
+    let mut updated = Map::new();
+
+    if let Some(term_val) = args.get("terminal") {
+        let term_obj = term_val.as_object().ok_or_else(|| {
+            AppControlError::invalid_params("'terminal' must be a JSON object.")
+        })?;
+        let preferred_shell = opt_str(term_obj, "preferredShell")
+            .ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "'terminal.preferredShell' must be a non-empty string.",
+                )
+            })?
+            .to_string();
+        let saved = service::update_terminal_config(ctx.db, TerminalConfig { preferred_shell })
+            .await
+            .map_err(AppControlError::action_failed)?;
+        updated.insert("terminal".to_string(), json!(saved));
+    }
+
+    if let Some(storage_val) = args.get("storageRetention") {
+        let storage_obj = storage_val.as_object().ok_or_else(|| {
+            AppControlError::invalid_params("'storageRetention' must be a JSON object.")
+        })?;
+        let current = service::get_storage_retention_config(ctx.db).await;
+        let enabled = opt_bool_val(storage_obj, "enabled").unwrap_or(current.enabled);
+        let retention_days = match opt_i64_val(storage_obj, "retentionDays") {
+            Some(d) if (1..=3650).contains(&d) => d as u32,
+            Some(_) => {
+                return Err(AppControlError::invalid_params(
+                    "'storageRetention.retentionDays' must be between 1 and 3650.",
+                ));
+            }
+            None => current.retention_days,
+        };
+        let saved = service::update_storage_retention_config(ctx.db, enabled, retention_days)
+            .await
+            .map_err(AppControlError::action_failed)?;
+        updated.insert("storageRetention".to_string(), json!(saved));
+    }
+
+    if let Some(browser_val) = args.get("browser") {
+        let browser_obj = browser_val.as_object().ok_or_else(|| {
+            AppControlError::invalid_params("'browser' must be a JSON object.")
+        })?;
+        let mut cfg = service::get_browser_config(ctx.db).await;
+        if let Some(v) = opt_bool_val(browser_obj, "enabled") {
+            cfg.enabled = v;
+        }
+        if let Some(v) = opt_bool_val(browser_obj, "headless") {
+            cfg.headless = v;
+        }
+        if let Some(v) = browser_obj.get("executablePath") {
+            let s = v.as_str().ok_or_else(|| {
+                AppControlError::invalid_params("'browser.executablePath' must be a string.")
+            })?;
+            cfg.executable_path = s.trim().to_string();
+        }
+        if let Some(domains) = opt_string_vec(browser_obj, "allowedDomains")? {
+            cfg.allowed_domains = domains;
+        }
+        let saved = service::update_browser_config(ctx.db, cfg)
+            .await
+            .map_err(AppControlError::action_failed)?;
+        updated.insert("browser".to_string(), json!(saved));
+    }
+
+    if let Some(mem_val) = args.get("memory") {
+        let mem_obj = mem_val.as_object().ok_or_else(|| {
+            AppControlError::invalid_params("'memory' must be a JSON object.")
+        })?;
+        if mem_obj.contains_key("hindsightApiKey") || mem_obj.contains_key("hindsight_api_key") {
+            return Err(AppControlError::permission_denied(
+                "Updating 'memory.hindsightApiKey' via helix-app is not allowed; manage API keys in Settings -> Secrets.",
+            ));
+        }
+        let mut cfg = crate::memory::load_memory_config(ctx.db).await;
+        if let Some(p) = opt_str(mem_obj, "provider") {
+            cfg.provider = match p {
+                "local" => ProviderKind::Local,
+                "hindsight" => ProviderKind::Hindsight,
+                "none" | "disabled" => ProviderKind::None,
+                other => {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'memory.provider' '{}'. Allowed: local, hindsight, none.",
+                        other
+                    )));
+                }
+            };
+        }
+        if let Some(mode) = opt_str(mem_obj, "retrievalMode") {
+            cfg.retrieval_mode = match mode {
+                "mcp" => RetrievalMode::Mcp,
+                "auto_recall" => RetrievalMode::AutoRecall,
+                "both" => RetrievalMode::Both,
+                "manual" => RetrievalMode::Manual,
+                other => {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'memory.retrievalMode' '{}'. Allowed: mcp, auto_recall, both, manual.",
+                        other
+                    )));
+                }
+            };
+        }
+        if let Some(v) = opt_bool_val(mem_obj, "autoRetain") {
+            cfg.auto_retain = v;
+        }
+        if let Some(n) = opt_i64_val(mem_obj, "autoRetainEveryNTurns") {
+            if !(1..=100).contains(&n) {
+                return Err(AppControlError::invalid_params(
+                    "'memory.autoRetainEveryNTurns' must be between 1 and 100.",
+                ));
+            }
+            cfg.auto_retain_every_n_turns = n as usize;
+        }
+        if let Some(n) = opt_i64_val(mem_obj, "maxRecallItems") {
+            if !(1..=50).contains(&n) {
+                return Err(AppControlError::invalid_params(
+                    "'memory.maxRecallItems' must be between 1 and 50.",
+                ));
+            }
+            cfg.max_recall_items = n as usize;
+        }
+        if let Some(v) = opt_str(mem_obj, "hindsightBaseUrl") {
+            cfg.hindsight_base_url = v.to_string();
+        }
+        if let Some(v) = opt_str(mem_obj, "hindsightDefaultBank") {
+            cfg.hindsight_default_bank = v.to_string();
+        }
+        if let Some(s) = opt_str(mem_obj, "hindsightScoping") {
+            cfg.hindsight_scoping = match s {
+                "tagged" => HindsightScoping::Tagged,
+                "per_project_bank" => HindsightScoping::PerProjectBank,
+                "global" => HindsightScoping::Global,
+                other => {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'memory.hindsightScoping' '{}'. Allowed: tagged, per_project_bank, global.",
+                        other
+                    )));
+                }
+            };
+        }
+        if let Some(b) = opt_str(mem_obj, "hindsightRecallBudget") {
+            cfg.hindsight_recall_budget = match b {
+                "low" => HindsightRecallBudget::Low,
+                "mid" => HindsightRecallBudget::Mid,
+                "high" => HindsightRecallBudget::High,
+                other => {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'memory.hindsightRecallBudget' '{}'. Allowed: low, mid, high.",
+                        other
+                    )));
+                }
+            };
+        }
+        if let Some(n) = opt_i64_val(mem_obj, "hindsightRecallMaxTokens") {
+            if !(256..=100_000).contains(&n) {
+                return Err(AppControlError::invalid_params(
+                    "'memory.hindsightRecallMaxTokens' must be between 256 and 100000.",
+                ));
+            }
+            cfg.hindsight_recall_max_tokens = n as usize;
+        }
+        if let Some(t_val) = mem_obj.get("hindsightTimeouts") {
+            let t_obj = t_val.as_object().ok_or_else(|| {
+                AppControlError::invalid_params("'memory.hindsightTimeouts' must be a JSON object.")
+            })?;
+            let mut timeouts = cfg.hindsight_timeouts;
+            if let Some(v) = opt_i64_val(t_obj, "requestSecs") {
+                if v < 1 {
+                    return Err(AppControlError::invalid_params(
+                        "'requestSecs' must be >= 1.",
+                    ));
+                }
+                timeouts.request_secs = v as u64;
+            }
+            if let Some(v) = opt_i64_val(t_obj, "recallSecs") {
+                if v < 1 {
+                    return Err(AppControlError::invalid_params(
+                        "'recallSecs' must be >= 1.",
+                    ));
+                }
+                timeouts.recall_secs = v as u64;
+            }
+            if let Some(v) = opt_i64_val(t_obj, "retainSecs") {
+                if v < 1 {
+                    return Err(AppControlError::invalid_params(
+                        "'retainSecs' must be >= 1.",
+                    ));
+                }
+                timeouts.retain_secs = v as u64;
+            }
+            if let Some(v) = opt_i64_val(t_obj, "reflectSecs") {
+                if v < 1 {
+                    return Err(AppControlError::invalid_params(
+                        "'reflectSecs' must be >= 1.",
+                    ));
+                }
+                timeouts.reflect_secs = v as u64;
+            }
+            cfg.hindsight_timeouts = HindsightTimeouts::clamped(timeouts);
+        }
+
+        let saved = crate::memory::save_memory_config(ctx.db, &cfg)
+            .await
+            .map_err(AppControlError::action_failed)?;
+        let redacted =
+            redact_json_value(&serde_json::to_value(&saved).unwrap_or_else(|_| json!({})));
+        updated.insert("memory".to_string(), redacted);
+    }
+
+    if updated.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "At least one of 'terminal', 'storageRetention', 'browser', or 'memory' must be provided.",
+        ));
+    }
+
+    emit_app_control_changed(ctx.sink, "settings");
+
+    Ok(json!({ "updated": Value::Object(updated) }))
+}
+
+// ---------------------------------------------------------------------------
+// Chat Macros & Skills Domain Handlers (2 tools)
+// ---------------------------------------------------------------------------
+
+async fn resolve_chat_macro(db: &Db, query: &str) -> Result<ChatMacro, AppControlError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Macro identifier or trigger must not be empty.",
+        ));
+    }
+    let macros = service::list_chat_macros(db)
+        .await
+        .map_err(AppControlError::internal)?;
+    if let Some(m) = macros.iter().find(|m| m.id == trimmed) {
+        return Ok(m.clone());
+    }
+    let stripped = trimmed.trim_start_matches('/').to_ascii_lowercase();
+    if let Some(m) = macros
+        .iter()
+        .find(|m| m.trigger.trim_start_matches('/').eq_ignore_ascii_case(&stripped))
+    {
+        return Ok(m.clone());
+    }
+    Err(AppControlError::not_found(format!(
+        "Chat macro '{}' was not found.",
+        trimmed
+    )))
+}
+
+async fn resolve_project_skill(
+    db: &Db,
+    id_or_name: &str,
+    project_id: Option<&str>,
+) -> Result<Skill, AppControlError> {
+    let trimmed = id_or_name.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Project skill identifier or name must not be empty.",
+        ));
+    }
+    if let Ok(Some(skill)) =
+        query_as::<_, Skill>("SELECT * FROM skills WHERE id = ?")
+            .bind(trimmed)
+            .fetch_optional(db)
+            .await
+    {
+        return Ok(skill);
+    }
+
+    let candidates = match project_id {
+        Some(pid) => service::list_skills_for_project(db, pid.to_string())
+            .await
+            .map_err(AppControlError::internal)?,
+        None => query_as::<_, Skill>("SELECT * FROM skills ORDER BY created_at ASC")
+            .fetch_all(db)
+            .await
+            .map_err(|e| AppControlError::internal(e.to_string()))?,
+    };
+
+    let exact: Vec<&Skill> = candidates
+        .iter()
+        .filter(|s| s.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0].clone());
+    } else if exact.len() > 1 {
+        let choices = exact
+            .iter()
+            .map(|s| format!("'{}' ({})", s.name, s.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppControlError::invalid_params(format!(
+            "Ambiguous project skill '{}'. Matches: {}. Please specify id or projectId.",
+            trimmed, choices
+        )));
+    }
+
+    Err(AppControlError::not_found(format!(
+        "Project skill '{}' was not found.",
+        trimmed
+    )))
+}
+
+pub async fn handle_list_macros_and_skills(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let kind = opt_str(args, "kind").unwrap_or("all");
+    let query_arg = opt_str(args, "query");
+
+    let resolved_project: Option<Project> = if let Some(pid) = opt_str(args, "projectId") {
+        Some(resolve_project(ctx.db, pid).await?)
+    } else if let Some(pname) = opt_str(args, "projectName") {
+        Some(resolve_project(ctx.db, pname).await?)
+    } else {
+        None
+    };
+
+    let q_lower = query_arg.map(|q| q.to_ascii_lowercase());
+
+    let macros = if kind == "all" || kind == "macro" {
+        let mut items = service::list_chat_macros(ctx.db)
+            .await
+            .map_err(AppControlError::internal)?;
+        if let Some(ref ql) = q_lower {
+            items.retain(|m| {
+                m.trigger.to_ascii_lowercase().contains(ql)
+                    || m.description.to_ascii_lowercase().contains(ql)
+                    || m.template.to_ascii_lowercase().contains(ql)
+            });
+        }
+        items
+    } else {
+        Vec::new()
+    };
+
+    let project_skills = if kind == "all" || kind == "project_skill" {
+        let mut items = match resolved_project.as_ref() {
+            Some(proj) => service::list_skills_for_project(ctx.db, proj.id.clone())
+                .await
+                .map_err(AppControlError::internal)?,
+            None => query_as::<_, Skill>("SELECT * FROM skills ORDER BY created_at ASC")
+                .fetch_all(ctx.db)
+                .await
+                .map_err(|e| AppControlError::internal(e.to_string()))?,
+        };
+        if let Some(ref ql) = q_lower {
+            items.retain(|s| {
+                s.name.to_ascii_lowercase().contains(ql)
+                    || s.content.to_ascii_lowercase().contains(ql)
+            });
+        }
+        items
+    } else {
+        Vec::new()
+    };
+
+    let agent_skills = if kind == "all" || kind == "agent_skill" {
+        let mut items = service::list_agent_skills(
+            ctx.db,
+            resolved_project.as_ref().map(|p| p.id.clone()),
+        )
+        .await
+        .map_err(AppControlError::internal)?;
+        if let Some(ref ql) = q_lower {
+            items.retain(|s| {
+                s.name.to_ascii_lowercase().contains(ql)
+                    || s.description.to_ascii_lowercase().contains(ql)
+                    || s.skill_key.to_ascii_lowercase().contains(ql)
+            });
+        }
+        items
+    } else {
+        Vec::new()
+    };
+
+    Ok(json!({
+        "macros": macros,
+        "projectSkills": project_skills,
+        "agentSkills": agent_skills,
+    }))
+}
+
+pub async fn handle_manage_macro_or_skill(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let kind = opt_str(args, "kind")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'kind'."))?;
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    match kind {
+        "macro" => match action {
+            "create" => {
+                let trigger = opt_str(args, "trigger")
+                    .ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "Creating a macro requires non-empty 'trigger'.",
+                        )
+                    })?
+                    .to_string();
+                let template = opt_str(args, "template")
+                    .or_else(|| opt_str(args, "content"))
+                    .ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "Creating a macro requires non-empty 'template'.",
+                        )
+                    })?
+                    .to_string();
+                let description = opt_str(args, "description").unwrap_or("").to_string();
+                let created =
+                    service::create_chat_macro(ctx.db, trigger, description, template)
+                        .await
+                        .map_err(AppControlError::action_failed)?;
+                emit_app_control_changed(ctx.sink, "macros");
+                Ok(json!({
+                    "kind": "macro",
+                    "action": "create",
+                    "macro": created,
+                }))
+            }
+            "update" => {
+                let lookup = opt_str(args, "id")
+                    .or_else(|| opt_str(args, "trigger"))
+                    .ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "Updating a macro requires 'id' or 'trigger'.",
+                        )
+                    })?;
+                let existing = resolve_chat_macro(ctx.db, lookup).await?;
+                let trigger = opt_str(args, "trigger")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| existing.trigger.clone());
+                let description = match args.get("description") {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => existing.description.clone(),
+                };
+                let template = opt_str(args, "template")
+                    .or_else(|| opt_str(args, "content"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| existing.template.clone());
+                let updated = service::update_chat_macro(
+                    ctx.db,
+                    existing.id,
+                    trigger,
+                    description,
+                    template,
+                )
+                .await
+                .map_err(AppControlError::action_failed)?;
+                emit_app_control_changed(ctx.sink, "macros");
+                Ok(json!({
+                    "kind": "macro",
+                    "action": "update",
+                    "macro": updated,
+                }))
+            }
+            "delete" => {
+                let lookup = opt_str(args, "id")
+                    .or_else(|| opt_str(args, "trigger"))
+                    .ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "Deleting a macro requires 'id' or 'trigger'.",
+                        )
+                    })?;
+                let target = resolve_chat_macro(ctx.db, lookup).await?;
+                let reason = opt_str(args, "reason");
+                let title = format!("Delete chat macro '/{}'", target.trigger);
+                let mut raw_input = json!({
+                    "kind": "macro",
+                    "id": target.id,
+                    "trigger": target.trigger,
+                });
+                if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                    obj.insert("reason".to_string(), json!(r));
+                }
+                request_inline_approval(ctx, "app_manage_macro_or_skill", title, raw_input)
+                    .await?;
+                service::delete_chat_macro(ctx.db, target.id.clone())
+                    .await
+                    .map_err(AppControlError::action_failed)?;
+                emit_app_control_changed(ctx.sink, "macros");
+                Ok(json!({
+                    "kind": "macro",
+                    "action": "delete",
+                    "deletedMacro": { "id": target.id, "trigger": target.trigger },
+                }))
+            }
+            other => Err(AppControlError::invalid_params(format!(
+                "Invalid action '{}'. Allowed values: create, update, delete.",
+                other
+            ))),
+        },
+        "project_skill" => {
+            let resolved_project: Option<Project> =
+                if let Some(pid) = opt_str(args, "projectId") {
+                    Some(resolve_project(ctx.db, pid).await?)
+                } else if let Some(pname) = opt_str(args, "projectName") {
+                    Some(resolve_project(ctx.db, pname).await?)
+                } else {
+                    None
+                };
+
+            match action {
+                "create" => {
+                    let project = resolved_project.ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "Creating a project_skill requires 'projectId' or 'projectName'.",
+                        )
+                    })?;
+                    let name = opt_str(args, "name")
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Creating a project_skill requires non-empty 'name'.",
+                            )
+                        })?
+                        .to_string();
+                    let content = opt_str(args, "content")
+                        .or_else(|| opt_str(args, "body"))
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Creating a project_skill requires non-empty 'content'.",
+                            )
+                        })?
+                        .to_string();
+                    let created =
+                        service::create_skill(ctx.db, project.id, name, content)
+                            .await
+                            .map_err(AppControlError::action_failed)?;
+                    emit_app_control_changed(ctx.sink, "macros");
+                    Ok(json!({
+                        "kind": "project_skill",
+                        "action": "create",
+                        "projectSkill": created,
+                    }))
+                }
+                "update" => {
+                    let lookup = opt_str(args, "id")
+                        .or_else(|| opt_str(args, "name"))
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Updating a project_skill requires 'id' or 'name'.",
+                            )
+                        })?;
+                    let existing = resolve_project_skill(
+                        ctx.db,
+                        lookup,
+                        resolved_project.as_ref().map(|p| p.id.as_str()),
+                    )
+                    .await?;
+                    let name = opt_str(args, "name")
+                        .map(str::to_string)
+                        .unwrap_or_else(|| existing.name.clone());
+                    let content = opt_str(args, "content")
+                        .or_else(|| opt_str(args, "body"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| existing.content.clone());
+                    let updated =
+                        service::update_skill(ctx.db, existing.id, name, content)
+                            .await
+                            .map_err(AppControlError::action_failed)?;
+                    emit_app_control_changed(ctx.sink, "macros");
+                    Ok(json!({
+                        "kind": "project_skill",
+                        "action": "update",
+                        "projectSkill": updated,
+                    }))
+                }
+                "delete" => {
+                    let lookup = opt_str(args, "id")
+                        .or_else(|| opt_str(args, "name"))
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Deleting a project_skill requires 'id' or 'name'.",
+                            )
+                        })?;
+                    let target = resolve_project_skill(
+                        ctx.db,
+                        lookup,
+                        resolved_project.as_ref().map(|p| p.id.as_str()),
+                    )
+                    .await?;
+                    let reason = opt_str(args, "reason");
+                    let title = format!("Delete project skill '{}'", target.name);
+                    let mut raw_input = json!({
+                        "kind": "project_skill",
+                        "id": target.id,
+                        "name": target.name,
+                        "projectId": target.project_id,
+                    });
+                    if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                        obj.insert("reason".to_string(), json!(r));
+                    }
+                    request_inline_approval(ctx, "app_manage_macro_or_skill", title, raw_input)
+                        .await?;
+                    service::delete_skill(ctx.db, target.id.clone())
+                        .await
+                        .map_err(AppControlError::action_failed)?;
+                    emit_app_control_changed(ctx.sink, "macros");
+                    Ok(json!({
+                        "kind": "project_skill",
+                        "action": "delete",
+                        "deletedProjectSkill": {
+                            "id": target.id,
+                            "name": target.name,
+                            "projectId": target.project_id,
+                        },
+                    }))
+                }
+                other => Err(AppControlError::invalid_params(format!(
+                    "Invalid action '{}'. Allowed values: create, update, delete.",
+                    other
+                ))),
+            }
+        }
+        "agent_skill" => {
+            let resolved_project: Option<Project> =
+                if let Some(pid) = opt_str(args, "projectId") {
+                    Some(resolve_project(ctx.db, pid).await?)
+                } else if let Some(pname) = opt_str(args, "projectName") {
+                    Some(resolve_project(ctx.db, pname).await?)
+                } else {
+                    None
+                };
+
+            let scope = match opt_str(args, "scope") {
+                Some("project") => SkillScope::Project,
+                Some("global") => SkillScope::Global,
+                Some(other) => {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'scope' '{}'. Allowed values: global, project.",
+                        other
+                    )));
+                }
+                None => {
+                    if resolved_project.is_some() {
+                        SkillScope::Project
+                    } else {
+                        SkillScope::Global
+                    }
+                }
+            };
+
+            if scope == SkillScope::Project && resolved_project.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Project-scoped agent_skill requires 'projectId' or 'projectName'.",
+                ));
+            }
+            let project_id = resolved_project.as_ref().map(|p| p.id.clone());
+
+            match action {
+                "create" | "update" => {
+                    let name = opt_str(args, "name")
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Saving an agent_skill requires non-empty 'name'.",
+                            )
+                        })?
+                        .to_string();
+                    let description = opt_str(args, "description")
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Saving an agent_skill requires non-empty 'description'.",
+                            )
+                        })?
+                        .to_string();
+                    let body = opt_str(args, "body")
+                        .or_else(|| opt_str(args, "content"))
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Saving an agent_skill requires non-empty 'body' (or 'content').",
+                            )
+                        })?
+                        .to_string();
+                    let license = opt_str(args, "license").map(str::to_string);
+                    let compatibility = opt_str(args, "compatibility").map(str::to_string);
+                    let allowed_tools = opt_str(args, "allowedTools").map(str::to_string);
+                    let paths = opt_string_vec(args, "paths")?.unwrap_or_default();
+                    let metadata: BTreeMap<String, String> = match args.get("metadata") {
+                        None | Some(Value::Null) => BTreeMap::new(),
+                        Some(Value::Object(map)) => {
+                            let mut out = BTreeMap::new();
+                            for (k, v) in map {
+                                let s = v.as_str().ok_or_else(|| {
+                                    AppControlError::invalid_params(
+                                        "'metadata' values must be strings.",
+                                    )
+                                })?;
+                                out.insert(k.clone(), s.to_string());
+                            }
+                            out
+                        }
+                        Some(_) => {
+                            return Err(AppControlError::invalid_params(
+                                "'metadata' must be a JSON object of string values.",
+                            ));
+                        }
+                    };
+                    let disable_model_invocation =
+                        opt_bool_val(args, "disableModelInvocation").unwrap_or(false);
+                    let original_name = opt_str(args, "originalName").map(str::to_string);
+
+                    let saved = service::save_agent_skill(
+                        ctx.db,
+                        SaveAgentSkillInput {
+                            scope,
+                            project_id,
+                            name,
+                            description,
+                            body,
+                            license,
+                            compatibility,
+                            allowed_tools,
+                            paths,
+                            metadata,
+                            disable_model_invocation,
+                            original_name,
+                        },
+                    )
+                    .await
+                    .map_err(AppControlError::action_failed)?;
+                    emit_app_control_changed(ctx.sink, "macros");
+                    Ok(json!({
+                        "kind": "agent_skill",
+                        "action": action,
+                        "agentSkill": saved,
+                    }))
+                }
+                "delete" => {
+                    let name = opt_str(args, "name")
+                        .ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "Deleting an agent_skill requires non-empty 'name'.",
+                            )
+                        })?
+                        .to_string();
+                    let reason = opt_str(args, "reason");
+                    let title = format!("Delete agent skill '{}' ({})", name, scope.as_str());
+                    let mut raw_input = json!({
+                        "kind": "agent_skill",
+                        "name": name,
+                        "scope": scope.as_str(),
+                        "projectId": project_id,
+                    });
+                    if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                        obj.insert("reason".to_string(), json!(r));
+                    }
+                    request_inline_approval(ctx, "app_manage_macro_or_skill", title, raw_input)
+                        .await?;
+                    service::delete_agent_skill(ctx.db, scope, name.clone(), project_id.clone())
+                        .await
+                        .map_err(AppControlError::action_failed)?;
+                    emit_app_control_changed(ctx.sink, "macros");
+                    Ok(json!({
+                        "kind": "agent_skill",
+                        "action": "delete",
+                        "deletedAgentSkill": {
+                            "name": name,
+                            "scope": scope.as_str(),
+                            "projectId": project_id,
+                        },
+                    }))
+                }
+                other => Err(AppControlError::invalid_params(format!(
+                    "Invalid action '{}'. Allowed values: create, update, delete.",
+                    other
+                ))),
+            }
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Invalid 'kind' '{}'. Allowed values: macro, project_skill, agent_skill.",
+            other
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MCP Servers & Agent Connections Domain Handlers (4 tools)
+// ---------------------------------------------------------------------------
+
+fn serialize_mcp_server_redacted(srv: &McpServer) -> Value {
+    json!({
+        "id": srv.id,
+        "name": srv.name,
+        "transport": srv.transport,
+        "config": redact_config_json(&srv.config),
+        "enabledByDefault": srv.enabled_by_default,
+        "createdAt": srv.created_at.to_rfc3339(),
+        "updatedAt": srv.updated_at.to_rfc3339(),
+    })
+}
+
+fn serialize_agent_redacted(agent: &AgentConnection) -> Value {
+    let default_opts: Value =
+        serde_json::from_str(&agent.default_config_options).unwrap_or_else(|_| json!({}));
+    json!({
+        "id": agent.id,
+        "name": agent.name,
+        "transport": agent.transport,
+        "config": redact_config_json(&agent.config),
+        "isDefault": agent.is_default,
+        "defaultConfigOptions": default_opts,
+        "createdAt": agent.created_at.to_rfc3339(),
+    })
+}
+
+fn parse_config_json_arg(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<(String, Value)>, AppControlError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(_)) => {
+            let val = args.get(key).unwrap().clone();
+            let s = serde_json::to_string(&val).map_err(|e| {
+                AppControlError::invalid_params(format!("Failed to serialize '{}': {}", key, e))
+            })?;
+            Ok(Some((s, val)))
+        }
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+                AppControlError::invalid_params(format!(
+                    "'{}' must be valid JSON object: {}",
+                    key, e
+                ))
+            })?;
+            if !val.is_object() {
+                return Err(AppControlError::invalid_params(format!(
+                    "'{}' must be a JSON object.",
+                    key
+                )));
+            }
+            Ok(Some((trimmed.to_string(), val)))
+        }
+        Some(_) => Err(AppControlError::invalid_params(format!(
+            "'{}' must be a JSON object or JSON object string.",
+            key
+        ))),
+    }
+}
+
+fn summarize_exec_target(transport: &str, config: &Value) -> String {
+    if let Some(cmd) = config.get("command").and_then(Value::as_str) {
+        let args_preview: Vec<&str> = config
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .take(3)
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if args_preview.is_empty() {
+            format!("command: {}", cmd)
+        } else {
+            format!("command: {} {}", cmd, args_preview.join(" "))
+        }
+    } else if let Some(url) = config
+        .get("url")
+        .or_else(|| config.get("endpoint"))
+        .and_then(Value::as_str)
+    {
+        format!("url: {}", url)
+    } else {
+        format!("transport: {}", transport)
+    }
+}
+
+async fn resolve_mcp_server(db: &Db, query: &str) -> Result<McpServer, AppControlError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "MCP server identifier or name must not be empty.",
+        ));
+    }
+    let servers = service::list_mcp_servers(db)
+        .await
+        .map_err(AppControlError::internal)?;
+
+    if let Some(srv) = servers.iter().find(|s| s.id == trimmed) {
+        return Ok(srv.clone());
+    }
+
+    let exact: Vec<&McpServer> = servers
+        .iter()
+        .filter(|s| s.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0].clone());
+    } else if exact.len() > 1 {
+        let choices = exact
+            .iter()
+            .map(|s| format!("'{}' ({})", s.name, s.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppControlError::invalid_params(format!(
+            "Ambiguous MCP server '{}'. Matches: {}. Please specify serverId.",
+            trimmed, choices
+        )));
+    }
+
+    let norm_q = normalize_lookup_key(trimmed);
+    if !norm_q.is_empty() {
+        let norm_matches: Vec<&McpServer> = servers
+            .iter()
+            .filter(|s| normalize_lookup_key(&s.name) == norm_q)
+            .collect();
+        if norm_matches.len() == 1 {
+            return Ok(norm_matches[0].clone());
+        }
+    }
+
+    Err(AppControlError::not_found(format!(
+        "MCP server '{}' was not found.",
+        trimmed
+    )))
+}
+
+pub async fn handle_list_mcp_servers(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let query_arg = opt_str(args, "query");
+    let mut servers = service::list_mcp_servers(ctx.db)
+        .await
+        .map_err(AppControlError::internal)?;
+
+    if let Some(q) = query_arg {
+        let q_lower = q.to_ascii_lowercase();
+        let q_norm = normalize_lookup_key(q);
+        servers.retain(|s| {
+            s.id.eq_ignore_ascii_case(q)
+                || s.name.to_ascii_lowercase().contains(&q_lower)
+                || (!q_norm.is_empty() && normalize_lookup_key(&s.name).contains(&q_norm))
+        });
+    }
+
+    let items: Vec<Value> = servers.iter().map(serialize_mcp_server_redacted).collect();
+    Ok(json!({
+        "mcpServers": items,
+        "total": items.len(),
+    }))
+}
+
+pub async fn handle_manage_mcp_server(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    match action {
+        "create" => {
+            let name = opt_str(args, "name")
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Action 'create' requires non-empty 'name'.")
+                })?
+                .to_string();
+            let transport = opt_str(args, "transport")
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'create' requires 'transport' ('stdio' or 'http').",
+                    )
+                })?
+                .to_string();
+            if !transport.eq_ignore_ascii_case("stdio") && !transport.eq_ignore_ascii_case("http") {
+                return Err(AppControlError::invalid_params(
+                    "'transport' must be 'stdio' or 'http'.",
+                ));
+            }
+            let (config_str, config_val) = parse_config_json_arg(args, "config")?
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Action 'create' requires 'config'.")
+                })?;
+            let enabled_by_default = opt_bool_val(args, "enabledByDefault").unwrap_or(false);
+            let reason = opt_str(args, "reason");
+
+            let summary = summarize_exec_target(&transport, &config_val);
+            let title = format!("Add MCP server '{}' ({})", name, summary);
+            let mut raw_input = json!({
+                "action": "create",
+                "name": name,
+                "transport": transport,
+                "config": redact_json_value(&config_val),
+                "enabledByDefault": enabled_by_default,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_mcp_server", title, raw_input).await?;
+
+            let created = service::create_mcp_server(
+                ctx.db,
+                name,
+                transport,
+                config_str,
+                enabled_by_default,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "mcp_servers");
+
+            Ok(json!({
+                "action": "create",
+                "mcpServer": serialize_mcp_server_redacted(&created),
+            }))
+        }
+        "update" => {
+            let lookup = opt_str(args, "serverId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "serverName"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'update' requires 'serverId' (or 'serverName').",
+                    )
+                })?;
+            let existing = resolve_mcp_server(ctx.db, lookup).await?;
+            let name = opt_str(args, "name")
+                .map(str::to_string)
+                .unwrap_or_else(|| existing.name.clone());
+            let transport = opt_str(args, "transport")
+                .map(str::to_string)
+                .unwrap_or_else(|| existing.transport.clone());
+            if !transport.eq_ignore_ascii_case("stdio") && !transport.eq_ignore_ascii_case("http") {
+                return Err(AppControlError::invalid_params(
+                    "'transport' must be 'stdio' or 'http'.",
+                ));
+            }
+            let (config_str, config_val) = match parse_config_json_arg(args, "config")? {
+                Some(pair) => pair,
+                None => {
+                    let existing_val = serde_json::from_str::<Value>(&existing.config)
+                        .unwrap_or_else(|_| json!({}));
+                    (existing.config.clone(), existing_val)
+                }
+            };
+            let enabled_by_default =
+                opt_bool_val(args, "enabledByDefault").unwrap_or(existing.enabled_by_default);
+            let reason = opt_str(args, "reason");
+
+            let summary = summarize_exec_target(&transport, &config_val);
+            let title = format!("Update MCP server '{}' ({})", name, summary);
+            let mut raw_input = json!({
+                "action": "update",
+                "serverId": existing.id,
+                "name": name,
+                "transport": transport,
+                "config": redact_json_value(&config_val),
+                "enabledByDefault": enabled_by_default,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_mcp_server", title, raw_input).await?;
+
+            let updated = service::update_mcp_server(
+                ctx.db,
+                existing.id,
+                name,
+                transport,
+                config_str,
+                enabled_by_default,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "mcp_servers");
+
+            Ok(json!({
+                "action": "update",
+                "mcpServer": serialize_mcp_server_redacted(&updated),
+            }))
+        }
+        "delete" => {
+            let lookup = opt_str(args, "serverId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "serverName"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'delete' requires 'serverId' (or 'name').",
+                    )
+                })?;
+            let target = resolve_mcp_server(ctx.db, lookup).await?;
+            let reason = opt_str(args, "reason");
+
+            let title = format!("Delete MCP server '{}'", target.name);
+            let mut raw_input = json!({
+                "action": "delete",
+                "serverId": target.id,
+                "name": target.name,
+                "transport": target.transport,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_mcp_server", title, raw_input).await?;
+
+            service::delete_mcp_server(ctx.db, target.id.clone())
+                .await
+                .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "mcp_servers");
+
+            Ok(json!({
+                "action": "delete",
+                "deletedMcpServer": {
+                    "id": target.id,
+                    "name": target.name,
+                },
+            }))
+        }
+        "assign_project" => {
+            let project_query = opt_str(args, "projectId")
+                .or_else(|| opt_str(args, "projectName"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'assign_project' requires 'projectId' or 'projectName'.",
+                    )
+                })?;
+            let project = resolve_project(ctx.db, project_query).await?;
+            let raw_ids = opt_string_vec(args, "mcpServerIds")?.ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Action 'assign_project' requires 'mcpServerIds' array.",
+                )
+            })?;
+
+            let mut resolved_ids = Vec::with_capacity(raw_ids.len());
+            let mut seen = HashSet::new();
+            for item in raw_ids {
+                let srv = resolve_mcp_server(ctx.db, &item).await?;
+                if seen.insert(srv.id.clone()) {
+                    resolved_ids.push(srv.id);
+                }
+            }
+
+            let updated =
+                service::update_project_mcp_servers(ctx.db, project.id, resolved_ids)
+                    .await
+                    .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "projects");
+
+            Ok(json!({
+                "action": "assign_project",
+                "project": serialize_project_summary(&updated, None),
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Invalid MCP server action '{}'. Allowed values: create, update, delete, assign_project.",
+            other
+        ))),
+    }
+}
+
+pub async fn handle_list_agents(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let query_arg = opt_str(args, "query");
+    let mut agents = service::list_agent_connections(ctx.db)
+        .await
+        .map_err(AppControlError::internal)?;
+
+    if let Some(q) = query_arg {
+        let q_lower = q.to_ascii_lowercase();
+        let q_norm = normalize_lookup_key(q);
+        agents.retain(|a| {
+            a.id.eq_ignore_ascii_case(q)
+                || a.name.to_ascii_lowercase().contains(&q_lower)
+                || (!q_norm.is_empty() && normalize_lookup_key(&a.name).contains(&q_norm))
+        });
+    }
+
+    let items: Vec<Value> = agents.iter().map(serialize_agent_redacted).collect();
+    Ok(json!({
+        "agents": items,
+        "total": items.len(),
+    }))
+}
+
+pub async fn handle_manage_agent(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    match action {
+        "create" => {
+            let name = opt_str(args, "name")
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Action 'create' requires non-empty 'name'.")
+                })?
+                .to_string();
+            let transport = opt_str(args, "transport")
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'create' requires 'transport' ('stdio', 'websocket', or 'http').",
+                    )
+                })?
+                .to_string();
+            if !matches!(
+                transport.to_ascii_lowercase().as_str(),
+                "stdio" | "websocket" | "http"
+            ) {
+                return Err(AppControlError::invalid_params(
+                    "'transport' must be 'stdio', 'websocket', or 'http'.",
+                ));
+            }
+            let (config_str, config_val) = parse_config_json_arg(args, "config")?
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Action 'create' requires 'config'.")
+                })?;
+            let default_config_options =
+                parse_config_json_arg(args, "defaultConfigOptions")?.map(|(s, _)| s);
+            let set_default = opt_bool_val(args, "setDefault").unwrap_or(false);
+            let reason = opt_str(args, "reason");
+
+            let summary = summarize_exec_target(&transport, &config_val);
+            let title = format!("Add agent '{}' ({})", name, summary);
+            let mut raw_input = json!({
+                "action": "create",
+                "name": name,
+                "transport": transport,
+                "config": redact_json_value(&config_val),
+                "setDefault": set_default,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_agent", title, raw_input).await?;
+
+            let mut created = service::create_agent_connection(
+                ctx.db,
+                name,
+                transport,
+                config_str,
+                default_config_options,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            if set_default {
+                created = service::set_default_agent_connection(ctx.db, created.id)
+                    .await
+                    .map_err(AppControlError::action_failed)?;
+            }
+
+            emit_app_control_changed(ctx.sink, "agents");
+
+            Ok(json!({
+                "action": "create",
+                "agent": serialize_agent_redacted(&created),
+            }))
+        }
+        "update" => {
+            let lookup = opt_str(args, "agentId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "agentName"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'update' requires 'agentId' (or 'agentName').",
+                    )
+                })?;
+            let existing = resolve_agent_connection(ctx.db, lookup).await?;
+            let name = opt_str(args, "name")
+                .map(str::to_string)
+                .unwrap_or_else(|| existing.name.clone());
+            let transport = opt_str(args, "transport")
+                .map(str::to_string)
+                .unwrap_or_else(|| existing.transport.clone());
+            if !matches!(
+                transport.to_ascii_lowercase().as_str(),
+                "stdio" | "websocket" | "http"
+            ) {
+                return Err(AppControlError::invalid_params(
+                    "'transport' must be 'stdio', 'websocket', or 'http'.",
+                ));
+            }
+            let (config_str, config_val) = match parse_config_json_arg(args, "config")? {
+                Some(pair) => pair,
+                None => {
+                    let existing_val = serde_json::from_str::<Value>(&existing.config)
+                        .unwrap_or_else(|_| json!({}));
+                    (existing.config.clone(), existing_val)
+                }
+            };
+            let default_config_options =
+                parse_config_json_arg(args, "defaultConfigOptions")?.map(|(s, _)| s);
+            let set_default = opt_bool_val(args, "setDefault").unwrap_or(false);
+            let reason = opt_str(args, "reason");
+
+            let summary = summarize_exec_target(&transport, &config_val);
+            let title = format!("Update agent '{}' ({})", name, summary);
+            let mut raw_input = json!({
+                "action": "update",
+                "agentId": existing.id,
+                "name": name,
+                "transport": transport,
+                "config": redact_json_value(&config_val),
+                "setDefault": set_default,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_agent", title, raw_input).await?;
+
+            let mut updated = service::update_agent_connection(
+                ctx.db,
+                &ctx.acp_manager,
+                existing.id,
+                name,
+                transport,
+                config_str,
+                default_config_options,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+            if set_default {
+                updated = service::set_default_agent_connection(ctx.db, updated.id)
+                    .await
+                    .map_err(AppControlError::action_failed)?;
+            }
+
+            emit_app_control_changed(ctx.sink, "agents");
+
+            Ok(json!({
+                "action": "update",
+                "agent": serialize_agent_redacted(&updated),
+            }))
+        }
+        "delete" => {
+            let lookup = opt_str(args, "agentId")
+                .or_else(|| opt_str(args, "id"))
+                .or_else(|| opt_str(args, "agentName"))
+                .or_else(|| opt_str(args, "name"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'delete' requires 'agentId' (or 'agentName').",
+                    )
+                })?;
+            let target = resolve_agent_connection(ctx.db, lookup).await?;
+            let reason = opt_str(args, "reason");
+
+            let title = format!("Delete agent '{}'", target.name);
+            let mut raw_input = json!({
+                "action": "delete",
+                "agentId": target.id,
+                "name": target.name,
+                "transport": target.transport,
+            });
+            if let (Some(r), Some(obj)) = (reason, raw_input.as_object_mut()) {
+                obj.insert("reason".to_string(), json!(r));
+            }
+
+            request_inline_approval(ctx, "app_manage_agent", title, raw_input).await?;
+
+            service::delete_agent_connection(ctx.db, &ctx.acp_manager, target.id.clone())
+                .await
+                .map_err(AppControlError::action_failed)?;
+
+            emit_app_control_changed(ctx.sink, "agents");
+
+            Ok(json!({
+                "action": "delete",
+                "deletedAgent": {
+                    "id": target.id,
+                    "name": target.name,
+                },
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Invalid agent action '{}'. Allowed values: create, update, delete.",
+            other
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace Tool Dispatcher
+// ---------------------------------------------------------------------------
+
+pub fn call_workspace_tool<'a>(
+    ctx: &'a WorkspaceContext<'a>,
+    name: &'a str,
+    args: &'a Map<String, Value>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, AppControlError>> + Send + 'a>>
+{
+    Box::pin(async move {
+        match name {
+            "app_list_sessions" => handle_list_sessions(ctx, args).await,
+            "app_get_session_status" => handle_get_session_status(ctx, args).await,
+            "app_create_session" => handle_create_session(ctx, args).await,
+            "app_send_prompt" => handle_send_prompt(ctx, args).await,
+            "app_answer_question" => handle_answer_question(ctx, args).await,
+            "app_cancel_session" => handle_cancel_session(ctx, args).await,
+            "app_delete_sessions" => handle_delete_sessions(ctx, args).await,
+            "app_list_projects" => handle_list_projects(ctx, args).await,
+            "app_manage_project" => handle_manage_project(ctx, args).await,
+            "app_list_custom_themes" => handle_list_custom_themes(ctx, args).await,
+            "app_manage_custom_theme" => handle_manage_custom_theme(ctx, args).await,
+            "app_get_backend_settings" => handle_get_backend_settings(ctx, args).await,
+            "app_update_backend_settings" => handle_update_backend_settings(ctx, args).await,
+            "app_list_macros_and_skills" => handle_list_macros_and_skills(ctx, args).await,
+            "app_manage_macro_or_skill" => handle_manage_macro_or_skill(ctx, args).await,
+            "app_list_mcp_servers" => handle_list_mcp_servers(ctx, args).await,
+            "app_manage_mcp_server" => handle_manage_mcp_server(ctx, args).await,
+            "app_list_agents" => handle_list_agents(ctx, args).await,
+            "app_manage_agent" => handle_manage_agent(ctx, args).await,
+            _ => Err(AppControlError::unknown_tool(name)),
+        }
+    })
+}

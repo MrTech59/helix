@@ -1821,7 +1821,7 @@ async fn execute_teamwork_dag_inner(
 async fn run_final_synthesis(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     run: &TeamworkRun,
 ) {
     let _ = set_run_status(db, sink, &run.id, "synthesizing", None).await;

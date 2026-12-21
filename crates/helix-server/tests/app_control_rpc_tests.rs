@@ -79,7 +79,7 @@ async fn app_control_config_and_respond_rpc_endpoints() {
     let (base_url, token, acp_manager) = start_test_server().await;
     let client = reqwest::Client::new();
 
-    // 1. Default config is disabled
+    // 1. Default config is disabled (including workspaceActionsEnabled)
     let cfg = rpc(
         &client,
         &base_url,
@@ -89,8 +89,9 @@ async fn app_control_config_and_respond_rpc_endpoints() {
     )
     .await;
     assert_eq!(cfg["enabled"], false);
+    assert_eq!(cfg["workspaceActionsEnabled"], false);
 
-    // 2. Enable via update_app_control_config
+    // 2. Enable via update_app_control_config (legacy payload without workspaceActionsEnabled defaults to false)
     let updated = rpc(
         &client,
         &base_url,
@@ -100,6 +101,7 @@ async fn app_control_config_and_respond_rpc_endpoints() {
     )
     .await;
     assert_eq!(updated["enabled"], true);
+    assert_eq!(updated["workspaceActionsEnabled"], false);
 
     let reloaded = rpc(
         &client,
@@ -110,6 +112,53 @@ async fn app_control_config_and_respond_rpc_endpoints() {
     )
     .await;
     assert_eq!(reloaded["enabled"], true);
+    assert_eq!(reloaded["workspaceActionsEnabled"], false);
+
+    // 2b. Enable workspaceActionsEnabled and verify round-trip persistence
+    let ws_enabled = rpc(
+        &client,
+        &base_url,
+        &token,
+        "update_app_control_config",
+        json!({ "config": { "enabled": true, "workspaceActionsEnabled": true } }),
+    )
+    .await;
+    assert_eq!(ws_enabled["enabled"], true);
+    assert_eq!(ws_enabled["workspaceActionsEnabled"], true);
+
+    let ws_reloaded = rpc(
+        &client,
+        &base_url,
+        &token,
+        "get_app_control_config",
+        json!({}),
+    )
+    .await;
+    assert_eq!(ws_reloaded["enabled"], true);
+    assert_eq!(ws_reloaded["workspaceActionsEnabled"], true);
+
+    // 2c. Disable workspaceActionsEnabled while keeping enabled=true
+    let ws_disabled = rpc(
+        &client,
+        &base_url,
+        &token,
+        "update_app_control_config",
+        json!({ "config": { "enabled": true, "workspaceActionsEnabled": false } }),
+    )
+    .await;
+    assert_eq!(ws_disabled["enabled"], true);
+    assert_eq!(ws_disabled["workspaceActionsEnabled"], false);
+
+    let ws_disabled_reloaded = rpc(
+        &client,
+        &base_url,
+        &token,
+        "get_app_control_config",
+        json!({}),
+    )
+    .await;
+    assert_eq!(ws_disabled_reloaded["enabled"], true);
+    assert_eq!(ws_disabled_reloaded["workspaceActionsEnabled"], false);
 
     // 3. Dispatch a request and resolve it via POST /api/rpc/respond_app_control
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

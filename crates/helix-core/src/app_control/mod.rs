@@ -1,4 +1,5 @@
 pub mod mcp;
+pub mod workspace;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use crate::events::EventSink;
 
 pub const APP_CONTROL_CONFIG_KEY: &str = "app_control_config";
 pub const APP_CONTROL_REQUEST_EVENT: &str = "app-control-request";
+pub const APP_CONTROL_CHANGED_EVENT: &str = "app-control-changed";
 pub const APP_CONTROL_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -23,6 +25,8 @@ pub const APP_CONTROL_TIMEOUT_SECS: u64 = 10;
 pub struct AppControlConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub workspace_actions_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +57,28 @@ impl AppControlError {
             "APP_CONTROL_DISABLED",
             "App shell control is disabled in Settings -> Chat.",
         )
+    }
+
+    pub fn workspace_actions_disabled() -> Self {
+        Self::from_code(
+            "WORKSPACE_ACTIONS_DISABLED",
+            "Session and workspace actions are disabled in Settings -> Chat -> Shell Control.",
+        )
+    }
+
+    pub fn self_target_forbidden(action: &str) -> Self {
+        Self::from_code(
+            "SELF_TARGET_FORBIDDEN",
+            format!("Cannot perform '{}' on the calling session itself.", action),
+        )
+    }
+
+    pub fn permission_denied(message: impl Into<String>) -> Self {
+        Self::from_code("PERMISSION_DENIED", message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::from_code("NOT_FOUND", message)
     }
 
     pub fn unknown_tool(name: &str) -> Self {

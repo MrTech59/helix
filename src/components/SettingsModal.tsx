@@ -306,6 +306,8 @@ export default function SettingsModal({
   });
   const [availableShells, setAvailableShells] = useState<DetectedShell[]>([]);
   const [appControlEnabled, setAppControlEnabled] = useState(false);
+  const [appControlWorkspaceEnabled, setAppControlWorkspaceEnabled] =
+    useState(false);
   const [notificationPermission, setNotificationPermission] =
     useState<DesktopNotificationPermission>(() =>
       getDesktopNotificationPermission(),
@@ -482,7 +484,10 @@ export default function SettingsModal({
       .catch(() => {});
     getAppControlConfig()
       .then((cfg) => {
-        if (!cancelled && cfg) setAppControlEnabled(Boolean(cfg.enabled));
+        if (!cancelled && cfg) {
+          setAppControlEnabled(Boolean(cfg.enabled));
+          setAppControlWorkspaceEnabled(Boolean(cfg.workspaceActionsEnabled));
+        }
       })
       .catch(() => {});
     if (isLocalBackend()) {
@@ -526,12 +531,27 @@ export default function SettingsModal({
     }
   };
 
-  const patchAppControlEnabled = async (enabled: boolean) => {
-    setAppControlEnabled(enabled);
+  const patchAppControlConfig = async (patch: {
+    enabled?: boolean;
+    workspaceActionsEnabled?: boolean;
+  }) => {
+    const nextEnabled = patch.enabled ?? appControlEnabled;
+    const nextWorkspaceEnabled =
+      patch.workspaceActionsEnabled ?? appControlWorkspaceEnabled;
+    setAppControlEnabled(nextEnabled);
+    setAppControlWorkspaceEnabled(nextWorkspaceEnabled);
     try {
-      const saved = await updateAppControlConfig({ enabled });
-      if (saved && typeof saved.enabled === "boolean") {
-        setAppControlEnabled(saved.enabled);
+      const saved = await updateAppControlConfig({
+        enabled: nextEnabled,
+        workspaceActionsEnabled: nextWorkspaceEnabled,
+      });
+      if (saved) {
+        if (typeof saved.enabled === "boolean") {
+          setAppControlEnabled(saved.enabled);
+        }
+        if (typeof saved.workspaceActionsEnabled === "boolean") {
+          setAppControlWorkspaceEnabled(saved.workspaceActionsEnabled);
+        }
       }
     } catch {
       // ignore in mocked/test environments
@@ -1141,13 +1161,29 @@ export default function SettingsModal({
                       Optionally allow AI agents to control the Helix app shell and safe UI settings.
                     </p>
                   </div>
-                  <ToggleRow
-                    id="setting-app-control-enabled"
-                    label="Allow AI agents to control app shell"
-                    description="Expose helix-app tools so agents can change theme, toggle panels, open files, switch views, and adjust chat settings. Disabling blocks tool calls immediately; enabling applies to new or reconnected sessions."
-                    checked={appControlEnabled}
-                    onChange={(v) => void patchAppControlEnabled(v)}
-                  />
+                  <div className="divide-y divide-border/60">
+                    <ToggleRow
+                      id="setting-app-control-enabled"
+                      label="Allow AI agents to control app shell"
+                      description="Expose helix-app tools so agents can change theme, toggle panels, open files, switch views, and adjust chat settings. Disabling blocks tool calls immediately; enabling applies to new or reconnected sessions."
+                      checked={appControlEnabled}
+                      onChange={(v) => void patchAppControlConfig({ enabled: v })}
+                    />
+                    <div className="pl-5 border-l-2 border-border/60 ml-1">
+                      <ToggleRow
+                        id="setting-app-control-workspace-enabled"
+                        label="Allow session & workspace actions"
+                        description="Allow agents to list and manage sessions, projects, custom themes, macros, skills, backend settings, MCP servers, and agent connections. Destructive deletes and executable-config edits still require your inline approval."
+                        checked={appControlWorkspaceEnabled}
+                        disabled={!appControlEnabled}
+                        onChange={(v) =>
+                          void patchAppControlConfig({
+                            workspaceActionsEnabled: v,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {isLocalBackend() && (

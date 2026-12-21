@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  APP_CONTROL_CHANGED_EVENT,
   APP_CONTROL_REQUEST_EVENT,
   AppControlActionError,
   createDefaultAppControlDispatcher,
@@ -15,6 +16,7 @@ import {
   DEFAULT_APPEARANCE,
   resolvePolarity,
   type AppearanceSettings,
+  type CustomTheme,
 } from "./themes";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -49,6 +51,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
 function createMockShellContext() {
   let darkMode = true;
   let appearance: AppearanceSettings = { ...DEFAULT_APPEARANCE };
+  let customThemes: CustomTheme[] = [];
   let sidebarOpen = true;
   let sidebarWidth = 288;
   let layoutMode: "single" | "split" | "grid" = "single";
@@ -118,6 +121,8 @@ function createMockShellContext() {
   const ctx: AppShellControlContext = {
     getDarkMode: () => darkMode,
     getAppearance: () => appearance,
+    getCustomThemes: () => customThemes,
+    reloadCustomThemes: vi.fn(async () => customThemes),
     getSidebarOpen: () => sidebarOpen,
     getSidebarWidth: () => sidebarWidth,
     getLayoutMode: () => layoutMode,
@@ -222,12 +227,16 @@ function createMockShellContext() {
     sessionHandle,
     registry,
     getLastSettingsTab: () => lastSettingsTab,
+    setCustomThemes: (themes: CustomTheme[]) => {
+      customThemes = themes;
+    },
   };
 }
 
 describe("appControl dispatcher & registry", () => {
   it("exports the expected event name and registers all 12 built-in tools", () => {
     expect(APP_CONTROL_REQUEST_EVENT).toBe("app-control-request");
+    expect(APP_CONTROL_CHANGED_EVENT).toBe("app-control-changed");
     const dispatcher = createDefaultAppControlDispatcher();
     expect(dispatcher.listActions()).toEqual([
       "app_get_state",
@@ -392,6 +401,105 @@ describe("appControl dispatcher & registry", () => {
       expect(badRes.ok).toBe(false);
       expect(badRes.errorCode).toBe("INVALID_PARAMS");
     }
+  });
+
+  it("app_set_theme applies customThemeId, reloads custom themes when missing, and validates IDs", async () => {
+    const dispatcher = createDefaultAppControlDispatcher();
+    const { ctx, setCustomThemes } = createMockShellContext();
+
+    const darkCustom: CustomTheme = {
+      id: "custom-midnight-neon",
+      name: "Midnight Neon",
+      polarity: "dark",
+      basePresetId: "tron-grid",
+      overrides: {},
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const lightCustom: CustomTheme = {
+      id: "custom-paper-mint",
+      name: "Paper Mint",
+      polarity: "light",
+      basePresetId: "helix-paper",
+      overrides: {},
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+
+    setCustomThemes([darkCustom]);
+
+    // Apply existing dark custom theme without specifying theme polarity
+    const darkRes = await dispatcher.execute(
+      {
+        requestId: "ct-1",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { customThemeId: darkCustom.id },
+      },
+      ctx,
+    );
+    expect(darkRes.ok).toBe(true);
+    expect(darkRes.result).toEqual({
+      theme: "dark",
+      requested: "dark",
+      colorMode: "dark",
+      customThemeId: darkCustom.id,
+    });
+    expect(ctx.getAppearance().darkPreset).toBe(darkCustom.id);
+    expect(ctx.reloadCustomThemes).not.toHaveBeenCalled();
+
+    // Apply a newly saved light custom theme that requires reloading from backend
+    vi.mocked(ctx.reloadCustomThemes!).mockImplementationOnce(async () => {
+      setCustomThemes([darkCustom, lightCustom]);
+      return [darkCustom, lightCustom];
+    });
+    const lightRes = await dispatcher.execute(
+      {
+        requestId: "ct-2",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { customThemeId: lightCustom.id },
+      },
+      ctx,
+    );
+    expect(lightRes.ok).toBe(true);
+    expect(lightRes.result).toEqual({
+      theme: "light",
+      requested: "light",
+      colorMode: "light",
+      customThemeId: lightCustom.id,
+    });
+    expect(ctx.reloadCustomThemes).toHaveBeenCalledTimes(1);
+    expect(ctx.getAppearance()).toMatchObject({
+      colorMode: "light",
+      lightPreset: lightCustom.id,
+    });
+
+    // Invalid customThemeId format -> INVALID_PARAMS
+    const badFormatRes = await dispatcher.execute(
+      {
+        requestId: "ct-3",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { customThemeId: "not-a-custom-id" },
+      },
+      ctx,
+    );
+    expect(badFormatRes.ok).toBe(false);
+    expect(badFormatRes.errorCode).toBe("INVALID_PARAMS");
+
+    // Non-existent customThemeId even after reload -> NOT_FOUND
+    const missingRes = await dispatcher.execute(
+      {
+        requestId: "ct-4",
+        sessionId: "sess-1",
+        action: "app_set_theme",
+        params: { customThemeId: "custom-does-not-exist" },
+      },
+      ctx,
+    );
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.errorCode).toBe("NOT_FOUND");
   });
 
   it("handles app_set_sidebar and app_set_layout with range validation", async () => {

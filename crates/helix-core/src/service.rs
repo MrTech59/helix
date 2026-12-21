@@ -2756,7 +2756,7 @@ pub async fn run_ephemeral_acp_prompt(
 async fn ensure_acp_session(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     session_id: &str,
 ) -> Result<CachedAcpSession, String> {
     let connect_lock = {
@@ -3474,7 +3474,7 @@ pub async fn list_session_available_commands(
 pub async fn list_agent_acp_sessions(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     session_id: String,
 ) -> Result<Vec<AcpListedSession>, String> {
     let cached = {
@@ -5024,7 +5024,7 @@ pub async fn switch_session_context(
 pub async fn send_prompt(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     session_id: String,
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
@@ -11364,7 +11364,7 @@ pub async fn generate_custom_theme(
 
 pub async fn resolve_app_control_mcp_descriptor(
     db: &Db,
-    acp_manager: &AcpSessionManager,
+    acp_manager: &Arc<AcpSessionManager>,
     session_id: &str,
     sink: Option<&Arc<dyn EventSink>>,
     supports_mcp_http: bool,
@@ -11376,9 +11376,10 @@ pub async fn resolve_app_control_mcp_descriptor(
 
     let mut acmcp_guard = acp_manager.app_control_mcp.lock().await;
     if acmcp_guard.is_none() {
-        if let Ok(srv) = crate::app_control::mcp::AppControlMcpServer::start(
+        if let Ok(srv) = crate::app_control::mcp::AppControlMcpServer::start_with_acp(
             db.clone(),
             acp_manager.app_control.clone(),
+            Arc::downgrade(acp_manager),
             sink.cloned(),
         )
         .await
