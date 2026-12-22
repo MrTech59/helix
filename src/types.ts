@@ -319,6 +319,69 @@ export interface DetectedAcpAgent {
   authHint?: string | null;
 }
 
+export type AcpProviderUpdateStrategy =
+  | "npm_global"
+  | "npx_ephemeral"
+  | "self_update_cli"
+  | "manual_only";
+
+export type AcpProviderUpdateStatus =
+  | "up_to_date"
+  | "update_available"
+  | "unknown"
+  | "manual_only"
+  | "error";
+
+export type AcpProviderUpdateStage =
+  | "starting"
+  | "running"
+  | "verifying"
+  | "completed"
+  | "failed";
+
+export interface AcpProviderUpdateCheck {
+  presetId: string;
+  label: string;
+  command: string;
+  source: "binary" | "app_bundle" | "npx" | "npx_companion" | string;
+  installedVersion?: string | null;
+  installedRawVersion?: string | null;
+  latestVersion?: string | null;
+  status: AcpProviderUpdateStatus;
+  updateAvailable: boolean;
+  canAutoUpdate: boolean;
+  strategy: AcpProviderUpdateStrategy;
+  updateCommandPreview?: string | null;
+  releaseUrl?: string | null;
+  manualInstructions?: string | null;
+  error?: string | null;
+  checkedAt: string;
+}
+
+export interface AcpProviderUpdateResult {
+  presetId: string;
+  label: string;
+  ok: boolean;
+  previousVersion?: string | null;
+  newVersion?: string | null;
+  strategy: AcpProviderUpdateStrategy;
+  stdout: string;
+  stderr: string;
+  error?: string | null;
+  finishedAt: string;
+}
+
+export interface AcpProviderUpdateProgressEvent {
+  presetId: string;
+  label: string;
+  stage: AcpProviderUpdateStage | string;
+  message?: string | null;
+  outputLine?: string | null;
+  installedVersion?: string | null;
+  targetVersion?: string | null;
+  error?: string | null;
+}
+
 export interface BulkAgentSpec {
   name: string;
   transport: string;
@@ -1855,6 +1918,88 @@ export interface WorkerNodeProbeResult {
   node: WorkerNode;
   online: boolean;
   capabilities?: WorkerCapabilities | null;
+  error?: string | null;
+}
+
+export type FleetUpdateTargetScope = "all" | "server_only" | "providers_only";
+
+export type FleetNodeStage =
+  | "queued"
+  | "connecting"
+  | "checking"
+  | "updating_server"
+  | "restarting"
+  | "verifying_server"
+  | "updating_providers"
+  | "completed"
+  | "up_to_date"
+  | "skipped"
+  | "failed";
+
+export interface FleetUpdateRequest {
+  nodeIds?: string[] | null;
+  scope?: FleetUpdateTargetScope;
+  presetIds?: string[] | null;
+  maxConcurrency?: number | null;
+}
+
+export interface WorkerServerUpdateSummary {
+  currentVersion?: string | null;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  selfUpdateSupported: boolean;
+  error?: string | null;
+}
+
+export interface FleetNodeUpdateStatus {
+  nodeId: string;
+  nodeName: string;
+  kind: WorkerNodeKind | string;
+  online: boolean;
+  eligible: boolean;
+  skipReason?: string | null;
+  serverUpdate?: WorkerServerUpdateSummary | null;
+  providers: AcpProviderUpdateCheck[];
+  error?: string | null;
+  checkedAt: string;
+}
+
+export interface FleetNodeUpdateOutcome {
+  nodeId: string;
+  nodeName: string;
+  stage: FleetNodeStage;
+  ok: boolean;
+  serverUpdated: boolean;
+  previousServerVersion?: string | null;
+  newServerVersion?: string | null;
+  providerResults: AcpProviderUpdateResult[];
+  skipReason?: string | null;
+  error?: string | null;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface FleetUpdateRunResult {
+  runId: string;
+  scope: FleetUpdateTargetScope;
+  nodes: FleetNodeUpdateOutcome[];
+  totalNodes: number;
+  succeededNodes: number;
+  upToDateNodes: number;
+  skippedNodes: number;
+  failedNodes: number;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface FleetUpdateProgressEvent {
+  runId: string;
+  nodeId: string;
+  nodeName: string;
+  stage: FleetNodeStage | string;
+  percent?: number | null;
+  message?: string | null;
+  currentProvider?: string | null;
   error?: string | null;
 }
 

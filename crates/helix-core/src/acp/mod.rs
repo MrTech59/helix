@@ -6,3 +6,4 @@ pub mod discovery;
 pub mod hermes_gateway;
 pub mod protocol;
 pub mod transports;
+pub mod updater;

@@ -82,34 +82,9 @@ pub fn current_platform_key() -> String {
     }
 }
 
-fn parse_semver_tuple(raw: &str) -> Option<((u64, u64, u64), bool)> {
-    let trimmed = raw.trim().trim_start_matches('v').trim_start_matches('V');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (core, is_prerelease) = match trimmed.split_once('-') {
-        Some((c, _)) => (c, true),
-        None => (trimmed.split('+').next().unwrap_or(trimmed), false),
-    };
-    let mut parts = core.split('.');
-    let major: u64 = parts.next()?.parse().ok()?;
-    let minor: u64 = parts.next().unwrap_or("0").parse().ok()?;
-    let patch: u64 = parts.next().unwrap_or("0").parse().ok()?;
-    Some(((major, minor, patch), is_prerelease))
-}
-
 /// Returns true if `candidate` is strictly newer than `current`.
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
-    match (parse_semver_tuple(current), parse_semver_tuple(candidate)) {
-        (Some((cur, cur_pre)), Some((cand, cand_pre))) => {
-            if cand != cur {
-                cand > cur
-            } else {
-                cur_pre && !cand_pre
-            }
-        }
-        _ => false,
-    }
+    helix_core::acp::updater::is_newer_version(current, candidate)
 }
 
 pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {

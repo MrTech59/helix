@@ -514,6 +514,32 @@ pub async fn detect_installed_agents(
 }
 
 #[tauri::command]
+pub async fn check_acp_provider_updates(
+    db: State<'_, Db>,
+    preset_ids: Option<Vec<String>>,
+) -> Result<Vec<helix_core::acp::updater::AcpProviderUpdateCheck>, String> {
+    service::check_acp_provider_updates(&db, preset_ids).await
+}
+
+#[tauri::command]
+pub async fn update_acp_provider(
+    app: AppHandle,
+    db: State<'_, Db>,
+    preset_id: String,
+) -> Result<helix_core::acp::updater::AcpProviderUpdateResult, String> {
+    service::update_acp_provider(&db, preset_id, sink_for(&app)).await
+}
+
+#[tauri::command]
+pub async fn update_all_acp_providers(
+    app: AppHandle,
+    db: State<'_, Db>,
+    preset_ids: Option<Vec<String>>,
+) -> Result<Vec<helix_core::acp::updater::AcpProviderUpdateResult>, String> {
+    service::update_all_acp_providers(&db, preset_ids, sink_for(&app)).await
+}
+
+#[tauri::command]
 pub async fn bulk_create_agent_connections(
     db: State<'_, Db>,
     agents: Vec<helix_core::acp::discovery::BulkAgentSpec>,
@@ -3656,6 +3682,25 @@ pub async fn probe_worker_node(
     id: String,
 ) -> Result<helix_core::worker_nodes::WorkerNodeProbeResult, String> {
     service::probe_worker_node(&db, &acp_manager, id).await
+}
+
+#[tauri::command]
+pub async fn check_fleet_updates(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    node_ids: Option<Vec<String>>,
+) -> Result<Vec<helix_core::worker::FleetNodeUpdateStatus>, String> {
+    service::check_fleet_updates(&db, &acp_manager, node_ids).await
+}
+
+#[tauri::command]
+pub async fn run_fleet_update(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    request: helix_core::worker::FleetUpdateRequest,
+) -> Result<helix_core::worker::FleetUpdateRunResult, String> {
+    service::run_fleet_update(&db, &acp_manager, request, sink_for(&app)).await
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 pub mod container;
 pub mod delegate;
+pub mod fleet_update;
 pub mod git_sync;
 pub mod mcp;
 pub mod peer;
@@ -17,6 +18,14 @@ pub use delegate::{
     default_remote_working_dir, delegate_remote_task, delegate_remote_task_with_context,
     delegate_remote_task_with_transports, DelegateRemoteTaskInput, DelegateRemoteTaskResult,
     RemoteDelegationSnapshot, RemoteDelegationTracker, WorkerDelegationContext,
+};
+pub use fleet_update::{
+    check_fleet_updates, check_fleet_updates_with_timing, check_node_eligibility,
+    clamp_max_concurrency, run_fleet_update, run_fleet_update_with_timing, FleetNodeStage,
+    FleetNodeUpdateOutcome, FleetNodeUpdateStatus, FleetUpdateProgressEvent, FleetUpdateRequest,
+    FleetUpdateRunResult, FleetUpdateTargetScope, FleetUpdateTiming, WorkerServerUpdateSummary,
+    DEFAULT_FLEET_MAX_CONCURRENCY, FLEET_UPDATE_PROGRESS_EVENT, MAX_FLEET_MAX_CONCURRENCY,
+    MIN_FLEET_MAX_CONCURRENCY,
 };
 pub use mcp::WorkerMcpServer;
 pub use git_sync::{

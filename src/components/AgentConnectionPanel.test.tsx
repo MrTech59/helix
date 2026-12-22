@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import * as api from "../api";
-import type { AgentConnection } from "../types";
+import * as backend from "../backend";
+import type {
+  AcpProviderUpdateCheck,
+  AcpProviderUpdateProgressEvent,
+  AgentConnection,
+} from "../types";
 
 vi.mock("../api", () => ({
   bulkCreateAgentConnections: vi.fn(),
+  checkAcpProviderUpdates: vi.fn(),
   createAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
@@ -18,11 +24,14 @@ vi.mock("../api", () => ({
   probeAgentConfigOptions: vi.fn(),
   setDefaultAgentConnection: vi.fn(),
   testAgentConnection: vi.fn(),
+  updateAcpProvider: vi.fn(),
   updateAgentConnection: vi.fn(),
+  updateAllAcpProviders: vi.fn(),
   upsertSecret: vi.fn(),
 }));
 
 vi.mock("../backend", () => ({
+  backendListen: vi.fn(),
   isTauriEnv: () => true,
   isLocalBackend: () => true,
   getActiveRemoteBackend: () => null,
@@ -81,6 +90,21 @@ describe("AgentConnectionPanel", () => {
       helixMemoryActive: true,
     });
     vi.mocked(api.bulkCreateAgentConnections).mockResolvedValue([]);
+    vi.mocked(api.checkAcpProviderUpdates).mockResolvedValue([]);
+    vi.mocked(api.updateAcpProvider).mockResolvedValue({
+      presetId: "claude-code",
+      label: "Claude Code",
+      ok: true,
+      previousVersion: "0.9.0",
+      newVersion: "1.0.0",
+      strategy: "npm_global",
+      stdout: "",
+      stderr: "",
+      error: null,
+      finishedAt: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(api.updateAllAcpProviders).mockResolvedValue([]);
+    vi.mocked(backend.backendListen).mockResolvedValue(() => {});
   });
 
   it("uses preset pills with collapsed JSON config by default and validates expanded JSON", async () => {
@@ -862,5 +886,303 @@ describe("AgentConnectionPanel", () => {
       ),
       "{}",
     );
+  });
+
+  it("checks ACP provider versions, displays outdated badges, and runs single-provider update with live progress", async () => {
+    const user = userEvent.setup();
+    let progressHandler:
+      | ((event: { payload: AcpProviderUpdateProgressEvent }) => void)
+      | null = null;
+    vi.mocked(backend.backendListen).mockImplementation(async (event, cb) => {
+      if (event === "acp:provider-update-progress") {
+        progressHandler = cb as (event: {
+          payload: AcpProviderUpdateProgressEvent;
+        }) => void;
+      }
+      return () => {};
+    });
+
+    const checks: AcpProviderUpdateCheck[] = [
+      {
+        presetId: "claude-code",
+        label: "Claude Code",
+        command: "claude-agent-acp",
+        source: "binary",
+        installedVersion: "0.14.0",
+        installedRawVersion: "0.14.0",
+        latestVersion: "0.15.2",
+        status: "update_available",
+        updateAvailable: true,
+        canAutoUpdate: true,
+        strategy: "npm_global",
+        updateCommandPreview:
+          "npm install -g @agentclientprotocol/claude-agent-acp@latest",
+        releaseUrl: null,
+        manualInstructions: null,
+        error: null,
+        checkedAt: "2026-01-05T00:00:00Z",
+      },
+      {
+        presetId: "opencode",
+        label: "OpenCode",
+        command: "opencode",
+        source: "binary",
+        installedVersion: "1.2.3",
+        installedRawVersion: "opencode v1.2.3",
+        latestVersion: "1.2.3",
+        status: "up_to_date",
+        updateAvailable: false,
+        canAutoUpdate: true,
+        strategy: "self_update_cli",
+        updateCommandPreview: "opencode upgrade",
+        releaseUrl: null,
+        manualInstructions: null,
+        error: null,
+        checkedAt: "2026-01-05T00:00:00Z",
+      },
+      {
+        presetId: "antigravity",
+        label: "Antigravity",
+        command: "agy",
+        source: "binary",
+        installedVersion: "1.5.30",
+        installedRawVersion: "1.5.30",
+        latestVersion: null,
+        status: "manual_only",
+        updateAvailable: false,
+        canAutoUpdate: false,
+        strategy: "manual_only",
+        updateCommandPreview: null,
+        releaseUrl: null,
+        manualInstructions:
+          "Update Antigravity via the Antigravity desktop app or official installer.",
+        error: null,
+        checkedAt: "2026-01-05T00:00:00Z",
+      },
+    ];
+    vi.mocked(api.checkAcpProviderUpdates).mockResolvedValue(checks);
+
+    let resolveUpdate!: (val: Awaited<ReturnType<typeof api.updateAcpProvider>>) => void;
+    vi.mocked(api.updateAcpProvider).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUpdate = resolve;
+        }),
+    );
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Check for Updates/i }));
+
+    const updatesSection = await screen.findByRole("region", {
+      name: "ACP Provider Updates",
+    });
+    expect(api.checkAcpProviderUpdates).toHaveBeenCalledTimes(1);
+    expect(within(updatesSection).getByText("1 update available")).toBeInTheDocument();
+    expect(within(updatesSection).getByText("v0.14.0")).toBeInTheDocument();
+    expect(within(updatesSection).getByText("v0.15.2")).toBeInTheDocument();
+    expect(within(updatesSection).getByText("Outdated")).toBeInTheDocument();
+    expect(within(updatesSection).getByText("Up to date")).toBeInTheDocument();
+    expect(within(updatesSection).getByText("Manual update")).toBeInTheDocument();
+    expect(
+      within(updatesSection).getByText(
+        /Update Antigravity via the Antigravity desktop app/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Matching saved agent card also shows inline outdated pill
+    expect(
+      screen.getByRole("button", { name: "Update v0.15.2" }),
+    ).toBeInTheDocument();
+
+    // Trigger per-provider Update button
+    await user.click(
+      within(updatesSection).getByRole("button", { name: "Update Claude Code" }),
+    );
+    expect(api.updateAcpProvider).toHaveBeenCalledWith("claude-code");
+
+    // Emit live progress event
+    act(() => {
+      progressHandler?.({
+        payload: {
+          presetId: "claude-code",
+          label: "Claude Code",
+          stage: "running",
+          message: "Installing @agentclientprotocol/claude-agent-acp@latest",
+          outputLine: "added 12 packages in 2s",
+          installedVersion: "0.14.0",
+          targetVersion: "0.15.2",
+          error: null,
+        },
+      });
+    });
+
+    expect(
+      within(updatesSection).getByText(
+        "Installing @agentclientprotocol/claude-agent-acp@latest",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(updatesSection).getByText("added 12 packages in 2s"),
+    ).toBeInTheDocument();
+
+    // Resolve update
+    act(() => {
+      resolveUpdate({
+        presetId: "claude-code",
+        label: "Claude Code",
+        ok: true,
+        previousVersion: "0.14.0",
+        newVersion: "0.15.2",
+        strategy: "npm_global",
+        stdout: "ok",
+        stderr: "",
+        error: null,
+        finishedAt: "2026-01-05T00:01:00Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(updatesSection).getByText("Updated v0.14.0 → v0.15.2"),
+      ).toBeInTheDocument();
+      expect(
+        within(updatesSection).getByText("All providers up to date"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("supports one-button Update All and displays per-provider errors with expandable output", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.checkAcpProviderUpdates).mockResolvedValue([
+      {
+        presetId: "claude-code",
+        label: "Claude Code",
+        command: "claude-agent-acp",
+        source: "binary",
+        installedVersion: "0.14.0",
+        installedRawVersion: "0.14.0",
+        latestVersion: "0.15.2",
+        status: "update_available",
+        updateAvailable: true,
+        canAutoUpdate: true,
+        strategy: "npm_global",
+        updateCommandPreview:
+          "npm install -g @agentclientprotocol/claude-agent-acp@latest",
+        releaseUrl: null,
+        manualInstructions: null,
+        error: null,
+        checkedAt: "2026-01-05T00:00:00Z",
+      },
+      {
+        presetId: "omp",
+        label: "Oh My Pi (OMP)",
+        command: "omp",
+        source: "binary",
+        installedVersion: "0.8.0",
+        installedRawVersion: "0.8.0",
+        latestVersion: "0.9.1",
+        status: "update_available",
+        updateAvailable: true,
+        canAutoUpdate: true,
+        strategy: "npm_global",
+        updateCommandPreview: "npm install -g @oh-my-pi/pi-coding-agent@latest",
+        releaseUrl: null,
+        manualInstructions: null,
+        error: null,
+        checkedAt: "2026-01-05T00:00:00Z",
+      },
+    ]);
+
+    vi.mocked(api.updateAllAcpProviders).mockResolvedValue([
+      {
+        presetId: "claude-code",
+        label: "Claude Code",
+        ok: true,
+        previousVersion: "0.14.0",
+        newVersion: "0.15.2",
+        strategy: "npm_global",
+        stdout: "updated",
+        stderr: "",
+        error: null,
+        finishedAt: "2026-01-05T00:01:00Z",
+      },
+      {
+        presetId: "omp",
+        label: "Oh My Pi (OMP)",
+        ok: false,
+        previousVersion: "0.8.0",
+        newVersion: null,
+        strategy: "npm_global",
+        stdout: "",
+        stderr: "EACCES: permission denied",
+        error: "Command exited with code 1",
+        finishedAt: "2026-01-05T00:01:05Z",
+      },
+    ]);
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Check for Updates/i }));
+    const updatesSection = await screen.findByRole("region", {
+      name: "ACP Provider Updates",
+    });
+
+    const updateAllBtn = within(updatesSection).getByRole("button", {
+      name: "Update All (2)",
+    });
+    await user.click(updateAllBtn);
+
+    await waitFor(() => {
+      expect(api.updateAllAcpProviders).toHaveBeenCalledWith([
+        "claude-code",
+        "omp",
+      ]);
+      expect(
+        within(updatesSection).getByText("Updated v0.14.0 → v0.15.2"),
+      ).toBeInTheDocument();
+      expect(
+        within(updatesSection).getByText("Command exited with code 1"),
+      ).toBeInTheDocument();
+    });
+
+    // Expand stderr output for the failed provider
+    await user.click(
+      within(updatesSection).getByRole("button", {
+        name: "Show output for Oh My Pi (OMP)",
+      }),
+    );
+    expect(
+      within(updatesSection).getByText(/EACCES: permission denied/i),
+    ).toBeInTheDocument();
+  });
+
+  it("displays an error alert when checking provider updates fails", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.checkAcpProviderUpdates).mockRejectedValueOnce(
+      new Error("Registry unreachable"),
+    );
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Check for Updates/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Failed to check provider updates: Registry unreachable",
+      );
+    });
   });
 });

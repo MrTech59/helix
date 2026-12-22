@@ -9,6 +9,8 @@ import {
 } from "./backend";
 import type {
   AcpListedSession,
+  AcpProviderUpdateCheck,
+  AcpProviderUpdateResult,
   ActiveSessionsSummary,
   AgentAuthMethodInfo,
   AgentAuthStateEvent,
@@ -43,6 +45,9 @@ import type {
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
   FileChangeEntry,
+  FleetNodeUpdateStatus,
+  FleetUpdateRequest,
+  FleetUpdateRunResult,
   DiscoveredExternalSession,
   ExternalSessionPreview,
   FilesystemEntry,
@@ -680,6 +685,21 @@ export const detectAgentExecutable = (
 
 export const detectInstalledAgents = (): Promise<DetectedAcpAgent[]> =>
   invoke("detect_installed_agents");
+
+export const checkAcpProviderUpdates = (
+  presetIds?: string[] | null,
+): Promise<AcpProviderUpdateCheck[]> =>
+  invoke("check_acp_provider_updates", { presetIds: presetIds ?? null });
+
+export const updateAcpProvider = (
+  presetId: string,
+): Promise<AcpProviderUpdateResult> =>
+  invoke("update_acp_provider", { presetId });
+
+export const updateAllAcpProviders = (
+  presetIds?: string[] | null,
+): Promise<AcpProviderUpdateResult[]> =>
+  invoke("update_all_acp_providers", { presetIds: presetIds ?? null });
 
 export const bulkCreateAgentConnections = (
   agents: BulkAgentSpec[],
@@ -2033,6 +2053,16 @@ export const deleteWorkerNode = (id: string): Promise<void> =>
 
 export const probeWorkerNode = (id: string): Promise<WorkerNodeProbeResult> =>
   invoke("probe_worker_node", { id });
+
+export const checkFleetUpdates = (
+  nodeIds?: string[] | null,
+): Promise<FleetNodeUpdateStatus[]> =>
+  invoke("check_fleet_updates", { nodeIds: nodeIds ?? null });
+
+export const runFleetUpdate = (
+  request: FleetUpdateRequest = {},
+): Promise<FleetUpdateRunResult> =>
+  invoke("run_fleet_update", { request });
 
 export const setWorkerNodePropagateSkills = (
   id: string,

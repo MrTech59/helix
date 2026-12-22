@@ -1181,4 +1181,59 @@ describe("api Tauri invoke wrappers", () => {
       options: opts,
     });
   });
+
+  it("uses camelCase keys for ACP provider updater commands", async () => {
+    await api.checkAcpProviderUpdates();
+    expect(mockedInvoke).toHaveBeenCalledWith("check_acp_provider_updates", {
+      presetIds: null,
+    });
+
+    await api.checkAcpProviderUpdates(["claude-code", "opencode"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("check_acp_provider_updates", {
+      presetIds: ["claude-code", "opencode"],
+    });
+
+    await api.updateAcpProvider("claude-code");
+    expect(mockedInvoke).toHaveBeenCalledWith("update_acp_provider", {
+      presetId: "claude-code",
+    });
+
+    await api.updateAllAcpProviders();
+    expect(mockedInvoke).toHaveBeenCalledWith("update_all_acp_providers", {
+      presetIds: null,
+    });
+
+    await api.updateAllAcpProviders(["codex", "omp"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_all_acp_providers", {
+      presetIds: ["codex", "omp"],
+    });
+  });
+
+  it("uses camelCase keys for fleet-wide worker updater commands", async () => {
+    await api.checkFleetUpdates();
+    expect(mockedInvoke).toHaveBeenCalledWith("check_fleet_updates", {
+      nodeIds: null,
+    });
+
+    await api.checkFleetUpdates(["node-1", "node-2"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("check_fleet_updates", {
+      nodeIds: ["node-1", "node-2"],
+    });
+
+    await api.runFleetUpdate();
+    expect(mockedInvoke).toHaveBeenCalledWith("run_fleet_update", {
+      request: {},
+    });
+
+    const req = {
+      nodeIds: ["node-1"],
+      scope: "providers_only" as const,
+      presetIds: ["claude-code"],
+      maxConcurrency: 2,
+    };
+    await api.runFleetUpdate(req);
+    expect(mockedInvoke).toHaveBeenCalledWith("run_fleet_update", {
+      request: req,
+    });
+  });
 });

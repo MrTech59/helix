@@ -7623,6 +7623,37 @@ pub async fn detect_installed_agents(
     Ok(crate::acp::discovery::detect_installed_agents(&existing).await)
 }
 
+pub async fn check_acp_provider_updates(
+    db: &Db,
+    preset_ids: Option<Vec<String>>,
+) -> Result<Vec<crate::acp::updater::AcpProviderUpdateCheck>, String> {
+    let existing = list_agent_connections(db).await?;
+    Ok(crate::acp::updater::check_acp_provider_updates(&existing, preset_ids.as_deref()).await)
+}
+
+pub async fn update_acp_provider(
+    db: &Db,
+    preset_id: String,
+    event_sink: Arc<dyn EventSink>,
+) -> Result<crate::acp::updater::AcpProviderUpdateResult, String> {
+    let existing = list_agent_connections(db).await?;
+    crate::acp::updater::update_acp_provider(&existing, &preset_id, Some(&event_sink)).await
+}
+
+pub async fn update_all_acp_providers(
+    db: &Db,
+    preset_ids: Option<Vec<String>>,
+    event_sink: Arc<dyn EventSink>,
+) -> Result<Vec<crate::acp::updater::AcpProviderUpdateResult>, String> {
+    let existing = list_agent_connections(db).await?;
+    Ok(crate::acp::updater::update_all_acp_providers(
+        &existing,
+        preset_ids.as_deref(),
+        Some(&event_sink),
+    )
+    .await)
+}
+
 pub async fn bulk_create_agent_connections(
     db: &Db,
     agents: Vec<crate::acp::discovery::BulkAgentSpec>,
@@ -14653,6 +14684,36 @@ pub async fn probe_worker_node(
     id: String,
 ) -> Result<crate::worker_nodes::WorkerNodeProbeResult, String> {
     crate::worker_nodes::probe_worker_node(db, &acp_manager.secret_store, &id).await
+}
+
+pub async fn check_fleet_updates(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    node_ids: Option<Vec<String>>,
+) -> Result<Vec<crate::worker::FleetNodeUpdateStatus>, String> {
+    crate::worker::check_fleet_updates(
+        db,
+        &acp_manager.secret_store,
+        &acp_manager.ssh_tunnels,
+        node_ids.as_deref(),
+    )
+    .await
+}
+
+pub async fn run_fleet_update(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    request: crate::worker::FleetUpdateRequest,
+    event_sink: Arc<dyn EventSink>,
+) -> Result<crate::worker::FleetUpdateRunResult, String> {
+    crate::worker::run_fleet_update(
+        db,
+        &acp_manager.secret_store,
+        &acp_manager.ssh_tunnels,
+        request,
+        Some(event_sink),
+    )
+    .await
 }
 
 pub async fn probe_worker_agent_config_options(

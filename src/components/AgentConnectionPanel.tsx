@@ -2,22 +2,33 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  ArrowRight,
+  ArrowUpCircle,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
+  ExternalLink,
   FlaskConical,
   FolderOpen,
+  Info,
   KeyRound,
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Star,
   Trash2,
   X,
 } from "lucide-react";
 import type {
+  AcpProviderUpdateCheck,
+  AcpProviderUpdateProgressEvent,
+  AcpProviderUpdateResult,
+  AcpProviderUpdateStrategy,
   AgentConnection,
   AgentMemoryOwner,
   AgentMemoryStatus,
@@ -33,6 +44,7 @@ import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   bulkCreateAgentConnections,
+  checkAcpProviderUpdates,
   createAgentConnection,
   deleteAgentConnection,
   detectAgentExecutable,
@@ -44,10 +56,12 @@ import {
   probeAgentConfigOptions,
   setDefaultAgentConnection,
   testAgentConnection,
+  updateAcpProvider,
   updateAgentConnection,
+  updateAllAcpProviders,
   upsertSecret,
 } from "../api";
-import { getActiveRemoteBackend, isLocalBackend } from "../backend";
+import { backendListen, getActiveRemoteBackend, isLocalBackend } from "../backend";
 import KeyValueSecretsEditor, {
   kvObjectToRows,
   resolveKvRowsToRecord,
@@ -293,6 +307,123 @@ function writeAgentTestCache(cache: Record<string, CachedAgentTestEntry>) {
   }
 }
 
+function formatVersionTag(version?: string | null): string {
+  if (!version) return "";
+  const trimmed = version.trim();
+  if (!trimmed) return "";
+  return trimmed.startsWith("v") || trimmed.startsWith("V")
+    ? `v${trimmed.slice(1)}`
+    : `v${trimmed}`;
+}
+
+function strategyBadgeLabel(strategy: AcpProviderUpdateStrategy): string {
+  switch (strategy) {
+    case "npm_global":
+      return "npm";
+    case "npx_ephemeral":
+      return "npx";
+    case "self_update_cli":
+      return "CLI";
+    case "manual_only":
+      return "Manual";
+  }
+}
+
+function providerStageLabel(stage?: string | null): string {
+  switch (stage) {
+    case "starting":
+      return "Starting…";
+    case "running":
+      return "Updating…";
+    case "verifying":
+      return "Verifying…";
+    case "completed":
+      return "Updated";
+    case "failed":
+      return "Failed";
+    default:
+      return "Updating…";
+  }
+}
+
+function providerCheckSortRank(check: AcpProviderUpdateCheck): number {
+  if (check.updateAvailable && check.canAutoUpdate) return 0;
+  if (check.updateAvailable) return 1;
+  if (check.status === "error") return 2;
+  if (check.status === "up_to_date") return 3;
+  if (check.status === "unknown") return 4;
+  return 5;
+}
+
+function sortProviderChecks(
+  checks: AcpProviderUpdateCheck[],
+): AcpProviderUpdateCheck[] {
+  return [...checks].sort((a, b) => {
+    const diff = providerCheckSortRank(a) - providerCheckSortRank(b);
+    if (diff !== 0) return diff;
+    return a.label.localeCompare(b.label);
+  });
+}
+
+function inferPresetIdFromConnection(conn: AgentConnection): string | null {
+  if (conn.transport !== "stdio") return null;
+  try {
+    const parsed = JSON.parse(conn.config) as Record<string, unknown>;
+    const command =
+      typeof parsed.command === "string" ? parsed.command.toLowerCase() : "";
+    const args = Array.isArray(parsed.args)
+      ? parsed.args
+          .filter((a): a is string => typeof a === "string")
+          .join(" ")
+          .toLowerCase()
+      : "";
+    const full = `${command} ${args}`;
+    const baseName = command
+      .split(/[\\/]/)
+      .pop()
+      ?.replace(/\.(exe|cmd|bat|ps1)$/i, "") ?? "";
+
+    if (full.includes("claude-agent-acp") || baseName === "claude-agent-acp") {
+      return "claude-code";
+    }
+    if (full.includes("codex-acp") || baseName === "codex-acp") {
+      return "codex";
+    }
+    if (full.includes("gemini-cli") || baseName === "gemini") {
+      return "gemini-cli";
+    }
+    if (baseName === "omp") return "omp";
+    if (baseName === "opencode") return "opencode";
+    if (baseName === "jcode") return "jcode";
+    if (baseName === "hermes") return "hermes";
+    if (baseName === "agy" || baseName === "antigravity") return "antigravity";
+    if (baseName === "dsh") return "deepseek-harness";
+    if (baseName === "devin") {
+      if (command.includes("resources") || command.includes("windsurf")) {
+        return "devin-desktop";
+      }
+      return "devin-cli";
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return null;
+}
+
+function matchConnectionToProviderCheck(
+  conn: AgentConnection,
+  checks: AcpProviderUpdateCheck[],
+): AcpProviderUpdateCheck | undefined {
+  if (checks.length === 0) return undefined;
+  const inferredPresetId = inferPresetIdFromConnection(conn);
+  if (inferredPresetId) {
+    const byId = checks.find((c) => c.presetId === inferredPresetId);
+    if (byId) return byId;
+  }
+  const lowerName = conn.name.trim().toLowerCase();
+  return checks.find((c) => c.label.trim().toLowerCase() === lowerName);
+}
+
 export default function AgentConnectionPanel({
   onClose,
   embedded = false,
@@ -353,6 +484,197 @@ export default function AgentConnectionPanel({
   const [hasAutoScanned, setHasAutoScanned] = useState(false);
   const [authenticatingAgent, setAuthenticatingAgent] =
     useState<AgentConnection | null>(null);
+  const [providerChecks, setProviderChecks] = useState<AcpProviderUpdateCheck[]>(
+    [],
+  );
+  const [showUpdatesPanel, setShowUpdatesPanel] = useState(false);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [checkUpdatesError, setCheckUpdatesError] = useState<string | null>(
+    null,
+  );
+  const [updatingPresetIds, setUpdatingPresetIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+  const [providerProgress, setProviderProgress] = useState<
+    Record<string, AcpProviderUpdateProgressEvent>
+  >({});
+  const [providerUpdateResults, setProviderUpdateResults] = useState<
+    Record<string, AcpProviderUpdateResult>
+  >({});
+  const [expandedUpdateLogs, setExpandedUpdateLogs] = useState<
+    Record<string, boolean>
+  >({});
+
+  useEffect(() => {
+    if (typeof backendListen !== "function") return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    backendListen<AcpProviderUpdateProgressEvent>(
+      "acp:provider-update-progress",
+      (event) => {
+        const payload = event.payload;
+        if (!payload || !payload.presetId) return;
+        setProviderProgress((prev) => ({
+          ...prev,
+          [payload.presetId]: payload,
+        }));
+        if (
+          payload.stage === "starting" ||
+          payload.stage === "running" ||
+          payload.stage === "verifying"
+        ) {
+          setUpdatingPresetIds((prev) =>
+            prev[payload.presetId]
+              ? prev
+              : { ...prev, [payload.presetId]: true },
+          );
+        } else if (
+          payload.stage === "completed" ||
+          payload.stage === "failed"
+        ) {
+          setUpdatingPresetIds((prev) => {
+            if (!prev[payload.presetId]) return prev;
+            const next = { ...prev };
+            delete next[payload.presetId];
+            return next;
+          });
+        }
+      },
+    )
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // ignore if event stream is unavailable
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleCheckProviderUpdates = async (openPanel = true) => {
+    setIsCheckingUpdates(true);
+    setCheckUpdatesError(null);
+    if (openPanel) setShowUpdatesPanel(true);
+    try {
+      const checks = await checkAcpProviderUpdates();
+      setProviderChecks(checks);
+    } catch (err) {
+      setCheckUpdatesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsCheckingUpdates(false);
+    }
+  };
+
+  const applyUpdateResultToChecks = (result: AcpProviderUpdateResult) => {
+    if (!result.ok) return;
+    setProviderChecks((prev) =>
+      prev.map((item) => {
+        if (item.presetId !== result.presetId) return item;
+        const nextVersion =
+          result.newVersion ?? item.latestVersion ?? item.installedVersion;
+        return {
+          ...item,
+          installedVersion: nextVersion ?? item.installedVersion,
+          status: "up_to_date",
+          updateAvailable: false,
+          error: null,
+        };
+      }),
+    );
+  };
+
+  const handleUpdateProvider = async (presetId: string) => {
+    setShowUpdatesPanel(true);
+    setCheckUpdatesError(null);
+    setUpdatingPresetIds((prev) => ({ ...prev, [presetId]: true }));
+    setProviderUpdateResults((prev) => {
+      if (!(presetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[presetId];
+      return next;
+    });
+    const matched = providerChecks.find((c) => c.presetId === presetId);
+    try {
+      const result = await updateAcpProvider(presetId);
+      setProviderUpdateResults((prev) => ({ ...prev, [presetId]: result }));
+      applyUpdateResultToChecks(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setProviderUpdateResults((prev) => ({
+        ...prev,
+        [presetId]: {
+          presetId,
+          label: matched?.label ?? presetId,
+          ok: false,
+          previousVersion: matched?.installedVersion ?? null,
+          newVersion: null,
+          strategy: matched?.strategy ?? "npm_global",
+          stdout: "",
+          stderr: "",
+          error: message,
+          finishedAt: new Date().toISOString(),
+        },
+      }));
+    } finally {
+      setUpdatingPresetIds((prev) => {
+        if (!prev[presetId]) return prev;
+        const next = { ...prev };
+        delete next[presetId];
+        return next;
+      });
+    }
+  };
+
+  const handleUpdateAllProviders = async () => {
+    const targets = providerChecks.filter(
+      (c) => c.updateAvailable && c.canAutoUpdate,
+    );
+    if (targets.length === 0) return;
+    const targetIds = targets.map((c) => c.presetId);
+    setIsUpdatingAll(true);
+    setCheckUpdatesError(null);
+    setProviderUpdateResults((prev) => {
+      const next = { ...prev };
+      for (const id of targetIds) delete next[id];
+      return next;
+    });
+    try {
+      const results = await updateAllAcpProviders(targetIds);
+      setProviderUpdateResults((prev) => {
+        const next = { ...prev };
+        for (const r of results) {
+          next[r.presetId] = r;
+        }
+        return next;
+      });
+      for (const r of results) {
+        applyUpdateResultToChecks(r);
+      }
+    } catch (err) {
+      setCheckUpdatesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsUpdatingAll(false);
+      setUpdatingPresetIds({});
+    }
+  };
+
+  const sortedProviderChecks = sortProviderChecks(providerChecks);
+  const autoUpdatableCount = providerChecks.filter(
+    (c) => c.updateAvailable && c.canAutoUpdate,
+  ).length;
+  const totalOutdatedCount = providerChecks.filter(
+    (c) => c.updateAvailable,
+  ).length;
+  const anyProviderUpdating =
+    isUpdatingAll || Object.keys(updatingPresetIds).length > 0;
 
   const scanInstalledAgents = async (openPanel = true) => {
     setIsScanningAgents(true);
@@ -1620,7 +1942,7 @@ export default function AgentConnectionPanel({
   const content = (
     <div className={embedded ? "space-y-4" : "p-5 overflow-auto space-y-4"}>
       {embedded && (
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold">ACP Agents</h3>
             <p className="text-xs text-muted-foreground">
@@ -1628,7 +1950,26 @@ export default function AgentConnectionPanel({
             </p>
           </div>
           {connections.length > 0 && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isCheckingUpdates || anyProviderUpdating}
+                onClick={() => handleCheckProviderUpdates(true)}
+              >
+                {isCheckingUpdates ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Check for Updates
+                {totalOutdatedCount > 0 && (
+                  <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-semibold">
+                    {totalOutdatedCount}
+                  </span>
+                )}
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -1650,6 +1991,362 @@ export default function AgentConnectionPanel({
             </div>
           )}
         </div>
+      )}
+
+      {showUpdatesPanel && (
+        <section
+          aria-label="ACP Provider Updates"
+          className="rounded-xl border border-border bg-card/70 p-3.5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-xs font-semibold flex items-center gap-1.5 text-foreground">
+                  <ArrowUpCircle className="h-3.5 w-3.5 text-primary shrink-0" />
+                  ACP Provider Updates
+                </h4>
+                {isCheckingUpdates ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    Checking…
+                  </span>
+                ) : providerChecks.length > 0 ? (
+                  totalOutdatedCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                      {totalOutdatedCount} update
+                      {totalOutdatedCount === 1 ? "" : "s"} available
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-2.5 w-2.5" />
+                      All providers up to date
+                    </span>
+                  )
+                ) : null}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Check installed ACP CLI versions against upstream releases and update in one click.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {autoUpdatableCount > 0 && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  disabled={anyProviderUpdating || isCheckingUpdates}
+                  onClick={handleUpdateAllProviders}
+                  className="h-7 px-2.5 text-[11px]"
+                >
+                  {isUpdatingAll ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  {isUpdatingAll
+                    ? "Updating All…"
+                    : `Update All (${autoUpdatableCount})`}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isCheckingUpdates || anyProviderUpdating}
+                onClick={() => handleCheckProviderUpdates(true)}
+                className="h-7 px-2 text-[11px]"
+              >
+                {isCheckingUpdates ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                Recheck
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Close provider updates"
+                onClick={() => setShowUpdatesPanel(false)}
+                className="h-7 w-7"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+
+          {checkUpdatesError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/12 px-3 py-2 text-xs text-destructive"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>Failed to check provider updates: {checkUpdatesError}</span>
+            </div>
+          )}
+
+          {isCheckingUpdates && providerChecks.length === 0 ? (
+            <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+              Checking installed ACP provider versions…
+            </div>
+          ) : !isCheckingUpdates &&
+            !checkUpdatesError &&
+            providerChecks.length === 0 ? (
+            <p className="text-xs text-muted-foreground py-2">
+              No installed ACP providers were detected on this machine.
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+              {sortedProviderChecks.map((check) => {
+                const isUpdating = !!updatingPresetIds[check.presetId];
+                const progress = providerProgress[check.presetId];
+                const result = providerUpdateResults[check.presetId];
+                const installedTag = formatVersionTag(check.installedVersion);
+                const latestTag = formatVersionTag(check.latestVersion);
+                const hasOutputLogs = Boolean(
+                  result && (result.stderr.trim() || result.stdout.trim()),
+                );
+                const isLogExpanded = !!expandedUpdateLogs[check.presetId];
+
+                return (
+                  <div
+                    key={check.presetId}
+                    className={`rounded-lg border px-3 py-2.5 space-y-2 transition-colors ${
+                      check.updateAvailable
+                        ? "border-amber-500/35 bg-amber-500/[0.04]"
+                        : "border-border/70 bg-background/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <AgentIcon
+                          presetId={check.presetId}
+                          className="h-4 w-4 shrink-0"
+                        />
+                        <span className="text-xs font-medium text-foreground truncate">
+                          {check.label}
+                        </span>
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
+                          {strategyBadgeLabel(check.strategy)}
+                        </span>
+
+                        <div className="flex items-center gap-1 text-[11px] font-mono">
+                          <span
+                            className="rounded bg-muted/80 px-1.5 py-0.5 text-foreground/90"
+                            title={
+                              check.installedRawVersion ??
+                              check.installedVersion ??
+                              "Installed version unknown"
+                            }
+                          >
+                            {installedTag || "unknown"}
+                          </span>
+                          {check.updateAvailable && latestTag && (
+                            <>
+                              <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                              <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                                {latestTag}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {check.status === "update_available" && (
+                          <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                            Outdated
+                          </span>
+                        )}
+                        {check.status === "up_to_date" && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                            <Check className="h-2.5 w-2.5" />
+                            Up to date
+                          </span>
+                        )}
+                        {check.status === "manual_only" && (
+                          <span className="inline-flex items-center rounded-full border border-border bg-muted/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            Manual update
+                          </span>
+                        )}
+                        {check.status === "error" && (
+                          <span className="inline-flex items-center rounded-full border border-destructive/30 bg-destructive/12 px-2 py-0.5 text-[10px] font-medium text-destructive">
+                            Check failed
+                          </span>
+                        )}
+                        {check.status === "unknown" && (
+                          <span className="inline-flex items-center rounded-full border border-border bg-muted/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            Version unknown
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isUpdating ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            {providerStageLabel(progress?.stage)}
+                          </span>
+                        ) : check.canAutoUpdate &&
+                          (check.updateAvailable ||
+                            check.strategy === "npx_ephemeral" ||
+                            check.status === "unknown") ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={check.updateAvailable ? "default" : "outline"}
+                            aria-label={`Update ${check.label}`}
+                            title={
+                              check.updateCommandPreview ??
+                              `Update ${check.label}`
+                            }
+                            disabled={anyProviderUpdating || isCheckingUpdates}
+                            onClick={() => handleUpdateProvider(check.presetId)}
+                            className="h-6 px-2.5 text-[11px]"
+                          >
+                            <Download className="h-3 w-3" />
+                            Update
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {check.updateAvailable &&
+                      check.updateCommandPreview &&
+                      !isUpdating &&
+                      !result && (
+                        <code
+                          className="block truncate rounded bg-muted/50 px-2 py-1 text-[10px] font-mono text-muted-foreground"
+                          title={check.updateCommandPreview}
+                        >
+                          $ {check.updateCommandPreview}
+                        </code>
+                      )}
+
+                    {isUpdating && progress && (
+                      <div className="rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-foreground">
+                          <span className="font-medium truncate">
+                            {progress.message ?? providerStageLabel(progress.stage)}
+                          </span>
+                          {progress.targetVersion && (
+                            <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                              {formatVersionTag(progress.targetVersion)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-primary/15">
+                          <div
+                            className={`h-full rounded-full bg-primary transition-all duration-300 ${
+                              progress.stage === "starting"
+                                ? "w-1/4"
+                                : progress.stage === "running"
+                                  ? "w-2/3 animate-pulse"
+                                  : progress.stage === "verifying"
+                                    ? "w-11/12"
+                                    : "w-full"
+                            }`}
+                          />
+                        </div>
+                        {progress.outputLine && (
+                          <code className="block truncate text-[10px] font-mono text-muted-foreground">
+                            {progress.outputLine}
+                          </code>
+                        )}
+                      </div>
+                    )}
+
+                    {!isUpdating && result && (
+                      <div
+                        className={`rounded-md border px-2.5 py-1.5 text-[11px] space-y-1.5 ${
+                          result.ok
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : "border-destructive/30 bg-destructive/10 text-destructive"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            {result.ok ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {result.ok
+                                ? `Updated ${
+                                    result.previousVersion && result.newVersion
+                                      ? `${formatVersionTag(result.previousVersion)} → ${formatVersionTag(result.newVersion)}`
+                                      : result.newVersion
+                                        ? `to ${formatVersionTag(result.newVersion)}`
+                                        : "successfully"
+                                  }`
+                                : (result.error ?? "Update failed")}
+                            </span>
+                          </span>
+                          {hasOutputLogs && (
+                            <button
+                              type="button"
+                              aria-label={
+                                isLogExpanded
+                                  ? `Hide output for ${check.label}`
+                                  : `Show output for ${check.label}`
+                              }
+                              onClick={() =>
+                                setExpandedUpdateLogs((prev) => ({
+                                  ...prev,
+                                  [check.presetId]: !prev[check.presetId],
+                                }))
+                              }
+                              className="text-[10px] underline shrink-0 opacity-80 hover:opacity-100"
+                            >
+                              {isLogExpanded ? "Hide output" : "Show output"}
+                            </button>
+                          )}
+                        </div>
+                        {isLogExpanded && hasOutputLogs && (
+                          <pre className="max-h-32 overflow-auto rounded bg-background/80 p-2 text-[10px] font-mono text-foreground border border-border/60 whitespace-pre-wrap break-all">
+                            {[result.stderr.trim(), result.stdout.trim()]
+                              .filter(Boolean)
+                              .join("\n")}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    {!isUpdating && !result && check.error && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-destructive">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                        <span>{check.error}</span>
+                      </div>
+                    )}
+
+                    {check.strategy === "manual_only" &&
+                      check.manualInstructions && (
+                        <div className="flex items-start justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="flex items-start gap-1.5">
+                            <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                            <span>{check.manualInstructions}</span>
+                          </span>
+                          {check.releaseUrl && (
+                            <a
+                              href={check.releaseUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-primary hover:underline shrink-0"
+                            >
+                              Docs
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
           {showDetectedPanel && (
@@ -1832,7 +2529,21 @@ export default function AgentConnectionPanel({
                   No agents configured yet. Connect Antigravity, Claude Code,
                   Devin, or a custom ACP agent to start chatting.
                 </p>
-                <div className="flex items-center justify-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isCheckingUpdates || anyProviderUpdating}
+                    onClick={() => handleCheckProviderUpdates(true)}
+                  >
+                    {isCheckingUpdates ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Check for Updates
+                  </Button>
                   <Button
                     type="button"
                     size="sm"
@@ -1859,13 +2570,20 @@ export default function AgentConnectionPanel({
                   const summary = summarizeConfig(conn.transport, conn.config);
                   const isExpanded = !!expandedCards[conn.id];
                   const lastTest = testResults[conn.id];
+                  const matchedProvider = matchConnectionToProviderCheck(
+                    conn,
+                    providerChecks,
+                  );
+                  const matchedUpdating = matchedProvider
+                    ? !!updatingPresetIds[matchedProvider.presetId]
+                    : false;
                   return (
                     <div
                       key={conn.id}
                       className="group rounded-xl border border-border/70 bg-card/40 hover:border-border transition-colors px-3.5 py-2.5 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
                           <AgentIcon
                             agent={conn}
                             className="h-4 w-4 shrink-0"
@@ -1876,6 +2594,46 @@ export default function AgentConnectionPanel({
                           <span className="px-1.5 py-0.5 rounded bg-muted/80 text-muted-foreground text-[10px] font-mono shrink-0">
                             {conn.transport}
                           </span>
+                          {matchedProvider?.installedVersion && (
+                            <span className="px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground text-[10px] font-mono shrink-0">
+                              {formatVersionTag(matchedProvider.installedVersion)}
+                            </span>
+                          )}
+                          {matchedProvider?.updateAvailable &&
+                            matchedProvider.latestVersion && (
+                              <button
+                                type="button"
+                                disabled={
+                                  !matchedProvider.canAutoUpdate ||
+                                  anyProviderUpdating
+                                }
+                                onClick={() => {
+                                  if (matchedProvider.canAutoUpdate) {
+                                    void handleUpdateProvider(
+                                      matchedProvider.presetId,
+                                    );
+                                  } else {
+                                    setShowUpdatesPanel(true);
+                                  }
+                                }}
+                                title={
+                                  matchedProvider.canAutoUpdate
+                                    ? `Update ${matchedProvider.label} to ${formatVersionTag(matchedProvider.latestVersion)}`
+                                    : (matchedProvider.manualInstructions ??
+                                      "Manual update available")
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition-colors disabled:opacity-60 shrink-0"
+                              >
+                                {matchedUpdating ? (
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                ) : (
+                                  <ArrowUpCircle className="h-2.5 w-2.5" />
+                                )}
+                                {matchedUpdating
+                                  ? "Updating…"
+                                  : `Update ${formatVersionTag(matchedProvider.latestVersion)}`}
+                              </button>
+                            )}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           {conn.is_default ? (
@@ -2090,6 +2848,25 @@ export default function AgentConnectionPanel({
             <div className="flex items-center gap-2">
             {connections.length > 0 && (
               <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isCheckingUpdates || anyProviderUpdating}
+                  onClick={() => handleCheckProviderUpdates(true)}
+                >
+                  {isCheckingUpdates ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  Check for Updates
+                  {totalOutdatedCount > 0 && (
+                    <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-semibold">
+                      {totalOutdatedCount}
+                    </span>
+                  )}
+                </Button>
                 <Button
                   type="button"
                   size="sm"

@@ -1735,6 +1735,30 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::detect_installed_agents(db).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "check_acp_provider_updates" => {
+            let preset_ids: Option<Vec<String>> = opt_json_arg(args, "presetIds")?;
+            let res = service::check_acp_provider_updates(db, preset_ids).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_acp_provider" => {
+            let res = service::update_acp_provider(
+                db,
+                str_arg(args, "presetId")?,
+                state.event_sink.clone(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_all_acp_providers" => {
+            let preset_ids: Option<Vec<String>> = opt_json_arg(args, "presetIds")?;
+            let res = service::update_all_acp_providers(
+                db,
+                preset_ids,
+                state.event_sink.clone(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "bulk_create_agent_connections" => {
             let specs_val = args
                 .get("agents")
@@ -3819,6 +3843,26 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         "probe_worker_node" => {
             let res = service::probe_worker_node(db, acp, str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "check_fleet_updates" => {
+            let node_ids: Option<Vec<String>> = match args.get("nodeIds").filter(|v| !v.is_null()) {
+                Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let res = service::check_fleet_updates(db, acp, node_ids).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "run_fleet_update" => {
+            let request: helix_core::worker::FleetUpdateRequest = match args
+                .get("request")
+                .filter(|v| !v.is_null())
+            {
+                Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string())?,
+                None => helix_core::worker::FleetUpdateRequest::default(),
+            };
+            let res =
+                service::run_fleet_update(db, acp, request, state.event_sink.clone()).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "probe_worker_agent_config_options" => {

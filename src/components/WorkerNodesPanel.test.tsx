@@ -1,9 +1,40 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import WorkerNodesPanel from "./WorkerNodesPanel";
 import * as api from "../api";
-import type { Project, WorkerNode } from "../types";
+import type {
+  FleetNodeUpdateStatus,
+  FleetUpdateProgressEvent,
+  FleetUpdateRunResult,
+  Project,
+  WorkerNode,
+} from "../types";
+
+const fleetProgressListeners = new Set<
+  (event: { payload: FleetUpdateProgressEvent }) => void
+>();
+
+vi.mock("../backend", async () => {
+  const actual =
+    await vi.importActual<typeof import("../backend")>("../backend");
+  return {
+    ...actual,
+    backendListen: vi.fn(
+      async (
+        event: string,
+        handler: (evt: { payload: FleetUpdateProgressEvent }) => void,
+      ) => {
+        if (event === "fleet:update-progress") {
+          fleetProgressListeners.add(handler);
+        }
+        return () => {
+          fleetProgressListeners.delete(handler);
+        };
+      },
+    ),
+  };
+});
 
 vi.mock("../api", () => ({
   listWorkerNodes: vi.fn(),
@@ -11,6 +42,8 @@ vi.mock("../api", () => ({
   updateWorkerNode: vi.fn(),
   deleteWorkerNode: vi.fn(),
   probeWorkerNode: vi.fn(),
+  checkFleetUpdates: vi.fn(),
+  runFleetUpdate: vi.fn(),
   listProjects: vi.fn(),
   listProjectNodeMappings: vi.fn(),
   upsertProjectNodeMapping: vi.fn(),
@@ -58,8 +91,24 @@ const sampleProject: Project = {
 describe("WorkerNodesPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fleetProgressListeners.clear();
     vi.mocked(api.listProjects).mockResolvedValue([sampleProject]);
     vi.mocked(api.listProjectNodeMappings).mockResolvedValue([]);
+    vi.mocked(api.checkFleetUpdates).mockReset();
+    vi.mocked(api.checkFleetUpdates).mockResolvedValue([]);
+    vi.mocked(api.runFleetUpdate).mockReset();
+    vi.mocked(api.runFleetUpdate).mockResolvedValue({
+      runId: "run-default",
+      scope: "all",
+      nodes: [],
+      totalNodes: 0,
+      succeededNodes: 0,
+      upToDateNodes: 0,
+      skippedNodes: 0,
+      failedNodes: 0,
+      startedAt: "2026-12-22T20:00:00Z",
+      finishedAt: "2026-12-22T20:00:01Z",
+    });
     vi.mocked(api.getCoordinatorAdvertiseUrl).mockResolvedValue(null);
     vi.mocked(api.setCoordinatorAdvertiseUrl).mockImplementation(async (u) => u);
     vi.mocked(api.setWorkerNodePropagateSkills).mockImplementation(
@@ -753,6 +802,418 @@ describe("WorkerNodesPanel", () => {
 
     expect(
       await within(dialog).findByText(/rejected settings sync \(HTTP 403\)/i),
+    ).toBeInTheDocument();
+  });
+
+  it("checks fleet updates and displays outdated server and ACP provider badges", async () => {
+    const user = userEvent.setup({ delay: null });
+    const sshNode: WorkerNode = {
+      ...sampleNode,
+      id: "node-ssh",
+      name: "Linux SSH Box",
+      kind: "ssh_remote",
+      url: "",
+      hasToken: false,
+      os: "linux",
+      arch: "x86_64",
+      version: "0.2.0",
+      configJson: JSON.stringify({
+        destination: "dev@linux-box",
+        remotePort: 7878,
+        autoStartServer: true,
+      }),
+    };
+    const statuses: FleetNodeUpdateStatus[] = [
+      {
+        nodeId: "node-1",
+        nodeName: "Mac Mini",
+        kind: "remote_helix",
+        online: true,
+        eligible: true,
+        serverUpdate: {
+          currentVersion: "0.1.0",
+          latestVersion: "0.2.0",
+          updateAvailable: true,
+          selfUpdateSupported: true,
+        },
+        providers: [
+          {
+            presetId: "claude-code",
+            label: "Claude Code",
+            command: "claude-agent-acp",
+            source: "binary",
+            installedVersion: "0.1.0",
+            latestVersion: "0.2.0",
+            status: "update_available",
+            updateAvailable: true,
+            canAutoUpdate: true,
+            strategy: "npm_global",
+            checkedAt: "2026-12-22T20:00:00Z",
+          },
+        ],
+        checkedAt: "2026-12-22T20:00:00Z",
+      },
+      {
+        nodeId: "node-ssh",
+        nodeName: "Linux SSH Box",
+        kind: "ssh_remote",
+        online: true,
+        eligible: true,
+        serverUpdate: {
+          currentVersion: "0.2.0",
+          latestVersion: "0.2.0",
+          updateAvailable: false,
+          selfUpdateSupported: true,
+        },
+        providers: [],
+        checkedAt: "2026-12-22T20:00:00Z",
+      },
+    ];
+
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode, sshNode]);
+    vi.mocked(api.checkFleetUpdates).mockResolvedValue(statuses);
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    await user.click(
+      screen.getByRole("button", { name: /check fleet updates/i }),
+    );
+
+    await waitFor(() => {
+      expect(api.checkFleetUpdates).toHaveBeenCalledWith(null);
+    });
+
+    expect(
+      await screen.findByText(/Server v0\.2\.0 available/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/1 provider outdated/i)).toBeInTheDocument();
+    expect(screen.getByText("Up to date")).toBeInTheDocument();
+  });
+
+  it("opens portaled fleet updater modal (z-[70]), streams live progress, and retries failed nodes", async () => {
+    const user = userEvent.setup({ delay: null });
+    const sshNode: WorkerNode = {
+      ...sampleNode,
+      id: "node-ssh",
+      name: "Linux SSH Box",
+      kind: "ssh_remote",
+      url: "",
+      hasToken: false,
+      os: "linux",
+      arch: "x86_64",
+      version: "0.1.0",
+      configJson: JSON.stringify({
+        destination: "dev@linux-box",
+        remotePort: 7878,
+        autoStartServer: true,
+      }),
+    };
+    const statuses: FleetNodeUpdateStatus[] = [
+      {
+        nodeId: "node-1",
+        nodeName: "Mac Mini",
+        kind: "remote_helix",
+        online: true,
+        eligible: true,
+        serverUpdate: {
+          currentVersion: "0.1.0",
+          latestVersion: "0.2.0",
+          updateAvailable: true,
+          selfUpdateSupported: true,
+        },
+        providers: [
+          {
+            presetId: "claude-code",
+            label: "Claude Code",
+            command: "claude-agent-acp",
+            source: "binary",
+            installedVersion: "0.1.0",
+            latestVersion: "0.2.0",
+            status: "update_available",
+            updateAvailable: true,
+            canAutoUpdate: true,
+            strategy: "npm_global",
+            checkedAt: "2026-12-22T20:00:00Z",
+          },
+          {
+            presetId: "codex",
+            label: "Codex",
+            command: "codex-acp",
+            source: "binary",
+            installedVersion: "0.3.0",
+            latestVersion: "0.3.0",
+            status: "up_to_date",
+            updateAvailable: false,
+            canAutoUpdate: true,
+            strategy: "npm_global",
+            checkedAt: "2026-12-22T20:00:00Z",
+          },
+        ],
+        checkedAt: "2026-12-22T20:00:00Z",
+      },
+      {
+        nodeId: "node-ssh",
+        nodeName: "Linux SSH Box",
+        kind: "ssh_remote",
+        online: true,
+        eligible: true,
+        serverUpdate: {
+          currentVersion: "0.1.0",
+          latestVersion: "0.2.0",
+          updateAvailable: true,
+          selfUpdateSupported: true,
+        },
+        providers: [],
+        checkedAt: "2026-12-22T20:00:00Z",
+      },
+    ];
+
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode, sshNode]);
+    vi.mocked(api.checkFleetUpdates).mockResolvedValue(statuses);
+
+    let resolveRun!: (value: FleetUpdateRunResult) => void;
+    const firstRunPromise = new Promise<FleetUpdateRunResult>((res) => {
+      resolveRun = res;
+    });
+    vi.mocked(api.runFleetUpdate)
+      .mockReturnValueOnce(firstRunPromise)
+      .mockResolvedValueOnce({
+        runId: "run-2",
+        scope: "all",
+        nodes: [
+          {
+            nodeId: "node-ssh",
+            nodeName: "Linux SSH Box",
+            stage: "completed",
+            ok: true,
+            serverUpdated: true,
+            previousServerVersion: "0.1.0",
+            newServerVersion: "0.2.0",
+            providerResults: [],
+            startedAt: "2026-12-22T20:02:00Z",
+            finishedAt: "2026-12-22T20:02:10Z",
+          },
+        ],
+        totalNodes: 1,
+        succeededNodes: 1,
+        upToDateNodes: 0,
+        skippedNodes: 0,
+        failedNodes: 0,
+        startedAt: "2026-12-22T20:02:00Z",
+        finishedAt: "2026-12-22T20:02:10Z",
+      });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    await user.click(screen.getByRole("button", { name: /update fleet/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Fleet Worker Updater",
+    });
+    expect(dialog.className).toContain("z-[70]");
+    expect(dialog.querySelector("select")).toBeNull();
+
+    await waitFor(() => {
+      expect(api.checkFleetUpdates).toHaveBeenCalledWith(null);
+    });
+
+    // Change Parallelism via SearchableConfigSelect
+    await user.click(within(dialog).getByRole("button", { name: "Parallelism" }));
+    await user.click(
+      screen.getByRole("option", { name: "2 nodes in parallel" }),
+    );
+
+    // Filter out Codex so only Claude Code is passed in presetIds
+    await user.click(within(dialog).getByRole("button", { name: "Codex" }));
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /start fleet update \(2\)/i }),
+    );
+
+    expect(api.runFleetUpdate).toHaveBeenCalledWith({
+      nodeIds: ["node-1", "node-ssh"],
+      scope: "all",
+      presetIds: ["claude-code"],
+      maxConcurrency: 2,
+    });
+
+    // Emit live progress event
+    act(() => {
+      for (const listener of fleetProgressListeners) {
+        listener({
+          payload: {
+            runId: "run-1",
+            nodeId: "node-1",
+            nodeName: "Mac Mini",
+            stage: "updating_providers",
+            percent: 85,
+            message: "Updating Claude Code…",
+            currentProvider: "claude-code",
+          },
+        });
+      }
+    });
+
+    expect(
+      await within(dialog).findByText("Updating ACP providers"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("85%")).toBeInTheDocument();
+    expect(within(dialog).getByText("claude-code")).toBeInTheDocument();
+
+    // Resolve first run with 1 succeeded and 1 failed
+    act(() => {
+      resolveRun({
+        runId: "run-1",
+        scope: "all",
+        nodes: [
+          {
+            nodeId: "node-1",
+            nodeName: "Mac Mini",
+            stage: "completed",
+            ok: true,
+            serverUpdated: true,
+            previousServerVersion: "0.1.0",
+            newServerVersion: "0.2.0",
+            providerResults: [
+              {
+                presetId: "claude-code",
+                label: "Claude Code",
+                ok: true,
+                previousVersion: "0.1.0",
+                newVersion: "0.2.0",
+                strategy: "npm_global",
+                stdout: "",
+                stderr: "",
+                finishedAt: "2026-12-22T20:01:00Z",
+              },
+            ],
+            startedAt: "2026-12-22T20:00:00Z",
+            finishedAt: "2026-12-22T20:01:00Z",
+          },
+          {
+            nodeId: "node-ssh",
+            nodeName: "Linux SSH Box",
+            stage: "failed",
+            ok: false,
+            serverUpdated: false,
+            providerResults: [],
+            error: "SSH tunnel dropped during restart",
+            startedAt: "2026-12-22T20:00:00Z",
+            finishedAt: "2026-12-22T20:01:00Z",
+          },
+        ],
+        totalNodes: 2,
+        succeededNodes: 1,
+        upToDateNodes: 0,
+        skippedNodes: 0,
+        failedNodes: 1,
+        startedAt: "2026-12-22T20:00:00Z",
+        finishedAt: "2026-12-22T20:01:00Z",
+      });
+    });
+
+    expect(
+      await within(dialog).findByText("SSH tunnel dropped during restart"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("1 updated")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 failed")).toBeInTheDocument();
+
+    // Retry failed node
+    await user.click(
+      within(dialog).getByRole("button", { name: "Retry Linux SSH Box" }),
+    );
+
+    await waitFor(() => {
+      expect(api.runFleetUpdate).toHaveBeenLastCalledWith({
+        nodeIds: ["node-ssh"],
+        scope: "all",
+        presetIds: ["claude-code"],
+        maxConcurrency: 2,
+      });
+    });
+  });
+
+  it("opens single-node update modal from per-node Update button and supports scope selection", async () => {
+    const user = userEvent.setup({ delay: null });
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode]);
+    vi.mocked(api.checkFleetUpdates).mockResolvedValue([
+      {
+        nodeId: "node-1",
+        nodeName: "Mac Mini",
+        kind: "remote_helix",
+        online: true,
+        eligible: true,
+        serverUpdate: {
+          currentVersion: "0.1.0",
+          latestVersion: "0.2.0",
+          updateAvailable: true,
+          selfUpdateSupported: true,
+        },
+        providers: [],
+        checkedAt: "2026-12-22T20:00:00Z",
+      },
+    ]);
+    vi.mocked(api.runFleetUpdate).mockResolvedValue({
+      runId: "run-single",
+      scope: "server_only",
+      nodes: [
+        {
+          nodeId: "node-1",
+          nodeName: "Mac Mini",
+          stage: "completed",
+          ok: true,
+          serverUpdated: true,
+          previousServerVersion: "0.1.0",
+          newServerVersion: "0.2.0",
+          providerResults: [],
+          startedAt: "2026-12-22T20:00:00Z",
+          finishedAt: "2026-12-22T20:00:15Z",
+        },
+      ],
+      totalNodes: 1,
+      succeededNodes: 1,
+      upToDateNodes: 0,
+      skippedNodes: 0,
+      failedNodes: 0,
+      startedAt: "2026-12-22T20:00:00Z",
+      finishedAt: "2026-12-22T20:00:15Z",
+    });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    await user.click(screen.getByRole("button", { name: "Update Mac Mini" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Update Worker — Mac Mini",
+    });
+
+    await waitFor(() => {
+      expect(api.checkFleetUpdates).toHaveBeenCalledWith(["node-1"]);
+    });
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Update Target" }),
+    );
+    await user.click(
+      screen.getByRole("option", { name: /Helix Server Only/i }),
+    );
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Update Mac Mini" }),
+    );
+
+    await waitFor(() => {
+      expect(api.runFleetUpdate).toHaveBeenCalledWith({
+        nodeIds: ["node-1"],
+        scope: "server_only",
+        presetIds: null,
+        maxConcurrency: 3,
+      });
+    });
+
+    expect(
+      await within(dialog).findByText(/helix-server upgraded:/i),
     ).toBeInTheDocument();
   });
 });

@@ -3,12 +3,16 @@ import { createPortal } from "react-dom";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpCircle,
   Check,
   Container,
+  Download,
   FolderGit2,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Sparkles,
   Terminal,
@@ -16,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  checkFleetUpdates,
   createWorkerNode,
   deleteProjectNodeMapping,
   deleteWorkerNode,
@@ -24,6 +29,7 @@ import {
   listProjects,
   listWorkerNodes,
   probeWorkerNode,
+  runFleetUpdate,
   setCoordinatorAdvertiseUrl,
   setWorkerNodePropagateSkills,
   syncSettingsToWorkerNode,
@@ -33,6 +39,12 @@ import {
 import type {
   ContainerProfileConfig,
   ContainerRuntimeKind,
+  FleetNodeStage,
+  FleetNodeUpdateOutcome,
+  FleetNodeUpdateStatus,
+  FleetUpdateProgressEvent,
+  FleetUpdateRunResult,
+  FleetUpdateTargetScope,
   Project,
   ProjectNodeMapping,
   SshWorkerConfig,
@@ -43,6 +55,7 @@ import type {
   WorkerSettingsSyncResult,
 } from "../types";
 import {
+  backendListen,
   getDeviceId,
   isValidServerUrl,
   listRemoteBackends,
@@ -81,6 +94,138 @@ const SYNC_STRATEGY_CHOICES: SelectChoice[] = [
   { value: "git_bundle", name: "Coordinator Git Bundle" },
   { value: "none", name: "None (Shared FS)" },
 ];
+
+const FLEET_SCOPE_CHOICES: SelectChoice[] = [
+  {
+    value: "all",
+    name: "Helix Server + ACP Providers",
+    description: "Upgrade helix-server first, then update installed ACP CLIs",
+  },
+  {
+    value: "server_only",
+    name: "Helix Server Only",
+    description: "Upgrade remote helix-server binaries and verify restart",
+  },
+  {
+    value: "providers_only",
+    name: "ACP Providers Only",
+    description: "Update installed ACP agent CLIs without restarting servers",
+  },
+];
+
+const FLEET_CONCURRENCY_CHOICES: SelectChoice[] = [
+  { value: "1", name: "1 node at a time (Sequential)" },
+  { value: "2", name: "2 nodes in parallel" },
+  { value: "3", name: "3 nodes in parallel (Default)" },
+  { value: "5", name: "5 nodes in parallel" },
+  { value: "8", name: "8 nodes in parallel (Max)" },
+];
+
+const FLEET_STAGE_META: Record<
+  FleetNodeStage,
+  {
+    label: string;
+    active: boolean;
+    tone: "muted" | "primary" | "amber" | "emerald" | "destructive";
+    defaultPercent: number;
+  }
+> = {
+  queued: { label: "Queued", active: true, tone: "muted", defaultPercent: 5 },
+  connecting: {
+    label: "Connecting",
+    active: true,
+    tone: "primary",
+    defaultPercent: 15,
+  },
+  checking: {
+    label: "Checking versions",
+    active: true,
+    tone: "primary",
+    defaultPercent: 25,
+  },
+  updating_server: {
+    label: "Updating helix-server",
+    active: true,
+    tone: "primary",
+    defaultPercent: 50,
+  },
+  restarting: {
+    label: "Restarting server",
+    active: true,
+    tone: "amber",
+    defaultPercent: 65,
+  },
+  verifying_server: {
+    label: "Verifying restart",
+    active: true,
+    tone: "primary",
+    defaultPercent: 78,
+  },
+  updating_providers: {
+    label: "Updating ACP providers",
+    active: true,
+    tone: "primary",
+    defaultPercent: 88,
+  },
+  completed: {
+    label: "Updated",
+    active: false,
+    tone: "emerald",
+    defaultPercent: 100,
+  },
+  up_to_date: {
+    label: "Up to date",
+    active: false,
+    tone: "emerald",
+    defaultPercent: 100,
+  },
+  skipped: {
+    label: "Skipped",
+    active: false,
+    tone: "muted",
+    defaultPercent: 100,
+  },
+  failed: {
+    label: "Failed",
+    active: false,
+    tone: "destructive",
+    defaultPercent: 100,
+  },
+};
+
+function getFleetStageMeta(stage: string) {
+  return (
+    FLEET_STAGE_META[stage as FleetNodeStage] ?? {
+      label: stage,
+      active: false,
+      tone: "muted" as const,
+      defaultPercent: 0,
+    }
+  );
+}
+
+function isFleetUpdatableNode(node: WorkerNode): boolean {
+  return node.kind === "remote_helix" || node.kind === "ssh_remote";
+}
+
+function summarizeNodeUpdateStatus(status?: FleetNodeUpdateStatus | null) {
+  const serverOutdated = Boolean(
+    status?.serverUpdate?.updateAvailable &&
+      status?.serverUpdate?.selfUpdateSupported,
+  );
+  const autoUpdatableProviders = (status?.providers ?? []).filter(
+    (p) => p.updateAvailable && p.canAutoUpdate,
+  );
+  const manualOutdatedProviders = (status?.providers ?? []).filter(
+    (p) => p.updateAvailable && !p.canAutoUpdate,
+  );
+  return {
+    serverOutdated,
+    autoUpdatableProviders,
+    manualOutdatedProviders,
+    hasAutoUpdates: serverOutdated || autoUpdatableProviders.length > 0,
+  };
+}
 
 function formatOsBadge(node: WorkerNode): string | null {
   if (!node.os) return null;
@@ -286,6 +431,36 @@ export default function WorkerNodesPanel() {
   >("git_remote");
   const [isSavingMapping, setIsSavingMapping] = useState(false);
 
+  // Fleet-Wide Worker Updater state
+  const [isFleetModalOpen, setIsFleetModalOpen] = useState(false);
+  const [fleetFocusedNodeId, setFleetFocusedNodeId] = useState<string | null>(
+    null,
+  );
+  const [fleetStatuses, setFleetStatuses] = useState<
+    Record<string, FleetNodeUpdateStatus>
+  >({});
+  const [isCheckingFleet, setIsCheckingFleet] = useState(false);
+  const [fleetCheckError, setFleetCheckError] = useState<string | null>(null);
+  const [fleetSelectedNodeIds, setFleetSelectedNodeIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [fleetScope, setFleetScope] = useState<FleetUpdateTargetScope>("all");
+  const [fleetMaxConcurrency, setFleetMaxConcurrency] = useState<string>("3");
+  const [fleetSelectedPresetIds, setFleetSelectedPresetIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [isRunningFleetUpdate, setIsRunningFleetUpdate] = useState(false);
+  const [retryingNodeId, setRetryingNodeId] = useState<string | null>(null);
+  const [fleetProgressByNode, setFleetProgressByNode] = useState<
+    Record<string, FleetUpdateProgressEvent>
+  >({});
+  const [fleetOutcomesByNode, setFleetOutcomesByNode] = useState<
+    Record<string, FleetNodeUpdateOutcome>
+  >({});
+  const [fleetRunResult, setFleetRunResult] =
+    useState<FleetUpdateRunResult | null>(null);
+  const [fleetRunError, setFleetRunError] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     try {
       const [nodeList, projectList, mappingList, advUrl] = await Promise.all([
@@ -312,6 +487,38 @@ export default function WorkerNodesPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (typeof backendListen !== "function") return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    backendListen<FleetUpdateProgressEvent>(
+      "fleet:update-progress",
+      (event) => {
+        const payload = event.payload;
+        if (!payload || !payload.nodeId) return;
+        setFleetProgressByNode((prev) => ({
+          ...prev,
+          [payload.nodeId]: payload,
+        }));
+      },
+    )
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // ignore if event stream is unavailable
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   const closeNodeModal = useCallback(() => {
     setIsNodeModalOpen(false);
@@ -453,8 +660,16 @@ export default function WorkerNodesPanel() {
     setError(null);
   };
 
+  const closeFleetModal = useCallback(() => {
+    setIsFleetModalOpen(false);
+    setFleetFocusedNodeId(null);
+    setFleetRunError(null);
+  }, []);
+
   useEffect(() => {
-    if (!isNodeModalOpen && !mappingNode && !syncNode) return;
+    if (!isNodeModalOpen && !mappingNode && !syncNode && !isFleetModalOpen) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         if (document.querySelector('[data-searchable-select-popover="true"]')) {
@@ -462,14 +677,23 @@ export default function WorkerNodesPanel() {
         }
         e.preventDefault();
         e.stopPropagation();
-        if (syncNode) closeSyncModal();
+        if (isFleetModalOpen) closeFleetModal();
+        else if (syncNode) closeSyncModal();
         else if (mappingNode) setMappingNode(null);
         else closeNodeModal();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isNodeModalOpen, mappingNode, syncNode, closeNodeModal, closeSyncModal]);
+  }, [
+    isNodeModalOpen,
+    mappingNode,
+    syncNode,
+    isFleetModalOpen,
+    closeNodeModal,
+    closeSyncModal,
+    closeFleetModal,
+  ]);
 
   const handleSaveNode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -748,11 +972,326 @@ export default function WorkerNodesPanel() {
     }
   };
 
+  const updatableNodes = nodes.filter(isFleetUpdatableNode);
+
+  const handleCheckFleetUpdates = useCallback(
+    async (targetNodeIds?: string[] | null) => {
+      setIsCheckingFleet(true);
+      setFleetCheckError(null);
+      try {
+        const results = await checkFleetUpdates(targetNodeIds ?? null);
+        setFleetStatuses((prev) => {
+          const next = { ...prev };
+          for (const st of results) {
+            next[st.nodeId] = st;
+          }
+          return next;
+        });
+
+        // Discover any new provider preset IDs and default them to selected
+        const discoveredPresets = new Set<string>();
+        for (const st of results) {
+          for (const p of st.providers) {
+            discoveredPresets.add(p.presetId);
+          }
+        }
+        if (discoveredPresets.size > 0) {
+          setFleetSelectedPresetIds((prev) => {
+            const next = { ...prev };
+            for (const presetId of discoveredPresets) {
+              if (!(presetId in next)) {
+                next[presetId] = true;
+              }
+            }
+            return next;
+          });
+        }
+
+        // Update node selections based on eligibility & available updates
+        const eligibleResults = results.filter((st) => st.eligible);
+        if (targetNodeIds && targetNodeIds.length > 0) {
+          const nextSelection: Record<string, boolean> = {};
+          for (const st of eligibleResults) {
+            nextSelection[st.nodeId] = true;
+          }
+          setFleetSelectedNodeIds(nextSelection);
+        } else {
+          const withUpdates = eligibleResults.filter(
+            (st) => summarizeNodeUpdateStatus(st).hasAutoUpdates,
+          );
+          const toSelect =
+            withUpdates.length > 0 ? withUpdates : eligibleResults;
+          const nextSelection: Record<string, boolean> = {};
+          for (const st of toSelect) {
+            nextSelection[st.nodeId] = true;
+          }
+          setFleetSelectedNodeIds(nextSelection);
+        }
+      } catch (err) {
+        setFleetCheckError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsCheckingFleet(false);
+      }
+    },
+    [],
+  );
+
+  const openFleetModal = (focusNode?: WorkerNode) => {
+    setFleetRunError(null);
+    if (focusNode) {
+      setFleetFocusedNodeId(focusNode.id);
+      setFleetSelectedNodeIds({ [focusNode.id]: true });
+      setIsFleetModalOpen(true);
+      if (!fleetStatuses[focusNode.id]) {
+        void handleCheckFleetUpdates([focusNode.id]);
+      }
+    } else {
+      setFleetFocusedNodeId(null);
+      setIsFleetModalOpen(true);
+      const checkedUpdatableCount = updatableNodes.filter(
+        (n) => Boolean(fleetStatuses[n.id]),
+      ).length;
+      if (checkedUpdatableCount === 0 && updatableNodes.length > 0) {
+        void handleCheckFleetUpdates(null);
+      } else {
+        const hasAnySelected = updatableNodes.some(
+          (n) =>
+            fleetSelectedNodeIds[n.id] &&
+            (fleetStatuses[n.id]?.eligible ?? n.enabled),
+        );
+        if (!hasAnySelected) {
+          const nextSelection: Record<string, boolean> = {};
+          for (const n of updatableNodes) {
+            const st = fleetStatuses[n.id];
+            if (st ? st.eligible : n.enabled) {
+              nextSelection[n.id] = true;
+            }
+          }
+          setFleetSelectedNodeIds(nextSelection);
+        }
+      }
+    }
+  };
+
+  const applyOutcomesToStatuses = useCallback(
+    (outcomes: FleetNodeUpdateOutcome[]) => {
+      setFleetStatuses((prev) => {
+        const next = { ...prev };
+        for (const outcome of outcomes) {
+          const existing = next[outcome.nodeId];
+          if (!existing) continue;
+          let serverUpdate = existing.serverUpdate;
+          if (outcome.serverUpdated && serverUpdate) {
+            serverUpdate = {
+              ...serverUpdate,
+              currentVersion:
+                outcome.newServerVersion ??
+                serverUpdate.latestVersion ??
+                serverUpdate.currentVersion,
+              updateAvailable: false,
+              error: null,
+            };
+          }
+          let providers = existing.providers;
+          if (outcome.providerResults.length > 0) {
+            const byPreset = new Map(
+              outcome.providerResults.map((r) => [r.presetId, r]),
+            );
+            providers = existing.providers.map((p) => {
+              const res = byPreset.get(p.presetId);
+              if (!res || !res.ok) return p;
+              return {
+                ...p,
+                installedVersion:
+                  res.newVersion ?? p.latestVersion ?? p.installedVersion,
+                status: "up_to_date",
+                updateAvailable: false,
+                error: null,
+              };
+            });
+          }
+          next[outcome.nodeId] = {
+            ...existing,
+            serverUpdate,
+            providers,
+          };
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Collect all unique discovered ACP providers across currently displayed nodes
+  const discoveredProviderCatalog = (() => {
+    const map = new Map<string, { presetId: string; label: string }>();
+    for (const node of updatableNodes) {
+      const st = fleetStatuses[node.id];
+      if (!st) continue;
+      for (const p of st.providers) {
+        if (!map.has(p.presetId)) {
+          map.set(p.presetId, { presetId: p.presetId, label: p.label });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.label.localeCompare(b.label),
+    );
+  })();
+
+  const handleRunFleetUpdate = async (overrideNodeIds?: string[]) => {
+    const targetNodeIds =
+      overrideNodeIds && overrideNodeIds.length > 0
+        ? overrideNodeIds
+        : updatableNodes
+            .filter((n) => {
+              if (fleetFocusedNodeId && n.id !== fleetFocusedNodeId) {
+                return false;
+              }
+              const st = fleetStatuses[n.id];
+              const eligible = st ? st.eligible : n.enabled;
+              return eligible && Boolean(fleetSelectedNodeIds[n.id]);
+            })
+            .map((n) => n.id);
+
+    if (targetNodeIds.length === 0) return;
+
+    let presetIds: string[] | null = null;
+    if (
+      fleetScope !== "server_only" &&
+      discoveredProviderCatalog.length > 0
+    ) {
+      const selectedPresets = discoveredProviderCatalog
+        .filter((p) => fleetSelectedPresetIds[p.presetId] !== false)
+        .map((p) => p.presetId);
+      if (
+        selectedPresets.length > 0 &&
+        selectedPresets.length < discoveredProviderCatalog.length
+      ) {
+        presetIds = selectedPresets;
+      }
+    }
+
+    const parsedConcurrency = Number.parseInt(fleetMaxConcurrency, 10);
+    const maxConcurrency =
+      Number.isFinite(parsedConcurrency) && parsedConcurrency >= 1
+        ? parsedConcurrency
+        : 3;
+
+    setIsRunningFleetUpdate(true);
+    setRetryingNodeId(
+      overrideNodeIds && overrideNodeIds.length === 1
+        ? overrideNodeIds[0]
+        : null,
+    );
+    setFleetRunError(null);
+    setFleetProgressByNode((prev) => {
+      const next = { ...prev };
+      for (const id of targetNodeIds) {
+        const node = nodes.find((n) => n.id === id);
+        next[id] = {
+          runId: "",
+          nodeId: id,
+          nodeName: node?.name ?? id,
+          stage: "queued",
+          percent: 5,
+          message: "Queued for update…",
+        };
+      }
+      return next;
+    });
+    setFleetOutcomesByNode((prev) => {
+      const next = { ...prev };
+      for (const id of targetNodeIds) {
+        delete next[id];
+      }
+      return next;
+    });
+
+    try {
+      const result = await runFleetUpdate({
+        nodeIds: targetNodeIds,
+        scope: fleetScope,
+        presetIds,
+        maxConcurrency,
+      });
+      setFleetRunResult(result);
+      setFleetOutcomesByNode((prev) => {
+        const next = { ...prev };
+        for (const outcome of result.nodes) {
+          next[outcome.nodeId] = outcome;
+        }
+        return next;
+      });
+      setFleetProgressByNode((prev) => {
+        const next = { ...prev };
+        for (const outcome of result.nodes) {
+          next[outcome.nodeId] = {
+            runId: result.runId,
+            nodeId: outcome.nodeId,
+            nodeName: outcome.nodeName,
+            stage: outcome.stage,
+            percent: 100,
+            message:
+              outcome.error ??
+              outcome.skipReason ??
+              (outcome.stage === "up_to_date"
+                ? "Already up to date"
+                : outcome.stage === "completed"
+                  ? "Update complete"
+                  : null),
+            error: outcome.error ?? null,
+          };
+        }
+        return next;
+      });
+      applyOutcomesToStatuses(result.nodes);
+      await load();
+    } catch (err) {
+      setFleetRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsRunningFleetUpdate(false);
+      setRetryingNodeId(null);
+    }
+  };
+
+  const fleetOutdatedNodeCount = updatableNodes.filter((n) =>
+    summarizeNodeUpdateStatus(fleetStatuses[n.id]).hasAutoUpdates,
+  ).length;
+
+  const modalNodes = fleetFocusedNodeId
+    ? nodes.filter((n) => n.id === fleetFocusedNodeId)
+    : updatableNodes;
+
+  const eligibleModalNodes = modalNodes.filter((n) => {
+    const st = fleetStatuses[n.id];
+    if (st) return st.eligible;
+    if (!n.enabled) return false;
+    if (n.kind === "remote_helix" && !n.hasToken) return false;
+    return isFleetUpdatableNode(n);
+  });
+
+  const selectedModalNodeIds = eligibleModalNodes
+    .filter((n) => Boolean(fleetSelectedNodeIds[n.id]))
+    .map((n) => n.id);
+
+  const failedModalNodeIds = modalNodes
+    .filter((n) => fleetOutcomesByNode[n.id]?.stage === "failed")
+    .map((n) => n.id);
+
+  const allEligibleSelected =
+    eligibleModalNodes.length > 0 &&
+    selectedModalNodeIds.length === eligibleModalNodes.length;
+
+  const focusedNode = fleetFocusedNodeId
+    ? nodes.find((n) => n.id === fleetFocusedNodeId) ?? null
+    : null;
+
   const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h3 className="text-sm font-semibold text-foreground">
             Worker Nodes
@@ -763,11 +1302,69 @@ export default function WorkerNodesPanel() {
             cross-platform verification and build tasks.
           </p>
         </div>
-        <Button type="button" size="xs" onClick={openAddModal}>
-          <Plus className="w-3.5 h-3.5 mr-1" />
-          Add Node
-        </Button>
+        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          {updatableNodes.length > 0 && (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isCheckingFleet || isRunningFleetUpdate}
+                onClick={() => void handleCheckFleetUpdates(null)}
+                title="Check helix-server and ACP provider updates across remote worker nodes"
+              >
+                {isCheckingFleet ? (
+                  <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 mr-1" />
+                )}
+                {isCheckingFleet ? "Checking…" : "Check Fleet Updates"}
+                {fleetOutdatedNodeCount > 0 && !isCheckingFleet && (
+                  <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-400 px-1.5 py-0 text-[10px] font-semibold">
+                    {fleetOutdatedNodeCount}
+                  </span>
+                )}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={fleetOutdatedNodeCount > 0 ? "default" : "secondary"}
+                onClick={() => openFleetModal()}
+                title="Coordinate updates of helix-server and ACP providers across worker nodes"
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5 mr-1" />
+                Update Fleet
+              </Button>
+            </>
+          )}
+          <Button type="button" size="xs" onClick={openAddModal}>
+            <Plus className="w-3.5 h-3.5 mr-1" />
+            Add Node
+          </Button>
+        </div>
       </div>
+
+      {fleetCheckError && !isFleetModalOpen && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="break-all">
+              Fleet update check failed: {fleetCheckError}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFleetCheckError(null)}
+            className="text-destructive/80 hover:text-destructive shrink-0"
+            aria-label="Dismiss fleet check error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {error && !isNodeModalOpen && !mappingNode && !syncNode && (
         <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -846,13 +1443,20 @@ export default function WorkerNodesPanel() {
           {nodes.map((node) => {
             const probe = probeResults[node.id];
             const syncRes = syncResults[node.id];
+            const fleetStatus = fleetStatuses[node.id];
+            const fleetProgress = fleetProgressByNode[node.id];
+            const fleetOutcome = fleetOutcomesByNode[node.id];
+            const fleetSummary = summarizeNodeUpdateStatus(fleetStatus);
             const osLabel = formatOsBadge(node);
             const versionLabel = formatVersionBadge(
-              probe?.capabilities?.version ?? node.version,
+              fleetStatus?.serverUpdate?.currentVersion ??
+                probe?.capabilities?.version ??
+                node.version,
             );
             const nodeMappings = mappingsByNode[node.id] ?? [];
             const isContainer = node.kind === "container_profile";
             const isSsh = node.kind === "ssh_remote";
+            const canFleetUpdate = isFleetUpdatableNode(node);
             const containerCfg = isContainer
               ? parseContainerProfileConfig(node.configJson)
               : null;
@@ -865,8 +1469,8 @@ export default function WorkerNodesPanel() {
                 className="rounded-lg border border-border bg-card/50 p-3 space-y-2"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {isContainer ? (
                         <Container className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                       ) : isSsh ? (
@@ -921,6 +1525,48 @@ export default function WorkerNodesPanel() {
                           Disabled
                         </Badge>
                       )}
+                      {fleetStatus && fleetSummary.serverOutdated && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] font-mono border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                          title={`helix-server update available: ${formatVersionBadge(fleetStatus.serverUpdate?.latestVersion) ?? "latest"}`}
+                        >
+                          Server{" "}
+                          {formatVersionBadge(
+                            fleetStatus.serverUpdate?.latestVersion,
+                          )}{" "}
+                          available
+                        </Badge>
+                      )}
+                      {fleetStatus &&
+                        fleetSummary.autoUpdatableProviders.length > 0 && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                            title={fleetSummary.autoUpdatableProviders
+                              .map((p) => p.label)
+                              .join(", ")}
+                          >
+                            {fleetSummary.autoUpdatableProviders.length}{" "}
+                            provider
+                            {fleetSummary.autoUpdatableProviders.length === 1
+                              ? ""
+                              : "s"}{" "}
+                            outdated
+                          </Badge>
+                        )}
+                      {fleetStatus &&
+                        fleetStatus.eligible &&
+                        fleetStatus.online &&
+                        !fleetStatus.error &&
+                        !fleetSummary.hasAutoUpdates && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                          >
+                            Up to date
+                          </Badge>
+                        )}
                     </div>
                     {isContainer && containerCfg?.image ? (
                       <p className="text-[11px] font-mono text-muted-foreground truncate">
@@ -962,56 +1608,7 @@ export default function WorkerNodesPanel() {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1 flex-wrap justify-end shrink-0">
-                    {!isContainer && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={probingId === node.id}
-                        onClick={() => void handleProbe(node)}
-                        title="Test connection & discover capabilities"
-                      >
-                        <Activity className="w-3 h-3 mr-1" />
-                        {probingId === node.id ? "Testing…" : "Test"}
-                      </Button>
-                    )}
-                    {!isContainer && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => openSyncModal(node)}
-                        aria-label={`Sync settings to ${node.name}`}
-                        title="Push coordinator settings & defaults to this worker"
-                      >
-                        <RefreshCw className="w-3 h-3 mr-1" />
-                        Sync Settings
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={node.propagateSkills ? "secondary" : "outline"}
-                      disabled={togglingSkillsId === node.id}
-                      onClick={() => void handleTogglePropagateSkills(node)}
-                      aria-label={`Propagate skills to ${node.name}`}
-                      aria-pressed={Boolean(node.propagateSkills)}
-                      title="Toggle propagating enabled coordinator skills during remote dispatch"
-                    >
-                      <Sparkles className="w-3 h-3 mr-1" />
-                      {node.propagateSkills ? "Skills: On" : "Skills: Off"}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => openMappingsModal(node)}
-                      title="Configure remote project paths"
-                    >
-                      <FolderGit2 className="w-3 h-3 mr-1" />
-                      Paths
-                    </Button>
+                  <div className="flex items-center gap-1 shrink-0">
                     <Button
                       type="button"
                       size="xs"
@@ -1042,6 +1639,74 @@ export default function WorkerNodesPanel() {
                       </Button>
                     )}
                   </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-border/50">
+                  {!isContainer && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={probingId === node.id}
+                      onClick={() => void handleProbe(node)}
+                      title="Test connection & discover capabilities"
+                    >
+                      <Activity className="w-3 h-3 mr-1" />
+                      {probingId === node.id ? "Testing…" : "Test"}
+                    </Button>
+                  )}
+                  {canFleetUpdate && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={
+                        fleetSummary.hasAutoUpdates ? "secondary" : "outline"
+                      }
+                      disabled={!node.enabled}
+                      onClick={() => openFleetModal(node)}
+                      aria-label={`Update ${node.name}`}
+                      title="Update helix-server and ACP providers on this worker node"
+                    >
+                      <Download className="w-3 h-3 mr-1" />
+                      Update
+                    </Button>
+                  )}
+                  {!isContainer && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => openSyncModal(node)}
+                      aria-label={`Sync settings to ${node.name}`}
+                      title="Push coordinator settings & defaults to this worker"
+                    >
+                      <RefreshCw className="w-3 h-3 mr-1" />
+                      Sync Settings
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={node.propagateSkills ? "secondary" : "outline"}
+                    disabled={togglingSkillsId === node.id}
+                    onClick={() => void handleTogglePropagateSkills(node)}
+                    aria-label={`Propagate skills to ${node.name}`}
+                    aria-pressed={Boolean(node.propagateSkills)}
+                    title="Toggle propagating enabled coordinator skills during remote dispatch"
+                  >
+                    <Sparkles className="w-3 h-3 mr-1" />
+                    {node.propagateSkills ? "Skills: On" : "Skills: Off"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => openMappingsModal(node)}
+                    title="Configure remote project paths"
+                  >
+                    <FolderGit2 className="w-3 h-3 mr-1" />
+                    Paths
+                  </Button>
                 </div>
 
                 {probe && (
@@ -1104,6 +1769,65 @@ export default function WorkerNodesPanel() {
                     </span>
                   </div>
                 )}
+                {(fleetProgress || fleetOutcome) &&
+                  (() => {
+                    const activeStage =
+                      fleetOutcome?.stage ?? fleetProgress?.stage ?? "queued";
+                    const meta = getFleetStageMeta(activeStage);
+                    const isFailed = activeStage === "failed";
+                    const isDone =
+                      activeStage === "completed" ||
+                      activeStage === "up_to_date";
+                    const stripMessage =
+                      fleetOutcome?.error ??
+                      fleetProgress?.message ??
+                      fleetOutcome?.skipReason ??
+                      meta.label;
+                    return (
+                      <div
+                        role={isFailed ? "alert" : "status"}
+                        className={`rounded-md px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 border ${
+                          isFailed
+                            ? "bg-destructive/10 text-destructive border-destructive/25"
+                            : isDone
+                              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25"
+                              : "bg-primary/5 text-foreground border-primary/20"
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {meta.active ? (
+                            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-primary" />
+                          ) : isFailed ? (
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span className="font-medium shrink-0">
+                            {meta.label}
+                          </span>
+                          {stripMessage && stripMessage !== meta.label && (
+                            <span className="truncate opacity-85">
+                              • {stripMessage}
+                            </span>
+                          )}
+                        </span>
+                        {isFailed && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={isRunningFleetUpdate}
+                            onClick={() => void handleRunFleetUpdate([node.id])}
+                            aria-label={`Retry update for ${node.name}`}
+                            className="h-6 px-2 text-[10px] shrink-0"
+                          >
+                            <RotateCcw className="w-3 h-3 mr-1" />
+                            {retryingNodeId === node.id ? "Retrying…" : "Retry"}
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })()}
               </div>
             );
           })}
@@ -1924,6 +2648,717 @@ export default function WorkerNodesPanel() {
                   </Button>
                 </div>
               </form>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {isFleetModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              focusedNode
+                ? `Update Worker — ${focusedNode.name}`
+                : "Fleet Worker Updater"
+            }
+          >
+            <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
+              <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-border shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <ArrowUpCircle className="w-4 h-4 text-primary shrink-0" />
+                    <h4 className="text-sm font-semibold text-foreground truncate">
+                      {focusedNode
+                        ? `Update Worker — ${focusedNode.name}`
+                        : "Fleet Worker Updater"}
+                    </h4>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Coordinate updates of{" "}
+                    <span className="font-mono">helix-server</span> and
+                    installed ACP providers across connected remote worker
+                    nodes.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isCheckingFleet || isRunningFleetUpdate}
+                    onClick={() =>
+                      void handleCheckFleetUpdates(
+                        fleetFocusedNodeId ? [fleetFocusedNodeId] : null,
+                      )
+                    }
+                  >
+                    {isCheckingFleet ? (
+                      <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3 mr-1" />
+                    )}
+                    {isCheckingFleet ? "Checking…" : "Recheck"}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={closeFleetModal}
+                    className="p-1 rounded text-muted-foreground hover:text-foreground transition-colors"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 space-y-4 overflow-y-auto flex-1">
+                {(fleetCheckError || fleetRunError) && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span className="break-words">
+                      {fleetRunError ?? fleetCheckError}
+                    </span>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-border bg-card/40 p-3 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="fleet-update-scope"
+                      >
+                        Update Target
+                      </label>
+                      <SearchableConfigSelect
+                        id="fleet-update-scope"
+                        ariaLabel="Update Target"
+                        optionName="Update Target"
+                        choices={FLEET_SCOPE_CHOICES}
+                        value={fleetScope}
+                        variant="form"
+                        disabled={isRunningFleetUpdate}
+                        onChange={(val) =>
+                          setFleetScope(val as FleetUpdateTargetScope)
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="fleet-update-concurrency"
+                      >
+                        Parallelism
+                      </label>
+                      <SearchableConfigSelect
+                        id="fleet-update-concurrency"
+                        ariaLabel="Parallelism"
+                        optionName="Parallelism"
+                        choices={FLEET_CONCURRENCY_CHOICES}
+                        value={fleetMaxConcurrency}
+                        variant="form"
+                        disabled={isRunningFleetUpdate}
+                        onChange={setFleetMaxConcurrency}
+                      />
+                    </div>
+                  </div>
+
+                  {fleetScope !== "server_only" &&
+                    discoveredProviderCatalog.length > 0 && (
+                      <div className="space-y-1.5 pt-1 border-t border-border/60">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            ACP Provider Filter
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isRunningFleetUpdate}
+                            onClick={() => {
+                              const allSelected =
+                                discoveredProviderCatalog.every(
+                                  (p) =>
+                                    fleetSelectedPresetIds[p.presetId] !==
+                                    false,
+                                );
+                              const next: Record<string, boolean> = {};
+                              for (const p of discoveredProviderCatalog) {
+                                next[p.presetId] = !allSelected;
+                              }
+                              setFleetSelectedPresetIds(next);
+                            }}
+                            className="text-[11px] text-primary hover:underline disabled:opacity-50"
+                          >
+                            {discoveredProviderCatalog.every(
+                              (p) =>
+                                fleetSelectedPresetIds[p.presetId] !== false,
+                            )
+                              ? "Deselect all"
+                              : "Select all"}
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {discoveredProviderCatalog.map((provider) => {
+                            const checked =
+                              fleetSelectedPresetIds[provider.presetId] !==
+                              false;
+                            return (
+                              <button
+                                key={provider.presetId}
+                                type="button"
+                                disabled={isRunningFleetUpdate}
+                                aria-pressed={checked}
+                                onClick={() =>
+                                  setFleetSelectedPresetIds((prev) => ({
+                                    ...prev,
+                                    [provider.presetId]: !checked,
+                                  }))
+                                }
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] border transition-colors ${
+                                  checked
+                                    ? "border-primary/40 bg-primary/15 text-primary font-medium"
+                                    : "border-border bg-background text-muted-foreground hover:text-foreground"
+                                } disabled:opacity-50`}
+                              >
+                                {checked && <Check className="w-3 h-3" />}
+                                {provider.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                </div>
+
+                {fleetRunResult && (
+                  <div
+                    role="status"
+                    className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap text-xs">
+                      <span className="font-medium text-foreground">
+                        Last Run:
+                      </span>
+                      {fleetRunResult.succeededNodes > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        >
+                          {fleetRunResult.succeededNodes} updated
+                        </Badge>
+                      )}
+                      {fleetRunResult.upToDateNodes > 0 && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          {fleetRunResult.upToDateNodes} up to date
+                        </Badge>
+                      )}
+                      {fleetRunResult.skippedNodes > 0 && (
+                        <Badge variant="outline" className="text-[10px]">
+                          {fleetRunResult.skippedNodes} skipped
+                        </Badge>
+                      )}
+                      {fleetRunResult.failedNodes > 0 && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          {fleetRunResult.failedNodes} failed
+                        </Badge>
+                      )}
+                    </div>
+                    {failedModalNodeIds.length > 0 && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={isRunningFleetUpdate}
+                        onClick={() =>
+                          void handleRunFleetUpdate(failedModalNodeIds)
+                        }
+                      >
+                        <RotateCcw className="w-3 h-3 mr-1" />
+                        Retry Failed ({failedModalNodeIds.length})
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      Target Worker Nodes ({modalNodes.length})
+                    </span>
+                    {!fleetFocusedNodeId && eligibleModalNodes.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={isRunningFleetUpdate}
+                        onClick={() => {
+                          const next: Record<string, boolean> = {};
+                          for (const n of eligibleModalNodes) {
+                            next[n.id] = !allEligibleSelected;
+                          }
+                          setFleetSelectedNodeIds(next);
+                        }}
+                        className="text-[11px] text-primary hover:underline disabled:opacity-50"
+                      >
+                        {allEligibleSelected
+                          ? "Deselect all eligible"
+                          : "Select all eligible"}
+                      </button>
+                    )}
+                  </div>
+
+                  {modalNodes.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                      No remote_helix or ssh_remote worker nodes configured.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {modalNodes.map((node) => {
+                        const status = fleetStatuses[node.id];
+                        const progress = fleetProgressByNode[node.id];
+                        const outcome = fleetOutcomesByNode[node.id];
+                        const summary = summarizeNodeUpdateStatus(status);
+                        const eligible = status
+                          ? status.eligible
+                          : node.enabled &&
+                            (node.kind !== "remote_helix" || node.hasToken);
+                        const skipReason =
+                          status?.skipReason ??
+                          (!node.enabled
+                            ? "Worker node is disabled."
+                            : node.kind === "remote_helix" && !node.hasToken
+                              ? "Worker node is not paired (missing auth token)."
+                              : null);
+                        const isChecked =
+                          eligible && Boolean(fleetSelectedNodeIds[node.id]);
+                        const activeStage =
+                          outcome?.stage ?? progress?.stage ?? null;
+                        const stageMeta = activeStage
+                          ? getFleetStageMeta(activeStage)
+                          : null;
+                        const progressPercent =
+                          typeof progress?.percent === "number"
+                            ? Math.max(0, Math.min(100, progress.percent))
+                            : (stageMeta?.defaultPercent ?? 0);
+                        const isFailed = activeStage === "failed";
+                        const isCompleted =
+                          activeStage === "completed" ||
+                          activeStage === "up_to_date";
+
+                        return (
+                          <div
+                            key={node.id}
+                            className={`rounded-lg border p-3 space-y-2 transition-colors ${
+                              !eligible
+                                ? "border-border/60 bg-muted/20 opacity-75"
+                                : isFailed
+                                  ? "border-destructive/40 bg-destructive/5"
+                                  : isCompleted
+                                    ? "border-emerald-500/30 bg-emerald-500/5"
+                                    : "border-border bg-card/50"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <label className="flex items-start gap-2.5 min-w-0 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5"
+                                  aria-label={`Select ${node.name} for update`}
+                                  checked={isChecked}
+                                  disabled={!eligible || isRunningFleetUpdate}
+                                  onChange={(e) =>
+                                    setFleetSelectedNodeIds((prev) => ({
+                                      ...prev,
+                                      [node.id]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    {node.kind === "ssh_remote" ? (
+                                      <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                                    ) : (
+                                      <Server className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                                    )}
+                                    <span className="text-xs font-semibold text-foreground truncate">
+                                      {node.name}
+                                    </span>
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px]"
+                                    >
+                                      {node.kind === "ssh_remote"
+                                        ? "SSH Tunnel"
+                                        : "Remote Helix"}
+                                    </Badge>
+                                    {formatOsBadge(node) && (
+                                      <Badge
+                                        variant="secondary"
+                                        className="text-[10px]"
+                                      >
+                                        {formatOsBadge(node)}
+                                      </Badge>
+                                    )}
+                                    {status && (
+                                      <Badge
+                                        variant={
+                                          !eligible
+                                            ? "outline"
+                                            : status.online
+                                              ? "secondary"
+                                              : "destructive"
+                                        }
+                                        className={`text-[10px] ${
+                                          eligible && status.online
+                                            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                                            : ""
+                                        }`}
+                                      >
+                                        {!eligible
+                                          ? "Ineligible"
+                                          : status.online
+                                            ? "Online"
+                                            : "Offline"}
+                                      </Badge>
+                                    )}
+                                  </div>
+
+                                  {skipReason && !eligible && (
+                                    <p className="text-[11px] text-muted-foreground">
+                                      {skipReason}
+                                    </p>
+                                  )}
+
+                                  {status?.error && (
+                                    <p className="text-[11px] text-destructive break-words">
+                                      {status.error}
+                                    </p>
+                                  )}
+
+                                  {status && eligible && (
+                                    <div className="space-y-1 pt-0.5">
+                                      {status.serverUpdate && (
+                                        <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                                          <span className="text-muted-foreground font-medium">
+                                            helix-server:
+                                          </span>
+                                          <span className="font-mono text-foreground">
+                                            {formatVersionBadge(
+                                              status.serverUpdate
+                                                .currentVersion,
+                                            ) ?? "unknown"}
+                                          </span>
+                                          {status.serverUpdate
+                                            .updateAvailable &&
+                                            status.serverUpdate
+                                              .latestVersion && (
+                                              <>
+                                                <span className="text-muted-foreground">
+                                                  →
+                                                </span>
+                                                <span className="font-mono font-medium text-amber-600 dark:text-amber-400">
+                                                  {formatVersionBadge(
+                                                    status.serverUpdate
+                                                      .latestVersion,
+                                                  )}
+                                                </span>
+                                              </>
+                                            )}
+                                          {summary.serverOutdated ? (
+                                            <Badge
+                                              variant="outline"
+                                              className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                            >
+                                              Update available
+                                            </Badge>
+                                          ) : status.serverUpdate
+                                              .updateAvailable &&
+                                            !status.serverUpdate
+                                              .selfUpdateSupported ? (
+                                            <Badge
+                                              variant="outline"
+                                              className="text-[10px]"
+                                            >
+                                              Self-update unsupported
+                                            </Badge>
+                                          ) : status.serverUpdate.error ? (
+                                            <span className="text-destructive">
+                                              ({status.serverUpdate.error})
+                                            </span>
+                                          ) : (
+                                            <span className="text-emerald-600 dark:text-emerald-400">
+                                              Up to date
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {status.providers.length > 0 && (
+                                        <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                                          <span className="text-muted-foreground font-medium">
+                                            ACP providers:
+                                          </span>
+                                          {status.providers.map((p) => {
+                                            const outdated =
+                                              p.updateAvailable &&
+                                              p.canAutoUpdate;
+                                            return (
+                                              <span
+                                                key={p.presetId}
+                                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] border ${
+                                                  outdated
+                                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                                    : "border-border bg-muted/50 text-muted-foreground"
+                                                }`}
+                                                title={
+                                                  p.manualInstructions ??
+                                                  p.error ??
+                                                  `${p.label} (${p.status})`
+                                                }
+                                              >
+                                                <span className="font-medium">
+                                                  {p.label}
+                                                </span>
+                                                {p.installedVersion && (
+                                                  <span className="font-mono">
+                                                    {formatVersionBadge(
+                                                      p.installedVersion,
+                                                    )}
+                                                  </span>
+                                                )}
+                                                {outdated &&
+                                                  p.latestVersion && (
+                                                    <span className="font-mono font-semibold">
+                                                      →{" "}
+                                                      {formatVersionBadge(
+                                                        p.latestVersion,
+                                                      )}
+                                                    </span>
+                                                  )}
+                                                {p.strategy ===
+                                                  "manual_only" && (
+                                                  <span className="opacity-75">
+                                                    (manual)
+                                                  </span>
+                                                )}
+                                              </span>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {!status && isCheckingFleet && (
+                                    <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1.5">
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      Checking remote server &amp; ACP
+                                      providers…
+                                    </p>
+                                  )}
+                                </div>
+                              </label>
+
+                              {isFailed && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={isRunningFleetUpdate}
+                                  onClick={() =>
+                                    void handleRunFleetUpdate([node.id])
+                                  }
+                                  aria-label={`Retry ${node.name}`}
+                                  className="shrink-0"
+                                >
+                                  <RotateCcw className="w-3 h-3 mr-1" />
+                                  {retryingNodeId === node.id
+                                    ? "Retrying…"
+                                    : "Retry"}
+                                </Button>
+                              )}
+                            </div>
+
+                            {stageMeta && (
+                              <div className="space-y-1.5 pt-1 border-t border-border/60">
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    {stageMeta.active ? (
+                                      <Loader2 className="w-3 h-3 animate-spin text-primary shrink-0" />
+                                    ) : isFailed ? (
+                                      <AlertTriangle className="w-3 h-3 text-destructive shrink-0" />
+                                    ) : (
+                                      <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                                    )}
+                                    <span
+                                      className={`font-medium shrink-0 ${
+                                        isFailed
+                                          ? "text-destructive"
+                                          : isCompleted
+                                            ? "text-emerald-600 dark:text-emerald-400"
+                                            : "text-foreground"
+                                      }`}
+                                    >
+                                      {stageMeta.label}
+                                    </span>
+                                    {progress?.currentProvider && (
+                                      <Badge
+                                        variant="secondary"
+                                        className="text-[10px] font-mono"
+                                      >
+                                        {progress.currentProvider}
+                                      </Badge>
+                                    )}
+                                    {progress?.message &&
+                                      (!outcome?.error ||
+                                        progress.message !== outcome.error) && (
+                                        <span className="text-muted-foreground truncate">
+                                          {progress.message}
+                                        </span>
+                                      )}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                                    {progressPercent}%
+                                  </span>
+                                </div>
+
+                                <div
+                                  className="h-1.5 w-full rounded-full bg-muted overflow-hidden"
+                                  role="progressbar"
+                                  aria-valuenow={progressPercent}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-label={`${node.name} update progress`}
+                                >
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-300 ${
+                                      isFailed
+                                        ? "bg-destructive"
+                                        : isCompleted
+                                          ? "bg-emerald-500"
+                                          : stageMeta.tone === "amber"
+                                            ? "bg-amber-500"
+                                            : "bg-primary"
+                                    }`}
+                                    style={{ width: `${progressPercent}%` }}
+                                  />
+                                </div>
+
+                                {outcome && (
+                                  <div className="space-y-1 text-[11px]">
+                                    {outcome.serverUpdated && (
+                                      <p className="text-emerald-600 dark:text-emerald-400">
+                                        helix-server upgraded:{" "}
+                                        <span className="font-mono">
+                                          {formatVersionBadge(
+                                            outcome.previousServerVersion,
+                                          ) ?? "previous"}{" "}
+                                          →{" "}
+                                          {formatVersionBadge(
+                                            outcome.newServerVersion,
+                                          ) ?? "latest"}
+                                        </span>
+                                      </p>
+                                    )}
+                                    {outcome.providerResults.length > 0 && (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {outcome.providerResults.map((pr) => (
+                                          <span
+                                            key={pr.presetId}
+                                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] border ${
+                                              pr.ok
+                                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                                : "border-destructive/40 bg-destructive/10 text-destructive"
+                                            }`}
+                                          >
+                                            {pr.ok ? (
+                                              <Check className="w-2.5 h-2.5" />
+                                            ) : (
+                                              <AlertTriangle className="w-2.5 h-2.5" />
+                                            )}
+                                            <span>{pr.label}</span>
+                                            {pr.ok && pr.newVersion && (
+                                              <span className="font-mono">
+                                                {formatVersionBadge(
+                                                  pr.newVersion,
+                                                )}
+                                              </span>
+                                            )}
+                                            {!pr.ok && pr.error && (
+                                              <span className="truncate max-w-[180px]">
+                                                : {pr.error}
+                                              </span>
+                                            )}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {outcome.error && (
+                                      <p
+                                        role="alert"
+                                        className="text-destructive break-words"
+                                      >
+                                        {outcome.error}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-border bg-card/30 shrink-0">
+                <span className="text-[11px] text-muted-foreground">
+                  {selectedModalNodeIds.length} of {eligibleModalNodes.length}{" "}
+                  eligible node{eligibleModalNodes.length === 1 ? "" : "s"}{" "}
+                  selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={closeFleetModal}
+                  >
+                    Close
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={
+                      isRunningFleetUpdate ||
+                      isCheckingFleet ||
+                      selectedModalNodeIds.length === 0
+                    }
+                    onClick={() => void handleRunFleetUpdate()}
+                  >
+                    {isRunningFleetUpdate ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                        Updating Fleet…
+                      </>
+                    ) : focusedNode ? (
+                      <>
+                        <ArrowUpCircle className="w-3.5 h-3.5 mr-1" />
+                        Update {focusedNode.name}
+                      </>
+                    ) : (
+                      <>
+                        <ArrowUpCircle className="w-3.5 h-3.5 mr-1" />
+                        Start Fleet Update ({selectedModalNodeIds.length})
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
             </div>
           </div>,
           document.body,

@@ -399,10 +399,29 @@ pub fn detect_agent_executable(preset_id: &str) -> Option<String> {
     None
 }
 
-async fn probe_cli_version(executable: &str) -> Option<String> {
-    let mut cmd = Command::new(executable);
-    cmd.arg("--version")
-        .stdin(std::process::Stdio::null())
+pub async fn probe_cli_version(executable: &str) -> Option<String> {
+    let mut cmd = {
+        #[cfg(windows)]
+        {
+            let lower = executable.to_ascii_lowercase();
+            if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                let mut c = Command::new("cmd.exe");
+                c.args(["/C", executable, "--version"]);
+                c
+            } else {
+                let mut c = Command::new(executable);
+                c.arg("--version");
+                c
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = Command::new(executable);
+            c.arg("--version");
+            c
+        }
+    };
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
@@ -411,18 +430,22 @@ async fn probe_cli_version(executable: &str) -> Option<String> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = tokio::time::timeout(Duration::from_secs(2), cmd.output())
+    let output = tokio::time::timeout(Duration::from_secs(4), cmd.output())
         .await
         .ok()?
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let first_line = text
+    let stdout_text = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout_text
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())?
+        .find(|l| !l.is_empty())
+        .or_else(|| {
+            let stderr_text = std::str::from_utf8(&output.stderr).ok()?;
+            stderr_text.lines().map(str::trim).find(|l| !l.is_empty())
+        })?
         .to_string();
     if first_line.len() > 80 {
         Some(format!("{}...", &first_line[..77]))
