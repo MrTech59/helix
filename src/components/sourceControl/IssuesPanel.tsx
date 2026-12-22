@@ -4,6 +4,7 @@ import {
   CircleDot,
   ExternalLink,
   GitPullRequest,
+  ListTodo,
   Loader2,
   MessageSquarePlus,
   Plus,
@@ -19,6 +20,7 @@ import type {
 import {
   commentIssue,
   createIssue,
+  createQueuedTaskFromIssue,
   getIssue,
   listIssues,
   startSessionFromIssue,
@@ -36,6 +38,7 @@ interface IssuesPanelProps {
   binding: ProjectSourceControl | null;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
+  onTaskQueued?: (taskId: string) => void;
 }
 
 function issueStateClass(category: string): string {
@@ -54,6 +57,7 @@ export default function IssuesPanel({
   binding,
   onOpenSettings,
   onSessionCreated,
+  onTaskQueued,
 }: IssuesPanelProps) {
   const [items, setItems] = useState<IssueSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -70,6 +74,7 @@ export default function IssuesPanel({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [updatingState, setUpdatingState] = useState(false);
   const [startingSession, setStartingSession] = useState(false);
+  const [queueingTask, setQueueingTask] = useState(false);
   const [useWorktree, setUseWorktree] = useState(true);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
@@ -152,6 +157,25 @@ export default function IssuesPanel({
     }
   };
 
+  const handleQueueTask = async () => {
+    if (!selectedKey) return;
+    setQueueingTask(true);
+    setActionMessage(null);
+    try {
+      const task = await createQueuedTaskFromIssue({
+        projectId,
+        issueKey: selectedKey,
+        useWorktree,
+      });
+      setActionMessage(`Queued unattended task "${task.title}"`);
+      onTaskQueued?.(task.id);
+    } catch (err) {
+      setActionMessage(String(err));
+    } finally {
+      setQueueingTask(false);
+    }
+  };
+
   const handleStartSession = async () => {
     if (!selectedKey) return;
     setStartingSession(true);
@@ -221,6 +245,20 @@ export default function IssuesPanel({
                 />
                 New worktree
               </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={queueingTask}
+                onClick={() => void handleQueueTask()}
+              >
+                {queueingTask ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
+                ) : (
+                  <ListTodo className="h-3.5 w-3.5 mr-1" />
+                )}
+                Queue Task
+              </Button>
               <Button
                 type="button"
                 size="sm"

@@ -3464,3 +3464,231 @@ pub async fn get_agent_provider_quota(
     )
     .await
 }
+
+// Scheduled / Cron Automations
+#[tauri::command]
+pub async fn list_automations(
+    db: State<'_, Db>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::automations::Automation>, String> {
+    helix_core::automations::list_automations(&db, project_id).await
+}
+
+#[tauri::command]
+pub async fn get_automation(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::automations::Automation, String> {
+    helix_core::automations::get_automation(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn create_automation(
+    db: State<'_, Db>,
+    input: helix_core::automations::CreateAutomationInput,
+) -> Result<helix_core::automations::Automation, String> {
+    helix_core::automations::create_automation(&db, input).await
+}
+
+#[tauri::command]
+pub async fn update_automation(
+    db: State<'_, Db>,
+    id: String,
+    input: helix_core::automations::UpdateAutomationInput,
+) -> Result<helix_core::automations::Automation, String> {
+    helix_core::automations::update_automation(&db, &id, input).await
+}
+
+#[tauri::command]
+pub async fn toggle_automation_enabled(
+    db: State<'_, Db>,
+    id: String,
+    enabled: bool,
+) -> Result<helix_core::automations::Automation, String> {
+    helix_core::automations::toggle_automation_enabled(&db, &id, enabled).await
+}
+
+#[tauri::command]
+pub async fn delete_automation(db: State<'_, Db>, id: String) -> Result<(), String> {
+    helix_core::automations::delete_automation(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn list_automation_runs(
+    db: State<'_, Db>,
+    automation_id: String,
+    limit: Option<i64>,
+) -> Result<Vec<helix_core::automations::AutomationRun>, String> {
+    helix_core::automations::list_automation_runs(&db, &automation_id, limit).await
+}
+
+#[tauri::command]
+pub async fn trigger_automation_now(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    automation_id: String,
+) -> Result<helix_core::automations::AutomationRun, String> {
+    helix_core::automations::trigger_automation_now(
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        Some(sink_for(&app)),
+        &automation_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_cron_schedule(
+    cron_expression: String,
+    timezone: String,
+    count: Option<usize>,
+) -> Result<helix_core::automations::CronPreviewResult, String> {
+    Ok(helix_core::automations::preview_cron_schedule(
+        &cron_expression,
+        &timezone,
+        count.unwrap_or(5),
+    ))
+}
+
+// Project-Level Unattended Task Queue
+#[tauri::command]
+pub async fn get_project_task_queue_config(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<helix_core::task_queue::ProjectTaskQueueConfig, String> {
+    helix_core::task_queue::get_project_task_queue_config(&db, &project_id).await
+}
+
+#[tauri::command]
+pub async fn update_project_task_queue_config(
+    db: State<'_, Db>,
+    project_id: String,
+    input: helix_core::task_queue::UpdateProjectTaskQueueConfigInput,
+) -> Result<helix_core::task_queue::ProjectTaskQueueConfig, String> {
+    helix_core::task_queue::update_project_task_queue_config(&db, &project_id, input).await
+}
+
+#[tauri::command]
+pub async fn list_queued_tasks(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<Vec<helix_core::task_queue::QueuedTask>, String> {
+    helix_core::task_queue::list_queued_tasks(&db, &project_id).await
+}
+
+#[tauri::command]
+pub async fn get_queued_task(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    helix_core::task_queue::get_queued_task(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn create_queued_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    input: helix_core::task_queue::CreateQueuedTaskInput,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::create_queued_task(&db, Some(&sink), input).await
+}
+
+#[tauri::command]
+pub async fn create_queued_task_from_issue(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::task_queue::CreateQueuedTaskFromIssueInput,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::create_queued_task_from_issue(&db, &acp_manager, Some(&sink), input)
+        .await
+}
+
+#[tauri::command]
+pub async fn update_queued_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    input: helix_core::task_queue::UpdateQueuedTaskInput,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::update_queued_task(&db, Some(&sink), &id, input).await
+}
+
+#[tauri::command]
+pub async fn delete_queued_task(db: State<'_, Db>, id: String) -> Result<(), String> {
+    helix_core::task_queue::delete_queued_task(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn retry_queued_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::retry_queued_task(&db, Some(&sink), &id).await
+}
+
+#[tauri::command]
+pub async fn cancel_queued_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::cancel_queued_task(&db, Some(&sink), &id).await
+}
+
+#[tauri::command]
+pub async fn get_queued_task_diff(
+    db: State<'_, Db>,
+    id: String,
+) -> Result<helix_core::task_queue::TaskDiffDetail, String> {
+    helix_core::task_queue::get_queued_task_diff(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn approve_queued_task(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    merge_worktree: Option<bool>,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::approve_queued_task(&db, Some(&sink), &id, merge_worktree.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn link_queued_task_pr(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    pr_url: String,
+    mark_done: Option<bool>,
+) -> Result<helix_core::task_queue::QueuedTask, String> {
+    let sink = sink_for(&app);
+    helix_core::task_queue::link_queued_task_pr(&db, Some(&sink), &id, &pr_url, mark_done.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn process_task_queue_now(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: Option<String>,
+) -> Result<Vec<helix_core::task_queue::QueuedTask>, String> {
+    helix_core::task_queue::process_task_queue_tick(
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        Some(sink_for(&app)),
+        project_id,
+        true,
+    )
+    .await
+}

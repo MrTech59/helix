@@ -61,6 +61,7 @@ import PullRequestsPanel from "./sourceControl/PullRequestsPanel";
 import IssuesPanel from "./sourceControl/IssuesPanel";
 import DevinProjectConfigCard from "./DevinProjectConfigCard";
 import AgentSkillsPanel from "./AgentSkillsPanel";
+import TaskQueueBoard from "./TaskQueueBoard";
 
 function parseMcpServerIds(raw?: string | null): string[] {
   if (!raw) return [];
@@ -115,7 +116,7 @@ interface ProjectDetailProps {
   isCreatingSession?: boolean;
 }
 
-type ProjectTab = "sessions" | "pull_requests" | "issues" | "instructions" | "config";
+type ProjectTab = "sessions" | "tasks" | "pull_requests" | "issues" | "instructions" | "config";
 
 function getQuickStartPrompts(project: {
   name: string;
@@ -831,6 +832,10 @@ export default function ProjectDetail({
               label: `Sessions (${topLevelSessions.length})`,
             },
             {
+              id: "tasks" as const,
+              label: "Task Queue",
+            },
+            {
               id: "pull_requests" as const,
               label: "Pull Requests",
             },
@@ -1173,12 +1178,23 @@ export default function ProjectDetail({
           />
         )}
 
+        {/* Tab: Unattended Task Queue */}
+        {activeTab === "tasks" && (
+          <TaskQueueBoard
+            project={project}
+            sourceControl={sourceControl}
+            onOpenSession={onSessionSelected}
+            onOpenPullRequestTab={onOpenPullRequestTab}
+          />
+        )}
+
         {/* Tab: Issues / Work Items */}
         {activeTab === "issues" && (
           <IssuesPanel
             projectId={project.id}
             binding={sourceControl}
             onSessionCreated={(sid) => onSessionSelected(sid)}
+            onTaskQueued={() => setActiveTab("tasks")}
           />
         )}
 

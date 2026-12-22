@@ -348,12 +348,22 @@ async fn main() {
         Some(local_admin_token),
     );
     updater::spawn_auto_update_task(
-        db,
-        acp_manager,
+        db.clone(),
+        acp_manager.clone(),
         state.event_sink.clone(),
         state.restart_tx.clone(),
         static_dir.clone(),
         cli_auto_update,
+    );
+    helix_core::automations::spawn_automation_scheduler(
+        db.clone(),
+        acp_manager.clone(),
+        Some(state.event_sink.clone()),
+    );
+    helix_core::task_queue::spawn_task_queue_runner(
+        db,
+        acp_manager,
+        Some(state.event_sink.clone()),
     );
 
     let pairing = state.auth.generate_pairing_code().await;

@@ -245,6 +245,16 @@ pub fn run() {
                     commands::build_shared_event_sink(handle.clone(), event_hub.clone());
                 handle.manage(event_hub.clone());
                 handle.manage(shared_event_sink.clone());
+                helix_core::automations::spawn_automation_scheduler(
+                    pool.clone(),
+                    acp_manager.clone(),
+                    Some(shared_event_sink.clone()),
+                );
+                helix_core::task_queue::spawn_task_queue_runner(
+                    pool.clone(),
+                    acp_manager.clone(),
+                    Some(shared_event_sink.clone()),
+                );
 
                 let embedded_server = remote_server::EmbeddedServerManager::default();
                 let cfg = remote_server::load_config(&pool).await;
@@ -632,6 +642,29 @@ pub fn run() {
             commands::list_remote_delegations,
             commands::get_provider_quotas,
             commands::get_agent_provider_quota,
+            commands::list_automations,
+            commands::get_automation,
+            commands::create_automation,
+            commands::update_automation,
+            commands::toggle_automation_enabled,
+            commands::delete_automation,
+            commands::list_automation_runs,
+            commands::trigger_automation_now,
+            commands::preview_cron_schedule,
+            commands::get_project_task_queue_config,
+            commands::update_project_task_queue_config,
+            commands::list_queued_tasks,
+            commands::get_queued_task,
+            commands::create_queued_task,
+            commands::create_queued_task_from_issue,
+            commands::update_queued_task,
+            commands::delete_queued_task,
+            commands::retry_queued_task,
+            commands::cancel_queued_task,
+            commands::get_queued_task_diff,
+            commands::approve_queued_task,
+            commands::link_queued_task_pr,
+            commands::process_task_queue_now,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

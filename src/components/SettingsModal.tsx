@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   Brain,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   Download,
@@ -108,6 +109,7 @@ import VoiceSettingsPanel from "./VoiceSettingsPanel";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
+import AutomationsPanel from "./AutomationsPanel";
 
 const DEFAULT_HINDSIGHT_TIMEOUTS: HindsightTimeouts = {
   requestSecs: 15,
@@ -139,6 +141,7 @@ function normalizeMemoryConfigState(cfg?: Partial<MemoryConfig> | null): MemoryC
 export type SettingsTab =
   | "chat"
   | "macros"
+  | "automations"
   | "skills"
   | "voice"
   | "agents"
@@ -166,6 +169,7 @@ interface SettingsModalProps {
   onSaveCustomTheme?: (theme: CustomTheme) => void;
   onDeleteCustomTheme?: (id: CustomThemeId) => void;
   onOpenMemoryExplorer?: () => void;
+  onOpenSession?: (sessionId: string) => void;
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
@@ -255,6 +259,7 @@ export default function SettingsModal({
   onSaveCustomTheme,
   onDeleteCustomTheme,
   onOpenMemoryExplorer,
+  onOpenSession,
   availableUpdate = null,
   isInstallingUpdate = false,
   updateProgress = null,
@@ -629,6 +634,7 @@ export default function SettingsModal({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "macros", label: "Macros", icon: Zap },
+    { id: "automations", label: "Automations", icon: CalendarClock },
     { id: "skills", label: "Skills", icon: Sparkles },
     ...(isDesktopApp ? [{ id: "voice" as const, label: "Voice", icon: Mic }] : []),
     { id: "agents", label: "ACP Agents", icon: Bot },
@@ -710,6 +716,14 @@ export default function SettingsModal({
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "storage" && <StorageSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
+            {activeTab === "automations" && (
+              <AutomationsPanel
+                onOpenSession={(sid) => {
+                  onClose();
+                  onOpenSession?.(sid);
+                }}
+              />
+            )}
             {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
             {activeTab === "voice" && isDesktopApp && <VoiceSettingsPanel />}
             {activeTab === "chat" && (

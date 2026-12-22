@@ -1,0 +1,278 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import TaskQueueBoard from "./TaskQueueBoard";
+import * as api from "../api";
+import type { Project, ProjectTaskQueueConfig, QueuedTask, TaskDiffDetail } from "../types";
+
+vi.mock("../backend", () => ({
+  backendListen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("../api", () => ({
+  listQueuedTasks: vi.fn(),
+  getProjectTaskQueueConfig: vi.fn(),
+  updateProjectTaskQueueConfig: vi.fn(),
+  listAgentConnections: vi.fn(),
+  listTeamPresets: vi.fn(),
+  listWorkerNodes: vi.fn(),
+  createQueuedTask: vi.fn(),
+  updateQueuedTask: vi.fn(),
+  deleteQueuedTask: vi.fn(),
+  retryQueuedTask: vi.fn(),
+  cancelQueuedTask: vi.fn(),
+  getQueuedTaskDiff: vi.fn(),
+  approveQueuedTask: vi.fn(),
+  linkQueuedTaskPr: vi.fn(),
+  processTaskQueueNow: vi.fn(),
+}));
+
+const SAMPLE_PROJECT: Project = {
+  id: "proj-1",
+  name: "Helix",
+  description: "Main repo",
+  instructions: "",
+  working_dir: "C:/dev/helix",
+  default_agent_connection_id: "agent-1",
+  default_config_options: "{}",
+  permission_policy: "ask",
+  created_at: "2026-12-20T00:00:00Z",
+  updated_at: "2026-12-20T00:00:00Z",
+};
+
+const SAMPLE_CONFIG: ProjectTaskQueueConfig = {
+  projectId: "proj-1",
+  maxConcurrency: 2,
+  autoStart: true,
+  defaultAgentConnectionId: null,
+  defaultTeamPresetId: null,
+  defaultTargetNodeId: null,
+  defaultUseWorktree: true,
+  updatedAt: "2026-12-22T00:00:00Z",
+};
+
+const TASKS: QueuedTask[] = [
+  {
+    id: "t-queued",
+    projectId: "proj-1",
+    title: "Add health check",
+    description: "Implement /healthz",
+    prompt: "Add /healthz endpoint",
+    status: "queued",
+    priority: 1,
+    position: 0,
+    executionMode: "prompt",
+    agentConnectionId: "agent-1",
+    configOptionsJson: "{}",
+    teamPresetId: null,
+    targetNodeId: null,
+    useWorktree: true,
+    worktreePath: null,
+    worktreeBranch: null,
+    sessionId: null,
+    teamworkRunId: null,
+    remoteTaskId: null,
+    sourceProvider: "github",
+    sourceIssueKey: "#10",
+    sourceIssueUrl: "https://github.com/org/repo/issues/10",
+    sourceIssueTitle: "Add health check",
+    claimedBy: null,
+    claimedAt: null,
+    attemptCount: 0,
+    maxRetries: 1,
+    resultSummary: null,
+    error: null,
+    diffSummaryJson: null,
+    prUrl: null,
+    startedAt: null,
+    completedAt: null,
+    createdAt: "2026-12-22T00:00:00Z",
+    updatedAt: "2026-12-22T00:00:00Z",
+  },
+  {
+    id: "t-review",
+    projectId: "proj-1",
+    title: "Refactor auth middleware",
+    description: "Clean up token verification",
+    prompt: "Refactor auth",
+    status: "needs_review",
+    priority: 2,
+    position: 1,
+    executionMode: "prompt",
+    agentConnectionId: "agent-1",
+    configOptionsJson: "{}",
+    teamPresetId: null,
+    targetNodeId: null,
+    useWorktree: true,
+    worktreePath: "C:/dev/helix/.helix-worktrees/helix-task-t-review",
+    worktreeBranch: "helix/task-t-review-refactor-auth",
+    sessionId: "sess-review",
+    teamworkRunId: null,
+    remoteTaskId: null,
+    sourceProvider: null,
+    sourceIssueKey: null,
+    sourceIssueUrl: null,
+    sourceIssueTitle: null,
+    claimedBy: null,
+    claimedAt: null,
+    attemptCount: 1,
+    maxRetries: 1,
+    resultSummary: "Refactored middleware and added unit tests.",
+    error: null,
+    diffSummaryJson: JSON.stringify({
+      filesChanged: 1,
+      insertions: 14,
+      deletions: 3,
+      branch: "helix/task-t-review-refactor-auth",
+    }),
+    prUrl: null,
+    startedAt: "2026-12-22T00:05:00Z",
+    completedAt: "2026-12-22T00:09:00Z",
+    createdAt: "2026-12-22T00:00:00Z",
+    updatedAt: "2026-12-22T00:09:00Z",
+  },
+  {
+    id: "t-failed",
+    projectId: "proj-1",
+    title: "Fix flaky integration test",
+    description: "",
+    prompt: "Fix test",
+    status: "failed",
+    priority: 0,
+    position: 2,
+    executionMode: "prompt",
+    agentConnectionId: null,
+    configOptionsJson: "{}",
+    teamPresetId: null,
+    targetNodeId: null,
+    useWorktree: true,
+    worktreePath: null,
+    worktreeBranch: null,
+    sessionId: null,
+    teamworkRunId: null,
+    remoteTaskId: null,
+    sourceProvider: null,
+    sourceIssueKey: null,
+    sourceIssueUrl: null,
+    sourceIssueTitle: null,
+    claimedBy: null,
+    claimedAt: null,
+    attemptCount: 2,
+    maxRetries: 1,
+    resultSummary: null,
+    error: "Agent timed out",
+    diffSummaryJson: null,
+    prUrl: null,
+    startedAt: "2026-12-22T00:01:00Z",
+    completedAt: "2026-12-22T00:04:00Z",
+    createdAt: "2026-12-22T00:00:00Z",
+    updatedAt: "2026-12-22T00:04:00Z",
+  },
+];
+
+const SAMPLE_DIFF: TaskDiffDetail = {
+  taskId: "t-review",
+  branch: "helix/task-t-review-refactor-auth",
+  worktreePath: "C:/dev/helix/.helix-worktrees/helix-task-t-review",
+  summary: {
+    filesChanged: 1,
+    insertions: 14,
+    deletions: 3,
+    branch: "helix/task-t-review-refactor-auth",
+    worktreePath: "C:/dev/helix/.helix-worktrees/helix-task-t-review",
+  },
+  files: [
+    {
+      path: "src/auth.rs",
+      status: "modified",
+      insertions: 14,
+      deletions: 3,
+      patch: "@@ -1,3 +1,5 @@\n+pub fn verify_token() -> bool { true }",
+    },
+  ],
+};
+
+describe("TaskQueueBoard", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.listQueuedTasks).mockResolvedValue(TASKS);
+    vi.mocked(api.getProjectTaskQueueConfig).mockResolvedValue(SAMPLE_CONFIG);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "agent-1",
+        name: "Claude Code",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-12-20T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamPresets).mockResolvedValue([]);
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([]);
+    vi.mocked(api.createQueuedTask).mockResolvedValue(TASKS[0]);
+    vi.mocked(api.cancelQueuedTask).mockResolvedValue({ ...TASKS[0], status: "cancelled" });
+    vi.mocked(api.retryQueuedTask).mockResolvedValue({ ...TASKS[2], status: "queued" });
+    vi.mocked(api.getQueuedTaskDiff).mockResolvedValue(SAMPLE_DIFF);
+    vi.mocked(api.approveQueuedTask).mockResolvedValue({ ...TASKS[1], status: "done" });
+  });
+
+  it("renders tasks across board columns and handles cancel, retry, diff review, and approval", async () => {
+    render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
+
+    expect(await screen.findByText("Add health check")).toBeInTheDocument();
+    expect(screen.getByText("Refactor auth middleware")).toBeInTheDocument();
+    expect(screen.getByText("Fix flaky integration test")).toBeInTheDocument();
+    expect(screen.getByText("#10")).toBeInTheDocument();
+
+    // Cancel queued task
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    await waitFor(() => {
+      expect(api.cancelQueuedTask).toHaveBeenCalledWith("t-queued");
+    });
+
+    // Retry failed task
+    fireEvent.click(screen.getByRole("button", { name: /^Retry$/i }));
+    await waitFor(() => {
+      expect(api.retryQueuedTask).toHaveBeenCalledWith("t-failed");
+    });
+
+    // Open Diff Review modal and approve with branch merge
+    fireEvent.click(screen.getByRole("button", { name: /Review Diff/i }));
+    expect(await screen.findByText(/Review Changes — Refactor auth middleware/i)).toBeInTheDocument();
+    expect(await screen.findByText("src/auth.rs")).toBeInTheDocument();
+    expect(screen.getByText(/\+pub fn verify_token/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Merge Branch & Done/i }));
+    await waitFor(() => {
+      expect(api.approveQueuedTask).toHaveBeenCalledWith("t-review", true);
+    });
+  });
+
+  it("opens portaled Add Task modal with zero native selects and queues a new task", async () => {
+    render(<TaskQueueBoard project={SAMPLE_PROJECT} sourceControl={null} />);
+    await screen.findByText("Add health check");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Task/i }));
+    expect(await screen.findByText("Queue New Unattended Task")).toBeInTheDocument();
+    expect(document.querySelectorAll("select").length).toBe(0);
+
+    fireEvent.change(screen.getByPlaceholderText(/Add pagination to audit log/i), {
+      target: { value: "Implement CSV export" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Describe the implementation/i), {
+      target: { value: "Export report table as CSV with tests" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Queue Task/i }));
+    await waitFor(() => {
+      expect(api.createQueuedTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: "proj-1",
+          title: "Implement CSV export",
+          prompt: "Export report table as CSV with tests",
+          useWorktree: true,
+        }),
+      );
+    });
+  });
+});

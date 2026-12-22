@@ -703,6 +703,9 @@ export function BranchCombobox({
 interface CreatePullRequestModalProps {
   projects: Array<{ id: string; name: string; defaultBranch?: string }>;
   initialProjectId?: string;
+  initialHead?: string;
+  initialTitle?: string;
+  initialBody?: string;
   onClose: () => void;
   onCreated: (projectId: string, pr: PullRequestSummary) => void;
 }
@@ -710,15 +713,18 @@ interface CreatePullRequestModalProps {
 export function CreatePullRequestModal({
   projects,
   initialProjectId,
+  initialHead,
+  initialTitle,
+  initialBody,
   onClose,
   onCreated,
 }: CreatePullRequestModalProps) {
   const [projectId, setProjectId] = useState(
     initialProjectId || projects[0]?.id || "",
   );
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [head, setHead] = useState("");
+  const [title, setTitle] = useState(initialTitle || "");
+  const [body, setBody] = useState(initialBody || "");
+  const [head, setHead] = useState(initialHead || "");
   const [base, setBase] = useState(
     projects.find((p) => p.id === (initialProjectId || projects[0]?.id))
       ?.defaultBranch || "main",

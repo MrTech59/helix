@@ -19,14 +19,20 @@ import type {
   AppControlConfig,
   AuthProbeResult,
   AutoRetentionConfig,
+  Automation,
+  AutomationRun,
   AvailableCommand,
   BrowserConfig,
   BrowserState,
   BulkAgentSpec,
   ChatMacro,
   ContextTransferMode,
+  CreateAutomationInput,
   CreateIssueInput,
   CreatePullRequestInput,
+  CreateQueuedTaskFromIssueInput,
+  CreateQueuedTaskInput,
+  CronPreviewResult,
   CrossProjectPullRequestFilter,
   CrossProjectPullRequestPage,
   DetectedAcpAgent,
@@ -83,6 +89,12 @@ import type {
   ProjectGitBranches,
   ProjectNodeMapping,
   ProjectSourceControl,
+  ProjectTaskQueueConfig,
+  QueuedTask,
+  TaskDiffDetail,
+  UpdateAutomationInput,
+  UpdateProjectTaskQueueConfigInput,
+  UpdateQueuedTaskInput,
   AttachmentCleanupStats,
   AttachmentDataResponse,
   AttachmentStorageStats,
@@ -2091,3 +2103,100 @@ export const getAgentProviderQuota = (
     agentConnectionId,
     forceRefresh,
   });
+
+// Scheduled / Cron Automations
+export const listAutomations = (projectId?: string | null): Promise<Automation[]> =>
+  invoke("list_automations", { projectId: projectId ?? null });
+
+export const getAutomation = (id: string): Promise<Automation> =>
+  invoke("get_automation", { id });
+
+export const createAutomation = (input: CreateAutomationInput): Promise<Automation> =>
+  invoke("create_automation", { input });
+
+export const updateAutomation = (
+  id: string,
+  input: UpdateAutomationInput,
+): Promise<Automation> => invoke("update_automation", { id, input });
+
+export const toggleAutomationEnabled = (
+  id: string,
+  enabled: boolean,
+): Promise<Automation> => invoke("toggle_automation_enabled", { id, enabled });
+
+export const deleteAutomation = (id: string): Promise<void> =>
+  invoke("delete_automation", { id });
+
+export const listAutomationRuns = (
+  automationId: string,
+  limit = 50,
+): Promise<AutomationRun[]> =>
+  invoke("list_automation_runs", { automationId, limit });
+
+export const triggerAutomationNow = (automationId: string): Promise<AutomationRun> =>
+  invoke("trigger_automation_now", { automationId });
+
+export const previewCronSchedule = (
+  cronExpression: string,
+  timezone = "UTC",
+  count = 5,
+): Promise<CronPreviewResult> =>
+  invoke("preview_cron_schedule", { cronExpression, timezone, count });
+
+// Project-Level Unattended Task Queue
+export const getProjectTaskQueueConfig = (
+  projectId: string,
+): Promise<ProjectTaskQueueConfig> =>
+  invoke("get_project_task_queue_config", { projectId });
+
+export const updateProjectTaskQueueConfig = (
+  projectId: string,
+  input: UpdateProjectTaskQueueConfigInput,
+): Promise<ProjectTaskQueueConfig> =>
+  invoke("update_project_task_queue_config", { projectId, input });
+
+export const listQueuedTasks = (projectId: string): Promise<QueuedTask[]> =>
+  invoke("list_queued_tasks", { projectId });
+
+export const getQueuedTask = (id: string): Promise<QueuedTask> =>
+  invoke("get_queued_task", { id });
+
+export const createQueuedTask = (input: CreateQueuedTaskInput): Promise<QueuedTask> =>
+  invoke("create_queued_task", { input });
+
+export const createQueuedTaskFromIssue = (
+  input: CreateQueuedTaskFromIssueInput,
+): Promise<QueuedTask> => invoke("create_queued_task_from_issue", { input });
+
+export const updateQueuedTask = (
+  id: string,
+  input: UpdateQueuedTaskInput,
+): Promise<QueuedTask> => invoke("update_queued_task", { id, input });
+
+export const deleteQueuedTask = (id: string): Promise<void> =>
+  invoke("delete_queued_task", { id });
+
+export const retryQueuedTask = (id: string): Promise<QueuedTask> =>
+  invoke("retry_queued_task", { id });
+
+export const cancelQueuedTask = (id: string): Promise<QueuedTask> =>
+  invoke("cancel_queued_task", { id });
+
+export const getQueuedTaskDiff = (id: string): Promise<TaskDiffDetail> =>
+  invoke("get_queued_task_diff", { id });
+
+export const approveQueuedTask = (
+  id: string,
+  mergeWorktree = false,
+): Promise<QueuedTask> => invoke("approve_queued_task", { id, mergeWorktree });
+
+export const linkQueuedTaskPr = (
+  id: string,
+  prUrl: string,
+  markDone = false,
+): Promise<QueuedTask> => invoke("link_queued_task_pr", { id, prUrl, markDone });
+
+export const processTaskQueueNow = (
+  projectId?: string | null,
+): Promise<QueuedTask[]> =>
+  invoke("process_task_queue_now", { projectId: projectId ?? null });

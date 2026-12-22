@@ -2454,6 +2454,188 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                     .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        // Scheduled / Cron Automations
+        "list_automations" => {
+            let res = helix_core::automations::list_automations(db, opt_str_arg(args, "projectId"))
+                .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_automation" => {
+            let res = helix_core::automations::get_automation(db, &str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_automation" => {
+            let input: helix_core::automations::CreateAutomationInput = json_arg(args, "input")?;
+            let res = helix_core::automations::create_automation(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_automation" => {
+            let id = str_arg(args, "id")?;
+            let input: helix_core::automations::UpdateAutomationInput = json_arg(args, "input")?;
+            let res = helix_core::automations::update_automation(db, &id, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "toggle_automation_enabled" => {
+            let id = str_arg(args, "id")?;
+            let enabled = opt_bool_arg(args, "enabled")?
+                .ok_or_else(|| "missing required boolean key enabled".to_string())?;
+            let res = helix_core::automations::toggle_automation_enabled(db, &id, enabled).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_automation" => {
+            helix_core::automations::delete_automation(db, &str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "list_automation_runs" => {
+            let automation_id = str_arg(args, "automationId")?;
+            let limit = opt_usize_arg(args, "limit")?.map(|n| n as i64);
+            let res = helix_core::automations::list_automation_runs(db, &automation_id, limit).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "trigger_automation_now" => {
+            let automation_id = str_arg(args, "automationId")?;
+            let res = helix_core::automations::trigger_automation_now(
+                db.clone(),
+                state.acp_manager.clone(),
+                Some(state.event_sink.clone()),
+                &automation_id,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "preview_cron_schedule" => {
+            let cron_expression = str_arg(args, "cronExpression")?;
+            let timezone = opt_str_arg(args, "timezone").unwrap_or_else(|| "UTC".to_string());
+            let count = opt_usize_arg(args, "count")?.unwrap_or(5);
+            let res = helix_core::automations::preview_cron_schedule(
+                &cron_expression,
+                &timezone,
+                count,
+            );
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        // Project-Level Unattended Task Queue
+        "get_project_task_queue_config" => {
+            let project_id = str_arg(args, "projectId")?;
+            let res = helix_core::task_queue::get_project_task_queue_config(db, &project_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_task_queue_config" => {
+            let project_id = str_arg(args, "projectId")?;
+            let input: helix_core::task_queue::UpdateProjectTaskQueueConfigInput =
+                json_arg(args, "input")?;
+            let res =
+                helix_core::task_queue::update_project_task_queue_config(db, &project_id, input)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_queued_tasks" => {
+            let project_id = str_arg(args, "projectId")?;
+            let res = helix_core::task_queue::list_queued_tasks(db, &project_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_queued_task" => {
+            let res = helix_core::task_queue::get_queued_task(db, &str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_queued_task" => {
+            let input: helix_core::task_queue::CreateQueuedTaskInput = json_arg(args, "input")?;
+            let res = helix_core::task_queue::create_queued_task(
+                db,
+                Some(&state.event_sink),
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_queued_task_from_issue" => {
+            let input: helix_core::task_queue::CreateQueuedTaskFromIssueInput =
+                json_arg(args, "input")?;
+            let res = helix_core::task_queue::create_queued_task_from_issue(
+                db,
+                acp,
+                Some(&state.event_sink),
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_queued_task" => {
+            let id = str_arg(args, "id")?;
+            let input: helix_core::task_queue::UpdateQueuedTaskInput = json_arg(args, "input")?;
+            let res = helix_core::task_queue::update_queued_task(
+                db,
+                Some(&state.event_sink),
+                &id,
+                input,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_queued_task" => {
+            helix_core::task_queue::delete_queued_task(db, &str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "retry_queued_task" => {
+            let res = helix_core::task_queue::retry_queued_task(
+                db,
+                Some(&state.event_sink),
+                &str_arg(args, "id")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cancel_queued_task" => {
+            let res = helix_core::task_queue::cancel_queued_task(
+                db,
+                Some(&state.event_sink),
+                &str_arg(args, "id")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_queued_task_diff" => {
+            let res = helix_core::task_queue::get_queued_task_diff(db, &str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "approve_queued_task" => {
+            let id = str_arg(args, "id")?;
+            let merge_worktree = opt_bool_arg(args, "mergeWorktree")?.unwrap_or(false);
+            let res = helix_core::task_queue::approve_queued_task(
+                db,
+                Some(&state.event_sink),
+                &id,
+                merge_worktree,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "link_queued_task_pr" => {
+            let id = str_arg(args, "id")?;
+            let pr_url = str_arg(args, "prUrl")?;
+            let mark_done = opt_bool_arg(args, "markDone")?.unwrap_or(false);
+            let res = helix_core::task_queue::link_queued_task_pr(
+                db,
+                Some(&state.event_sink),
+                &id,
+                &pr_url,
+                mark_done,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "process_task_queue_now" => {
+            let project_id = opt_str_arg(args, "projectId");
+            let res = helix_core::task_queue::process_task_queue_tick(
+                db.clone(),
+                state.acp_manager.clone(),
+                Some(state.event_sink.clone()),
+                project_id,
+                true,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "respond_app_control" => {
             let result = args
                 .get("result")

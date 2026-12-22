@@ -1929,3 +1929,233 @@ export interface AutoRetentionConfig {
   retentionDays: number;
   lastRunAt?: string | null;
 }
+
+// Scheduled / Cron Automations
+export type AutomationExecutionMode = "prompt" | "teamwork";
+export type AutomationRunTrigger = "schedule" | "manual";
+export type AutomationRunStatus = "running" | "completed" | "failed" | "cancelled";
+
+export interface Automation {
+  id: string;
+  name: string;
+  description: string;
+  projectId?: string | null;
+  workingDir?: string | null;
+  executionMode: AutomationExecutionMode | string;
+  agentConnectionId?: string | null;
+  configOptionsJson: string;
+  teamPresetId?: string | null;
+  promptTemplate: string;
+  cronExpression: string;
+  timezone: string;
+  enabled: boolean;
+  targetNodeId?: string | null;
+  useWorktree: boolean;
+  permissionPolicy: string;
+  notifyOnCompletion: boolean;
+  notifyOnFailure: boolean;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  lastStatus?: AutomationRunStatus | string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  automationId: string;
+  trigger: AutomationRunTrigger | string;
+  status: AutomationRunStatus | string;
+  sessionId?: string | null;
+  teamworkRunId?: string | null;
+  remoteTaskId?: string | null;
+  resolvedPrompt: string;
+  outputSummary?: string | null;
+  error?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  createdAt: string;
+}
+
+export interface CronPreviewResult {
+  valid: boolean;
+  description: string;
+  nextRuns: string[];
+  error?: string | null;
+}
+
+export interface CreateAutomationInput {
+  name: string;
+  description?: string;
+  projectId?: string | null;
+  workingDir?: string | null;
+  executionMode?: AutomationExecutionMode;
+  agentConnectionId?: string | null;
+  configOptionsJson?: string;
+  teamPresetId?: string | null;
+  promptTemplate: string;
+  cronExpression: string;
+  timezone?: string;
+  enabled?: boolean;
+  targetNodeId?: string | null;
+  useWorktree?: boolean;
+  permissionPolicy?: string;
+  notifyOnCompletion?: boolean;
+  notifyOnFailure?: boolean;
+}
+
+export interface UpdateAutomationInput {
+  name?: string;
+  description?: string;
+  projectId?: string | null;
+  workingDir?: string | null;
+  executionMode?: AutomationExecutionMode;
+  agentConnectionId?: string | null;
+  configOptionsJson?: string;
+  teamPresetId?: string | null;
+  promptTemplate?: string;
+  cronExpression?: string;
+  timezone?: string;
+  enabled?: boolean;
+  targetNodeId?: string | null;
+  useWorktree?: boolean;
+  permissionPolicy?: string;
+  notifyOnCompletion?: boolean;
+  notifyOnFailure?: boolean;
+}
+
+// Project-Level Unattended Task Queue
+export type QueuedTaskStatus =
+  | "queued"
+  | "running"
+  | "needs_review"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+export interface ProjectTaskQueueConfig {
+  projectId: string;
+  maxConcurrency: number;
+  autoStart: boolean;
+  defaultAgentConnectionId?: string | null;
+  defaultTeamPresetId?: string | null;
+  defaultTargetNodeId?: string | null;
+  defaultUseWorktree: boolean;
+  updatedAt: string;
+}
+
+export interface UpdateProjectTaskQueueConfigInput {
+  maxConcurrency?: number;
+  autoStart?: boolean;
+  defaultAgentConnectionId?: string | null;
+  defaultTeamPresetId?: string | null;
+  defaultTargetNodeId?: string | null;
+  defaultUseWorktree?: boolean;
+}
+
+export interface QueuedTask {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  prompt: string;
+  status: QueuedTaskStatus | string;
+  priority: number;
+  position: number;
+  executionMode: AutomationExecutionMode | string;
+  agentConnectionId?: string | null;
+  configOptionsJson: string;
+  teamPresetId?: string | null;
+  targetNodeId?: string | null;
+  useWorktree: boolean;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  sessionId?: string | null;
+  teamworkRunId?: string | null;
+  remoteTaskId?: string | null;
+  sourceProvider?: string | null;
+  sourceIssueKey?: string | null;
+  sourceIssueUrl?: string | null;
+  sourceIssueTitle?: string | null;
+  claimedBy?: string | null;
+  claimedAt?: string | null;
+  attemptCount: number;
+  maxRetries: number;
+  resultSummary?: string | null;
+  error?: string | null;
+  diffSummaryJson?: string | null;
+  prUrl?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateQueuedTaskInput {
+  projectId: string;
+  title: string;
+  description?: string;
+  prompt: string;
+  priority?: number;
+  executionMode?: AutomationExecutionMode;
+  agentConnectionId?: string | null;
+  configOptionsJson?: string;
+  teamPresetId?: string | null;
+  targetNodeId?: string | null;
+  useWorktree?: boolean;
+  maxRetries?: number;
+  sourceProvider?: string | null;
+  sourceIssueKey?: string | null;
+  sourceIssueUrl?: string | null;
+  sourceIssueTitle?: string | null;
+}
+
+export interface UpdateQueuedTaskInput {
+  title?: string;
+  description?: string;
+  prompt?: string;
+  priority?: number;
+  executionMode?: AutomationExecutionMode;
+  agentConnectionId?: string | null;
+  configOptionsJson?: string;
+  teamPresetId?: string | null;
+  targetNodeId?: string | null;
+  useWorktree?: boolean;
+  maxRetries?: number;
+}
+
+export interface CreateQueuedTaskFromIssueInput {
+  projectId: string;
+  issueKey: string;
+  executionMode?: AutomationExecutionMode;
+  agentConnectionId?: string | null;
+  teamPresetId?: string | null;
+  targetNodeId?: string | null;
+  useWorktree?: boolean;
+  priority?: number;
+  extraInstructions?: string | null;
+}
+
+export interface TaskDiffSummary {
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  branch?: string | null;
+  worktreePath?: string | null;
+}
+
+export interface TaskDiffFile {
+  path: string;
+  status: string;
+  insertions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface TaskDiffDetail {
+  taskId: string;
+  branch?: string | null;
+  worktreePath?: string | null;
+  summary: TaskDiffSummary;
+  files: TaskDiffFile[];
+}

@@ -813,6 +813,43 @@ function App() {
   );
 
   useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    backendListen<{
+      automationId?: string;
+      automationName?: string;
+      runId?: string;
+      status?: string;
+      sessionId?: string | null;
+      title?: string;
+      body?: string;
+    }>("automation-notification", (event) => {
+      const payload = event.payload;
+      if (!payload) return;
+      const curSettings = settingsRef.current;
+      if (!curSettings.desktopNotificationsEnabled) return;
+      showSessionNotification({
+        title: payload.title || "Automation update",
+        body: payload.body || payload.automationName || "",
+        tag: `helix-automation-${payload.runId || payload.automationId || "run"}`,
+        onClick: () => {
+          if (payload.sessionId) {
+            void getSession(payload.sessionId)
+              .then((s) => openSessionRef.current(s, "focus"))
+              .catch(() => {});
+          }
+        },
+      });
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
     if (needsWebPairing || !hasRestoredWorkspaceRef.current) return;
     if (!settings.rememberOpenSessions) {
       clearPersistedWorkspace(activeBackendId);
@@ -4029,6 +4066,12 @@ function App() {
           onOpenMemoryExplorer={() => {
             setShowSettings(false);
             setShowMemory(true);
+          }}
+          onOpenSession={(sessionId) => {
+            setShowSettings(false);
+            void getSession(sessionId)
+              .then((s) => openSession(s, "focus"))
+              .catch(() => {});
           }}
           availableUpdate={availableUpdate}
           isInstallingUpdate={isInstallingUpdate}
