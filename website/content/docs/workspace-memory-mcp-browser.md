@@ -9,9 +9,11 @@ Helix gives you fine-grained control over project context, cross-session memory,
 Each **Project** in Helix includes:
 - **Working Directory (`working_dir`)**: Passed as `cwd` to ACP `session/new` and `StdioTransport::spawn`.
 - **Instructions & Skills**: Persistent project instructions and reusable skills injected into sessions.
-- **Git Worktrees**: Create per-session git worktrees so parallel sessions or Teamwork tasks can edit files without stepping on each other.
-- **Changes Panel**: Review modified files, inspect diffs, and commit changes directly from Helix.
-- **Source Control (GitHub & Azure DevOps)**: Browse and create Pull Requests and Issues/Work Items directly inside Helix (`Settings → Source Control`), link them to sessions with `/link` and `/pr`, and expose the built-in `helix-source-control` MCP server to agents.
+- **Git Worktrees & Default Worktree Settings**: Create per-session git worktrees so parallel sessions, [Task Queue](automations-and-task-queue) runs, or Teamwork tasks can edit files without stepping on each other.
+  - Set a global default under **Settings → Chat → Use Git worktree by default for new chats** (off by default).
+  - Override per project under **Project → Configuration → Default Git Worktree for New Chats** (`Use global default`, `Always use Git worktree`, or `Never use Git worktree`). You can still toggle worktree mode per chat in the session composer.
+- **Changes Panel & AI Commit / PR Generation**: Review modified files, inspect diffs, and commit changes directly from Helix. Click **Generate** in the **Changes** panel to draft a commit message from your current diff, or click **Generate PR Title & Description** in the **Create Pull Request** modal to draft PR copy from your branch changes.
+- **Source Control (GitHub, Azure DevOps & GitLab)**: Configure **GitHub**, **Azure DevOps**, **GitLab (`gitlab.com`)**, or self-hosted GitLab instances (**Add Custom Host**, `/api/v4`) under **Settings → Source Control**. GitLab support includes nested group remotes, Merge Requests (diffs, discussion threads, approvals, and merges), Issues, and `GITLAB_TOKEN` / `GL_TOKEN` or `glab` CLI authentication. Link issues and pull/merge requests to sessions with `/link` and `/pr`, queue issues straight into [Project → Task Queue](automations-and-task-queue), and expose the built-in `helix-source-control` MCP server to agents with full GitHub, Azure DevOps, and GitLab parity.
 - **Workspace File Viewer**: Browse and open repository files without leaving the app.
 
 ---
@@ -46,12 +48,22 @@ Manage **Model Context Protocol (MCP)** servers globally, per project, or per se
 - **Transports**: Supports both `stdio` and `http` MCP servers.
 - **Built-in Presets**:
   - **Custom MCP Server**
+  - **Remote OAuth MCP** (OAuth 2.1 HTTP MCP server)
   - **Filesystem (npx)** (`@modelcontextprotocol/server-filesystem`)
   - **GitHub (npx)** (`@modelcontextprotocol/server-github`)
   - **Playwright Browser (npx)** (`@playwright/mcp@latest`)
   - **Context7 Docs (npx)** (`@upstash/context7-mcp`)
   - **Sequential Thinking (npx)** (`@modelcontextprotocol/server-sequential-thinking`)
 - **Secrets Integration**: Bind environment variables to entries in **Settings → Secrets** so tokens are never stored in plaintext.
+
+### MCP OAuth 2.1 & Local Helix OAuth Proxy
+
+For OAuth-protected remote HTTP MCP servers, choose the **Remote OAuth MCP** preset (or switch any `http` MCP server's **Auth mode** to OAuth 2.1):
+
+- **Zero-Friction Discovery & PKCE**: Automatically discovers Protected Resource Metadata and Authorization Server Metadata, uses **PKCE (S256)**, and supports **Dynamic Client Registration**. Expand **Advanced OAuth** if you need to specify a manual Client ID, a Client Secret from **Settings → Secrets**, or custom Scopes.
+- **Connection Controls & Status Badges**: Click **Connect**, **Reconnect**, or **Disconnect** per server and monitor live status badges (`OAuth Connected`, `OAuth Expired`, `OAuth Not Connected`).
+- **Flexible Callbacks**: Supports automatic local loopback callbacks (including client-side loopback when the desktop app is connected to a remote `helix-server`), HTTPS server callbacks (`/api/mcp/oauth/callback`), and a **manual callback URL paste** fallback for headless or remote browser environments.
+- **Local Helix OAuth Proxy**: Helix runs a local OAuth proxy (`http://127.0.0.1:<port>/mcp/<server_id>`) and passes that proxied endpoint to ACP agents. Helix encrypts OAuth tokens at rest, injects live Bearer tokens, transparently refreshes expired tokens (including automatic retry on HTTP `401`), and never exposes raw OAuth access or refresh tokens to agents.
 
 ---
 
@@ -88,6 +100,7 @@ Configure project-level permission policies (`ask` or `allow_all`) and manage sa
 - **Encrypted Secrets Vault & Runtime Secret Access**: Under **Settings → Secrets**, store API keys and credentials encrypted at rest via `SecretStore`, with opt-in, permission-gated agent runtime secret access when needed.
 - **Database Storage & Auto-Retention**: Under **Settings → Storage**, inspect SQLite and attachment storage usage, run cleanup previews, and configure automatic retention limits.
 
-### Usage & Performance Statistics
+### Usage, Performance Statistics & Provider Quotas
 - **Per-Session Stats Bar**: Tracks turns, steps, tokens/sec (TPS), time-to-first-token (TTFT), token counts, cache hit %, and context window %.
 - **Global Usage Report**: View activity across `24h`, `7d`, `30d`, and `All` timeframes, broken down by agent, model, and top sessions.
+- **Provider Rate Limits & Quotas**: Inspect remaining rate-limit windows and reset countdowns for **Claude**, **Codex**, **Gemini**, and **Antigravity** directly from the chat composer quota badge or inside the **Usage & Statistics** modal. See [Headless CLI & Provider Quotas](helix-cli-and-quotas) for CLI queries and caching details.

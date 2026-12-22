@@ -82,11 +82,13 @@ Helix organizes sessions in two ways from the left sidebar:
    - **Default Agent & Config Options**: Default ACP agent connection, model, and permission policy.
 2. **Quick Chats**: Standalone sessions not tied to a project, great for one-off questions or quick experiments. Configure their default approval policy under **Settings → Chat → Quick Chats → Quick chat tool permissions**.
 
-### Sidebar Navigation & Filtering
+### Sidebar Navigation, Search, Tags & History Import
 - Toggle between **Grouped** and **Recent** views.
 - **Pin** important chats to keep them at the top.
 - Filter sessions by status: **All**, **Working**, or **Needs approval**.
-- Press `Ctrl+K` to open the **Command Palette** and jump to any project, session, or action.
+- **Full-Text Search (`Ctrl+K`)**: Open the **Command Palette** to jump to projects, sessions, and actions, or run debounced **SQLite FTS5 full-text search** (BM25-ranked) across session titles and message bodies. Clicking a highlighted **Message Matches** snippet jumps directly to and highlights the matching turn.
+- **Conversation Tags**: Create and assign color-coded tags from the sidebar tag manager or the per-session **Tags** popover. Sessions show tag chips (up to 3 visible plus an overflow count) and can be filtered by tag directly in the sidebar.
+- **Import Sessions (Claude Code, Codex & Gemini CLI)**: Open the sidebar **More** menu and click **Import Sessions** to discover, preview, search, and filter on-disk chat history from **Claude Code** (`~/.claude`), **Codex** (`~/.codex`), and **Gemini CLI** (`~/.gemini`). Import sessions in one click (with automatic FTS5 search indexing), auto-matching them to existing Helix projects by working directory, assigning a specific project, or importing as Quick Chats.
 
 ---
 
@@ -112,25 +114,39 @@ Type `/` in the composer to open the slash command picker:
 | `/btw <question>` | Open a **Side Question** (`Ctrl+E`) in a tiled pane with parent context |
 | `/browse <url>` | Open a URL in the **Integrated Browser** panel |
 | `/team [goal]` | Enable **Agent Teamwork** (Auto Team or custom roster) |
-| `/link` / `/pr` | Link GitHub or Azure DevOps issues and pull requests to the session |
+| `/link` / `/pr` | Link GitHub, Azure DevOps, or GitLab issues and pull/merge requests to the session |
 | `/rename [title]` | Rename the current session |
 | `/new` | Start a new session |
 | `/copy` | Copy the last assistant reply |
 
 Agent-advertised ACP commands also appear automatically in the `/` menu.
 
-### Quotes, Side Questions, Tiled Layouts & Pop-Out Windows
+### Quotes, Session Forking, Side Questions, Tiled Layouts & Pop-Out Windows
 - **Quote to Composer (`Ctrl+L`)**: Highlight any text in a reply to quote it into your next prompt.
+- **Fork from here (Session Forking)**: Click **Fork from here** on any assistant turn to branch the conversation into a new session without altering the original thread (inheriting conversation tags). Helix uses native ACP `session/fork` when advertised by the agent and automatically falls back to a local history copy otherwise.
 - **Side Question (`Ctrl+E` or `/btw`)**: Ask a quick follow-up in a separate session without interrupting the main thread.
 - **Tiled Layouts & Pop-Out Windows**: Switch between **Single**, **Split** (2 panes), and **Grid** (up to 4 panes) with draggable splitters, or pop any chat session out into its own native window and dock it back anytime.
+
+### Rich Markdown: Mermaid Diagrams & KaTeX Math
+- **Mermaid Diagrams**: Fenced `mermaid` code blocks render interactively as theme-synced SVGs that update automatically when you switch between dark, light, or custom themes. Each diagram header includes a **Source** / **Diagram** toggle, **Expand** (opening a zoomable modal supporting 25% to 300% zoom with `+`, `-`, `0`, and `Escape` keys), and **Copy**. While streaming, blocks safely fall back to raw source with a `Streaming...` badge (or a `Syntax error` badge if the diagram contains invalid syntax).
+- **KaTeX Math**: Inline (`$...$`) and block (`$$...$$`) LaTeX math expressions render with lazy-loaded KaTeX. Helix skips fenced and inline code blocks and preserves currency values (such as `$100` or `$100 to $200`) as well as Helix `$skill` tokens (such as `$git-commit` or `$plan`).
+
+### Interactive PTY Terminal & ACP Console
+- **Interactive Terminal Panel**: Open the right-hand **Terminal** tab (or toggle it from the header / mobile overflow menu) for a multi-tab `xterm.js` + `portable-pty` terminal scoped to the active session's `working_dir` or git worktree.
+  - Use the paired **Shell profile** dropdown (`Default shell` plus detected host shells) next to the `+` (**New terminal tab**) button to launch shells on demand.
+  - The toolbar displays the current working directory, **Exited (code)** status with a **Restart** button, **Copy selection** (`Ctrl+Shift+C`), **Paste clipboard** (`Ctrl+Shift+V`), **Clear terminal**, clickable web links, and live Helix theme synchronization.
+  - Includes a **Mobile PWA touch keybar** (`Ctrl` sticky modifier, `Esc`, `Tab`, `^C`, arrow keys, and `Enter`) that stays visible on mobile and can be toggled on desktop.
+- **ACP Console**: The agent protocol and tool log tab is named **ACP Console** so you can easily distinguish raw ACP tool output from your interactive PTY shell tabs.
 
 ---
 
 ## Keyboard Shortcuts, Themes & Desktop Features
 
 Open **Settings** (`Ctrl+,`) to customize:
-- **Appearance & Themes**: Switch between built-in themes (**Tron Grid** default, and more), build **Custom User Themes** with in-app **glassmorphism**, or describe a look in the **AI Theme Designer**.
-- **Chat**: Configure **Preferred shell**, **Quick chat tool permissions**, and **Start with Windows** (on Windows desktop).
+- **Appearance & Themes**: Switch between built-in themes (**Tron Grid** default, and more), build **Custom User Themes** in the Custom Theme Editor, or describe a look in the **AI Theme Designer** (with live preview without auto-saving).
+  - **Background Images**: Upload a custom wallpaper (`PNG`, `JPEG`, `WebP`, `GIF`, or `BMP`, up to **20 MB**) stored as a backend attachment asset so it syncs across desktop, web, and mobile. Toggle it on/off, **Replace**, or **Remove**, and adjust **Image opacity** (5% to 100%), **Image blur** (0 to 24px), **Fit** (`Cover`, `Contain`, `Stretch`), and **Position** (`Center`, `Top`, `Bottom`, `Left`, `Right`).
+  - **Glassmorphism**: Toggle frosted translucent panels over wallpapers or workspaces and tune **Panel opacity** (10% to 100%), **Modal & popover opacity** (30% to 100%), **Backdrop blur** (0 to 32px), **Border opacity** (5% to 100%), and **Ambient workspace glow** (0% to 100%).
+- **Chat**: Configure **Preferred shell**, **Use Git worktree by default for new chats**, **Quick chat tool permissions**, and **Start with Windows** (on Windows desktop).
 - **Storage**: Manage SQLite database size with preventive caps and **Auto-Retention** policies under **Settings → Storage**.
 - **Desktop Tray & Updates**: Closing the desktop window minimizes to the system tray (double-click or right-click **Open Helix** / **Quit**). Check for updates under **Settings → About**.
 
@@ -140,6 +156,7 @@ Open **Settings** (`Ctrl+,`) to customize:
 | `Ctrl+,` | Open Settings |
 | `Ctrl+L` | Quote highlighted text into composer |
 | `Ctrl+E` | Open Side Question (`/btw`) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste in the interactive Terminal panel |
 | `Enter` | Send message |
 | `Shift+Enter` | Insert new line in message |
 | `/` | Trigger slash command picker |

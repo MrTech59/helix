@@ -46,8 +46,8 @@ Connect any ACP-compatible agent under **Settings → ACP Agents** and work acro
 
 - **Five ACP Transports**: Run agents over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2), local, remote, or cloud.
 - **14 Built-in Presets & Auto-Detect**: Auto-detect installed agents in one click, authenticate in-app, or supply custom JSON configs with live connection tests.
-- **Live Session Controls & Context Transfer**: Switch agents mid-session with automatic context handoff, change `/model` and `/effort` dynamically, or resume sessions with `/resume`.
-- **Rich Chat, Skills & Tiled Layouts**: Stream collapsible Thinking blocks, tool cards, live `plan` checklists, `$` ACP Skills, `!` macros, `/btw` side questions, pop-out windows, and up to 4 tiled panes.
+- **Live Session Controls, Forking & Search**: Switch agents mid-session with automatic context handoff, branch any turn with **Fork from here**, search full history via `Ctrl+K` FTS5 snippets, organize with tags, or import Claude Code, Codex, and Gemini CLI sessions.
+- **Rich Chat, PTY Terminal & Tiled Layouts**: Stream collapsible Thinking blocks, tool cards, live `plan` checklists, interactive Mermaid diagrams, KaTeX math, a multi-tab PTY **Terminal** panel, `$` ACP Skills, `!` macros, `/btw` side questions, pop-out windows, and up to 4 tiled panes.
 - **Media**: `media/demo-unified-harness.mp4` (`media/demo-unified-harness-poster.png`)
 
 ### 02 / Agent Teamwork: Multi-Model Agent Teamwork
@@ -63,8 +63,8 @@ Start a job at your desk, close your laptop, and check in from your phone or ano
 
 - **Embedded or Standalone Server**: Enable Remote Access in the desktop app or deploy `helix-server` on Linux, macOS, or Windows (`--host`, `--port`, `--db`, `--static-dir`).
 - **One-Click & QR Pairing**: Pair browsers and phones via `/?pair=<CODE>` or QR code with revocable device-scoped Bearer tokens.
-- **Disconnect-Resilient Reconnect**: Runs persist to SQLite on the server; reopen your browser or phone to hydrate live streams, Thinking blocks, plans, and pending approvals.
-- **Installable Mobile PWA**: Add Helix to your phone or tablet home screen with a responsive sticky header and compact mobile composer.
+- **Disconnect-Resilient Reconnect**: Runs and PTY terminals (256 KB scrollback) persist to SQLite on the server; reopen your browser or phone to hydrate live streams, Thinking blocks, plans, and pending approvals.
+- **Always-On Automations, CLI & Mobile PWA**: Run scheduled cron Automations and the unattended Task Queue 24/7 on `helix-server`, script remote agents via `helix-cli --server`, or install the Mobile PWA with its terminal touch keybar.
 - **Media**: `media/demo-remote-headless.mp4` (`media/demo-remote-headless-poster.png`)
 
 ---
@@ -73,14 +73,18 @@ Start a job at your desk, close your laptop, and check in from your phone or ano
 
 | Capability | What Helix Gives You |
 |---|---|
-| **Projects & Quick Chats** | Per-project `working_dir`, custom instructions, reusable skills, and standalone Quick Chats |
-| **Git Worktrees & Diffs** | Per-session git worktrees and a **Changes** panel to review and commit modified files |
+| **Projects, Skills & Macros** | Per-project `working_dir`, custom instructions, `$` ACP Agent Skills, global `!macros`, `/link` & `/pr` commands, and Quick Chats |
+| **Git Worktrees, GitLab & AI PRs** | Global & per-project default git worktrees, **Changes** diff review, GitHub / Azure DevOps / GitLab (including self-hosted) PRs & Issues, plus AI commit and PR draft generation |
+| **Scheduled Automations & Task Queue** | Visual 5-field cron builder with IANA timezones, template variables, and Teamwork presets, plus a 4-column unattended **Task Queue** that runs issues in isolated worktrees |
+| **Headless CLI & Provider Quotas** | Run ACP agents non-interactively in scripts and CI/CD with `helix-cli` (`--output-schema`, NDJSON, exit codes) and track live rate limits across Claude, Codex, Gemini, and Antigravity |
+| **Interactive PTY Terminal & Rich Chat** | Multi-tab `xterm.js` PTY terminal with shell switcher, 256 KB reconnect scrollback, and mobile touch keybar, alongside lazy-loaded Mermaid diagrams and KaTeX math |
+| **Session Fork, FTS5 Search & Importers** | Branch any turn with **Fork from here** (ACP `session/fork`), search full history via `Ctrl+K` FTS5 snippets, organize with color-coded tags, and import Claude Code, Codex, or Gemini CLI history |
+| **MCP Servers, OAuth 2.1 & Secrets** | Global, project, and session MCP servers (`stdio` / `http`) with OAuth 2.1 (PKCE S256, dynamic registration, local Helix OAuth proxy) plus encrypted **Secrets** vault |
+| **Remote Workers & Multi-OS Fleet** | Dispatch builds & tests to SSH tunnels, Remote Helix servers, or Docker/Podman containers with zero-config git bundle sync |
 | **Cross-Session Memory** | **Local SQLite (built-in)** or **Hindsight (Vectorize)** with MCP, auto-recall, or manual retrieval + **Memory Explorer** |
-| **MCP Servers & Secrets** | Global, per-project, and per-session MCP servers (`stdio` / `http`) + encrypted **Secrets** vault |
-| **Integrated Browser** | CDP-powered **Integrated Browser** (`helix-browser` MCP tools), `/browse <url>`, headless viewport streaming, and `browser_manual_login` |
-| **Granular Permissions** | Approve tool calls `once`, per session, per project, or globally, plus configurable **Preferred shell** |
-| **Usage & Performance Stats** | Persistent per-session TPS, TTFT, token counts, cache hit %, and context window % + global **Usage Report** (`24h`, `7d`, `30d`, `All`) |
-| **Desktop & Tray Integration** | Windows auto-start (**Settings → Chat → Start with Windows**), close-to-tray, single-instance focus, and GitHub Releases auto-updater |
+| **Integrated Browser (CDP)** | CDP-powered **Integrated Browser** (`helix-browser` MCP tools), `/browse <url>`, headless viewport streaming, and `browser_manual_login` |
+| **Local Voice & Glassmorphic Themes** | Offline Parakeet v3 voice dictation, Tron Grid default theme, synced background image uploads (up to 20 MB), glassmorphic surface controls, and AI Theme Designer |
+| **Pop-Out Windows, Stats & Auto-Update** | Pop-out detached chat windows, TPS/TTFT/context **Usage Reports** with provider quotas, DB storage auto-retention, and GitHub Releases auto-updater |
 
 ---
 
@@ -109,16 +113,34 @@ Open the printed `http://<host>:7878/?pair=<CODE>` URL or scan the QR code in yo
 ## Frequently Asked Questions
 
 ### Which AI coding agents work with Helix?
-Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness.
+Any agent that speaks the **Agent Client Protocol (ACP)** over `stdio`, `http`, `websocket`, `hermes-gateway`, or `devin-cloud` (Devin Cloud HTTP/REST v3 + ACP v2). Helix includes 14 built-in presets: Antigravity, Claude Code, Codex, Hermes (Local, Remote HTTP Gateway, Remote SSH), OpenCode, Oh My Pi (OMP), Jcode, Devin Cloud, Devin CLI, Devin Desktop, Gemini CLI, and DeepSeek Harness. See the [ACP Agents guide](docs/acp-agents).
 
-### Can I mix different models and agents inside Agent Teamwork?
-Yes. In **Teamwork Setup**, each role (**Planner**, **Implementer**, **Tester**, **Reviewer**, or custom roles) can target a different ACP agent connection, model, and reasoning effort level.
+### Can I mix different models, agents, and remote machines inside Agent Teamwork?
+Yes. By default, **Auto Team** generates a role roster and plan in a single pass, or you can customize **Teamwork Setup** so each role (**Planner**, **Implementer**, **Tester**, **Reviewer**, or custom roles) targets a different ACP agent, model, reasoning effort, and even a pinned Remote Worker node (SSH, Remote Helix, or Docker). See the [Agent Teamwork guide](docs/agent-teamwork).
 
-### What happens if I close my browser or laptop during a long run?
-When connected to `helix-server` (or the desktop app's embedded remote server), prompts and Agent Teamwork runs keep executing on the server and persist to SQLite. When you reconnect from desktop or mobile, Helix automatically hydrates live streaming output, tool calls, plans, and pending permission requests.
+### What happens if I close my browser, laptop, or restart during a long run?
+When connected to `helix-server` (or the desktop app's embedded remote server), prompts, PTY terminals (256 KB scrollback), and Agent Teamwork runs keep executing on the server and persist to SQLite. Reconnecting automatically hydrates live output, tool calls, plans, and pending approvals, and Teamwork includes crash/restart reconciliation with an idempotent Resume UI. See the [Remote & Headless Server guide](docs/remote-headless-pwa).
 
 ### Does Helix require a cloud account?
-No. Helix is local-first. Your projects, sessions, SQLite database, encrypted secrets vault, and local memory stay on your machine or your own headless server.
+No. Helix is local-first. Your projects, sessions, SQLite database, encrypted secrets vault, offline voice dictation, and local memory stay on your machine or your own headless server.
 
 ### Which memory backend should I use: SQLite or Hindsight?
-By default, Helix uses **Local SQLite** for zero-setup cross-session memory on a single machine. If you plan to use **Remote Workers** across multiple machines and want your local Helix instance and remote workers to share memory, switch to **Hindsight** under **Settings → Memory** and point each machine to the same Hindsight server and memory bank.
+By default, Helix uses **Local SQLite** for zero-setup cross-session memory on a single machine. If you use **Remote Workers** across multiple machines and want your local Helix instance and remote workers to share memory, switch to **Hindsight** under **Settings → Memory** and point each machine to the same Hindsight server and memory bank. See the [Workspace, Memory & MCP guide](docs/workspace-memory-mcp-browser).
+
+### How do Scheduled Automations and the unattended Task Queue work?
+Configure recurring jobs under **Settings → Automations** with a visual 5-field cron builder, IANA/DST timezone support, prompt variables (`{{date}}`, `{{time}}`, `{{project}}`, `{{automation}}`), headless ACP or Teamwork presets, and **Run History**. For backlog work, open **Project → Task Queue** to queue manual tasks or GitHub, Azure DevOps, and GitLab issues across a 4-column board (**Queued**, **Running**, **Needs Review**, **Completed**) with configurable concurrency (1-8), retries (0-3), isolated git worktrees, diff review, and one-click merge or PR creation. Both run continuously in the desktop app and on headless `helix-server`. See the [Scheduled Automations & Task Queue guide](docs/automations-and-task-queue).
+
+### Can I run Helix non-interactively in scripts and CI/CD pipelines?
+Yes. The standalone `helix-cli` binary runs configured ACP agents non-interactively with `helix-cli run -p "<prompt>"` (or piped stdin), `helix-cli agents`, and `helix-cli quota`. It supports `--format text|json|ndjson`, `--output-schema` JSON Schema validation, `--permission-policy` (`deny-all` by default, `read-only`, `allow-all`, or `allow:tool1,tool2`), CI exit codes (`0` success through `5` agent not found), and remote execution against a running `helix-server` via `--server` and `--token`. See the [Headless CLI & Provider Quotas guide](docs/helix-cli-and-quotas).
+
+### How does Helix track provider rate limits and quotas?
+Helix monitors rate-limit and quota headroom for **Claude**, **Codex**, **Gemini**, and **Antigravity**. A subtle quota badge in the chat composer status bar displays remaining percentage and reset countdown with a detail popover, the **Usage & Statistics** modal shows a full provider breakdown, and `helix-cli quota` exposes the same data in scripts. Checks use 120-second caching and exponential backoff on HTTP `429` responses. See the [Headless CLI & Provider Quotas guide](docs/helix-cli-and-quotas).
+
+### How do I connect OAuth-protected remote MCP servers?
+In the **MCP Servers** modal, choose the **Remote OAuth MCP** preset (or set Auth mode to OAuth 2.1 on any HTTP MCP server). Helix handles OAuth 2.1 metadata discovery, PKCE (S256), and Dynamic Client Registration, with optional manual Client ID, Secrets-backed Client Secret, and Scopes. It supports local loopback callbacks, HTTPS callbacks, and manual callback URL paste for headless setups. Tokens stay encrypted at rest and are injected transparently by the local **Helix OAuth Proxy** (`127.0.0.1`) with automatic refresh so agents never see raw OAuth tokens. See the [Workspace, Memory & MCP guide](docs/workspace-memory-mcp-browser).
+
+### Can I import existing chat history, fork conversations, or search past messages?
+Yes. Open the sidebar **More** menu → **Import Sessions** for read-only discovery and one-click import of local sessions from **Claude Code** (`~/.claude`), **Codex** (`~/.codex`), and **Gemini CLI** (`~/.gemini`), auto-matched to projects or imported as Quick Chats. Click **Fork from here** on any assistant turn to branch a thread (using native ACP `session/fork` with local fallback), organize sessions with color-coded **Conversation Tags**, and press `Ctrl+K` for BM25-ranked SQLite FTS5 full-text search with highlighted **Message Matches**. See the [Getting Started guide](docs/getting-started).
+
+### Does Helix include an interactive terminal, Mermaid/KaTeX rendering, GitLab support, and custom themes?
+Yes. Every session includes a multi-tab **Terminal** panel (`xterm.js` + `portable-pty`) with a paired shell switcher, mobile touch keybar, and 256 KB reconnect scrollback (separate from **ACP Console**). Chat markdown renders theme-synced **Mermaid** diagrams (with Source/Diagram toggle and zoom modal) and **KaTeX** math (`$...$` and `$$...$$`, preserving currency and `$skill` tokens). Source Control supports **GitLab** (`gitlab.com` and self-hosted `/api/v4`) alongside GitHub and Azure DevOps, plus **AI Commit Message and PR draft generation** and global or per-project default git worktrees. Custom themes under **Settings → Appearance** also support synced background image uploads (up to 20 MB) and glassmorphic surface controls. See the [Getting Started guide](docs/getting-started).

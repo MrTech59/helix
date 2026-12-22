@@ -103,12 +103,17 @@ Helix uses one-time pairing codes to issue **device-scoped Bearer tokens** for H
 ## Disconnect-Resilient Execution & Live Reconnect
 
 When running against `helix-server` (or the embedded remote server):
-- **Background Execution**: Chat prompts and **Agent Teamwork** runs continue executing on the server even if you close the browser tab or put your laptop to sleep. All messages, tool calls, plans, subagent outputs, and Teamwork runs are persisted to SQLite.
+- **Background Execution**: Chat prompts, **Agent Teamwork** runs, [Scheduled Automations, and the Unattended Task Queue](automations-and-task-queue) continue executing on `helix-server` even if you close the browser tab or put your laptop to sleep. All messages, tool calls, plans, subagent outputs, and Teamwork runs are persisted to SQLite.
 - **Automatic Live-State Hydration**: Reopening the browser or waking from sleep automatically reconnects the WebSocket and restores:
   - In-progress streaming text and **Thinking** blocks
   - Active tool call cards and subagent outputs
   - Live **ACP `plan` checklists** and **Teamwork** board snapshots
+  - Interactive **PTY Terminal** tabs with a bounded **256 KB** scrollback ring buffer hydrated on reconnect
   - Sidebar `Working` indicators and any pending **permission approval** prompts
+
+### Connecting `helix-cli` to `helix-server`
+
+You can also drive a running `helix-server` non-interactively from scripts or CI pipelines using **`helix-cli`** with `--server` and `--token` (or `HELIX_SERVER_URL` and `HELIX_SERVER_TOKEN`). See [Headless CLI & Provider Quotas](helix-cli-and-quotas) for full flags and exit codes.
 
 ---
 
@@ -119,7 +124,7 @@ When running against `helix-server` (or the embedded remote server):
 Helix serves a web app manifest, service worker, and icons from `--static-dir` with full feature parity:
 1. Open the paired Helix URL in Safari (iOS) or Chrome (Android).
 2. Choose **Add to Home Screen** / **Install App**.
-3. Launch Helix as a standalone mobile app with a sticky header, compact mobile composer, and responsive sidebar/drawers.
+3. Launch Helix as a standalone mobile app with a sticky header, compact mobile composer, responsive sidebar/drawers, and an interactive **Terminal** tab equipped with a **Mobile PWA touch keybar** (`Ctrl` sticky modifier, `Esc`, `Tab`, `^C`, arrow keys, and `Enter`).
 
 ### Demo Video
 - **Remote Headless Server & Mobile PWA Reconnect**: `media/demo-remote-headless.mp4` (Poster: `media/demo-remote-headless-poster.png`)

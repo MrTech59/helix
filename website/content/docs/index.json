@@ -6,10 +6,10 @@
     {
       "slug": "getting-started",
       "title": "Getting Started & Installation",
-      "description": "Install the Helix desktop app or headless server, create Projects and Quick Chats, and master slash commands, @file mentions, and tiled layouts.",
+      "description": "Install Helix, use Projects, Quick Chats, slash commands, interactive PTY Terminal, Mermaid & KaTeX markdown, session forking, FTS5 search, tags, history importers, and glassmorphic themes.",
       "category": "Core",
       "order": 1,
-      "readingTime": "6 min read",
+      "readingTime": "8 min read",
       "file": "website/content/docs/getting-started.md",
       "media": [
         "media/shot-getting-started-workspace.png",
@@ -46,10 +46,10 @@
     {
       "slug": "remote-headless-pwa",
       "title": "Remote Access, Headless Server & Mobile PWA",
-      "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, resume long-running jobs after disconnect, and install the Mobile PWA.",
+      "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, hydrate live chats and PTY terminals on reconnect, run background automations, and install the Mobile PWA.",
       "category": "Remote & Mobile",
       "order": 4,
-      "readingTime": "5 min read",
+      "readingTime": "6 min read",
       "file": "website/content/docs/remote-headless-pwa.md",
       "media": [
         "media/shot-backends-remote-access.png",
@@ -72,16 +72,36 @@
     {
       "slug": "workspace-memory-mcp-browser",
       "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
-      "description": "Configure git worktrees, Local SQLite or Hindsight memory, MCP server presets, the CDP Integrated Browser, granular tool permissions, and the Secrets vault.",
+      "description": "Configure default git worktrees, GitHub/ADO/GitLab source control with AI commit & PR drafts, Local SQLite or Hindsight memory, MCP OAuth 2.1 proxy, CDP Browser, permissions, and Secrets.",
       "category": "Configuration",
       "order": 6,
-      "readingTime": "7 min read",
+      "readingTime": "9 min read",
       "file": "website/content/docs/workspace-memory-mcp-browser.md",
       "media": [
         "media/shot-memory-settings.png",
         "media/shot-mcp-servers-panel.png",
         "media/shot-browser-permissions.png"
       ]
+    },
+    {
+      "slug": "automations-and-task-queue",
+      "title": "Scheduled Automations & Unattended Task Queue",
+      "description": "Set up cron schedules with IANA timezones, template variables, and Teamwork presets, plus run unattended worktree-isolated backlog tasks from manual entries or GitHub, Azure DevOps, and GitLab issues.",
+      "category": "Automation",
+      "order": 7,
+      "readingTime": "6 min read",
+      "file": "website/content/docs/automations-and-task-queue.md",
+      "media": []
+    },
+    {
+      "slug": "helix-cli-and-quotas",
+      "title": "Headless CLI (helix-cli) & Provider Quotas",
+      "description": "Run ACP agents non-interactively in scripts and CI/CD with helix-cli, structured JSON schemas, and exit codes, and monitor rate limits across Claude, Codex, Gemini, and Antigravity.",
+      "category": "CLI & Operations",
+      "order": 8,
+      "readingTime": "6 min read",
+      "file": "website/content/docs/helix-cli-and-quotas.md",
+      "media": []
     }
   ]
 }

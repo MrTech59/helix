@@ -5,6 +5,8 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Clock,
+  Code2,
   Cpu,
   Database,
   Download,
@@ -13,10 +15,11 @@ import {
   Github,
   Globe,
   Monitor,
+  Palette,
   Play,
   Plug,
+  Search,
   Server,
-  ShieldCheck,
   Terminal,
   WifiOff,
   type LucideIcon,
@@ -53,10 +56,14 @@ const WHY_HELIX_ICONS: Record<WhyHelixIconKey, LucideIcon> = {
 const CAPABILITY_ICONS: Record<CapabilityIconKey, LucideIcon> = {
   'folder-kanban': FolderKanban,
   'git-branch': GitBranch,
+  clock: Clock,
+  terminal: Terminal,
+  'code-2': Code2,
+  search: Search,
   database: Database,
   plug: Plug,
   globe: Globe,
-  'shield-check': ShieldCheck,
+  palette: Palette,
   activity: Activity,
   monitor: Monitor,
 };
@@ -335,8 +342,8 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Built for deep engineering workflows.
             </h2>
             <p className="mt-3.5 text-base leading-[1.65] text-zinc-400">
-              Projects, memory, MCP servers, browser automation, and granular permissions, unified
-              out of the box.
+              Projects, scheduled automations, headless CLI, interactive PTY terminal, OAuth MCP
+              servers, memory, and browser automation, unified out of the box.
             </p>
           </div>
 
@@ -674,7 +681,22 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
                   >
                     <div className="overflow-hidden">
                       <div className="px-5 pb-5 pt-0.5 text-sm leading-[1.7] text-zinc-400 sm:px-6">
-                        {renderInlineCode(item.answer)}
+                        <p>{renderInlineCode(item.answer)}</p>
+                        {item.docSlug && (
+                          <div className="mt-3">
+                            <a
+                              href={withBase(`docs/${item.docSlug}/`)}
+                              onClick={(e) => handleNav(e, `/docs/${item.docSlug}/`)}
+                              className="group inline-flex items-center gap-1.5 text-xs font-medium text-brand-400 transition-colors duration-150 hover:text-brand-300"
+                            >
+                              Read the {item.docLabel ?? 'documentation guide'}
+                              <ArrowRight
+                                className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                                aria-hidden="true"
+                              />
+                            </a>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
