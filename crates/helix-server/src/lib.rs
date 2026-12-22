@@ -929,6 +929,34 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
                                     .complete_mcp_response(request_id, remote_task_id, result)
                                     .await;
                             }
+                        } else if envelope.get("event").and_then(|v| v.as_str())
+                            == Some("pty:input")
+                        {
+                            let payload = envelope.get("payload").unwrap_or(&Value::Null);
+                            if let (Some(pty_id), Some(data)) = (
+                                payload.get("ptyId").and_then(|v| v.as_str()),
+                                payload.get("data").and_then(|v| v.as_str()),
+                            ) {
+                                let _ = state_recv.acp_manager.pty_manager.write(pty_id, data);
+                            }
+                        } else if envelope.get("event").and_then(|v| v.as_str())
+                            == Some("pty:resize")
+                        {
+                            let payload = envelope.get("payload").unwrap_or(&Value::Null);
+                            if let (Some(pty_id), Some(cols), Some(rows)) = (
+                                payload.get("ptyId").and_then(|v| v.as_str()),
+                                payload
+                                    .get("cols")
+                                    .and_then(|v| v.as_u64())
+                                    .and_then(|n| u16::try_from(n).ok()),
+                                payload
+                                    .get("rows")
+                                    .and_then(|v| v.as_u64())
+                                    .and_then(|n| u16::try_from(n).ok()),
+                            ) {
+                                let _ =
+                                    state_recv.acp_manager.pty_manager.resize(pty_id, cols, rows);
+                            }
                         }
                     }
                 }
@@ -2201,6 +2229,53 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "list_available_shells" => {
             let res = service::list_available_shells();
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "pty_create" => {
+            let cols = opt_usize_arg(args, "cols")?.and_then(|n| u16::try_from(n).ok());
+            let rows = opt_usize_arg(args, "rows")?.and_then(|n| u16::try_from(n).ok());
+            let res = service::pty_create(
+                db,
+                &state.acp_manager,
+                Some(state.event_sink.clone()),
+                opt_str_arg(args, "sessionId"),
+                opt_str_arg(args, "cwd"),
+                opt_str_arg(args, "shell"),
+                cols,
+                rows,
+                opt_str_arg(args, "title"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "pty_list" => {
+            let res = service::pty_list(&state.acp_manager, opt_str_arg(args, "sessionId"))?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "pty_write" => {
+            service::pty_write(
+                &state.acp_manager,
+                str_arg(args, "ptyId")?,
+                str_arg(args, "data")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "pty_resize" => {
+            let cols = opt_usize_arg(args, "cols")?
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| "missing required integer key cols".to_string())?;
+            let rows = opt_usize_arg(args, "rows")?
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| "missing required integer key rows".to_string())?;
+            service::pty_resize(&state.acp_manager, str_arg(args, "ptyId")?, cols, rows)?;
+            Ok(Value::Null)
+        }
+        "pty_get_scrollback" => {
+            let res = service::pty_get_scrollback(&state.acp_manager, str_arg(args, "ptyId")?)?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "pty_close" => {
+            service::pty_close(&state.acp_manager, str_arg(args, "ptyId")?)?;
+            Ok(Value::Null)
         }
         // Browser
         "get_browser_config" => {

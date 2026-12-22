@@ -1,5 +1,7 @@
 import {
   Fragment,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -181,6 +183,8 @@ import ContextTransferModal from "./ContextTransferModal";
 import WorkspaceFilesView, {
   type ModifiedFileBadge,
 } from "./WorkspaceFilesView";
+
+const LazyTerminalPanel = lazy(() => import("./TerminalPanel"));
 import { extractFileToolMeta } from "./teamwork/TeamworkWorkerStream";
 import {
   getWorkerLiveSnapshot,
@@ -1039,6 +1043,8 @@ export default function SessionView({
     !isInactiveTile &&
     teamworkCanvasTab === "chat";
   const [hasOpenedFilesView, setHasOpenedFilesView] = useState(false);
+  const [hasOpenedTerminalPanel, setHasOpenedTerminalPanel] = useState(false);
+  const [activeTerminalCount, setActiveTerminalCount] = useState(0);
   const [teamworkDrawerTab, setTeamworkDrawerTab] = useState<
     "board" | "workers" | "feed"
   >("board");
@@ -1197,6 +1203,8 @@ export default function SessionView({
   const openSidePanelTab = useCallback((tab: SidePanelTabId) => {
     if (tab === "files") {
       setHasOpenedFilesView(true);
+    } else if (tab === "terminal") {
+      setHasOpenedTerminalPanel(true);
     }
     setOpenSidePanelTabs((prev) =>
       prev.includes(tab) ? prev : [...prev, tab],
@@ -1291,6 +1299,8 @@ export default function SessionView({
       if (tab !== undefined) {
         if (tab === "files") {
           setHasOpenedFilesView(true);
+        } else if (tab === "terminal") {
+          setHasOpenedTerminalPanel(true);
         }
         if (tab !== "launcher" && !nextOpenTabs.includes(tab)) {
           nextOpenTabs = [...nextOpenTabs, tab];
@@ -5321,7 +5331,7 @@ export default function SessionView({
                 className="h-9 w-9 md:h-6 md:w-6 relative"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
-                {browserState.isOpen && (
+                {(browserState.isOpen || activeTerminalCount > 0) && (
                   <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 )}
               </Button>
@@ -5392,6 +5402,27 @@ export default function SessionView({
                       <span>Delegate to agent</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderOverflowMenu(false);
+                      if (showSidePanel && sidePanelTab === "terminal") {
+                        setShowSidePanel(false);
+                      } else {
+                        openSidePanelTab("terminal");
+                      }
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Terminal</span>
+                    </span>
+                    {activeTerminalCount > 0 && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -5485,6 +5516,34 @@ export default function SessionView({
                   <GitFork className="h-3.5 w-3.5" />
                 </Button>
               )}
+              <Button
+                variant={
+                  showSidePanel && sidePanelTab === "terminal"
+                    ? "secondary"
+                    : "ghost"
+                }
+                size="icon"
+                aria-label="Open terminal"
+                title="Interactive terminal"
+                onClick={() => {
+                  if (showSidePanel && sidePanelTab === "terminal") {
+                    setShowSidePanel(false);
+                  } else {
+                    openSidePanelTab("terminal");
+                  }
+                }}
+                className={cn(
+                  "h-7 w-7 relative",
+                  showSidePanel && sidePanelTab === "terminal"
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                {activeTerminalCount > 0 && (
+                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                )}
+              </Button>
               <Button
                 variant={showSidePanel ? "secondary" : "ghost"}
                 size="icon"
@@ -8937,6 +8996,12 @@ export default function SessionView({
                     },
                     browser: { label: "Browser" },
                     files: { label: "Files" },
+                    terminal: {
+                      label:
+                        activeTerminalCount > 0
+                          ? `Terminal (${activeTerminalCount})`
+                          : "Terminal",
+                    },
                   };
                   const isSelected = sidePanelTab === tabId;
                   return (
@@ -9037,6 +9102,13 @@ export default function SessionView({
                         label: "Browser",
                         icon: Globe,
                         activeDot: browserState.isOpen,
+                      },
+                      {
+                        id: "terminal" as const,
+                        label: "Terminal",
+                        icon: Terminal,
+                        count: activeTerminalCount,
+                        activeDot: activeTerminalCount > 0,
                       },
                       {
                         id: "console" as const,
@@ -9162,7 +9234,37 @@ export default function SessionView({
               </div>
             )}
 
-            {sidePanelTab === "files" || sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
+            {(hasOpenedTerminalPanel || sidePanelTab === "terminal") && (
+              <div
+                className={
+                  sidePanelTab === "terminal"
+                    ? "flex-1 flex flex-col min-w-0 min-h-0 bg-background text-foreground"
+                    : "hidden"
+                }
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Loading terminal...</span>
+                    </div>
+                  }
+                >
+                  <LazyTerminalPanel
+                    sessionId={session.id}
+                    workingDir={
+                      session.worktree_path || projectWorkingDir || undefined
+                    }
+                    isVisible={showSidePanel && sidePanelTab === "terminal"}
+                    onActiveCountChange={setActiveTerminalCount}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {sidePanelTab === "files" ||
+            sidePanelTab === "terminal" ||
+            sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
               <div className="flex-1 min-w-0 overflow-auto p-3 font-mono text-xs space-y-2">
                 {consoleEntries.length === 0 ? (
                   <p className="text-muted-foreground">

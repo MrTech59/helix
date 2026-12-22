@@ -114,6 +114,42 @@ export interface TerminalConfig {
   preferredShell: string;
 }
 
+export interface PtySessionInfo {
+  id: string;
+  sessionId?: string | null;
+  title: string;
+  shell: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  running: boolean;
+  exitCode?: number | null;
+  createdAt: string;
+}
+
+export interface PtyScrollback {
+  ptyId: string;
+  data: string;
+  seq: number;
+  truncated: boolean;
+  running: boolean;
+  exitCode?: number | null;
+}
+
+export interface PtyOutputEvent {
+  ptyId: string;
+  sessionId?: string | null;
+  data: string;
+  seq: number;
+}
+
+export interface PtyExitEvent {
+  ptyId: string;
+  sessionId?: string | null;
+  exitCode?: number | null;
+  signal?: string | null;
+}
+
 export interface BrowserElementRef {
   refId: string;
   tag: string;

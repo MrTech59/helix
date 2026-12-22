@@ -3154,6 +3154,9 @@ describe("SessionView", () => {
         screen.getByRole("menuitem", { name: "Delegate to agent" }),
       ).toBeInTheDocument();
       expect(
+        screen.getByRole("menuitem", { name: "Terminal" }),
+      ).toBeInTheDocument();
+      expect(
         screen.getByRole("menuitem", { name: "Side panel" }),
       ).toBeInTheDocument();
     } finally {

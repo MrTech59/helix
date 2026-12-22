@@ -1019,6 +1019,76 @@ pub fn list_available_shells() -> Vec<helix_core::terminal::DetectedShell> {
     service::list_available_shells()
 }
 
+#[tauri::command]
+pub async fn pty_create(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
+    cwd: Option<String>,
+    shell: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+    title: Option<String>,
+) -> Result<helix_core::terminal::PtySessionInfo, String> {
+    let sink = sink_for(&app);
+    service::pty_create(
+        &db,
+        &acp_manager,
+        Some(sink),
+        session_id,
+        cwd,
+        shell,
+        cols,
+        rows,
+        title,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn pty_list(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: Option<String>,
+) -> Result<Vec<helix_core::terminal::PtySessionInfo>, String> {
+    service::pty_list(&acp_manager, session_id)
+}
+
+#[tauri::command]
+pub fn pty_write(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    pty_id: String,
+    data: String,
+) -> Result<(), String> {
+    service::pty_write(&acp_manager, pty_id, data)
+}
+
+#[tauri::command]
+pub fn pty_resize(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    pty_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    service::pty_resize(&acp_manager, pty_id, cols, rows)
+}
+
+#[tauri::command]
+pub fn pty_get_scrollback(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    pty_id: String,
+) -> Result<helix_core::terminal::PtyScrollback, String> {
+    service::pty_get_scrollback(&acp_manager, pty_id)
+}
+
+#[tauri::command]
+pub fn pty_close(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    pty_id: String,
+) -> Result<(), String> {
+    service::pty_close(&acp_manager, pty_id)
+}
+
 // Browser
 #[tauri::command]
 pub async fn get_browser_config(

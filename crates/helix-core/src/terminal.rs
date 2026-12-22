@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::{query, query_as};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -11,9 +14,13 @@ use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use crate::db::Db;
+use crate::events::EventSink;
 
 const TERMINAL_CONFIG_KEY: &str = "terminal_config";
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 256 * 1024;
+const DEFAULT_PTY_SCROLLBACK_BYTES: usize = 256 * 1024;
+const DEFAULT_PTY_COLS: u16 = 80;
+const DEFAULT_PTY_ROWS: u16 = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -565,5 +572,579 @@ impl TerminalManager {
             let _ = tx.send(());
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive PTY Session Manager (portable-pty)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PtySessionInfo {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub title: String,
+    pub shell: String,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyScrollback {
+    pub pty_id: String,
+    pub data: String,
+    pub seq: u64,
+    pub truncated: bool,
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PtyCreateOptions {
+    pub session_id: Option<String>,
+    pub cwd: Option<String>,
+    pub shell: Option<String>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    pub title: Option<String>,
+}
+
+/// Resolve the shell executable, default interactive args, and display label.
+pub fn resolve_interactive_shell(
+    requested_shell: Option<&str>,
+    config: &TerminalConfig,
+    shells: &[DetectedShell],
+) -> (String, Vec<String>, String) {
+    let explicit = requested_shell
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let matched = if let Some(req) = explicit {
+        if let Some(found) = shells.iter().find(|s| s.id.eq_ignore_ascii_case(req)) {
+            Some(found)
+        } else {
+            let label = Path::new(req)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(req)
+                .to_string();
+            return (req.to_string(), Vec::new(), label);
+        }
+    } else {
+        resolve_preferred_shell(config, shells)
+    };
+
+    if let Some(shell) = matched {
+        let args = match shell.id.as_str() {
+            "pwsh" | "powershell" => vec!["-NoLogo".to_string()],
+            _ => Vec::new(),
+        };
+        return (shell.executable.clone(), args, shell.name.clone());
+    }
+
+    #[cfg(windows)]
+    {
+        (
+            "cmd.exe".to_string(),
+            Vec::new(),
+            "Command Prompt".to_string(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let fallback = std::env::var("SHELL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/bin/sh".to_string());
+        let label = Path::new(&fallback)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sh")
+            .to_string();
+        (fallback, Vec::new(), label)
+    }
+}
+
+/// Decode a byte chunk into UTF-8 while preserving incomplete trailing multi-byte
+/// UTF-8 sequences in `pending` across read boundaries.
+pub fn decode_utf8_streaming(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
+    if chunk.is_empty() && pending.is_empty() {
+        return String::new();
+    }
+    pending.extend_from_slice(chunk);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pending.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&pending[..valid_up_to]) {
+                        out.push_str(valid);
+                    }
+                }
+                match err.error_len() {
+                    Some(invalid_len) => {
+                        out.push('\u{FFFD}');
+                        pending.drain(..valid_up_to + invalid_len);
+                    }
+                    None => {
+                        // Incomplete UTF-8 sequence at the end of the buffer; wait for more bytes.
+                        pending.drain(..valid_up_to);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+struct PtyScrollbackState {
+    buffer: OutputBuffer,
+    seq: u64,
+}
+
+impl PtyScrollbackState {
+    fn new(limit: usize) -> Self {
+        Self {
+            buffer: OutputBuffer::new(limit),
+            seq: 0,
+        }
+    }
+
+    fn append(&mut self, text: &str) -> u64 {
+        self.buffer.append(text.as_bytes());
+        self.seq = self.seq.saturating_add(1);
+        self.seq
+    }
+}
+
+struct ManagedPty {
+    info: Arc<StdMutex<PtySessionInfo>>,
+    scrollback: Arc<StdMutex<PtyScrollbackState>>,
+    writer: Arc<StdMutex<Option<Box<dyn Write + Send>>>>,
+    master: Arc<StdMutex<Option<Box<dyn MasterPty + Send>>>>,
+    killer: Arc<StdMutex<Option<Box<dyn ChildKiller + Send + Sync>>>>,
+}
+
+impl ManagedPty {
+    fn terminate(&self) {
+        if let Ok(mut killer_guard) = self.killer.lock() {
+            if let Some(mut killer) = killer_guard.take() {
+                let _ = killer.kill();
+            }
+        }
+        if let Ok(mut writer_guard) = self.writer.lock() {
+            let _ = writer_guard.take();
+        }
+        if let Ok(mut master_guard) = self.master.lock() {
+            let _ = master_guard.take();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PtySessionManager {
+    sessions: StdMutex<HashMap<String, Arc<ManagedPty>>>,
+}
+
+impl Drop for PtySessionManager {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.sessions.lock() {
+            for (_, pty) in map.drain() {
+                pty.terminate();
+            }
+        }
+    }
+}
+
+impl PtySessionManager {
+    pub fn create(
+        &self,
+        options: PtyCreateOptions,
+        config: &TerminalConfig,
+        shells: &[DetectedShell],
+        event_sink: Option<Arc<dyn EventSink>>,
+    ) -> Result<PtySessionInfo, String> {
+        let cols = options.cols.unwrap_or(DEFAULT_PTY_COLS).clamp(2, 1000);
+        let rows = options.rows.unwrap_or(DEFAULT_PTY_ROWS).clamp(1, 500);
+
+        let (program, args, shell_label) =
+            resolve_interactive_shell(options.shell.as_deref(), config, shells);
+
+        let effective_cwd = options
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Path::new(s).is_dir())
+            .map(String::from)
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| ".".to_string());
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("Failed to open PTY: {}", e))?;
+
+        let mut cmd_builder = CommandBuilder::new(&program);
+        for arg in &args {
+            cmd_builder.arg(arg);
+        }
+        cmd_builder.cwd(&effective_cwd);
+        cmd_builder.env("TERM", "xterm-256color");
+        cmd_builder.env("COLORTERM", "truecolor");
+        if let Some(enriched_path) = crate::acp::transports::enriched_process_path(None) {
+            cmd_builder.env("PATH", enriched_path);
+        }
+
+        let mut child = pair
+            .slave
+            .spawn_command(cmd_builder)
+            .map_err(|e| format!("Failed to spawn shell '{}': {}", program, e))?;
+        drop(pair.slave);
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("Failed to clone PTY reader: {}", e))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("Failed to acquire PTY writer: {}", e))?;
+        let killer = child.clone_killer();
+
+        let id = Uuid::new_v4().to_string();
+        let title = options
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| shell_label.clone());
+
+        let initial_info = PtySessionInfo {
+            id: id.clone(),
+            session_id: options.session_id.clone(),
+            title,
+            shell: program,
+            cwd: effective_cwd,
+            cols,
+            rows,
+            running: true,
+            exit_code: None,
+            created_at: Utc::now().to_rfc3339(),
+        };
+
+        let info_arc = Arc::new(StdMutex::new(initial_info.clone()));
+        let scrollback_arc = Arc::new(StdMutex::new(PtyScrollbackState::new(
+            DEFAULT_PTY_SCROLLBACK_BYTES,
+        )));
+
+        let managed = Arc::new(ManagedPty {
+            info: info_arc.clone(),
+            scrollback: scrollback_arc.clone(),
+            writer: Arc::new(StdMutex::new(Some(writer))),
+            master: Arc::new(StdMutex::new(Some(pair.master))),
+            killer: Arc::new(StdMutex::new(Some(killer))),
+        });
+
+        {
+            let mut map = self
+                .sessions
+                .lock()
+                .map_err(|_| "PTY manager lock poisoned".to_string())?;
+            map.insert(id.clone(), managed);
+        }
+
+        // Output reader thread: reads raw PTY bytes, decodes UTF-8 safely across chunk boundaries,
+        // appends to scrollback ring buffer, and emits "pty-output" events.
+        {
+            let pty_id = id.clone();
+            let session_id = options.session_id.clone();
+            let scrollback = scrollback_arc.clone();
+            let sink = event_sink.clone();
+            std::thread::Builder::new()
+                .name(format!("helix-pty-read-{}", &pty_id[..8.min(pty_id.len())]))
+                .spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let mut pending_utf8 = Vec::new();
+                    loop {
+                        match reader.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                let text = decode_utf8_streaming(&mut pending_utf8, &buf[..n]);
+                                if text.is_empty() {
+                                    continue;
+                                }
+                                let seq = if let Ok(mut guard) = scrollback.lock() {
+                                    guard.append(&text)
+                                } else {
+                                    0
+                                };
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "pty-output",
+                                        json!({
+                                            "ptyId": pty_id,
+                                            "sessionId": session_id,
+                                            "data": text,
+                                            "seq": seq,
+                                        }),
+                                    );
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if !pending_utf8.is_empty() {
+                        let tail = String::from_utf8_lossy(&pending_utf8).to_string();
+                        if !tail.is_empty() {
+                            let seq = if let Ok(mut guard) = scrollback.lock() {
+                                guard.append(&tail)
+                            } else {
+                                0
+                            };
+                            if let Some(ref s) = sink {
+                                s.emit(
+                                    "pty-output",
+                                    json!({
+                                        "ptyId": pty_id,
+                                        "sessionId": session_id,
+                                        "data": tail,
+                                        "seq": seq,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                })
+                .map_err(|e| format!("Failed to spawn PTY reader thread: {}", e))?;
+        }
+
+        // Child exit waiter thread: updates running/exit_code and emits "pty-exit".
+        {
+            let pty_id = id.clone();
+            let session_id = options.session_id.clone();
+            let info = info_arc;
+            let sink = event_sink;
+            std::thread::Builder::new()
+                .name(format!("helix-pty-wait-{}", &pty_id[..8.min(pty_id.len())]))
+                .spawn(move || {
+                    let status = child.wait().ok();
+                    let exit_code = status.as_ref().map(|s| s.exit_code() as i32);
+                    let signal: Option<String> = None;
+                    if let Ok(mut guard) = info.lock() {
+                        guard.running = false;
+                        guard.exit_code = exit_code;
+                    }
+                    if let Some(ref s) = sink {
+                        s.emit(
+                            "pty-exit",
+                            json!({
+                                "ptyId": pty_id,
+                                "sessionId": session_id,
+                                "exitCode": exit_code,
+                                "signal": signal,
+                            }),
+                        );
+                    }
+                })
+                .map_err(|e| format!("Failed to spawn PTY waiter thread: {}", e))?;
+        }
+
+        Ok(initial_info)
+    }
+
+    pub fn list(&self, session_id: Option<&str>) -> Result<Vec<PtySessionInfo>, String> {
+        let map = self
+            .sessions
+            .lock()
+            .map_err(|_| "PTY manager lock poisoned".to_string())?;
+        let mut items: Vec<PtySessionInfo> = map
+            .values()
+            .filter_map(|pty| pty.info.lock().ok().map(|g| g.clone()))
+            .filter(|info| match session_id {
+                Some(sid) => info.session_id.as_deref() == Some(sid),
+                None => true,
+            })
+            .collect();
+        items.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(items)
+    }
+
+    pub fn get(&self, pty_id: &str) -> Result<PtySessionInfo, String> {
+        let pty = {
+            let map = self
+                .sessions
+                .lock()
+                .map_err(|_| "PTY manager lock poisoned".to_string())?;
+            map.get(pty_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown ptyId: {}", pty_id))?
+        };
+        let guard = pty
+            .info
+            .lock()
+            .map_err(|_| "PTY info lock poisoned".to_string())?;
+        Ok(guard.clone())
+    }
+
+    pub fn write(&self, pty_id: &str, data: &str) -> Result<(), String> {
+        let pty = {
+            let map = self
+                .sessions
+                .lock()
+                .map_err(|_| "PTY manager lock poisoned".to_string())?;
+            map.get(pty_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown ptyId: {}", pty_id))?
+        };
+        let mut writer_guard = pty
+            .writer
+            .lock()
+            .map_err(|_| "PTY writer lock poisoned".to_string())?;
+        let writer = writer_guard
+            .as_mut()
+            .ok_or_else(|| format!("PTY {} is closed", pty_id))?;
+        writer
+            .write_all(data.as_bytes())
+            .map_err(|e| format!("Failed to write to PTY {}: {}", pty_id, e))?;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush PTY {}: {}", pty_id, e))?;
+        Ok(())
+    }
+
+    pub fn resize(&self, pty_id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        let cols = cols.clamp(2, 1000);
+        let rows = rows.clamp(1, 500);
+        let pty = {
+            let map = self
+                .sessions
+                .lock()
+                .map_err(|_| "PTY manager lock poisoned".to_string())?;
+            map.get(pty_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown ptyId: {}", pty_id))?
+        };
+        let master_guard = pty
+            .master
+            .lock()
+            .map_err(|_| "PTY master lock poisoned".to_string())?;
+        let master = master_guard
+            .as_ref()
+            .ok_or_else(|| format!("PTY {} is closed", pty_id))?;
+        master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("Failed to resize PTY {}: {}", pty_id, e))?;
+        if let Ok(mut info) = pty.info.lock() {
+            info.cols = cols;
+            info.rows = rows;
+        }
+        Ok(())
+    }
+
+    pub fn get_scrollback(&self, pty_id: &str) -> Result<PtyScrollback, String> {
+        let pty = {
+            let map = self
+                .sessions
+                .lock()
+                .map_err(|_| "PTY manager lock poisoned".to_string())?;
+            map.get(pty_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown ptyId: {}", pty_id))?
+        };
+        let info = pty
+            .info
+            .lock()
+            .map_err(|_| "PTY info lock poisoned".to_string())?
+            .clone();
+        let sb = pty
+            .scrollback
+            .lock()
+            .map_err(|_| "PTY scrollback lock poisoned".to_string())?;
+        Ok(PtyScrollback {
+            pty_id: info.id,
+            data: String::from_utf8_lossy(&sb.buffer.bytes).to_string(),
+            seq: sb.seq,
+            truncated: sb.buffer.truncated,
+            running: info.running,
+            exit_code: info.exit_code,
+        })
+    }
+
+    pub fn close(&self, pty_id: &str) -> Result<(), String> {
+        let removed = {
+            let mut map = self
+                .sessions
+                .lock()
+                .map_err(|_| "PTY manager lock poisoned".to_string())?;
+            map.remove(pty_id)
+        };
+        let Some(pty) = removed else {
+            return Err(format!("Unknown ptyId: {}", pty_id));
+        };
+        pty.terminate();
+        Ok(())
+    }
+
+    pub fn close_for_session(&self, session_id: &str) -> usize {
+        let to_close: Vec<Arc<ManagedPty>> = {
+            let Ok(mut map) = self.sessions.lock() else {
+                return 0;
+            };
+            let keys: Vec<String> = map
+                .iter()
+                .filter_map(|(k, pty)| {
+                    let matches = pty
+                        .info
+                        .lock()
+                        .ok()
+                        .map(|i| i.session_id.as_deref() == Some(session_id))
+                        .unwrap_or(false);
+                    if matches {
+                        Some(k.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        let count = to_close.len();
+        for pty in to_close {
+            pty.terminate();
+        }
+        count
     }
 }

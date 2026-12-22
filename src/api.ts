@@ -58,6 +58,8 @@ import type {
   MemoryScope,
   Message,
   PermissionPolicy,
+  PtyScrollback,
+  PtySessionInfo,
   PermissionRule,
   PermissionScope,
   PrFilterPreset,
@@ -961,6 +963,43 @@ export const updateTerminalConfig = (
 
 export const listAvailableShells = (): Promise<DetectedShell[]> =>
   invoke("list_available_shells");
+
+export const ptyCreate = (options?: {
+  sessionId?: string | null;
+  cwd?: string | null;
+  shell?: string | null;
+  cols?: number;
+  rows?: number;
+  title?: string | null;
+}): Promise<PtySessionInfo> =>
+  invoke("pty_create", {
+    sessionId: options?.sessionId ?? null,
+    cwd: options?.cwd ?? null,
+    shell: options?.shell ?? null,
+    cols: options?.cols ?? null,
+    rows: options?.rows ?? null,
+    title: options?.title ?? null,
+  });
+
+export const ptyList = (
+  sessionId?: string | null,
+): Promise<PtySessionInfo[]> =>
+  invoke("pty_list", { sessionId: sessionId ?? null });
+
+export const ptyWrite = (ptyId: string, data: string): Promise<void> =>
+  invoke("pty_write", { ptyId, data });
+
+export const ptyResize = (
+  ptyId: string,
+  cols: number,
+  rows: number,
+): Promise<void> => invoke("pty_resize", { ptyId, cols, rows });
+
+export const ptyGetScrollback = (ptyId: string): Promise<PtyScrollback> =>
+  invoke("pty_get_scrollback", { ptyId });
+
+export const ptyClose = (ptyId: string): Promise<void> =>
+  invoke("pty_close", { ptyId });
 
 // App Shell Control (helix-app MCP)
 export const getAppControlConfig = (): Promise<AppControlConfig> =>

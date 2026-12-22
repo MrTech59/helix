@@ -169,6 +169,7 @@ pub struct AcpSessionManager {
     pub app_control: Arc<crate::app_control::AppControlManager>,
     pub app_control_mcp: TokioMutex<Option<Arc<crate::app_control::mcp::AppControlMcpServer>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
+    pub pty_manager: Arc<crate::terminal::PtySessionManager>,
     pub teamwork_mcp: TokioMutex<Option<Arc<crate::teamwork::mcp::TeamworkMcpServer>>>,
     pub teamwork_session_bindings:
         Arc<TokioMutex<HashMap<String, crate::teamwork::TeamworkSessionBinding>>>,
@@ -223,6 +224,7 @@ impl Default for AcpSessionManager {
             app_control: Arc::new(crate::app_control::AppControlManager::default()),
             app_control_mcp: TokioMutex::new(None),
             terminal_manager: Arc::new(crate::terminal::TerminalManager::default()),
+            pty_manager: Arc::new(crate::terminal::PtySessionManager::default()),
             teamwork_mcp: TokioMutex::new(None),
             teamwork_session_bindings: Arc::new(TokioMutex::new(HashMap::new())),
             teamwork_cancel_tokens: Arc::new(TokioMutex::new(HashMap::new())),
@@ -1182,6 +1184,7 @@ pub async fn delete_session(
         acp_manager.session_connect_locks.lock().await.remove(child_id);
         acp_manager.clear_session_logs(child_id);
         acp_manager.clear_session_memory_versions(child_id);
+        acp_manager.pty_manager.close_for_session(child_id);
     }
 
     if !child_ids.is_empty() {
@@ -1195,6 +1198,7 @@ pub async fn delete_session(
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
         let _ = cached.client.close().await;
     }
+    acp_manager.pty_manager.close_for_session(&id);
     acp_manager.session_allow_all.lock().await.remove(&id);
     acp_manager.session_allowed_tools.lock().await.remove(&id);
     acp_manager.session_prompt_locks.lock().await.remove(&id);
@@ -11284,6 +11288,107 @@ pub async fn update_terminal_config(
     config: crate::terminal::TerminalConfig,
 ) -> Result<crate::terminal::TerminalConfig, String> {
     crate::terminal::save_terminal_config(db, config).await
+}
+
+pub async fn pty_create(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    event_sink: Option<Arc<dyn EventSink>>,
+    session_id: Option<String>,
+    cwd: Option<String>,
+    shell: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+    title: Option<String>,
+) -> Result<crate::terminal::PtySessionInfo, String> {
+    let explicit_cwd = cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let resolved_cwd = if explicit_cwd.is_some() {
+        explicit_cwd
+    } else if let Some(ref sid) = session_id {
+        if let Ok(session) = get_session(db, sid.clone()).await {
+            let project = if let Some(ref pid) = session.project_id {
+                get_project(db, pid.clone()).await.ok()
+            } else {
+                None
+            };
+            let agent_config = if let Some(ref aid) = session.agent_connection_id {
+                get_agent_connection(db, aid.clone())
+                    .await
+                    .ok()
+                    .map(|a| a.config)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let dir = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+            let trimmed = dir.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let config = crate::terminal::load_terminal_config(db).await;
+    let shells = crate::terminal::detect_available_shells();
+    acp_manager.pty_manager.create(
+        crate::terminal::PtyCreateOptions {
+            session_id,
+            cwd: resolved_cwd,
+            shell,
+            cols,
+            rows,
+            title,
+        },
+        &config,
+        &shells,
+        event_sink,
+    )
+}
+
+pub fn pty_list(
+    acp_manager: &AcpSessionManager,
+    session_id: Option<String>,
+) -> Result<Vec<crate::terminal::PtySessionInfo>, String> {
+    acp_manager.pty_manager.list(session_id.as_deref())
+}
+
+pub fn pty_write(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+    data: String,
+) -> Result<(), String> {
+    acp_manager.pty_manager.write(&pty_id, &data)
+}
+
+pub fn pty_resize(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    acp_manager.pty_manager.resize(&pty_id, cols, rows)
+}
+
+pub fn pty_get_scrollback(
+    acp_manager: &AcpSessionManager,
+    pty_id: String,
+) -> Result<crate::terminal::PtyScrollback, String> {
+    acp_manager.pty_manager.get_scrollback(&pty_id)
+}
+
+pub fn pty_close(acp_manager: &AcpSessionManager, pty_id: String) -> Result<(), String> {
+    acp_manager.pty_manager.close(&pty_id)
 }
 
 // ---------------------------------------------------------------------------

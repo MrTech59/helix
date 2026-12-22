@@ -4,7 +4,8 @@ export type SidePanelTabId =
   | "changes"
   | "subagents"
   | "browser"
-  | "files";
+  | "files"
+  | "terminal";
 
 export interface SessionSidePanelState {
   showSidePanel: boolean;
