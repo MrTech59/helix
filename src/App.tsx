@@ -80,6 +80,7 @@ import {
   type AppShellControlContext,
   type SessionControlHandle,
 } from "./appControl";
+import { formatResponseDuration } from "./lib/duration";
 import {
   DEFAULT_APPEARANCE,
   applyThemeToDocument,
@@ -753,7 +754,11 @@ function App() {
   }, [focusedSessionId, clearSessionCompletion]);
 
   const triggerSessionAlert = useCallback(
-    (sessionId: string, event: SoundAlertEvent) => {
+    (
+      sessionId: string,
+      event: SoundAlertEvent,
+      durationMs?: number | null,
+    ) => {
       const curSettings = settingsRef.current;
       const isBackgroundTab = focusedSessionIdRef.current !== sessionId;
       const isWindowUnfocused = !isWindowFocusedRef.current;
@@ -788,9 +793,19 @@ function App() {
             : event === "error"
               ? "Run failed"
               : "Permission required";
+        let body = sessionTitle;
+        if (event === "finished" || event === "error") {
+          const outcome =
+            event === "finished" ? "response finished" : "response failed";
+          const elapsed =
+            typeof durationMs === "number" && Number.isFinite(durationMs)
+              ? ` after ${formatResponseDuration(durationMs)}`
+              : "";
+          body = `${sessionTitle} ${outcome}${elapsed}.`;
+        }
         showSessionNotification({
           title,
-          body: sessionTitle,
+          body,
           tag: `helix-session-${sessionId}`,
           onClick: () => {
             const latest =
@@ -1036,7 +1051,9 @@ function App() {
     if (needsWebPairing) return;
     let active = true;
     const touchedInFlightTurns = new Set<string>();
+    const promptStartedAt = new Map<string, number>();
     const activeTeamworkSessions = new Set<string>();
+    const teamworkStartedAt = new Map<string, number>();
     const unlisteners: Array<() => void> = [];
     const register = (promise: Promise<() => void>) => {
       promise
@@ -1060,6 +1077,9 @@ function App() {
       backendListen<{
         session_id?: string;
         type?: string;
+        duration_ms?: number;
+        durationMs?: number;
+        message?: string;
         subagent?: { status?: string };
       }>("prompt-update", (event) => {
         const payload = event.payload;
@@ -1090,6 +1110,7 @@ function App() {
 
         if (startsOrStreams && !touchedInFlightTurns.has(sessionId)) {
           touchedInFlightTurns.add(sessionId);
+          promptStartedAt.set(sessionId, Date.now());
           touchSessionTimestamp(sessionId);
         } else if (ends) {
           touchedInFlightTurns.delete(sessionId);
@@ -1142,7 +1163,25 @@ function App() {
         });
 
         if (completionKind !== null) {
-          triggerSessionAlert(sessionId, completionKind);
+          const startedAt = promptStartedAt.get(sessionId);
+          promptStartedAt.delete(sessionId);
+          const rawDuration =
+            payload.durationMs ?? payload.duration_ms ?? undefined;
+          const serverDuration =
+            typeof rawDuration === "number" &&
+            Number.isFinite(rawDuration) &&
+            rawDuration >= 0
+              ? rawDuration
+              : null;
+          const measuredDuration =
+            startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : null;
+          triggerSessionAlert(
+            sessionId,
+            completionKind,
+            serverDuration ?? measuredDuration,
+          );
+        } else if (ends) {
+          promptStartedAt.delete(sessionId);
         }
       }),
     );
@@ -1156,6 +1195,9 @@ function App() {
         const working = isTeamworkStatusWorking(run.status);
         const wasWorking = activeTeamworkSessions.has(sessionId);
         if (working) {
+          if (!wasWorking) {
+            teamworkStartedAt.set(sessionId, Date.now());
+          }
           activeTeamworkSessions.add(sessionId);
         } else {
           activeTeamworkSessions.delete(sessionId);
@@ -1208,7 +1250,25 @@ function App() {
         });
 
         if (completionKind !== null) {
-          triggerSessionAlert(sessionId, completionKind);
+          const startedAt = teamworkStartedAt.get(sessionId);
+          teamworkStartedAt.delete(sessionId);
+          const createdMs = Date.parse(run.created_at);
+          const updatedMs = Date.parse(run.updated_at);
+          const serverDuration =
+            Number.isFinite(createdMs) &&
+            Number.isFinite(updatedMs) &&
+            updatedMs >= createdMs
+              ? updatedMs - createdMs
+              : null;
+          const measuredDuration =
+            startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : null;
+          triggerSessionAlert(
+            sessionId,
+            completionKind,
+            serverDuration ?? measuredDuration,
+          );
+        } else {
+          teamworkStartedAt.delete(sessionId);
         }
       }),
     );
@@ -1253,6 +1313,7 @@ function App() {
         const teamworkSet = new Set(summary.teamworkSessionIds ?? []);
         const permSet = new Set(summary.pendingPermissionSessionIds ?? []);
         activeTeamworkSessions.clear();
+        teamworkStartedAt.clear();
         for (const id of teamworkSet) {
           activeTeamworkSessions.add(id);
         }

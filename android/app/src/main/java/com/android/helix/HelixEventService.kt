@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -82,8 +83,11 @@ class HelixEventService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val httpExecutor = Executors.newSingleThreadExecutor()
+    private val titleExecutor = Executors.newSingleThreadExecutor()
     private val sessionTitles = ConcurrentHashMap<String, String>()
     private val teamworkWorking = ConcurrentHashMap<String, Boolean>()
+    private val promptStartedAt = ConcurrentHashMap<String, Long>()
+    private val teamworkStartedAt = ConcurrentHashMap<String, Long>()
 
     private var wsClient: OkHttpClient? = null
     private val rpcClient: OkHttpClient by lazy {
@@ -151,6 +155,7 @@ class HelixEventService : Service() {
         currentSocket?.close(1000, "service destroyed")
         currentSocket = null
         httpExecutor.shutdownNow()
+        titleExecutor.shutdownNow()
         wsClient?.dispatcher?.executorService?.shutdown()
         wsClient?.connectionPool?.evictAll()
         super.onDestroy()
@@ -175,6 +180,8 @@ class HelixEventService : Service() {
         reconnectAttempt = 0
         sessionTitles.clear()
         teamworkWorking.clear()
+        promptStartedAt.clear()
+        teamworkStartedAt.clear()
         connectNow(true)
     }
 
@@ -326,31 +333,50 @@ class HelixEventService : Service() {
             }
             "prompt-update" -> {
                 val update = HelixEventParser.parsePromptUpdate(payload) ?: return
+                val now = SystemClock.elapsedRealtime()
+                if (startsPromptRun(update.type)) {
+                    promptStartedAt.putIfAbsent(update.sessionId, now)
+                }
                 if (update.type == "stop" || update.type == "error") {
+                    val startedAt = promptStartedAt.remove(update.sessionId)
+                    val measuredDuration = startedAt?.let { (now - it).coerceAtLeast(0L) }
                     postCompletionNotification(
                         sessionId = update.sessionId,
                         failed = update.type == "error",
                         message = if (update.type == "error") update.message else null,
+                        durationMs = update.durationMs ?: measuredDuration,
                     )
                 }
             }
             "teamwork:run_updated" -> {
                 val update = HelixEventParser.parseTeamworkRun(payload) ?: return
+                val now = SystemClock.elapsedRealtime()
                 val working = HelixEventParser.isTeamworkWorking(update.status)
                 val wasWorking = teamworkWorking.put(update.sessionId, working) == true
-                if (!working && wasWorking) {
+                if (working) {
+                    if (!wasWorking) {
+                        teamworkStartedAt[update.sessionId] = now
+                    }
+                } else if (wasWorking) {
+                    val startedAt = teamworkStartedAt.remove(update.sessionId)
+                    val measuredDuration = startedAt?.let { (now - it).coerceAtLeast(0L) }
+                    val durationMs = update.durationMs ?: measuredDuration
                     when (update.status) {
                         "completed" -> postCompletionNotification(
                             sessionId = update.sessionId,
                             failed = false,
                             message = null,
+                            durationMs = durationMs,
                         )
                         "failed", "cancelled" -> postCompletionNotification(
                             sessionId = update.sessionId,
                             failed = true,
                             message = null,
+                            durationMs = durationMs,
                         )
                     }
+                } else {
+                    teamworkStartedAt.remove(update.sessionId)
                 }
             }
         }
@@ -389,21 +415,63 @@ class HelixEventService : Service() {
         )
     }
 
+    private fun startsPromptRun(type: String): Boolean = when (type) {
+        "delta", "thoughtDelta", "toolCall", "plan", "subagentUpdate" -> true
+        else -> false
+    }
+
     private fun postCompletionNotification(
         sessionId: String,
         failed: Boolean,
         message: String?,
+        durationMs: Long?,
     ) {
         if (appForeground || sessionId.isBlank()) return
         val cfg = config ?: HelixBackgroundConfig.load(this)
         val backendId = cfg?.backendId.orEmpty()
         val cachedTitle = sessionTitles[sessionId]?.takeIf { it.isNotBlank() }
-        val base = cachedTitle ?: getString(R.string.notification_session_fallback)
-        val body = if (failed && !message.isNullOrBlank()) {
-            "$base · ${message.take(180)}"
-        } else {
-            base
+        if (cachedTitle != null || cfg == null) {
+            showCompletionNotification(
+                sessionId = sessionId,
+                backendId = backendId,
+                chatName = cachedTitle ?: getString(R.string.notification_session_fallback),
+                failed = failed,
+                message = message,
+                durationMs = durationMs,
+            )
+            return
         }
+        titleExecutor.execute {
+            if (appForeground) return@execute
+            val fetched = fetchSessionTitle(cfg, sessionId)?.takeIf { it.isNotBlank() }
+            if (fetched != null) sessionTitles[sessionId] = fetched
+            showCompletionNotification(
+                sessionId = sessionId,
+                backendId = backendId,
+                chatName = fetched
+                    ?: sessionTitles[sessionId]?.takeIf { it.isNotBlank() }
+                    ?: getString(R.string.notification_session_fallback),
+                failed = failed,
+                message = message,
+                durationMs = durationMs,
+            )
+        }
+    }
+
+    private fun showCompletionNotification(
+        sessionId: String,
+        backendId: String,
+        chatName: String,
+        failed: Boolean,
+        message: String?,
+        durationMs: Long?,
+    ) {
+        val body = HelixEventParser.formatCompletionBody(
+            chatName = chatName,
+            durationMs = durationMs,
+            failed = failed,
+            errorMessage = message,
+        )
         HelixNotifications(this).showEventNotification(
             key = "session-$sessionId",
             tag = HelixNotifications.TAG_SESSION,
@@ -414,12 +482,6 @@ class HelixEventService : Service() {
             sessionId = sessionId,
             backendId = backendId,
         )
-        if (cachedTitle == null && cfg != null) {
-            httpExecutor.execute {
-                val fetched = fetchSessionTitle(cfg, sessionId) ?: return@execute
-                sessionTitles[sessionId] = fetched
-            }
-        }
     }
 
     private fun fetchSessionTitle(

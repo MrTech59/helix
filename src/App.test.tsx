@@ -2895,6 +2895,97 @@ describe("App", () => {
     await waitFor(() => {
       expect(latestTabBarProps?.focusedSessionId).toBe("alert-1");
     });
+
+    // A finished response notification includes the chat name and elapsed time.
+    emit("prompt-update", {
+      session_id: "alert-1",
+      type: "stop",
+      stop_reason: "end_turn",
+      durationMs: 65_000,
+    });
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(2);
+    const finishArgs = vi.mocked(desktopNotifications.showSessionNotification)
+      .mock.calls[1][0];
+    expect(finishArgs.title).toBe("Run finished");
+    expect(finishArgs.body).toBe(
+      "Background Session response finished after 1m 05s.",
+    );
+  });
+
+  it("includes the chat name and run duration in teamwork completion notifications", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const emit = (event: string, payload: unknown) => {
+      act(() => {
+        for (const cb of handlers.get(event) ?? []) {
+          cb({ payload });
+        }
+      });
+    };
+
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        desktopNotificationsEnabled: true,
+      }),
+    );
+
+    const standalone = {
+      id: "team-alert-1",
+      project_id: null,
+      title: "Team Ship",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([standalone]);
+
+    render(<App />);
+    await user.click(await screen.findByText("Team Ship"));
+
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    emit("teamwork:run_updated", {
+      id: "run-1",
+      session_id: "team-alert-1",
+      goal_prompt: "Ship it",
+      status: "running",
+      config_json: "{}",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    });
+    emit("teamwork:run_updated", {
+      id: "run-1",
+      session_id: "team-alert-1",
+      goal_prompt: "Ship it",
+      status: "completed",
+      config_json: "{}",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:35Z",
+    });
+
+    expect(
+      desktopNotifications.showSessionNotification,
+    ).toHaveBeenCalledTimes(1);
+    const notification = vi.mocked(
+      desktopNotifications.showSessionNotification,
+    ).mock.calls[0][0];
+    expect(notification.title).toBe("Run finished");
+    expect(notification.body).toBe(
+      "Team Ship response finished after 35s.",
+    );
   });
 
   it("respects soundAlertOnlyWhenUnfocused=false and soundAlertsEnabled=false", async () => {

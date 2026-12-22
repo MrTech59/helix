@@ -68,11 +68,16 @@ class HelixEventParserTest {
         assertEquals("parent-1", request.parentSessionId)
 
         val stop = HelixEventParser.parsePromptUpdate(
-            JSONObject().put("session_id", "sess-1").put("type", "stop").put("stopReason", "end_turn"),
+            JSONObject()
+                .put("session_id", "sess-1")
+                .put("type", "stop")
+                .put("stopReason", "end_turn")
+                .put("duration_ms", 42_500),
         )!!
         assertEquals("sess-1", stop.sessionId)
         assertEquals("stop", stop.type)
         assertEquals("end_turn", stop.message)
+        assertEquals(42_500L, stop.durationMs)
 
         val error = HelixEventParser.parsePromptUpdate(
             JSONObject().put("session_id", "sess-2").put("type", "error").put("message", "boom"),
@@ -92,15 +97,79 @@ class HelixEventParserTest {
         assertNull(HelixEventParser.parseSessionUpdated(JSONObject().put("id", "sess-1")))
 
         val run = HelixEventParser.parseTeamworkRun(
-            JSONObject().put("session_id", "sess-3").put("status", "COMPLETED"),
+            JSONObject()
+                .put("session_id", "sess-3")
+                .put("status", "COMPLETED")
+                .put("created_at", "2026-01-01T00:00:00Z")
+                .put("updated_at", "2026-01-01T00:01:05Z"),
         )!!
         assertEquals("sess-3", run.sessionId)
         assertEquals("completed", run.status)
+        assertEquals(65_000L, run.durationMs)
 
         assertTrue(HelixEventParser.isTeamworkWorking("planning"))
         assertTrue(HelixEventParser.isTeamworkWorking("running"))
         assertTrue(HelixEventParser.isTeamworkWorking("synthesizing"))
         assertFalse(HelixEventParser.isTeamworkWorking("completed"))
         assertFalse(HelixEventParser.isTeamworkWorking("cancelled"))
+    }
+
+    @Test
+    fun parsesCamelCaseDurationAndRejectsInvalidDurations() {
+        val stop = HelixEventParser.parsePromptUpdate(
+            JSONObject()
+                .put("session_id", "sess-1")
+                .put("type", "stop")
+                .put("durationMs", "61000"),
+        )!!
+        assertEquals(61_000L, stop.durationMs)
+
+        val teamwork = HelixEventParser.parseTeamworkRun(
+            JSONObject()
+                .put("session_id", "sess-2")
+                .put("status", "completed")
+                .put("durationMs", 3_400),
+        )!!
+        assertEquals(3_400L, teamwork.durationMs)
+
+        val invalid = HelixEventParser.parsePromptUpdate(
+            JSONObject()
+                .put("session_id", "sess-1")
+                .put("type", "stop")
+                .put("duration_ms", -5),
+        )!!
+        assertNull(invalid.durationMs)
+    }
+
+    @Test
+    fun formatsDurationsLikeTheFrontend() {
+        assertEquals("<1s", HelixEventParser.formatDuration(40))
+        assertEquals("0.4s", HelixEventParser.formatDuration(420))
+        assertEquals("2.5s", HelixEventParser.formatDuration(2_540))
+        assertEquals("10s", HelixEventParser.formatDuration(9_950))
+        assertEquals("24s", HelixEventParser.formatDuration(24_200))
+        assertEquals("1m 05s", HelixEventParser.formatDuration(65_000))
+        assertEquals("1h 02m 03s", HelixEventParser.formatDuration(3_723_000))
+    }
+
+    @Test
+    fun formatsCompletionBodyWithChatNameAndDuration() {
+        assertEquals(
+            "Fix build response finished after 24s.",
+            HelixEventParser.formatCompletionBody("Fix build", 24_200, failed = false),
+        )
+        assertEquals(
+            "Fix build response finished.",
+            HelixEventParser.formatCompletionBody("Fix build", null, failed = false),
+        )
+        assertEquals(
+            "Fix build response failed after 1m 05s. agent crashed",
+            HelixEventParser.formatCompletionBody(
+                "Fix build",
+                65_000,
+                failed = true,
+                errorMessage = "agent crashed",
+            ),
+        )
     }
 }

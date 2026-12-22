@@ -2069,6 +2069,8 @@ enum PromptUpdate {
         tool_ms: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         ttft_ms: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<i64>,
     },
     Error {
         message: String,
@@ -6641,9 +6643,10 @@ pub async fn send_prompt(
     let mut stop_llm_ms: Option<i64> = None;
     let mut stop_tool_ms: Option<i64> = None;
     let mut stop_ttft_ms: Option<i64> = None;
+    let total_ms = turn_started.elapsed().as_millis() as i64;
+    let stop_duration_ms = Some(total_ms.max(0));
 
     {
-        let total_ms = turn_started.elapsed().as_millis() as i64;
         let snapshot = metric_tracker.lock().ok().map(|mut tr| {
             tr.finalize(total_ms);
             (
@@ -6937,6 +6940,7 @@ pub async fn send_prompt(
                 llm_ms: stop_llm_ms,
                 tool_ms: stop_tool_ms,
                 ttft_ms: stop_ttft_ms,
+                duration_ms: stop_duration_ms,
             },
         },
     );
@@ -13676,6 +13680,7 @@ fn spawn_devin_background_listener(
                                         llm_ms: None,
                                         tool_ms: None,
                                         ttft_ms: None,
+                                        duration_ms: None,
                                     },
                                 },
                             );

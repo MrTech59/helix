@@ -8,6 +8,7 @@ use helix_core::acp::transports::{
     Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
 };
 use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
 use helix_core::service::{
     cancel_prompt, create_agent_connection, create_session, send_prompt, AcpSessionManager,
     CachedAcpSession,
@@ -348,6 +349,73 @@ async fn cancel_prompt_is_non_blocking_while_send_prompt_holds_lock() {
             "end:queued turn",
         ]
     );
+}
+
+struct RecordingEventSink {
+    events: StdMutex<Vec<(String, Value)>>,
+}
+
+impl EventSink for RecordingEventSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
+#[tokio::test]
+async fn send_prompt_stop_event_includes_total_duration() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let agent = create_agent_connection(
+        &db,
+        "MockAgent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let transport = MockPromptTransport::new(false);
+    // Skip the release gate so this prompt completes immediately.
+    transport.prompt_count.store(1, Ordering::SeqCst);
+    let session_id =
+        setup_session_with_transport(&db, &acp_manager, &agent.id, transport).await;
+
+    let recorder = Arc::new(RecordingEventSink {
+        events: StdMutex::new(Vec::new()),
+    });
+    let sink: Arc<dyn EventSink> = recorder.clone();
+    send_prompt(
+        Some(sink),
+        &db,
+        &acp_manager,
+        session_id,
+        "measure this turn".to_string(),
+        None,
+    )
+    .await
+    .expect("prompt should succeed");
+
+    let events = recorder.events.lock().unwrap();
+    let (_, stop) = events
+        .iter()
+        .find(|(event, payload)| {
+            event == "prompt-update"
+                && payload.get("type").and_then(Value::as_str) == Some("stop")
+        })
+        .expect("stop event should be emitted");
+    assert_eq!(
+        stop.get("stopReason").and_then(Value::as_str),
+        Some("end_turn")
+    );
+    let duration_ms = stop
+        .get("durationMs")
+        .and_then(Value::as_i64)
+        .expect("stop event should include durationMs");
+    assert!(duration_ms >= 0);
 }
 
 #[tokio::test]
