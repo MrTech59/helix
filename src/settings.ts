@@ -87,6 +87,89 @@ export const DEFAULT_SETTINGS: AppSettings = {
   desktopNotificationsEnabled: false,
 };
 
+export function sanitizeSettings(raw: unknown): AppSettings {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  const parsed = raw as Record<string, unknown>;
+  return {
+    showThinking:
+      typeof parsed.showThinking === "boolean"
+        ? parsed.showThinking
+        : DEFAULT_SETTINGS.showThinking,
+    showToolCalls:
+      typeof parsed.showToolCalls === "boolean"
+        ? parsed.showToolCalls
+        : DEFAULT_SETTINGS.showToolCalls,
+    showFileDiffs:
+      typeof parsed.showFileDiffs === "boolean"
+        ? parsed.showFileDiffs
+        : DEFAULT_SETTINGS.showFileDiffs,
+    expandFileDiffsByDefault:
+      typeof parsed.expandFileDiffsByDefault === "boolean"
+        ? parsed.expandFileDiffsByDefault
+        : DEFAULT_SETTINGS.expandFileDiffsByDefault,
+    autoScrollChat:
+      typeof parsed.autoScrollChat === "boolean"
+        ? parsed.autoScrollChat
+        : DEFAULT_SETTINGS.autoScrollChat,
+    compactMessages:
+      typeof parsed.compactMessages === "boolean"
+        ? parsed.compactMessages
+        : DEFAULT_SETTINGS.compactMessages,
+    autoOpenBrowserPanel:
+      typeof parsed.autoOpenBrowserPanel === "boolean"
+        ? parsed.autoOpenBrowserPanel
+        : DEFAULT_SETTINGS.autoOpenBrowserPanel,
+    rememberOpenSessions:
+      typeof parsed.rememberOpenSessions === "boolean"
+        ? parsed.rememberOpenSessions
+        : DEFAULT_SETTINGS.rememberOpenSessions,
+    defaultUseWorktree:
+      typeof parsed.defaultUseWorktree === "boolean"
+        ? parsed.defaultUseWorktree
+        : DEFAULT_SETTINGS.defaultUseWorktree,
+    contextTransferDefault: parseContextTransferDefault(
+      parsed.contextTransferDefault,
+    ),
+    soundAlertsEnabled:
+      typeof parsed.soundAlertsEnabled === "boolean"
+        ? parsed.soundAlertsEnabled
+        : DEFAULT_SETTINGS.soundAlertsEnabled,
+    soundAlertOnFinish:
+      typeof parsed.soundAlertOnFinish === "boolean"
+        ? parsed.soundAlertOnFinish
+        : DEFAULT_SETTINGS.soundAlertOnFinish,
+    soundAlertOnError:
+      typeof parsed.soundAlertOnError === "boolean"
+        ? parsed.soundAlertOnError
+        : DEFAULT_SETTINGS.soundAlertOnError,
+    soundAlertOnPermission:
+      typeof parsed.soundAlertOnPermission === "boolean"
+        ? parsed.soundAlertOnPermission
+        : DEFAULT_SETTINGS.soundAlertOnPermission,
+    soundAlertOnlyWhenUnfocused:
+      typeof parsed.soundAlertOnlyWhenUnfocused === "boolean"
+        ? parsed.soundAlertOnlyWhenUnfocused
+        : DEFAULT_SETTINGS.soundAlertOnlyWhenUnfocused,
+    soundAlertPreset: parseSoundAlertPreset(parsed.soundAlertPreset),
+    soundAlertVolume: parseSoundAlertVolume(parsed.soundAlertVolume),
+    desktopNotificationsEnabled:
+      typeof parsed.desktopNotificationsEnabled === "boolean"
+        ? parsed.desktopNotificationsEnabled
+        : DEFAULT_SETTINGS.desktopNotificationsEnabled,
+  };
+}
+
+export function hasStoredSettings(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(SETTINGS_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadSettings(): AppSettings {
   if (typeof window === "undefined") {
     return { ...DEFAULT_SETTINGS };
@@ -94,77 +177,7 @@ export function loadSettings(): AppSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { ...DEFAULT_SETTINGS };
-    }
-    return {
-      showThinking:
-        typeof parsed.showThinking === "boolean"
-          ? parsed.showThinking
-          : DEFAULT_SETTINGS.showThinking,
-      showToolCalls:
-        typeof parsed.showToolCalls === "boolean"
-          ? parsed.showToolCalls
-          : DEFAULT_SETTINGS.showToolCalls,
-      showFileDiffs:
-        typeof parsed.showFileDiffs === "boolean"
-          ? parsed.showFileDiffs
-          : DEFAULT_SETTINGS.showFileDiffs,
-      expandFileDiffsByDefault:
-        typeof parsed.expandFileDiffsByDefault === "boolean"
-          ? parsed.expandFileDiffsByDefault
-          : DEFAULT_SETTINGS.expandFileDiffsByDefault,
-      autoScrollChat:
-        typeof parsed.autoScrollChat === "boolean"
-          ? parsed.autoScrollChat
-          : DEFAULT_SETTINGS.autoScrollChat,
-      compactMessages:
-        typeof parsed.compactMessages === "boolean"
-          ? parsed.compactMessages
-          : DEFAULT_SETTINGS.compactMessages,
-      autoOpenBrowserPanel:
-        typeof parsed.autoOpenBrowserPanel === "boolean"
-          ? parsed.autoOpenBrowserPanel
-          : DEFAULT_SETTINGS.autoOpenBrowserPanel,
-      rememberOpenSessions:
-        typeof parsed.rememberOpenSessions === "boolean"
-          ? parsed.rememberOpenSessions
-          : DEFAULT_SETTINGS.rememberOpenSessions,
-      defaultUseWorktree:
-        typeof parsed.defaultUseWorktree === "boolean"
-          ? parsed.defaultUseWorktree
-          : DEFAULT_SETTINGS.defaultUseWorktree,
-      contextTransferDefault: parseContextTransferDefault(
-        parsed.contextTransferDefault,
-      ),
-      soundAlertsEnabled:
-        typeof parsed.soundAlertsEnabled === "boolean"
-          ? parsed.soundAlertsEnabled
-          : DEFAULT_SETTINGS.soundAlertsEnabled,
-      soundAlertOnFinish:
-        typeof parsed.soundAlertOnFinish === "boolean"
-          ? parsed.soundAlertOnFinish
-          : DEFAULT_SETTINGS.soundAlertOnFinish,
-      soundAlertOnError:
-        typeof parsed.soundAlertOnError === "boolean"
-          ? parsed.soundAlertOnError
-          : DEFAULT_SETTINGS.soundAlertOnError,
-      soundAlertOnPermission:
-        typeof parsed.soundAlertOnPermission === "boolean"
-          ? parsed.soundAlertOnPermission
-          : DEFAULT_SETTINGS.soundAlertOnPermission,
-      soundAlertOnlyWhenUnfocused:
-        typeof parsed.soundAlertOnlyWhenUnfocused === "boolean"
-          ? parsed.soundAlertOnlyWhenUnfocused
-          : DEFAULT_SETTINGS.soundAlertOnlyWhenUnfocused,
-      soundAlertPreset: parseSoundAlertPreset(parsed.soundAlertPreset),
-      soundAlertVolume: parseSoundAlertVolume(parsed.soundAlertVolume),
-      desktopNotificationsEnabled:
-        typeof parsed.desktopNotificationsEnabled === "boolean"
-          ? parsed.desktopNotificationsEnabled
-          : DEFAULT_SETTINGS.desktopNotificationsEnabled,
-    };
+    return sanitizeSettings(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -177,6 +190,58 @@ export function saveSettings(settings: AppSettings): void {
   } catch {
     // Ignore storage quota / privacy errors
   }
+}
+
+export const PINNED_SESSIONS_STORAGE_KEY = "helix_pinned_sessions";
+export const MAX_PINNED_SESSIONS = 500;
+
+export function sanitizePinnedSessionIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_PINNED_SESSIONS) break;
+  }
+  return out;
+}
+
+export function hasStoredPinnedSessions(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function loadPinnedSessions(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    return sanitizePinnedSessionIds(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function savePinnedSessionsToStorage(ids: readonly string[]): string[] {
+  const sanitized = sanitizePinnedSessionIds(ids);
+  if (typeof window === "undefined") return sanitized;
+  try {
+    window.localStorage.setItem(
+      PINNED_SESSIONS_STORAGE_KEY,
+      JSON.stringify(sanitized),
+    );
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+  return sanitized;
 }
 
 // Appearance/theme settings are persisted under their own versioned storage key
@@ -195,8 +260,10 @@ export {
   saveAppearance,
   resetAppearance,
   sanitizeAppearance,
+  hasStoredAppearance,
   loadCustomThemes,
   saveCustomThemesToStorage,
+  hasStoredCustomThemes,
   sanitizeCustomThemes,
   sanitizeCustomTheme,
   sanitizeCustomThemeName,

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import WorkerNodesPanel from "./WorkerNodesPanel";
@@ -17,6 +17,8 @@ vi.mock("../api", () => ({
   deleteProjectNodeMapping: vi.fn(),
   getCoordinatorAdvertiseUrl: vi.fn(),
   setCoordinatorAdvertiseUrl: vi.fn(),
+  setWorkerNodePropagateSkills: vi.fn(),
+  syncSettingsToWorkerNode: vi.fn(),
 }));
 
 const sampleNode: WorkerNode = {
@@ -60,6 +62,21 @@ describe("WorkerNodesPanel", () => {
     vi.mocked(api.listProjectNodeMappings).mockResolvedValue([]);
     vi.mocked(api.getCoordinatorAdvertiseUrl).mockResolvedValue(null);
     vi.mocked(api.setCoordinatorAdvertiseUrl).mockImplementation(async (u) => u);
+    vi.mocked(api.setWorkerNodePropagateSkills).mockImplementation(
+      async (id, propagateSkills) => ({
+        ...sampleNode,
+        id,
+        propagateSkills,
+      }),
+    );
+    vi.mocked(api.syncSettingsToWorkerNode).mockResolvedValue({
+      ok: true,
+      nodeId: sampleNode.id,
+      nodeName: sampleNode.name,
+      appliedDomains: ["uiSettings", "uiAppearance"],
+      warnings: [],
+      syncedAt: "2026-12-22T19:00:00Z",
+    });
   });
 
   it("renders empty state and creates a worker node via modal", async () => {
@@ -569,5 +586,173 @@ describe("WorkerNodesPanel", () => {
         syncStrategy: "git_bundle",
       });
     });
+  });
+
+  it("toggles skills propagation on a worker node card", async () => {
+    const user = userEvent.setup({ delay: null });
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([
+      { ...sampleNode, propagateSkills: false },
+    ]);
+    vi.mocked(api.setWorkerNodePropagateSkills).mockResolvedValue({
+      ...sampleNode,
+      propagateSkills: true,
+    });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    const toggleBtn = screen.getByRole("button", {
+      name: "Propagate skills to Mac Mini",
+    });
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(toggleBtn);
+
+    await waitFor(() => {
+      expect(api.setWorkerNodePropagateSkills).toHaveBeenCalledWith(
+        "node-1",
+        true,
+      );
+    });
+    expect(await screen.findByText("Skills sync")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Propagate skills to Mac Mini" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("pushes coordinator settings to a worker node via the Sync Settings modal", async () => {
+    const user = userEvent.setup({ delay: null });
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode]);
+    vi.mocked(api.syncSettingsToWorkerNode).mockResolvedValue({
+      ok: true,
+      nodeId: "node-1",
+      nodeName: "Mac Mini",
+      appliedDomains: ["uiSettings", "customThemes"],
+      warnings: ["No matching local agent connection found for default preferences"],
+      syncedAt: "2026-12-22T19:00:00Z",
+    });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    await user.click(
+      screen.getByRole("button", { name: "Sync settings to Mac Mini" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Sync Settings to Mac Mini",
+    });
+    expect(dialog).toBeInTheDocument();
+
+    // Uncheck Appearance before pushing
+    await user.click(
+      screen.getByLabelText(/Appearance \(color mode, presets/i),
+    );
+    await user.click(screen.getByRole("button", { name: "Push Settings" }));
+
+    await waitFor(() => {
+      expect(api.syncSettingsToWorkerNode).toHaveBeenCalledWith("node-1", {
+        includeUiSettings: true,
+        includeAppearance: false,
+        includeCustomThemes: true,
+        includeFeatureFlags: true,
+        includeDefaultAgentPreferences: true,
+      });
+    });
+
+    expect(
+      await screen.findByText(/Synced uiSettings, customThemes to Mac Mini/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/No matching local agent connection found/i),
+    ).toBeInTheDocument();
+  });
+
+  it("supports enabling skills propagation and syncing settings immediately after adding a node", async () => {
+    const user = userEvent.setup({ delay: null });
+    const createdNode: WorkerNode = {
+      ...sampleNode,
+      id: "node-new",
+      name: "Ubuntu Builder",
+      propagateSkills: true,
+    };
+    vi.mocked(api.listWorkerNodes)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([createdNode]);
+    vi.mocked(api.createWorkerNode).mockResolvedValue(createdNode);
+    vi.mocked(api.syncSettingsToWorkerNode).mockResolvedValue({
+      ok: true,
+      nodeId: "node-new",
+      nodeName: "Ubuntu Builder",
+      appliedDomains: ["uiSettings", "uiAppearance", "customThemes"],
+      warnings: [],
+      syncedAt: "2026-12-22T19:00:00Z",
+    });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("No worker nodes configured");
+
+    await user.click(screen.getByRole("button", { name: /add node/i }));
+    await user.type(screen.getByLabelText("Name"), "Ubuntu Builder");
+    await user.type(
+      screen.getByLabelText("Server URL"),
+      "http://100.64.0.22:7420",
+    );
+    await user.click(screen.getByLabelText(/Propagate local agent skills/i));
+    await user.click(
+      screen.getByLabelText(/Push coordinator settings & defaults after adding/i),
+    );
+    await user.click(screen.getByRole("button", { name: "Add Worker Node" }));
+
+    await waitFor(() => {
+      expect(api.createWorkerNode).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Ubuntu Builder",
+          propagateSkills: true,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(api.syncSettingsToWorkerNode).toHaveBeenCalledWith("node-new");
+    });
+
+    expect(
+      await screen.findByText(/Settings synced \(uiSettings, uiAppearance, customThemes\)/i),
+    ).toBeInTheDocument();
+  });
+
+  it("displays unauthorized/offline sync errors and disables Push Settings when no domains are selected", async () => {
+    const user = userEvent.setup({ delay: null });
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode]);
+    vi.mocked(api.syncSettingsToWorkerNode).mockRejectedValue(
+      new Error("Worker node 'Mac Mini' rejected settings sync (HTTP 403): forbidden"),
+    );
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    await user.click(
+      screen.getByRole("button", { name: "Sync settings to Mac Mini" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Sync Settings to Mac Mini",
+    });
+    const pushBtn = within(dialog).getByRole("button", { name: "Push Settings" });
+    expect(pushBtn).toBeEnabled();
+
+    // Unchecking all 5 domains disables Push Settings
+    const checkboxes = within(dialog).getAllByRole("checkbox");
+    for (const cb of checkboxes) {
+      await user.click(cb);
+    }
+    expect(pushBtn).toBeDisabled();
+
+    // Re-enable one domain and push -> error is displayed cleanly in the modal
+    await user.click(checkboxes[0]);
+    expect(pushBtn).toBeEnabled();
+    await user.click(pushBtn);
+
+    expect(
+      await within(dialog).findByText(/rejected settings sync \(HTTP 403\)/i),
+    ).toBeInTheDocument();
   });
 });

@@ -13,7 +13,17 @@ import * as backend from "./backend";
 import * as updater from "./updater";
 import * as soundAlerts from "./utils/soundAlerts";
 import * as desktopNotifications from "./utils/desktopNotifications";
-import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "./settings";
+import {
+  DEFAULT_SETTINGS,
+  PINNED_SESSIONS_STORAGE_KEY,
+  SETTINGS_STORAGE_KEY,
+} from "./settings";
+import {
+  APPEARANCE_STORAGE_KEY,
+  CUSTOM_THEMES_STORAGE_KEY,
+  DEFAULT_APPEARANCE,
+  LEGACY_THEME_STORAGE_KEY,
+} from "./themes";
 import type { SessionActivity } from "./components/ProjectSidebar";
 
 let latestTabBarProps: {
@@ -140,6 +150,14 @@ vi.mock("./api", () => ({
   updateAppControlConfig: vi.fn().mockImplementation(async (cfg) => cfg),
   getCustomThemes: vi.fn().mockResolvedValue([]),
   saveCustomThemes: vi.fn().mockImplementation(async (themes) => themes),
+  getUiPreferences: vi.fn(),
+  getUiSettings: vi.fn(),
+  updateUiSettings: vi.fn().mockImplementation(async (s) => s),
+  getUiAppearance: vi.fn(),
+  updateUiAppearance: vi.fn().mockImplementation(async (a) => a),
+  getPinnedSessions: vi.fn().mockResolvedValue([]),
+  setPinnedSessions: vi.fn().mockImplementation(async (ids) => ids),
+  togglePinSession: vi.fn().mockResolvedValue([]),
   respondAppControl: vi.fn().mockResolvedValue(undefined),
   listAvailableShells: vi.fn().mockResolvedValue([]),
   listMessagesForSession: vi.fn(),
@@ -250,6 +268,10 @@ describe("App", () => {
     latestCommandPaletteProps = null;
     localStorage.removeItem("helix_open_workspace_local");
     localStorage.removeItem("helix_settings");
+    localStorage.removeItem(APPEARANCE_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_THEME_STORAGE_KEY);
+    localStorage.removeItem(CUSTOM_THEMES_STORAGE_KEY);
+    localStorage.removeItem(PINNED_SESSIONS_STORAGE_KEY);
     localStorage.removeItem("helix_last_new_chat_project_id");
     localStorage.setItem("helix_sidebar_expanded_projects", JSON.stringify(["p1"]));
     localStorage.setItem("helix_sidebar_quick_chats_expanded", "true");
@@ -287,6 +309,34 @@ describe("App", () => {
       totalTokens: 0,
       contextUsed: null,
       contextSize: null,
+    });
+    vi.mocked(api.getCustomThemes).mockResolvedValue([]);
+    vi.mocked(api.saveCustomThemes).mockImplementation(async (themes) => themes);
+    vi.mocked(api.getUiPreferences).mockResolvedValue({
+      settings: { ...DEFAULT_SETTINGS },
+      hasSavedSettings: false,
+      appearance: { ...DEFAULT_APPEARANCE },
+      hasSavedAppearance: false,
+      customThemes: [],
+      hasSavedCustomThemes: false,
+      pinnedSessionIds: [],
+      hasSavedPinnedSessions: false,
+    });
+    vi.mocked(api.getUiSettings).mockResolvedValue({ ...DEFAULT_SETTINGS });
+    vi.mocked(api.updateUiSettings).mockImplementation(async (s) => s);
+    vi.mocked(api.getUiAppearance).mockResolvedValue({ ...DEFAULT_APPEARANCE });
+    vi.mocked(api.updateUiAppearance).mockImplementation(async (a) => a);
+    let mockPinnedIds: string[] = [];
+    vi.mocked(api.getPinnedSessions).mockImplementation(async () => [...mockPinnedIds]);
+    vi.mocked(api.setPinnedSessions).mockImplementation(async (ids) => {
+      mockPinnedIds = [...ids];
+      return [...mockPinnedIds];
+    });
+    vi.mocked(api.togglePinSession).mockImplementation(async (sessionId) => {
+      mockPinnedIds = mockPinnedIds.includes(sessionId)
+        ? mockPinnedIds.filter((id) => id !== sessionId)
+        : [sessionId, ...mockPinnedIds];
+      return [...mockPinnedIds];
     });
     vi.mocked(updater.checkForAppUpdate).mockResolvedValue(null);
   });
@@ -3405,5 +3455,250 @@ describe("App", () => {
     expect(
       screen.queryByRole("tab", { name: "Configuration" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("hydrates UI preferences and pinned sessions from SQLite on startup", async () => {
+    const customTheme = {
+      id: "custom-aurora-1" as const,
+      name: "Aurora",
+      polarity: "dark" as const,
+      basePresetId: "nord" as const,
+      overrides: { primary: "180 80% 50%" },
+      createdAt: "2026-12-22T00:00:00Z",
+      updatedAt: "2026-12-22T00:00:00Z",
+    };
+    const remoteSettings = {
+      ...DEFAULT_SETTINGS,
+      compactMessages: true,
+      soundAlertPreset: "soft-chime" as const,
+    };
+    const remoteAppearance = {
+      ...DEFAULT_APPEARANCE,
+      colorMode: "dark" as const,
+      darkPreset: customTheme.id,
+      fontSize: "comfortable" as const,
+    };
+
+    vi.mocked(api.getUiPreferences).mockResolvedValue({
+      settings: remoteSettings,
+      hasSavedSettings: true,
+      appearance: remoteAppearance,
+      hasSavedAppearance: true,
+      customThemes: [customTheme],
+      hasSavedCustomThemes: true,
+      pinnedSessionIds: ["s-pin-1"],
+      hasSavedPinnedSessions: true,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-theme")).toBe(
+        customTheme.id,
+      );
+      expect(document.documentElement.getAttribute("data-font-size")).toBe(
+        "comfortable",
+      );
+    });
+
+    // Hydrated values are mirrored to localStorage cache without overwriting SQLite
+    expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}")).toMatchObject({
+      compactMessages: true,
+      soundAlertPreset: "soft-chime",
+    });
+    expect(JSON.parse(localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY) || "[]")).toEqual([
+      "s-pin-1",
+    ]);
+    expect(api.updateUiSettings).not.toHaveBeenCalled();
+    expect(api.updateUiAppearance).not.toHaveBeenCalled();
+    expect(api.saveCustomThemes).not.toHaveBeenCalled();
+    expect(api.setPinnedSessions).not.toHaveBeenCalled();
+  });
+
+  it("migrates existing localStorage preferences and pinned sessions to SQLite on first run", async () => {
+    const localSettings = { ...DEFAULT_SETTINGS, defaultUseWorktree: true };
+    const localAppearance = {
+      ...DEFAULT_APPEARANCE,
+      colorMode: "light" as const,
+      lightPreset: "warm-alabaster" as const,
+    };
+    const localTheme = {
+      id: "custom-local-1" as const,
+      name: "Local Sunset",
+      polarity: "dark" as const,
+      basePresetId: "tokyo-night" as const,
+      overrides: {},
+      createdAt: "2026-12-22T00:00:00Z",
+      updatedAt: "2026-12-22T00:00:00Z",
+    };
+
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(localSettings));
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(localAppearance));
+    localStorage.setItem(
+      CUSTOM_THEMES_STORAGE_KEY,
+      JSON.stringify({ version: 1, themes: [localTheme] }),
+    );
+    localStorage.setItem(
+      PINNED_SESSIONS_STORAGE_KEY,
+      JSON.stringify(["s-local-1", "s-local-2"]),
+    );
+
+    vi.mocked(api.getUiPreferences).mockResolvedValue({
+      settings: { ...DEFAULT_SETTINGS },
+      hasSavedSettings: false,
+      appearance: { ...DEFAULT_APPEARANCE },
+      hasSavedAppearance: false,
+      customThemes: [],
+      hasSavedCustomThemes: false,
+      pinnedSessionIds: [],
+      hasSavedPinnedSessions: false,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.updateUiSettings).toHaveBeenCalledWith(localSettings);
+      expect(api.updateUiAppearance).toHaveBeenCalledWith(localAppearance);
+      expect(api.saveCustomThemes).toHaveBeenCalledWith([localTheme]);
+      expect(api.setPinnedSessions).toHaveBeenCalledWith([
+        "s-local-1",
+        "s-local-2",
+      ]);
+    });
+  });
+
+  it("updates live on ui-preferences-updated events without echoing back to SQLite", async () => {
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {
+        listeners.delete(eventName);
+      };
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(listeners.has("ui-preferences-updated")).toBe(true);
+    });
+
+    const emit = listeners.get("ui-preferences-updated")!;
+    act(() => {
+      emit({
+        payload: {
+          kind: "appearance",
+          appearance: {
+            ...DEFAULT_APPEARANCE,
+            colorMode: "light",
+            lightPreset: "catppuccin-latte",
+            fontSize: "large",
+          },
+          updatedAt: "2026-12-22T19:30:00Z",
+        },
+      });
+      emit({
+        payload: {
+          kind: "settings",
+          settings: {
+            ...DEFAULT_SETTINGS,
+            compactMessages: true,
+          },
+          updatedAt: "2026-12-22T19:30:01Z",
+        },
+      });
+      emit({
+        payload: {
+          kind: "pinned_sessions",
+          pinnedSessionIds: ["s-live-1", "s-live-2"],
+          updatedAt: "2026-12-22T19:30:02Z",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-theme")).toBe(
+        "catppuccin-latte",
+      );
+      expect(document.documentElement.getAttribute("data-font-size")).toBe(
+        "large",
+      );
+    });
+    expect(
+      JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}"),
+    ).toMatchObject({ compactMessages: true });
+    expect(
+      JSON.parse(localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY) || "[]"),
+    ).toEqual(["s-live-1", "s-live-2"]);
+
+    // Live sync events must not echo back to SQLite
+    expect(api.updateUiAppearance).not.toHaveBeenCalled();
+    expect(api.updateUiSettings).not.toHaveBeenCalled();
+    expect(api.setPinnedSessions).not.toHaveBeenCalled();
+  });
+
+  it("recovers cleanly from corrupt localStorage JSON on first run and applies live custom_themes events", async () => {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, "{corrupt-json");
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, "not-valid-json");
+    localStorage.setItem(CUSTOM_THEMES_STORAGE_KEY, "{bad");
+    localStorage.setItem(PINNED_SESSIONS_STORAGE_KEY, "{\"not\":\"an-array\"}");
+
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {
+        listeners.delete(eventName);
+      };
+    });
+
+    vi.mocked(api.getUiPreferences).mockResolvedValue({
+      settings: { ...DEFAULT_SETTINGS },
+      hasSavedSettings: false,
+      appearance: { ...DEFAULT_APPEARANCE },
+      hasSavedAppearance: false,
+      customThemes: [],
+      hasSavedCustomThemes: false,
+      pinnedSessionIds: [],
+      hasSavedPinnedSessions: false,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.updateUiSettings).toHaveBeenCalledWith(DEFAULT_SETTINGS);
+      expect(api.updateUiAppearance).toHaveBeenCalledWith(DEFAULT_APPEARANCE);
+      expect(api.setPinnedSessions).toHaveBeenCalledWith([]);
+    });
+
+    vi.mocked(api.saveCustomThemes).mockClear();
+
+    const liveTheme = {
+      id: "custom-live-1" as const,
+      name: "Live Synced Theme",
+      polarity: "dark" as const,
+      basePresetId: "nord" as const,
+      overrides: { primary: "210 100% 50%" },
+      createdAt: "2026-12-22T19:40:00Z",
+      updatedAt: "2026-12-22T19:40:00Z",
+    };
+
+    const emit = listeners.get("ui-preferences-updated")!;
+    act(() => {
+      emit({
+        payload: {
+          kind: "custom_themes",
+          customThemes: [liveTheme],
+          updatedAt: "2026-12-22T19:40:00Z",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      const stored = JSON.parse(
+        localStorage.getItem(CUSTOM_THEMES_STORAGE_KEY) || "{}",
+      );
+      expect(stored.themes).toHaveLength(1);
+      expect(stored.themes[0].id).toBe("custom-live-1");
+    });
+    expect(api.saveCustomThemes).not.toHaveBeenCalled();
   });
 });

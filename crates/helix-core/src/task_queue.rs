@@ -1380,6 +1380,7 @@ async fn execute_claimed_task(
             auto_approve: true,
             config_options: config_overrides,
             detach: false,
+            propagate_skills: None,
         };
         match delegate_remote_task(sink.clone(), &db, &acp_manager, delegate_input).await {
             Ok(res) => {

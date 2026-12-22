@@ -1414,7 +1414,7 @@ pub async fn update_app_control_config(
     service::update_app_control_config(&db, config).await
 }
 
-// Custom Themes
+// Custom Themes & UI Preferences
 #[tauri::command]
 pub async fn get_custom_themes(
     db: State<'_, Db>,
@@ -1424,10 +1424,78 @@ pub async fn get_custom_themes(
 
 #[tauri::command]
 pub async fn save_custom_themes(
+    app: AppHandle,
     db: State<'_, Db>,
     themes: Vec<helix_core::theme_ai::CustomThemeRecord>,
 ) -> Result<Vec<helix_core::theme_ai::CustomThemeRecord>, String> {
-    service::save_custom_themes(&db, themes).await
+    let sink = sink_for(&app);
+    service::save_custom_themes(&db, themes, Some(&sink)).await
+}
+
+#[tauri::command]
+pub async fn get_ui_preferences(
+    db: State<'_, Db>,
+) -> Result<helix_core::ui_preferences::UiPreferencesSnapshot, String> {
+    Ok(service::get_ui_preferences(&db).await)
+}
+
+#[tauri::command]
+pub async fn get_ui_settings(
+    db: State<'_, Db>,
+) -> Result<helix_core::ui_preferences::UiSettings, String> {
+    Ok(service::get_ui_settings(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_ui_settings(
+    app: AppHandle,
+    db: State<'_, Db>,
+    settings: helix_core::ui_preferences::UiSettings,
+) -> Result<helix_core::ui_preferences::UiSettings, String> {
+    let sink = sink_for(&app);
+    service::update_ui_settings(&db, settings, Some(&sink)).await
+}
+
+#[tauri::command]
+pub async fn get_ui_appearance(
+    db: State<'_, Db>,
+) -> Result<helix_core::ui_preferences::UiAppearanceSettings, String> {
+    Ok(service::get_ui_appearance(&db).await)
+}
+
+#[tauri::command]
+pub async fn update_ui_appearance(
+    app: AppHandle,
+    db: State<'_, Db>,
+    appearance: helix_core::ui_preferences::UiAppearanceSettings,
+) -> Result<helix_core::ui_preferences::UiAppearanceSettings, String> {
+    let sink = sink_for(&app);
+    service::update_ui_appearance(&db, appearance, Some(&sink)).await
+}
+
+#[tauri::command]
+pub async fn get_pinned_sessions(db: State<'_, Db>) -> Result<Vec<String>, String> {
+    Ok(service::get_pinned_sessions(&db).await)
+}
+
+#[tauri::command]
+pub async fn set_pinned_sessions(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let sink = sink_for(&app);
+    service::set_pinned_sessions(&db, session_ids, Some(&sink)).await
+}
+
+#[tauri::command]
+pub async fn toggle_pin_session(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    let sink = sink_for(&app);
+    service::toggle_pin_session(&db, session_id, Some(&sink)).await
 }
 
 #[tauri::command]
@@ -3552,6 +3620,33 @@ pub async fn update_worker_node(
 #[tauri::command]
 pub async fn delete_worker_node(db: State<'_, Db>, id: String) -> Result<(), String> {
     service::delete_worker_node(&db, id).await
+}
+
+#[tauri::command]
+pub async fn set_worker_node_propagate_skills(
+    db: State<'_, Db>,
+    id: String,
+    propagate_skills: bool,
+) -> Result<helix_core::worker_nodes::WorkerNode, String> {
+    service::set_worker_node_propagate_skills(&db, id, propagate_skills).await
+}
+
+#[tauri::command]
+pub async fn get_worker_settings_sync_payload(
+    db: State<'_, Db>,
+    options: Option<helix_core::worker::WorkerSettingsSyncOptions>,
+) -> Result<helix_core::worker::WorkerSettingsSyncPayload, String> {
+    service::get_worker_settings_sync_payload(&db, options).await
+}
+
+#[tauri::command]
+pub async fn sync_settings_to_worker_node(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    node_id: String,
+    options: Option<helix_core::worker::WorkerSettingsSyncOptions>,
+) -> Result<helix_core::worker::WorkerSettingsSyncResult, String> {
+    service::sync_settings_to_worker_node(&db, &acp_manager, node_id, options).await
 }
 
 #[tauri::command]

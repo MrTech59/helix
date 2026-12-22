@@ -58,6 +58,10 @@ pub struct DelegateRemoteTaskInput {
     /// task is dispatched and stream `prompt-update` events in a background task.
     #[serde(default)]
     pub detach: bool,
+    /// Optional per-dispatch override for propagating enabled coordinator skills.
+    /// When `None`, inherits `node.propagate_skills`.
+    #[serde(default)]
+    pub propagate_skills: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1290,7 +1294,11 @@ async fn execute_remote_delegation(
     let sync_spec = if conn.sync_strategy == SYNC_STRATEGY_NONE || !is_local_git {
         RemoteSyncSpec::None
     } else {
-        let local_working_dir = local_dir.unwrap().to_string_lossy().to_string();
+        let local_working_dir = local_dir
+            .as_ref()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         git_cleanup.local_dir = Some(local_working_dir.clone());
 
         let dir_for_snap = local_working_dir.clone();
@@ -1416,6 +1424,21 @@ async fn execute_remote_delegation(
     let effective_use_worktree =
         input.use_worktree || !matches!(sync_spec, RemoteSyncSpec::None);
 
+    let should_propagate_skills = input.propagate_skills.unwrap_or(node.propagate_skills);
+    let propagated_skills = if should_propagate_skills {
+        crate::skills::package_enabled_skills_for_dir(
+            db,
+            parent_session.project_id.as_deref(),
+            local_dir.as_deref(),
+            None,
+        )
+        .await
+        .map(|r| r.skills)
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let spec = RemoteTaskSpec {
         remote_task_id: remote_task_id.to_string(),
         run_id: String::new(),
@@ -1435,6 +1458,12 @@ async fn execute_remote_delegation(
         max_permission_mode: Some(node.max_permission_mode.clone()),
         max_continuations: 0,
         keep_alive: input.keep_alive,
+        propagated_skills,
+        inject_skills_catalog: if should_propagate_skills {
+            Some(true)
+        } else {
+            None
+        },
     };
 
     let dispatch_url = format!("{}/api/worker/tasks", conn.peer_url);

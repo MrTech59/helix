@@ -7,11 +7,15 @@ import * as api from "../api";
 
 vi.mock("../api", () => ({
   pickDirectory: vi.fn(),
+  getPinnedSessions: vi.fn().mockResolvedValue([]),
+  setPinnedSessions: vi.fn().mockImplementation(async (ids) => ids),
+  togglePinSession: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("../backend", () => ({
   isLocalBackend: vi.fn(() => true),
   getActiveRemoteBackend: vi.fn(() => null),
+  backendListen: vi.fn().mockResolvedValue(() => {}),
 }));
 
 const sampleProjects: Project[] = [
@@ -45,10 +49,23 @@ const sampleSessions: Record<string, Session[]> = {
 
 describe("ProjectSidebar", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     localStorage.removeItem("helix_sidebar_view");
     localStorage.removeItem("helix_pinned_sessions");
     localStorage.removeItem("helix_sidebar_expanded_projects");
     localStorage.removeItem("helix_sidebar_quick_chats_expanded");
+    let mockPinned: string[] = [];
+    vi.mocked(api.getPinnedSessions).mockImplementation(async () => [...mockPinned]);
+    vi.mocked(api.setPinnedSessions).mockImplementation(async (ids) => {
+      mockPinned = [...ids];
+      return [...mockPinned];
+    });
+    vi.mocked(api.togglePinSession).mockImplementation(async (sessionId) => {
+      mockPinned = mockPinned.includes(sessionId)
+        ? mockPinned.filter((id) => id !== sessionId)
+        : [sessionId, ...mockPinned];
+      return [...mockPinned];
+    });
   });
 
   it("renders projects + nested sessions, creates a project, tiles a session, and opens modals", async () => {

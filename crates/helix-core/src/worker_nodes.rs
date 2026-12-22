@@ -43,6 +43,7 @@ struct WorkerNodeRow {
     labels_json: String,
     default_agent_connection_id: Option<String>,
     config_json: String,
+    propagate_skills: bool,
     enabled: bool,
     last_seen_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
@@ -66,6 +67,8 @@ pub struct WorkerNode {
     pub labels: Vec<String>,
     pub default_agent_connection_id: Option<String>,
     pub config_json: String,
+    #[serde(default)]
+    pub propagate_skills: bool,
     pub enabled: bool,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -100,6 +103,7 @@ impl From<WorkerNodeRow> for WorkerNode {
             labels,
             default_agent_connection_id: row.default_agent_connection_id,
             config_json: row.config_json,
+            propagate_skills: row.propagate_skills,
             enabled: row.enabled,
             last_seen_at: row.last_seen_at,
             created_at: row.created_at,
@@ -132,6 +136,8 @@ pub struct UpsertWorkerNodeInput {
     pub default_agent_connection_id: Option<String>,
     #[serde(default = "default_empty_json_object")]
     pub config_json: String,
+    #[serde(default)]
+    pub propagate_skills: bool,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
 }
@@ -589,8 +595,8 @@ pub async fn create_worker_node(
             id, name, kind, url, auth_token_ciphertext, auth_token_nonce, device_id,
             environment_id, max_permission_mode,
             os, arch, version, labels_json, default_agent_connection_id,
-            config_json, enabled, last_seen_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+            config_json, propagate_skills, enabled, last_seen_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     )
     .bind(&id)
     .bind(&name)
@@ -607,6 +613,7 @@ pub async fn create_worker_node(
     .bind(&labels_json)
     .bind(&input.default_agent_connection_id)
     .bind(&config_json)
+    .bind(input.propagate_skills)
     .bind(input.enabled)
     .bind(&last_seen_at)
     .bind(&now)
@@ -721,7 +728,7 @@ pub async fn update_worker_node(
             name = ?, kind = ?, url = ?, auth_token_ciphertext = ?, auth_token_nonce = ?, device_id = ?,
             environment_id = ?, max_permission_mode = ?,
             os = ?, arch = ?, version = ?, labels_json = ?, default_agent_connection_id = ?,
-            config_json = ?, enabled = ?, last_seen_at = ?, updated_at = ?
+            config_json = ?, propagate_skills = ?, enabled = ?, last_seen_at = ?, updated_at = ?
         WHERE id = ?"#,
     )
     .bind(&name)
@@ -738,6 +745,7 @@ pub async fn update_worker_node(
     .bind(&labels_json)
     .bind(&input.default_agent_connection_id)
     .bind(&config_json)
+    .bind(input.propagate_skills)
     .bind(input.enabled)
     .bind(&last_seen_at)
     .bind(&now)
@@ -756,6 +764,25 @@ pub async fn delete_worker_node(db: &Db, id: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub async fn set_worker_node_propagate_skills(
+    db: &Db,
+    id: &str,
+    propagate_skills: bool,
+) -> Result<WorkerNode, String> {
+    let now = Utc::now();
+    let res = query("UPDATE worker_nodes SET propagate_skills = ?, updated_at = ? WHERE id = ?")
+        .bind(propagate_skills)
+        .bind(&now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.rows_affected() == 0 {
+        return Err(format!("Worker node '{}' not found", id));
+    }
+    get_worker_node(db, id).await
 }
 
 #[derive(Deserialize)]

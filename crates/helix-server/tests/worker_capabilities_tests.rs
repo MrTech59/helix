@@ -50,6 +50,7 @@ async fn coordinator_pairs_and_probes_peer_helix_server_capabilities() {
             labels: vec!["test".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

@@ -762,6 +762,7 @@ pub async fn delete_project(
             &ids,
         )
         .await;
+        let _ = crate::ui_preferences::remove_pinned_sessions(db, &ids, None).await;
     }
 
     query("DELETE FROM memories WHERE scope = 'project' AND project_id = ?")
@@ -1226,6 +1227,7 @@ pub async fn delete_session(
         &deleted_session_ids,
     )
     .await;
+    let _ = crate::ui_preferences::remove_pinned_sessions(db, &deleted_session_ids, None).await;
 
     query("DELETE FROM sessions WHERE id = ?")
         .bind(&id)
@@ -11841,7 +11843,7 @@ pub async fn update_browser_config(
 }
 
 // ---------------------------------------------------------------------------
-// Custom Themes
+// Custom Themes & UI Preferences
 // ---------------------------------------------------------------------------
 
 pub async fn get_custom_themes(db: &Db) -> Vec<crate::theme_ai::CustomThemeRecord> {
@@ -11851,8 +11853,69 @@ pub async fn get_custom_themes(db: &Db) -> Vec<crate::theme_ai::CustomThemeRecor
 pub async fn save_custom_themes(
     db: &Db,
     themes: Vec<crate::theme_ai::CustomThemeRecord>,
+    event_sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<Vec<crate::theme_ai::CustomThemeRecord>, String> {
-    crate::theme_ai::save_custom_themes(db, themes).await
+    let saved = crate::theme_ai::save_custom_themes(db, themes).await?;
+    crate::ui_preferences::emit_preferences_updated(
+        event_sink,
+        crate::ui_preferences::UiPreferencesUpdatedEvent {
+            kind: "custom_themes".to_string(),
+            settings: None,
+            appearance: None,
+            custom_themes: Some(saved.clone()),
+            pinned_session_ids: None,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(saved)
+}
+
+pub async fn get_ui_preferences(db: &Db) -> crate::ui_preferences::UiPreferencesSnapshot {
+    crate::ui_preferences::get_ui_preferences(db).await
+}
+
+pub async fn get_ui_settings(db: &Db) -> crate::ui_preferences::UiSettings {
+    crate::ui_preferences::get_ui_settings(db).await
+}
+
+pub async fn update_ui_settings(
+    db: &Db,
+    settings: crate::ui_preferences::UiSettings,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<crate::ui_preferences::UiSettings, String> {
+    crate::ui_preferences::save_ui_settings(db, settings, event_sink).await
+}
+
+pub async fn get_ui_appearance(db: &Db) -> crate::ui_preferences::UiAppearanceSettings {
+    crate::ui_preferences::get_ui_appearance(db).await
+}
+
+pub async fn update_ui_appearance(
+    db: &Db,
+    appearance: crate::ui_preferences::UiAppearanceSettings,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<crate::ui_preferences::UiAppearanceSettings, String> {
+    crate::ui_preferences::save_ui_appearance(db, appearance, event_sink).await
+}
+
+pub async fn get_pinned_sessions(db: &Db) -> Vec<String> {
+    crate::ui_preferences::get_pinned_sessions(db).await
+}
+
+pub async fn set_pinned_sessions(
+    db: &Db,
+    session_ids: Vec<String>,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<String>, String> {
+    crate::ui_preferences::save_pinned_sessions(db, session_ids, event_sink).await
+}
+
+pub async fn toggle_pin_session(
+    db: &Db,
+    session_id: String,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<String>, String> {
+    crate::ui_preferences::toggle_pin_session(db, session_id, event_sink).await
 }
 
 pub async fn generate_custom_theme(
@@ -14550,6 +14613,38 @@ pub async fn update_worker_node(
 
 pub async fn delete_worker_node(db: &Db, id: String) -> Result<(), String> {
     crate::worker_nodes::delete_worker_node(db, &id).await
+}
+
+pub async fn set_worker_node_propagate_skills(
+    db: &Db,
+    id: String,
+    propagate_skills: bool,
+) -> Result<crate::worker_nodes::WorkerNode, String> {
+    crate::worker_nodes::set_worker_node_propagate_skills(db, &id, propagate_skills).await
+}
+
+pub async fn get_worker_settings_sync_payload(
+    db: &Db,
+    options: Option<crate::worker::WorkerSettingsSyncOptions>,
+) -> Result<crate::worker::WorkerSettingsSyncPayload, String> {
+    let opts = options.unwrap_or_default();
+    crate::worker::build_worker_settings_sync_payload(db, &opts).await
+}
+
+pub async fn sync_settings_to_worker_node(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    node_id: String,
+    options: Option<crate::worker::WorkerSettingsSyncOptions>,
+) -> Result<crate::worker::WorkerSettingsSyncResult, String> {
+    crate::worker::push_settings_to_worker_node(
+        db,
+        &acp_manager.secret_store,
+        &acp_manager.ssh_tunnels,
+        &node_id,
+        options,
+    )
+    .await
 }
 
 pub async fn probe_worker_node(

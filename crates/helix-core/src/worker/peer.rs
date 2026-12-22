@@ -101,6 +101,10 @@ pub struct RemoteTaskSpec {
     pub max_continuations: usize,
     #[serde(default)]
     pub keep_alive: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub propagated_skills: Vec<crate::skills::PropagatedSkill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inject_skills_catalog: Option<bool>,
 }
 
 /// Resolve the effective permission mode for a remote worker task by clamping
@@ -445,6 +449,9 @@ impl PeerWorkerManager {
         if spec.prompt.trim().is_empty() {
             return Err("prompt is required".to_string());
         }
+        if !spec.propagated_skills.is_empty() {
+            crate::skills::validate_and_decode_propagated_skills(&spec.propagated_skills)?;
+        }
 
         if spec.remote_task_id.trim().is_empty() {
             spec.remote_task_id = Uuid::new_v4().to_string();
@@ -703,6 +710,7 @@ async fn run_remote_task(
     let working_dir = expand_tilde(&spec.working_dir);
 
     let mut created_worktree: Option<PathBuf> = None;
+    let mut materialized_skills: Option<crate::skills::MaterializedSkills> = None;
     let mut created_project_id: Option<String> = None;
     let mut created_session_id: Option<String> = None;
     let mut effective_working_dir_out: Option<String> = None;
@@ -759,6 +767,23 @@ async fn run_remote_task(
 
         if *cancel_rx.borrow() {
             return Ok("cancelled");
+        }
+
+        if !spec.propagated_skills.is_empty() {
+            emit_worker_status(
+                &event_sink,
+                &remote_task_id,
+                "staging_skills",
+                Some("Staging propagated agent skills"),
+            );
+            let target_wd = PathBuf::from(&effective_working_dir);
+            let skills_to_stage = spec.propagated_skills.clone();
+            let staged = tokio::task::spawn_blocking(move || {
+                crate::skills::materialize_propagated_skills(&target_wd, &skills_to_stage)
+            })
+            .await
+            .map_err(|e| format!("Skills staging task failed: {}", e))??;
+            materialized_skills = Some(staged);
         }
 
         let agent_id = match spec
@@ -902,12 +927,33 @@ async fn run_remote_task(
             Some("Executing remote worker prompt"),
         );
 
+        let effective_prompt = if let Some(ref staged) = materialized_skills {
+            if !staged.skills.is_empty()
+                && spec.inject_skills_catalog.unwrap_or(true)
+                && !service::get_agent_skills_catalog_injection_enabled(&db).await
+            {
+                let catalog = crate::skills::build_skills_catalog_context(
+                    &staged.skills,
+                    &std::collections::HashSet::new(),
+                );
+                if catalog.is_empty() {
+                    spec.prompt.clone()
+                } else {
+                    format!("{}{}", catalog, spec.prompt)
+                }
+            } else {
+                spec.prompt.clone()
+            }
+        } else {
+            spec.prompt.clone()
+        };
+
         let prompt_fut = service::send_prompt(
             Some(Arc::clone(&worker_sink)),
             &db,
             &acp_manager,
             session.id.clone(),
-            spec.prompt.clone(),
+            effective_prompt,
             None,
         );
 
@@ -976,6 +1022,9 @@ async fn run_remote_task(
         }
         if let Some(pid) = created_project_id {
             let _ = service::delete_project(&db, &acp_manager, pid).await;
+        }
+        if let Some(mat) = materialized_skills {
+            let _ = tokio::task::spawn_blocking(move || mat.cleanup()).await;
         }
         if let Some(wt_path) = created_worktree {
             let wd = working_dir.clone();

@@ -39,6 +39,7 @@ async fn worker_node_crud_and_encrypted_token_lifecycle() {
             labels: vec!["macOS".to_string(), " arm64 ".to_string(), "macos".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -72,6 +73,7 @@ async fn worker_node_crud_and_encrypted_token_lifecycle() {
             labels: vec!["macos".to_string(), "xcode".to_string()],
             default_agent_connection_id: Some("remote-ag-1".to_string()),
             config_json: r#"{"maxConcurrency":2}"#.to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -131,6 +133,7 @@ async fn project_node_mappings_upsert_and_cascade_delete() {
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -311,6 +314,7 @@ async fn probe_worker_agent_config_options_proxies_rpc_with_auth_headers() {
             labels: vec![],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -372,6 +376,7 @@ async fn probe_worker_agent_config_options_rejects_container_profile_and_reports
             labels: vec![],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -423,6 +428,7 @@ async fn probe_worker_agent_config_options_rejects_container_profile_and_reports
             labels: vec![],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -549,6 +555,7 @@ async fn probe_worker_agent_config_options_ssh_remote_opens_and_closes_tunnel() 
                 "remotePort": 7878
             })
             .to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

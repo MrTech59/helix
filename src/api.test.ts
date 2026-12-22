@@ -1076,4 +1076,109 @@ describe("api Tauri invoke wrappers", () => {
       id: "preset-1",
     });
   });
+
+  it("uses camelCase keys for UI preferences and pinned sessions commands", async () => {
+    await api.getUiPreferences();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_ui_preferences");
+
+    await api.getUiSettings();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_ui_settings");
+
+    const sampleSettings = {
+      showThinking: false,
+      showToolCalls: true,
+      showFileDiffs: true,
+      expandFileDiffsByDefault: true,
+      autoScrollChat: false,
+      compactMessages: true,
+      autoOpenBrowserPanel: false,
+      rememberOpenSessions: true,
+      defaultUseWorktree: true,
+      contextTransferDefault: "compacted" as const,
+      soundAlertsEnabled: true,
+      soundAlertOnFinish: true,
+      soundAlertOnError: true,
+      soundAlertOnPermission: true,
+      soundAlertOnlyWhenUnfocused: false,
+      soundAlertPreset: "soft-chime" as const,
+      soundAlertVolume: 0.75,
+      desktopNotificationsEnabled: true,
+    };
+    await api.updateUiSettings(sampleSettings);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
+      settings: sampleSettings,
+    });
+
+    await api.getUiAppearance();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_ui_appearance");
+
+    const sampleAppearance = {
+      colorMode: "light" as const,
+      darkPreset: "nord" as const,
+      lightPreset: "warm-alabaster" as const,
+      accentColor: "emerald" as const,
+      customAccentHex: "#10b981",
+      fontSize: "comfortable" as const,
+      cornerRadius: "rounded" as const,
+    };
+    await api.updateUiAppearance(sampleAppearance);
+    expect(mockedInvoke).toHaveBeenCalledWith("update_ui_appearance", {
+      appearance: sampleAppearance,
+    });
+
+    await api.getPinnedSessions();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_pinned_sessions");
+
+    await api.setPinnedSessions(["s-1", "s-2"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("set_pinned_sessions", {
+      sessionIds: ["s-1", "s-2"],
+    });
+
+    await api.togglePinSession("s-3");
+    expect(mockedInvoke).toHaveBeenCalledWith("toggle_pin_session", {
+      sessionId: "s-3",
+    });
+  });
+
+  it("uses camelCase keys for worker settings sync and skills propagation commands", async () => {
+    await api.setWorkerNodePropagateSkills("node-1", true);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "set_worker_node_propagate_skills",
+      {
+        id: "node-1",
+        propagateSkills: true,
+      },
+    );
+
+    await api.getWorkerSettingsSyncPayload();
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "get_worker_settings_sync_payload",
+      { options: null },
+    );
+
+    const opts = {
+      includeUiSettings: true,
+      includeAppearance: false,
+      includeCustomThemes: true,
+      includeFeatureFlags: true,
+      includeDefaultAgentPreferences: false,
+    };
+    await api.getWorkerSettingsSyncPayload(opts);
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "get_worker_settings_sync_payload",
+      { options: opts },
+    );
+
+    await api.syncSettingsToWorkerNode("node-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("sync_settings_to_worker_node", {
+      nodeId: "node-1",
+      options: null,
+    });
+
+    await api.syncSettingsToWorkerNode("node-2", opts);
+    expect(mockedInvoke).toHaveBeenCalledWith("sync_settings_to_worker_node", {
+      nodeId: "node-2",
+      options: opts,
+    });
+  });
 });

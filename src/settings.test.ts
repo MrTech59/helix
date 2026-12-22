@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_SETTINGS,
+  PINNED_SESSIONS_STORAGE_KEY,
   SETTINGS_STORAGE_KEY,
   SOUND_ALERT_PRESETS,
+  hasStoredPinnedSessions,
+  hasStoredSettings,
+  loadPinnedSessions,
   loadSettings,
+  sanitizePinnedSessionIds,
+  sanitizeSettings,
+  savePinnedSessionsToStorage,
   saveSettings,
 } from "./settings";
 
@@ -140,5 +147,37 @@ describe("settings persistence", () => {
       );
       expect(loadSettings().defaultUseWorktree).toBe(false);
     }
+  });
+
+  it("tracks stored settings presence and sanitizes partial payloads", () => {
+    expect(hasStoredSettings()).toBe(false);
+    saveSettings({ ...DEFAULT_SETTINGS, compactMessages: true });
+    expect(hasStoredSettings()).toBe(true);
+
+    const sanitized = sanitizeSettings({
+      compactMessages: true,
+      soundAlertVolume: 4,
+      soundAlertPreset: "invalid",
+    });
+    expect(sanitized.compactMessages).toBe(true);
+    expect(sanitized.soundAlertVolume).toBe(1);
+    expect(sanitized.soundAlertPreset).toBe("crisp-ping");
+  });
+
+  it("sanitizes, loads, and persists pinned session IDs", () => {
+    expect(hasStoredPinnedSessions()).toBe(false);
+    expect(loadPinnedSessions()).toEqual([]);
+
+    expect(
+      sanitizePinnedSessionIds([" s1 ", "s2", "s1", "", "   ", 42, "s3"]),
+    ).toEqual(["s1", "s2", "s3"]);
+
+    const saved = savePinnedSessionsToStorage(["s2", " s1 ", "s2"]);
+    expect(saved).toEqual(["s2", "s1"]);
+    expect(hasStoredPinnedSessions()).toBe(true);
+    expect(loadPinnedSessions()).toEqual(["s2", "s1"]);
+    expect(window.localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY)).toBe(
+      JSON.stringify(["s2", "s1"]),
+    );
   });
 });

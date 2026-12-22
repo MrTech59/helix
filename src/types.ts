@@ -1794,6 +1794,7 @@ export interface WorkerNode {
   defaultAgentConnectionId?: string | null;
   configJson: string;
   enabled: boolean;
+  propagateSkills?: boolean;
   lastSeenAt?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1812,6 +1813,7 @@ export interface UpsertWorkerNodeInput {
   defaultAgentConnectionId?: string | null;
   configJson?: string;
   enabled?: boolean;
+  propagateSkills?: boolean;
 }
 
 export interface ProjectNodeMapping {
@@ -1867,6 +1869,70 @@ export interface DelegateRemoteTaskInput {
   autoApprove?: boolean;
   configOptions?: Record<string, string>;
   detach?: boolean;
+  propagateSkills?: boolean | null;
+}
+
+export interface UiPreferencesSnapshot {
+  settings: import("./settings").AppSettings;
+  hasSavedSettings: boolean;
+  appearance: import("./themes").AppearanceSettings;
+  hasSavedAppearance: boolean;
+  customThemes: import("./themes").CustomTheme[];
+  hasSavedCustomThemes: boolean;
+  pinnedSessionIds: string[];
+  hasSavedPinnedSessions: boolean;
+}
+
+export type UiPreferencesUpdateKind =
+  | "settings"
+  | "appearance"
+  | "custom_themes"
+  | "pinned_sessions";
+
+export interface UiPreferencesUpdatedEvent {
+  kind: UiPreferencesUpdateKind | string;
+  settings?: import("./settings").AppSettings;
+  appearance?: import("./themes").AppearanceSettings;
+  customThemes?: import("./themes").CustomTheme[];
+  pinnedSessionIds?: string[];
+  updatedAt: string;
+}
+
+export interface WorkerSettingsSyncOptions {
+  includeUiSettings?: boolean;
+  includeAppearance?: boolean;
+  includeCustomThemes?: boolean;
+  includeFeatureFlags?: boolean;
+  includeDefaultAgentPreferences?: boolean;
+}
+
+export interface WorkerSyncedFeatureFlags {
+  agentSkillsCatalogInjectionEnabled?: boolean | null;
+}
+
+export interface WorkerDefaultAgentPreferences {
+  defaultAgentName?: string | null;
+  defaultAgentTransport?: string | null;
+  defaultConfigOptions: Record<string, string>;
+}
+
+export interface WorkerSettingsSyncPayload {
+  schemaVersion: number;
+  uiSettings?: import("./settings").AppSettings | null;
+  uiAppearance?: import("./themes").AppearanceSettings | null;
+  customThemes?: import("./themes").CustomTheme[] | null;
+  featureFlags?: WorkerSyncedFeatureFlags | null;
+  defaultAgentPreferences?: WorkerDefaultAgentPreferences | null;
+  exportedAt: string;
+}
+
+export interface WorkerSettingsSyncResult {
+  ok: boolean;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  appliedDomains: string[];
+  warnings: string[];
+  syncedAt: string;
 }
 
 export interface DelegateRemoteTaskResult {

@@ -468,6 +468,7 @@ async fn ephemeral_container_executor_launches_polls_health_delegates_and_cleans
             labels: vec!["linux".to_string(), "container".to_string()],
             default_agent_connection_id: None,
             config_json: profile_json,
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -575,6 +576,7 @@ async fn ephemeral_container_executor_cleans_up_on_health_timeout_and_delegation
                 "image": "helix-worker:latest"
             })
             .to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -667,6 +669,7 @@ async fn ephemeral_container_executor_cancel_removes_container_and_selector_rout
                 "image": "helix-worker:latest"
             })
             .to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

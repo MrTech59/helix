@@ -227,6 +227,7 @@ async fn delegate_remote_task_uses_default_workspace_fallback_without_project_ma
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -248,6 +249,7 @@ async fn delegate_remote_task_uses_default_workspace_fallback_without_project_ma
             auto_approve: true,
             config_options: HashMap::new(),
             detach: false,
+            propagate_skills: None,
         },
     )
     .await
@@ -300,6 +302,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

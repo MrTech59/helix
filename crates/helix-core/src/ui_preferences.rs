@@ -1,0 +1,491 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::db::Db;
+use crate::events::EventSink;
+use crate::service;
+use crate::theme_ai::{
+    CustomThemeRecord, CUSTOM_THEMES_APP_SETTING_KEY, DARK_PRESET_IDS, LIGHT_PRESET_IDS,
+};
+
+pub const UI_SETTINGS_APP_SETTING_KEY: &str = "ui_settings_v1";
+pub const UI_APPEARANCE_APP_SETTING_KEY: &str = "ui_appearance_v1";
+pub const UI_PINNED_SESSIONS_APP_SETTING_KEY: &str = "ui_pinned_sessions_v1";
+pub const UI_PREFERENCES_UPDATED_EVENT: &str = "ui-preferences-updated";
+
+pub const MAX_PINNED_SESSIONS: usize = 500;
+const MAX_CUSTOM_THEME_ID_LEN: usize = 128;
+
+const VALID_CONTEXT_TRANSFER_DEFAULTS: [&str; 5] = ["ask", "compacted", "recent", "full", "fresh"];
+const VALID_SOUND_ALERT_PRESETS: [&str; 3] = ["soft-chime", "crisp-ping", "subtle-pop"];
+const VALID_COLOR_MODES: [&str; 3] = ["system", "dark", "light"];
+const VALID_ACCENT_COLORS: [&str; 9] = [
+    "preset", "blue", "violet", "emerald", "amber", "rose", "cyan", "orange", "custom",
+];
+const VALID_FONT_SIZES: [&str; 4] = ["compact", "default", "comfortable", "large"];
+const VALID_CORNER_RADII: [&str; 3] = ["sharp", "default", "rounded"];
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_context_transfer_default() -> String {
+    "ask".to_string()
+}
+
+fn default_sound_alert_preset() -> String {
+    "crisp-ping".to_string()
+}
+
+fn default_sound_alert_volume() -> f64 {
+    0.5
+}
+
+fn default_color_mode() -> String {
+    "dark".to_string()
+}
+
+fn default_dark_preset() -> String {
+    "tron-grid".to_string()
+}
+
+fn default_light_preset() -> String {
+    "helix-paper".to_string()
+}
+
+fn default_accent_color() -> String {
+    "preset".to_string()
+}
+
+fn default_custom_accent_hex() -> String {
+    "#3b82f6".to_string()
+}
+
+fn default_font_size() -> String {
+    "default".to_string()
+}
+
+fn default_corner_radius() -> String {
+    "sharp".to_string()
+}
+
+/// Client UI settings persisted in SQLite (`app_settings` key `ui_settings_v1`).
+/// Field names and defaults match `AppSettings` / `DEFAULT_SETTINGS` in `src/settings.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiSettings {
+    #[serde(default = "default_true")]
+    pub show_thinking: bool,
+    #[serde(default = "default_true")]
+    pub show_tool_calls: bool,
+    #[serde(default = "default_true")]
+    pub show_file_diffs: bool,
+    #[serde(default)]
+    pub expand_file_diffs_by_default: bool,
+    #[serde(default = "default_true")]
+    pub auto_scroll_chat: bool,
+    #[serde(default)]
+    pub compact_messages: bool,
+    #[serde(default = "default_true")]
+    pub auto_open_browser_panel: bool,
+    #[serde(default = "default_true")]
+    pub remember_open_sessions: bool,
+    #[serde(default)]
+    pub default_use_worktree: bool,
+    #[serde(default = "default_context_transfer_default")]
+    pub context_transfer_default: String,
+    #[serde(default = "default_true")]
+    pub sound_alerts_enabled: bool,
+    #[serde(default = "default_true")]
+    pub sound_alert_on_finish: bool,
+    #[serde(default = "default_true")]
+    pub sound_alert_on_error: bool,
+    #[serde(default = "default_true")]
+    pub sound_alert_on_permission: bool,
+    #[serde(default = "default_true")]
+    pub sound_alert_only_when_unfocused: bool,
+    #[serde(default = "default_sound_alert_preset")]
+    pub sound_alert_preset: String,
+    #[serde(default = "default_sound_alert_volume")]
+    pub sound_alert_volume: f64,
+    #[serde(default)]
+    pub desktop_notifications_enabled: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            show_thinking: true,
+            show_tool_calls: true,
+            show_file_diffs: true,
+            expand_file_diffs_by_default: false,
+            auto_scroll_chat: true,
+            compact_messages: false,
+            auto_open_browser_panel: true,
+            remember_open_sessions: true,
+            default_use_worktree: false,
+            context_transfer_default: default_context_transfer_default(),
+            sound_alerts_enabled: true,
+            sound_alert_on_finish: true,
+            sound_alert_on_error: true,
+            sound_alert_on_permission: true,
+            sound_alert_only_when_unfocused: true,
+            sound_alert_preset: default_sound_alert_preset(),
+            sound_alert_volume: default_sound_alert_volume(),
+            desktop_notifications_enabled: false,
+        }
+    }
+}
+
+impl UiSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !VALID_CONTEXT_TRANSFER_DEFAULTS.contains(&self.context_transfer_default.as_str()) {
+            self.context_transfer_default = default_context_transfer_default();
+        }
+        if !VALID_SOUND_ALERT_PRESETS.contains(&self.sound_alert_preset.as_str()) {
+            self.sound_alert_preset = default_sound_alert_preset();
+        }
+        if self.sound_alert_volume.is_finite() {
+            self.sound_alert_volume = self.sound_alert_volume.clamp(0.0, 1.0);
+        } else {
+            self.sound_alert_volume = default_sound_alert_volume();
+        }
+        self
+    }
+}
+
+/// Client appearance/theme settings persisted in SQLite (`app_settings` key `ui_appearance_v1`).
+/// Field names and defaults match `AppearanceSettings` / `DEFAULT_APPEARANCE` in `src/themes.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiAppearanceSettings {
+    #[serde(default = "default_color_mode")]
+    pub color_mode: String,
+    #[serde(default = "default_dark_preset")]
+    pub dark_preset: String,
+    #[serde(default = "default_light_preset")]
+    pub light_preset: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_custom_accent_hex")]
+    pub custom_accent_hex: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: String,
+}
+
+impl Default for UiAppearanceSettings {
+    fn default() -> Self {
+        Self {
+            color_mode: default_color_mode(),
+            dark_preset: default_dark_preset(),
+            light_preset: default_light_preset(),
+            accent_color: default_accent_color(),
+            custom_accent_hex: default_custom_accent_hex(),
+            font_size: default_font_size(),
+            corner_radius: default_corner_radius(),
+        }
+    }
+}
+
+fn is_valid_custom_theme_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed == id
+        && trimmed.starts_with("custom-")
+        && trimmed.len() > "custom-".len()
+        && trimmed.len() <= MAX_CUSTOM_THEME_ID_LEN
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_valid_hex_color(hex: &str) -> bool {
+    let bytes = hex.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+impl UiAppearanceSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !VALID_COLOR_MODES.contains(&self.color_mode.as_str()) {
+            self.color_mode = default_color_mode();
+        }
+        if !DARK_PRESET_IDS.contains(&self.dark_preset.as_str())
+            && !is_valid_custom_theme_id(&self.dark_preset)
+        {
+            self.dark_preset = default_dark_preset();
+        }
+        if !LIGHT_PRESET_IDS.contains(&self.light_preset.as_str())
+            && !is_valid_custom_theme_id(&self.light_preset)
+        {
+            self.light_preset = default_light_preset();
+        }
+        if !VALID_ACCENT_COLORS.contains(&self.accent_color.as_str()) {
+            self.accent_color = default_accent_color();
+        }
+        if is_valid_hex_color(&self.custom_accent_hex) {
+            self.custom_accent_hex = self.custom_accent_hex.to_ascii_lowercase();
+        } else {
+            self.custom_accent_hex = default_custom_accent_hex();
+        }
+        if !VALID_FONT_SIZES.contains(&self.font_size.as_str()) {
+            self.font_size = default_font_size();
+        }
+        if !VALID_CORNER_RADII.contains(&self.corner_radius.as_str()) {
+            self.corner_radius = default_corner_radius();
+        }
+        self
+    }
+}
+
+/// Combined snapshot of all persisted UI preferences and pinned sessions,
+/// along with presence flags so clients can distinguish first-run migration from explicit saves.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPreferencesSnapshot {
+    pub settings: UiSettings,
+    pub has_saved_settings: bool,
+    pub appearance: UiAppearanceSettings,
+    pub has_saved_appearance: bool,
+    pub custom_themes: Vec<CustomThemeRecord>,
+    pub has_saved_custom_themes: bool,
+    pub pinned_session_ids: Vec<String>,
+    pub has_saved_pinned_sessions: bool,
+}
+
+/// Real-time sync event emitted over `EventSink` (`"ui-preferences-updated"`)
+/// whenever any UI preference domain or pinned session list mutates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPreferencesUpdatedEvent {
+    /// One of `"settings"`, `"appearance"`, `"custom_themes"`, or `"pinned_sessions"`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<UiSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<UiAppearanceSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_themes: Option<Vec<CustomThemeRecord>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_session_ids: Option<Vec<String>>,
+    pub updated_at: String,
+}
+
+pub fn sanitize_pinned_session_ids(ids: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(ids.len().min(MAX_PINNED_SESSIONS));
+    for raw in ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let id = trimmed.to_string();
+        if seen.insert(id.clone()) {
+            out.push(id);
+            if out.len() >= MAX_PINNED_SESSIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn emit_preferences_updated(
+    event_sink: Option<&Arc<dyn EventSink>>,
+    payload: UiPreferencesUpdatedEvent,
+) {
+    if let Some(sink) = event_sink {
+        if let Ok(val) = serde_json::to_value(payload) {
+            sink.emit(UI_PREFERENCES_UPDATED_EVENT, val);
+        }
+    }
+}
+
+pub async fn get_ui_settings(db: &Db) -> UiSettings {
+    let Some(raw) = service::get_app_setting(db, UI_SETTINGS_APP_SETTING_KEY).await else {
+        return UiSettings::default();
+    };
+    serde_json::from_str::<UiSettings>(&raw)
+        .map(UiSettings::sanitized)
+        .unwrap_or_default()
+}
+
+pub async fn save_ui_settings(
+    db: &Db,
+    settings: UiSettings,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<UiSettings, String> {
+    let sanitized = settings.sanitized();
+    let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
+    service::set_app_setting(db, UI_SETTINGS_APP_SETTING_KEY, &json).await?;
+    emit_preferences_updated(
+        event_sink,
+        UiPreferencesUpdatedEvent {
+            kind: "settings".to_string(),
+            settings: Some(sanitized.clone()),
+            appearance: None,
+            custom_themes: None,
+            pinned_session_ids: None,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(sanitized)
+}
+
+pub async fn get_ui_appearance(db: &Db) -> UiAppearanceSettings {
+    let Some(raw) = service::get_app_setting(db, UI_APPEARANCE_APP_SETTING_KEY).await else {
+        return UiAppearanceSettings::default();
+    };
+    serde_json::from_str::<UiAppearanceSettings>(&raw)
+        .map(UiAppearanceSettings::sanitized)
+        .unwrap_or_default()
+}
+
+pub async fn save_ui_appearance(
+    db: &Db,
+    appearance: UiAppearanceSettings,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<UiAppearanceSettings, String> {
+    let sanitized = appearance.sanitized();
+    let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
+    service::set_app_setting(db, UI_APPEARANCE_APP_SETTING_KEY, &json).await?;
+    emit_preferences_updated(
+        event_sink,
+        UiPreferencesUpdatedEvent {
+            kind: "appearance".to_string(),
+            settings: None,
+            appearance: Some(sanitized.clone()),
+            custom_themes: None,
+            pinned_session_ids: None,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(sanitized)
+}
+
+pub async fn get_pinned_sessions(db: &Db) -> Vec<String> {
+    let Some(raw) = service::get_app_setting(db, UI_PINNED_SESSIONS_APP_SETTING_KEY).await else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&raw)
+        .map(sanitize_pinned_session_ids)
+        .unwrap_or_default()
+}
+
+pub async fn save_pinned_sessions(
+    db: &Db,
+    session_ids: Vec<String>,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<String>, String> {
+    let sanitized = sanitize_pinned_session_ids(session_ids);
+    let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
+    service::set_app_setting(db, UI_PINNED_SESSIONS_APP_SETTING_KEY, &json).await?;
+    emit_preferences_updated(
+        event_sink,
+        UiPreferencesUpdatedEvent {
+            kind: "pinned_sessions".to_string(),
+            settings: None,
+            appearance: None,
+            custom_themes: None,
+            pinned_session_ids: Some(sanitized.clone()),
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(sanitized)
+}
+
+pub async fn toggle_pin_session(
+    db: &Db,
+    session_id: String,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<String>, String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return Err("Session ID cannot be empty".to_string());
+    }
+    let mut current = get_pinned_sessions(db).await;
+    if let Some(pos) = current.iter().position(|id| id == trimmed) {
+        current.remove(pos);
+    } else {
+        current.insert(0, trimmed.to_string());
+    }
+    save_pinned_sessions(db, current, event_sink).await
+}
+
+/// Removes any deleted session IDs from the persisted pinned list without creating
+/// a `ui_pinned_sessions_v1` row if none existed yet.
+pub async fn remove_pinned_sessions(
+    db: &Db,
+    session_ids_to_remove: &[String],
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<Vec<String>, String> {
+    if session_ids_to_remove.is_empty() {
+        return Ok(get_pinned_sessions(db).await);
+    }
+    if service::get_app_setting(db, UI_PINNED_SESSIONS_APP_SETTING_KEY)
+        .await
+        .is_none()
+    {
+        return Ok(Vec::new());
+    }
+    let remove_set: HashSet<&str> = session_ids_to_remove
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if remove_set.is_empty() {
+        return Ok(get_pinned_sessions(db).await);
+    }
+    let current = get_pinned_sessions(db).await;
+    let filtered: Vec<String> = current
+        .iter()
+        .filter(|id| !remove_set.contains(id.as_str()))
+        .cloned()
+        .collect();
+    if filtered.len() == current.len() {
+        return Ok(current);
+    }
+    save_pinned_sessions(db, filtered, event_sink).await
+}
+
+pub async fn get_ui_preferences(db: &Db) -> UiPreferencesSnapshot {
+    let raw_settings = service::get_app_setting(db, UI_SETTINGS_APP_SETTING_KEY).await;
+    let has_saved_settings = raw_settings.is_some();
+    let settings = raw_settings
+        .and_then(|raw| serde_json::from_str::<UiSettings>(&raw).ok())
+        .map(UiSettings::sanitized)
+        .unwrap_or_default();
+
+    let raw_appearance = service::get_app_setting(db, UI_APPEARANCE_APP_SETTING_KEY).await;
+    let has_saved_appearance = raw_appearance.is_some();
+    let appearance = raw_appearance
+        .and_then(|raw| serde_json::from_str::<UiAppearanceSettings>(&raw).ok())
+        .map(UiAppearanceSettings::sanitized)
+        .unwrap_or_default();
+
+    let has_saved_custom_themes = service::get_app_setting(db, CUSTOM_THEMES_APP_SETTING_KEY)
+        .await
+        .is_some();
+    let custom_themes = crate::theme_ai::get_custom_themes(db).await;
+
+    let raw_pinned = service::get_app_setting(db, UI_PINNED_SESSIONS_APP_SETTING_KEY).await;
+    let has_saved_pinned_sessions = raw_pinned.is_some();
+    let pinned_session_ids = raw_pinned
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(sanitize_pinned_session_ids)
+        .unwrap_or_default();
+
+    UiPreferencesSnapshot {
+        settings,
+        has_saved_settings,
+        appearance,
+        has_saved_appearance,
+        custom_themes,
+        has_saved_custom_themes,
+        pinned_session_ids,
+        has_saved_pinned_sessions,
+    }
+}

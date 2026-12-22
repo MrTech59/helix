@@ -1987,7 +1987,7 @@ pub async fn handle_manage_custom_theme(
                 themes.push(record);
             }
 
-            let saved_list = service::save_custom_themes(ctx.db, themes)
+            let saved_list = service::save_custom_themes(ctx.db, themes, ctx.sink)
                 .await
                 .map_err(AppControlError::action_failed)?;
             let saved = saved_list
@@ -2051,7 +2051,7 @@ pub async fn handle_manage_custom_theme(
 
             let remaining: Vec<CustomThemeRecord> =
                 themes.into_iter().filter(|t| t.id != target.id).collect();
-            service::save_custom_themes(ctx.db, remaining)
+            service::save_custom_themes(ctx.db, remaining, ctx.sink)
                 .await
                 .map_err(AppControlError::action_failed)?;
 

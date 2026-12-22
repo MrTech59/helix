@@ -1365,6 +1365,25 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             None => String::new(),
         };
 
+        let propagated_skills = if node.propagate_skills {
+            let run_wd = crate::worker::resolve_run_working_dir(&db, &run.id).await.ok();
+            let run_project_id = crate::service::get_session(&db, run.session_id.clone())
+                .await
+                .ok()
+                .and_then(|s| s.project_id);
+            crate::skills::package_enabled_skills_for_dir(
+                &db,
+                run_project_id.as_deref(),
+                run_wd.as_deref(),
+                None,
+            )
+            .await
+            .map(|r| r.skills)
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         let spec = RemoteTaskSpec {
             remote_task_id: remote_task_id.clone(),
             run_id: run.id.clone(),
@@ -1384,6 +1403,12 @@ impl WorkerExecutor for RemoteHelixWorkerExecutor {
             max_permission_mode: Some(node.max_permission_mode.clone()),
             max_continuations,
             keep_alive: false,
+            propagated_skills,
+            inject_skills_catalog: if node.propagate_skills {
+                Some(true)
+            } else {
+                None
+            },
         };
 
         let dispatch_url = format!("{}/api/worker/tasks", peer_url);

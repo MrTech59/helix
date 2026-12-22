@@ -368,6 +368,7 @@ async fn handle_dispatch(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let wait = args.get("wait").and_then(|v| v.as_bool()).unwrap_or(false);
+    let propagate_skills = args.get("propagateSkills").and_then(|v| v.as_bool());
 
     let res = delegate_remote_task_with_context(
         sink,
@@ -384,6 +385,7 @@ async fn handle_dispatch(
             auto_approve: true,
             config_options: HashMap::new(),
             detach: !wait,
+            propagate_skills,
         },
         None,
         Arc::new(CliContainerRuntime),

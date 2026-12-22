@@ -372,6 +372,7 @@ async fn remote_helix_worker_executor_dispatches_snapshots_streams_and_completes
             labels: vec!["linux".to_string()],
             default_agent_connection_id: Some(peer_agent.id.clone()),
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

@@ -34,10 +34,27 @@ import {
   Users,
   X,
 } from "lucide-react";
-import type { AgentConnection, Project, Session, Tag } from "../types";
+import type {
+  AgentConnection,
+  Project,
+  Session,
+  Tag,
+  UiPreferencesUpdatedEvent,
+} from "../types";
 import { cn } from "../lib/utils";
-import { pickDirectory } from "../api";
-import { isLocalBackend } from "../backend";
+import {
+  getPinnedSessions,
+  pickDirectory,
+  setPinnedSessions,
+  togglePinSession as apiTogglePinSession,
+} from "../api";
+import { backendListen, isLocalBackend } from "../backend";
+import {
+  hasStoredPinnedSessions,
+  loadPinnedSessions,
+  sanitizePinnedSessionIds,
+  savePinnedSessionsToStorage,
+} from "../settings";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import TagManagerModal, { TAG_COLOR_SWATCHES } from "./TagManagerModal";
 import { Button } from "./ui/button";
@@ -335,18 +352,9 @@ export default function ProjectSidebar({
       ? "recent"
       : "grouped";
   });
-  const [internalPinnedIds, setInternalPinnedIds] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const raw = localStorage.getItem("helix_pinned_sessions");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed)
-        ? parsed.filter((id): id is string => typeof id === "string")
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  const [internalPinnedIds, setInternalPinnedIds] = useState<string[]>(() =>
+    loadPinnedSessions(),
+  );
   const pinnedIds = pinnedSessionIds ?? internalPinnedIds;
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
   const [showAllBySection, setShowAllBySection] = useState<
@@ -393,8 +401,63 @@ export default function ProjectSidebar({
 
   useEffect(() => {
     if (pinnedSessionIds !== undefined) return;
-    localStorage.setItem("helix_pinned_sessions", JSON.stringify(internalPinnedIds));
+    savePinnedSessionsToStorage(internalPinnedIds);
   }, [pinnedSessionIds, internalPinnedIds]);
+
+  useEffect(() => {
+    if (pinnedSessionIds !== undefined) return;
+    let active = true;
+    if (typeof getPinnedSessions === "function") {
+      void Promise.resolve(getPinnedSessions())
+        .then((remote) => {
+          if (!active || !Array.isArray(remote)) return;
+          const sanitized = sanitizePinnedSessionIds(remote);
+          if (sanitized.length > 0) {
+            savePinnedSessionsToStorage(sanitized);
+            setInternalPinnedIds(sanitized);
+          } else if (hasStoredPinnedSessions()) {
+            const local = loadPinnedSessions();
+            if (local.length > 0 && typeof setPinnedSessions === "function") {
+              void Promise.resolve(setPinnedSessions(local)).catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
+    }
+    let unlisten: (() => void) | null = null;
+    if (typeof backendListen === "function") {
+      void Promise.resolve(
+        backendListen<UiPreferencesUpdatedEvent>(
+          "ui-preferences-updated",
+          (event) => {
+            if (!active || !event.payload) return;
+            if (
+              event.payload.kind === "pinned_sessions" &&
+              Array.isArray(event.payload.pinnedSessionIds)
+            ) {
+              const sanitized = sanitizePinnedSessionIds(
+                event.payload.pinnedSessionIds,
+              );
+              savePinnedSessionsToStorage(sanitized);
+              setInternalPinnedIds(sanitized);
+            }
+          },
+        ),
+      )
+        .then((fn) => {
+          if (active) {
+            unlisten = fn;
+          } else if (typeof fn === "function") {
+            fn();
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [pinnedSessionIds]);
 
   useEffect(() => {
     const expandedIds = Object.entries(expandedProjects)
@@ -591,11 +654,23 @@ export default function ProjectSidebar({
       onTogglePinSession(sessionId);
       return;
     }
+    const trimmed = sessionId.trim();
+    if (!trimmed) return;
     setInternalPinnedIds((prev) =>
-      prev.includes(sessionId)
-        ? prev.filter((id) => id !== sessionId)
-        : [sessionId, ...prev],
+      prev.includes(trimmed)
+        ? prev.filter((id) => id !== trimmed)
+        : [trimmed, ...prev],
     );
+    if (typeof apiTogglePinSession === "function") {
+      void Promise.resolve(apiTogglePinSession(trimmed))
+        .then((updated) => {
+          if (!Array.isArray(updated)) return;
+          const sanitized = sanitizePinnedSessionIds(updated);
+          savePinnedSessionsToStorage(sanitized);
+          setInternalPinnedIds(sanitized);
+        })
+        .catch(() => {});
+    }
   };
 
   const agentById = useMemo(

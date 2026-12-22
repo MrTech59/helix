@@ -410,6 +410,7 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -669,6 +670,7 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

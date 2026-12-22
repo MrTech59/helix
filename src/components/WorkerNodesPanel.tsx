@@ -8,7 +8,9 @@ import {
   FolderGit2,
   Pencil,
   Plus,
+  RefreshCw,
   Server,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -23,6 +25,8 @@ import {
   listWorkerNodes,
   probeWorkerNode,
   setCoordinatorAdvertiseUrl,
+  setWorkerNodePropagateSkills,
+  syncSettingsToWorkerNode,
   updateWorkerNode,
   upsertProjectNodeMapping,
 } from "../api";
@@ -35,6 +39,8 @@ import type {
   WorkerNode,
   WorkerNodeKind,
   WorkerNodeProbeResult,
+  WorkerSettingsSyncOptions,
+  WorkerSettingsSyncResult,
 } from "../types";
 import {
   getDeviceId,
@@ -209,6 +215,10 @@ export default function WorkerNodesPanel() {
     Record<string, WorkerNodeProbeResult>
   >({});
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [togglingSkillsId, setTogglingSkillsId] = useState<string | null>(null);
+  const [syncResults, setSyncResults] = useState<
+    Record<string, WorkerSettingsSyncResult & { error?: string | null }>
+  >({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [coordinatorUrl, setCoordinatorUrl] = useState("");
@@ -247,7 +257,25 @@ export default function WorkerNodesPanel() {
   const [sshAutoStartServer, setSshAutoStartServer] = useState(true);
   const [labelsInput, setLabelsInput] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [propagateSkills, setPropagateSkills] = useState(false);
+  const [syncSettingsAfterAdd, setSyncSettingsAfterAdd] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Sync Settings modal state
+  const [syncNode, setSyncNode] = useState<WorkerNode | null>(null);
+  const [syncOptions, setSyncOptions] = useState<
+    Required<WorkerSettingsSyncOptions>
+  >({
+    includeUiSettings: true,
+    includeAppearance: true,
+    includeCustomThemes: true,
+    includeFeatureFlags: true,
+    includeDefaultAgentPreferences: true,
+  });
+  const [isSyncingSettings, setIsSyncingSettings] = useState(false);
+  const [syncModalError, setSyncModalError] = useState<string | null>(null);
+  const [syncModalResult, setSyncModalResult] =
+    useState<WorkerSettingsSyncResult | null>(null);
 
   // Project Mappings modal state
   const [mappingNode, setMappingNode] = useState<WorkerNode | null>(null);
@@ -314,6 +342,8 @@ export default function WorkerNodesPanel() {
     setSshAutoStartServer(true);
     setLabelsInput("");
     setEnabled(true);
+    setPropagateSkills(false);
+    setSyncSettingsAfterAdd(false);
     setError(null);
   }, []);
 
@@ -390,9 +420,30 @@ export default function WorkerNodesPanel() {
     }
     setLabelsInput(node.labels.join(", "));
     setEnabled(node.enabled);
+    setPropagateSkills(Boolean(node.propagateSkills));
+    setSyncSettingsAfterAdd(false);
     setError(null);
     setIsNodeModalOpen(true);
   };
+
+  const openSyncModal = (node: WorkerNode) => {
+    setSyncNode(node);
+    setSyncOptions({
+      includeUiSettings: true,
+      includeAppearance: true,
+      includeCustomThemes: true,
+      includeFeatureFlags: true,
+      includeDefaultAgentPreferences: true,
+    });
+    setSyncModalError(null);
+    setSyncModalResult(null);
+  };
+
+  const closeSyncModal = useCallback(() => {
+    setSyncNode(null);
+    setSyncModalError(null);
+    setSyncModalResult(null);
+  }, []);
 
   const openMappingsModal = (node: WorkerNode) => {
     setMappingNode(node);
@@ -403,7 +454,7 @@ export default function WorkerNodesPanel() {
   };
 
   useEffect(() => {
-    if (!isNodeModalOpen && !mappingNode) return;
+    if (!isNodeModalOpen && !mappingNode && !syncNode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         if (document.querySelector('[data-searchable-select-popover="true"]')) {
@@ -411,13 +462,14 @@ export default function WorkerNodesPanel() {
         }
         e.preventDefault();
         e.stopPropagation();
-        if (mappingNode) setMappingNode(null);
+        if (syncNode) closeSyncModal();
+        else if (mappingNode) setMappingNode(null);
         else closeNodeModal();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isNodeModalOpen, mappingNode, closeNodeModal]);
+  }, [isNodeModalOpen, mappingNode, syncNode, closeNodeModal, closeSyncModal]);
 
   const handleSaveNode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -524,11 +576,36 @@ export default function WorkerNodesPanel() {
         labels,
         ...(configJson !== undefined ? { configJson } : {}),
         enabled,
+        propagateSkills,
       };
       if (editingNode) {
         await updateWorkerNode(editingNode.id, input);
       } else {
-        await createWorkerNode(input);
+        const created = await createWorkerNode(input);
+        if (
+          syncSettingsAfterAdd &&
+          kind !== "container_profile" &&
+          created?.id &&
+          typeof syncSettingsToWorkerNode === "function"
+        ) {
+          try {
+            const syncRes = await syncSettingsToWorkerNode(created.id);
+            setSyncResults((prev) => ({ ...prev, [created.id]: syncRes }));
+          } catch (syncErr) {
+            setSyncResults((prev) => ({
+              ...prev,
+              [created.id]: {
+                ok: false,
+                nodeId: created.id,
+                nodeName: created.name,
+                appliedDomains: [],
+                warnings: [],
+                syncedAt: new Date().toISOString(),
+                error: String(syncErr),
+              },
+            }));
+          }
+        }
       }
       closeNodeModal();
       await load();
@@ -550,6 +627,54 @@ export default function WorkerNodesPanel() {
       setError(String(err));
     } finally {
       setProbingId(null);
+    }
+  };
+
+  const handleTogglePropagateSkills = async (node: WorkerNode) => {
+    setTogglingSkillsId(node.id);
+    setError(null);
+    try {
+      const updated = await setWorkerNodePropagateSkills(
+        node.id,
+        !node.propagateSkills,
+      );
+      setNodes((prev) =>
+        prev.map((n) => (n.id === updated.id ? updated : n)),
+      );
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setTogglingSkillsId(null);
+    }
+  };
+
+  const handlePushSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!syncNode) return;
+    setIsSyncingSettings(true);
+    setSyncModalError(null);
+    setSyncModalResult(null);
+    try {
+      const result = await syncSettingsToWorkerNode(syncNode.id, syncOptions);
+      setSyncModalResult(result);
+      setSyncResults((prev) => ({ ...prev, [syncNode.id]: result }));
+    } catch (err) {
+      const msg = String(err);
+      setSyncModalError(msg);
+      setSyncResults((prev) => ({
+        ...prev,
+        [syncNode.id]: {
+          ok: false,
+          nodeId: syncNode.id,
+          nodeName: syncNode.name,
+          appliedDomains: [],
+          warnings: [],
+          syncedAt: new Date().toISOString(),
+          error: msg,
+        },
+      }));
+    } finally {
+      setIsSyncingSettings(false);
     }
   };
 
@@ -644,7 +769,7 @@ export default function WorkerNodesPanel() {
         </Button>
       </div>
 
-      {error && !isNodeModalOpen && !mappingNode && (
+      {error && !isNodeModalOpen && !mappingNode && !syncNode && (
         <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span className="break-all">{error}</span>
@@ -720,6 +845,7 @@ export default function WorkerNodesPanel() {
         <div className="space-y-2">
           {nodes.map((node) => {
             const probe = probeResults[node.id];
+            const syncRes = syncResults[node.id];
             const osLabel = formatOsBadge(node);
             const versionLabel = formatVersionBadge(
               probe?.capabilities?.version ?? node.version,
@@ -781,6 +907,15 @@ export default function WorkerNodesPanel() {
                           {node.hasToken ? "Paired" : "No token"}
                         </Badge>
                       )}
+                      {node.propagateSkills && (
+                        <Badge
+                          variant="secondary"
+                          className="text-[10px]"
+                          title="Enabled coordinator skills are materialized on this worker during dispatch"
+                        >
+                          Skills sync
+                        </Badge>
+                      )}
                       {!node.enabled && (
                         <Badge variant="outline" className="text-[10px]">
                           Disabled
@@ -827,7 +962,7 @@ export default function WorkerNodesPanel() {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1 flex-wrap justify-end shrink-0">
                     {!isContainer && (
                       <Button
                         type="button"
@@ -841,6 +976,32 @@ export default function WorkerNodesPanel() {
                         {probingId === node.id ? "Testing…" : "Test"}
                       </Button>
                     )}
+                    {!isContainer && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => openSyncModal(node)}
+                        aria-label={`Sync settings to ${node.name}`}
+                        title="Push coordinator settings & defaults to this worker"
+                      >
+                        <RefreshCw className="w-3 h-3 mr-1" />
+                        Sync Settings
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={node.propagateSkills ? "secondary" : "outline"}
+                      disabled={togglingSkillsId === node.id}
+                      onClick={() => void handleTogglePropagateSkills(node)}
+                      aria-label={`Propagate skills to ${node.name}`}
+                      aria-pressed={Boolean(node.propagateSkills)}
+                      title="Toggle propagating enabled coordinator skills during remote dispatch"
+                    >
+                      <Sparkles className="w-3 h-3 mr-1" />
+                      {node.propagateSkills ? "Skills: On" : "Skills: Off"}
+                    </Button>
                     <Button
                       type="button"
                       size="xs"
@@ -909,6 +1070,36 @@ export default function WorkerNodesPanel() {
                                 : ""
                             }`
                           : probe.error || "Unreachable"}
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {syncRes && (
+                  <div
+                    className={`rounded-md px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
+                      syncRes.ok
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                        : "bg-destructive/10 text-destructive border border-destructive/20"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {syncRes.ok ? (
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {syncRes.ok
+                          ? `Settings synced${
+                              syncRes.appliedDomains.length > 0
+                                ? ` (${syncRes.appliedDomains.join(", ")})`
+                                : ""
+                            }${
+                              syncRes.warnings.length > 0
+                                ? ` • ${syncRes.warnings.length} warning(s)`
+                                : ""
+                            }`
+                          : syncRes.error || "Settings sync failed"}
                       </span>
                     </span>
                   </div>
@@ -1356,6 +1547,49 @@ export default function WorkerNodesPanel() {
                   Enabled for Teamwork dispatch
                 </label>
 
+                <label className="flex items-start gap-2 text-xs">
+                  <input
+                    id="wn-propagate-skills"
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={propagateSkills}
+                    onChange={(e) => setPropagateSkills(e.target.checked)}
+                  />
+                  <span>
+                    <span className="font-medium text-foreground">
+                      Propagate local agent skills
+                    </span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      Temporarily materialize enabled coordinator skills under{" "}
+                      <span className="font-mono">.agents/skills/</span> during
+                      remote dispatch.
+                    </span>
+                  </span>
+                </label>
+
+                {!editingNode && kind !== "container_profile" && (
+                  <label className="flex items-start gap-2 text-xs">
+                    <input
+                      id="wn-sync-after-add"
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={syncSettingsAfterAdd}
+                      onChange={(e) =>
+                        setSyncSettingsAfterAdd(e.target.checked)
+                      }
+                    />
+                    <span>
+                      <span className="font-medium text-foreground">
+                        Push coordinator settings &amp; defaults after adding
+                      </span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        Sync UI settings, themes, and portable agent defaults
+                        (secrets &amp; local paths excluded).
+                      </span>
+                    </span>
+                  </label>
+                )}
+
                 <div className="flex justify-end gap-2 pt-2">
                   <Button
                     type="button"
@@ -1528,6 +1762,168 @@ export default function WorkerNodesPanel() {
                   </div>
                 </form>
               </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {syncNode &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Sync Settings to ${syncNode.name}`}
+          >
+            <div className="w-full max-w-md rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                <div>
+                  <h4 className="text-sm font-semibold">
+                    Sync Settings — {syncNode.name}
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Push coordinator settings &amp; portable defaults to this
+                    worker node.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeSyncModal}
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={handlePushSettings} className="p-4 space-y-3">
+                {syncModalError && (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+                    {syncModalError}
+                  </div>
+                )}
+
+                {syncModalResult && (
+                  <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs text-emerald-600 dark:text-emerald-400 space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Synced{" "}
+                        {syncModalResult.appliedDomains.length > 0
+                          ? syncModalResult.appliedDomains.join(", ")
+                          : "settings"}{" "}
+                        to {syncNode.name}
+                      </span>
+                    </div>
+                    {syncModalResult.warnings.length > 0 && (
+                      <ul className="list-disc pl-4 text-[11px] text-amber-600 dark:text-amber-400 space-y-0.5">
+                        {syncModalResult.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-foreground">
+                    Select settings to push
+                  </p>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={syncOptions.includeUiSettings}
+                      onChange={(e) =>
+                        setSyncOptions((prev) => ({
+                          ...prev,
+                          includeUiSettings: e.target.checked,
+                        }))
+                      }
+                    />
+                    UI Settings (chat display, alerts, worktree defaults)
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={syncOptions.includeAppearance}
+                      onChange={(e) =>
+                        setSyncOptions((prev) => ({
+                          ...prev,
+                          includeAppearance: e.target.checked,
+                        }))
+                      }
+                    />
+                    Appearance (color mode, presets, accent, font size)
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={syncOptions.includeCustomThemes}
+                      onChange={(e) =>
+                        setSyncOptions((prev) => ({
+                          ...prev,
+                          includeCustomThemes: e.target.checked,
+                        }))
+                      }
+                    />
+                    Custom Themes
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={syncOptions.includeFeatureFlags}
+                      onChange={(e) =>
+                        setSyncOptions((prev) => ({
+                          ...prev,
+                          includeFeatureFlags: e.target.checked,
+                        }))
+                      }
+                    />
+                    Feature Flags (skills catalog injection)
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={syncOptions.includeDefaultAgentPreferences}
+                      onChange={(e) =>
+                        setSyncOptions((prev) => ({
+                          ...prev,
+                          includeDefaultAgentPreferences: e.target.checked,
+                        }))
+                      }
+                    />
+                    Default Agent Preferences (portable model/mode options)
+                  </label>
+                </div>
+
+                <p className="text-[11px] text-muted-foreground rounded-md border border-border/70 bg-muted/30 px-2.5 py-2">
+                  Secrets, auth tokens, paired devices, and local filesystem
+                  paths are automatically excluded.
+                </p>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={closeSyncModal}
+                  >
+                    Close
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="xs"
+                    disabled={
+                      isSyncingSettings ||
+                      (!syncOptions.includeUiSettings &&
+                        !syncOptions.includeAppearance &&
+                        !syncOptions.includeCustomThemes &&
+                        !syncOptions.includeFeatureFlags &&
+                        !syncOptions.includeDefaultAgentPreferences)
+                    }
+                  >
+                    {isSyncingSettings ? "Syncing…" : "Push Settings"}
+                  </Button>
+                </div>
+              </form>
             </div>
           </div>,
           document.body,

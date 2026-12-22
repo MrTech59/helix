@@ -141,9 +141,13 @@ import type {
   TerminalConfig,
   UpsertProjectNodeMappingInput,
   UpsertWorkerNodeInput,
+  UiPreferencesSnapshot,
   WorkerCapabilities,
   WorkerNode,
   WorkerNodeProbeResult,
+  WorkerSettingsSyncOptions,
+  WorkerSettingsSyncPayload,
+  WorkerSettingsSyncResult,
   DelegateRemoteTaskInput,
   DelegateRemoteTaskResult,
   RemoteDelegationSnapshot,
@@ -157,7 +161,8 @@ import type {
   WorkspaceFileContent,
 } from "./types";
 import type { SessionStats } from "./utils/sessionStats";
-import type { CustomTheme } from "./themes";
+import type { AppearanceSettings, CustomTheme } from "./themes";
+import type { AppSettings } from "./settings";
 
 // Projects
 export const createProject = (
@@ -1909,7 +1914,32 @@ export const syncDevinSessionMessages = (
     force: force ?? false,
   });
 
-// Custom Themes
+// Custom Themes & UI Preferences
+export const getUiPreferences = (): Promise<UiPreferencesSnapshot> =>
+  invoke("get_ui_preferences");
+
+export const getUiSettings = (): Promise<AppSettings> =>
+  invoke("get_ui_settings");
+
+export const updateUiSettings = (settings: AppSettings): Promise<AppSettings> =>
+  invoke("update_ui_settings", { settings });
+
+export const getUiAppearance = (): Promise<AppearanceSettings> =>
+  invoke("get_ui_appearance");
+
+export const updateUiAppearance = (
+  appearance: AppearanceSettings,
+): Promise<AppearanceSettings> => invoke("update_ui_appearance", { appearance });
+
+export const getPinnedSessions = (): Promise<string[]> =>
+  invoke("get_pinned_sessions");
+
+export const setPinnedSessions = (sessionIds: string[]): Promise<string[]> =>
+  invoke("set_pinned_sessions", { sessionIds });
+
+export const togglePinSession = (sessionId: string): Promise<string[]> =>
+  invoke("toggle_pin_session", { sessionId });
+
 export const getCustomThemes = (): Promise<CustomTheme[]> =>
   invoke("get_custom_themes");
 
@@ -2003,6 +2033,26 @@ export const deleteWorkerNode = (id: string): Promise<void> =>
 
 export const probeWorkerNode = (id: string): Promise<WorkerNodeProbeResult> =>
   invoke("probe_worker_node", { id });
+
+export const setWorkerNodePropagateSkills = (
+  id: string,
+  propagateSkills: boolean,
+): Promise<WorkerNode> =>
+  invoke("set_worker_node_propagate_skills", { id, propagateSkills });
+
+export const getWorkerSettingsSyncPayload = (
+  options?: WorkerSettingsSyncOptions | null,
+): Promise<WorkerSettingsSyncPayload> =>
+  invoke("get_worker_settings_sync_payload", { options: options ?? null });
+
+export const syncSettingsToWorkerNode = (
+  nodeId: string,
+  options?: WorkerSettingsSyncOptions | null,
+): Promise<WorkerSettingsSyncResult> =>
+  invoke("sync_settings_to_worker_node", {
+    nodeId,
+    options: options ?? null,
+  });
 
 export const probeWorkerAgentConfigOptions = (
   nodeId: string,

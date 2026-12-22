@@ -448,6 +448,7 @@ async fn remote_worker_push_bundle_and_ws_mcp_e2e_without_coordinator_url() {
             labels: vec!["linux".to_string()],
             default_agent_connection_id: Some(peer_agent.id.clone()),
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -754,6 +755,7 @@ async fn remote_worker_ws_mcp_works_with_sync_none_and_no_coordinator_url() {
             labels: vec![],
             default_agent_connection_id: Some(peer_agent.id.clone()),
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

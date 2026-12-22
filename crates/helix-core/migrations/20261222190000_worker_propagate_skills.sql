@@ -1,0 +1,1 @@
+ALTER TABLE worker_nodes ADD COLUMN propagate_skills INTEGER NOT NULL DEFAULT 0;

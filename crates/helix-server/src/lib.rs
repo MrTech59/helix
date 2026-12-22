@@ -254,6 +254,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/attachments/{id}", get(get_attachment_http))
         .route("/api/events", get(ws_events))
         .route("/api/worker/capabilities", get(worker_capabilities))
+        .route("/api/worker/sync-settings", post(worker_sync_settings))
         .route("/api/worker/tasks", post(worker_start_task))
         .route(
             "/api/worker/tasks/{remote_task_id}/bundle",
@@ -787,6 +788,35 @@ async fn teamwork_run_bundle(
         resp_headers.insert("x-helix-commit-sha", val);
     }
     (StatusCode::OK, resp_headers, bundle_bytes).into_response()
+}
+
+async fn worker_sync_settings(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth_scope(&headers, &state, SCOPE_WORKER_EXEC).await?;
+    let payload: helix_core::worker::WorkerSettingsSyncPayload = serde_json::from_slice(&body)
+        .map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": format!("Invalid WorkerSettingsSyncPayload: {}", e) })),
+            )
+        })?;
+    let result = helix_core::worker::apply_worker_settings_sync_payload(
+        &state.db,
+        payload,
+        Some(&state.event_sink),
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let body = serde_json::to_value(result).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(body))
 }
 
 async fn worker_start_task(
@@ -2481,13 +2511,70 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             let res = service::update_app_control_config(db, json_arg(args, "config")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
-        // Custom Themes
+        // Custom Themes & UI Preferences
         "get_custom_themes" => {
             let res = service::get_custom_themes(db).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "save_custom_themes" => {
-            let res = service::save_custom_themes(db, json_arg(args, "themes")?).await?;
+            let res = service::save_custom_themes(
+                db,
+                json_arg(args, "themes")?,
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_ui_preferences" => {
+            let res = service::get_ui_preferences(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_ui_settings" => {
+            let res = service::get_ui_settings(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_ui_settings" => {
+            let res = service::update_ui_settings(
+                db,
+                json_arg(args, "settings")?,
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_ui_appearance" => {
+            let res = service::get_ui_appearance(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_ui_appearance" => {
+            let res = service::update_ui_appearance(
+                db,
+                json_arg(args, "appearance")?,
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_pinned_sessions" => {
+            let res = service::get_pinned_sessions(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_pinned_sessions" => {
+            let res = service::set_pinned_sessions(
+                db,
+                json_arg(args, "sessionIds")?,
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "toggle_pin_session" => {
+            let res = service::toggle_pin_session(
+                db,
+                str_arg(args, "sessionId")?,
+                Some(&state.event_sink),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "generate_custom_theme" => {
@@ -3688,6 +3775,47 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "delete_worker_node" => {
             service::delete_worker_node(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
+        }
+        "set_worker_node_propagate_skills" => {
+            let propagate = args
+                .get("propagateSkills")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| "Missing propagateSkills".to_string())?;
+            let res = service::set_worker_node_propagate_skills(
+                db,
+                str_arg(args, "id")?,
+                propagate,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_worker_settings_sync_payload" => {
+            let options: Option<helix_core::worker::WorkerSettingsSyncOptions> = match args
+                .get("options")
+                .filter(|v| !v.is_null())
+            {
+                Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let res = service::get_worker_settings_sync_payload(db, options).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "sync_settings_to_worker_node" => {
+            let options: Option<helix_core::worker::WorkerSettingsSyncOptions> = match args
+                .get("options")
+                .filter(|v| !v.is_null())
+            {
+                Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let res = service::sync_settings_to_worker_node(
+                db,
+                acp,
+                str_arg(args, "nodeId")?,
+                options,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "probe_worker_node" => {
             let res = service::probe_worker_node(db, acp, str_arg(args, "id")?).await?;

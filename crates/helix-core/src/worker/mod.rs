@@ -4,6 +4,7 @@ pub mod git_sync;
 pub mod mcp;
 pub mod peer;
 pub mod ssh;
+pub mod sync;
 pub mod tokens;
 pub mod ws_mcp;
 
@@ -32,6 +33,13 @@ pub use ssh::{
     build_ssh_tunnel_args, poll_ssh_health, shell_single_quote, CliSshTransport, SshHealthInfo,
     SshTransport, SshTunnelHandle, SshTunnelManager, SshWorkerConfig, DEFAULT_SSH_BINARY,
     DEFAULT_SSH_REMOTE_BINARY, DEFAULT_SSH_REMOTE_PORT,
+};
+pub use sync::{
+    apply_worker_settings_sync_payload, build_worker_settings_sync_payload,
+    get_synced_default_agent_preferences, push_settings_to_worker_node,
+    sanitize_synced_config_options, WorkerDefaultAgentPreferences, WorkerSettingsSyncOptions,
+    WorkerSettingsSyncPayload, WorkerSettingsSyncResult, WorkerSyncedFeatureFlags,
+    SYNCED_DEFAULT_AGENT_PREFS_KEY, WORKER_SETTINGS_SYNC_SCHEMA_VERSION,
 };
 pub use tokens::TaskTokenRegistry;
 pub use ws_mcp::WsMcpBridge;

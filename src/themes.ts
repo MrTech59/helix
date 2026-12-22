@@ -1144,6 +1144,12 @@ export function resolveCustomThemeAsPreset(custom: CustomTheme): ThemePreset {
   };
 }
 
+export function hasStoredCustomThemes(): boolean {
+  const storage = safeLocalStorage();
+  if (!storage) return false;
+  return storage.getItem(CUSTOM_THEMES_STORAGE_KEY) !== null;
+}
+
 /** Load persisted custom themes from localStorage (returns [] on missing/corrupt). */
 export function loadCustomThemes(): CustomTheme[] {
   const storage = safeLocalStorage();
@@ -1251,6 +1257,15 @@ export function sanitizeAppearance(
       DEFAULT_APPEARANCE.cornerRadius,
     ),
   };
+}
+
+export function hasStoredAppearance(): boolean {
+  const storage = safeLocalStorage();
+  if (!storage) return false;
+  return (
+    storage.getItem(APPEARANCE_STORAGE_KEY) !== null ||
+    storage.getItem(LEGACY_THEME_STORAGE_KEY) !== null
+  );
 }
 
 /**

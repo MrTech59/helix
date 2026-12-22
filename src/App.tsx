@@ -27,6 +27,8 @@ import {
   focusSessionWindow,
   getCustomThemes,
   getSession,
+  getUiPreferences,
+  getUiSettings,
   listActiveSessions,
   listAgentConnections,
   listAllPullRequests,
@@ -42,12 +44,16 @@ import {
   respondAppControl,
   saveCustomThemes,
   sendPrompt,
+  setPinnedSessions,
+  togglePinSession as apiTogglePinSession,
   updateProject,
   updateProjectMcpServers,
   updateProjectMemory,
   updateSessionProject,
   updateSessionTitle,
   updateTag,
+  updateUiAppearance,
+  updateUiSettings,
 } from "./api";
 import {
   backendListen,
@@ -73,6 +79,7 @@ import type {
   SessionSearchHit,
   Tag,
   TeamworkRun,
+  UiPreferencesUpdatedEvent,
 } from "./types";
 import {
   APP_CONTROL_CHANGED_EVENT,
@@ -87,6 +94,8 @@ import {
   DEFAULT_APPEARANCE,
   applyThemeToDocument,
   getLastResolvedTheme,
+  hasStoredAppearance,
+  hasStoredCustomThemes,
   loadAppearance,
   loadCustomThemes,
   resetAppearance,
@@ -150,9 +159,15 @@ import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
   clearPersistedWorkspace,
   DEFAULT_SETTINGS,
+  hasStoredPinnedSessions,
+  hasStoredSettings,
   loadPersistedWorkspace,
+  loadPinnedSessions,
   loadSettings,
+  sanitizePinnedSessionIds,
+  sanitizeSettings,
   savePersistedWorkspace,
+  savePinnedSessionsToStorage,
   saveSettings,
   type AppSettings,
 } from "./settings";
@@ -164,6 +179,7 @@ const LAST_NEW_CHAT_PROJECT_STORAGE_KEY = "helix_last_new_chat_project_id";
 const LAST_NEW_CHAT_NO_PROJECT_SENTINEL = "__none__";
 const COMPLETION_PULSE_MS = 6000;
 const ATTENTION_JUMP_SHORTCUT_LABEL = "Ctrl+Shift+A";
+const UI_PREFERENCES_UPDATED_EVENT = "ui-preferences-updated";
 
 function computeWindowFocused(): boolean {
   if (typeof document === "undefined") return true;
@@ -246,31 +262,20 @@ function App() {
     null,
   );
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("single");
-  const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const raw = localStorage.getItem("helix_pinned_sessions");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed)
-        ? parsed.filter((id): id is string => typeof id === "string")
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  const hadInitialStoredSettingsRef = useRef<boolean>(hasStoredSettings());
+  const hadInitialStoredAppearanceRef = useRef<boolean>(hasStoredAppearance());
+  const hadInitialStoredCustomThemesRef = useRef<boolean>(
+    hasStoredCustomThemes(),
+  );
+  const hadInitialStoredPinnedSessionsRef = useRef<boolean>(
+    hasStoredPinnedSessions(),
+  );
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>(() =>
+    loadPinnedSessions(),
+  );
   useEffect(() => {
-    localStorage.setItem(
-      "helix_pinned_sessions",
-      JSON.stringify(pinnedSessionIds),
-    );
+    savePinnedSessionsToStorage(pinnedSessionIds);
   }, [pinnedSessionIds]);
-  const togglePinSession = useCallback((sessionId: string) => {
-    setPinnedSessionIds((prev) =>
-      prev.includes(sessionId)
-        ? prev.filter((id) => id !== sessionId)
-        : [sessionId, ...prev],
-    );
-  }, []);
   const [sessionActivity, setSessionActivity] = useState<
     Record<string, SessionActivity>
   >({});
@@ -338,6 +343,8 @@ function App() {
   const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() =>
     loadCustomThemes(),
   );
+  const customThemesRef = useRef<CustomTheme[]>(customThemes);
+  customThemesRef.current = customThemes;
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearance(),
   );
@@ -345,15 +352,6 @@ function App() {
     useState<boolean>(() => systemPrefersDark());
   const darkMode =
     resolvePolarity(appearance, systemPrefersDarkState) === "dark";
-  const updateAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
-    setAppearance((prev) => ({ ...prev, ...patch }));
-  }, []);
-  const setDarkMode = useCallback(
-    (dark: boolean) => {
-      setAppearance((prev) => ({ ...prev, colorMode: dark ? "dark" : "light" }));
-    },
-    [],
-  );
   const [activeBackendId, setActiveBackendState] = useState<string>(() =>
     getActiveBackendId(),
   );
@@ -371,6 +369,84 @@ function App() {
     usePwaInstallPrompt();
 
   const needsWebPairing = !isTauriEnv() && !getActiveRemoteBackend();
+
+  const commitSettings = useCallback(
+    (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => {
+      setSettings((prev) => {
+        const next = sanitizeSettings(
+          typeof updater === "function" ? updater(prev) : updater,
+        );
+        saveSettings(next);
+        if (!needsWebPairing && typeof updateUiSettings === "function") {
+          void Promise.resolve(updateUiSettings(next)).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [needsWebPairing],
+  );
+
+  const commitAppearance = useCallback(
+    (
+      updater:
+        | AppearanceSettings
+        | ((prev: AppearanceSettings) => AppearanceSettings),
+    ) => {
+      setAppearance((prev) => {
+        const rawNext = typeof updater === "function" ? updater(prev) : updater;
+        const next =
+          sanitizeAppearance(rawNext, customThemesRef.current) ?? rawNext;
+        saveAppearance(next);
+        if (!needsWebPairing && typeof updateUiAppearance === "function") {
+          void Promise.resolve(updateUiAppearance(next)).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [needsWebPairing],
+  );
+
+  const updateAppearance = useCallback(
+    (patch: Partial<AppearanceSettings>) => {
+      commitAppearance((prev) => ({ ...prev, ...patch }));
+    },
+    [commitAppearance],
+  );
+
+  const setDarkMode = useCallback(
+    (dark: boolean) => {
+      commitAppearance((prev) => ({
+        ...prev,
+        colorMode: dark ? "dark" : "light",
+      }));
+    },
+    [commitAppearance],
+  );
+
+  const togglePinSession = useCallback(
+    (sessionId: string) => {
+      const trimmed = sessionId.trim();
+      if (!trimmed) return;
+      setPinnedSessionIds((prev) => {
+        const next = prev.includes(trimmed)
+          ? prev.filter((id) => id !== trimmed)
+          : [trimmed, ...prev];
+        savePinnedSessionsToStorage(next);
+        return next;
+      });
+      if (!needsWebPairing && typeof apiTogglePinSession === "function") {
+        void Promise.resolve(apiTogglePinSession(trimmed))
+          .then((updated) => {
+            if (!Array.isArray(updated)) return;
+            const sanitized = sanitizePinnedSessionIds(updated);
+            savePinnedSessionsToStorage(sanitized);
+            setPinnedSessionIds(sanitized);
+          })
+          .catch(() => {});
+      }
+    },
+    [needsWebPairing],
+  );
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -573,6 +649,7 @@ function App() {
     (id: CustomThemeId) => {
       setCustomThemes((prev) => {
         const next = saveCustomThemesToStorage(prev.filter((t) => t.id !== id));
+        customThemesRef.current = next;
         if (!needsWebPairing) {
           saveCustomThemes(next).catch(() => {});
         }
@@ -586,7 +663,12 @@ function App() {
         if (nextDark === prev.darkPreset && nextLight === prev.lightPreset) {
           return prev;
         }
-        return { ...prev, darkPreset: nextDark, lightPreset: nextLight };
+        const next = { ...prev, darkPreset: nextDark, lightPreset: nextLight };
+        saveAppearance(next);
+        if (!needsWebPairing && typeof updateUiAppearance === "function") {
+          void Promise.resolve(updateUiAppearance(next)).catch(() => {});
+        }
+        return next;
       });
     },
     [needsWebPairing],
@@ -635,24 +717,111 @@ function App() {
   useEffect(() => {
     if (needsWebPairing) return;
     let cancelled = false;
-    getCustomThemes()
-      .then((remote) => {
+
+    const fallbackCustomThemesOnly = () => {
+      if (typeof getCustomThemes !== "function") return;
+      Promise.resolve(getCustomThemes())
+        .then((remote) => {
+          if (cancelled || !Array.isArray(remote)) return;
+          const sanitizedRemote = sanitizeCustomThemes(remote);
+          if (sanitizedRemote.length > 0) {
+            saveCustomThemesToStorage(sanitizedRemote);
+            customThemesRef.current = sanitizedRemote;
+            setCustomThemes(sanitizedRemote);
+            setAppearance((prev) => sanitizeAppearance(prev, sanitizedRemote) ?? prev);
+          } else {
+            const local = loadCustomThemes();
+            if (local.length > 0) {
+              saveCustomThemes(local).catch(() => {});
+            }
+          }
+        })
+        .catch(() => {
+          // Offline / unsupported backend — localStorage cache remains authoritative
+        });
+    };
+
+    if (typeof getUiPreferences !== "function") {
+      fallbackCustomThemesOnly();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    Promise.resolve(getUiPreferences())
+      .then((snapshot) => {
         if (cancelled) return;
-        const sanitizedRemote = sanitizeCustomThemes(remote);
-        if (sanitizedRemote.length > 0) {
-          saveCustomThemesToStorage(sanitizedRemote);
-          setCustomThemes(sanitizedRemote);
-          setAppearance((prev) => sanitizeAppearance(prev, sanitizedRemote) ?? prev);
+        if (!snapshot || typeof snapshot !== "object") {
+          fallbackCustomThemesOnly();
+          return;
+        }
+
+        // 1. Custom themes (hydrate first so appearance customThemeId validation succeeds)
+        let effectiveThemes: CustomTheme[];
+        if (snapshot.hasSavedCustomThemes) {
+          effectiveThemes = sanitizeCustomThemes(snapshot.customThemes);
+          saveCustomThemesToStorage(effectiveThemes);
+          customThemesRef.current = effectiveThemes;
+          setCustomThemes(effectiveThemes);
         } else {
-          const local = loadCustomThemes();
-          if (local.length > 0) {
-            saveCustomThemes(local).catch(() => {});
+          effectiveThemes = loadCustomThemes();
+          if (
+            effectiveThemes.length > 0 ||
+            hadInitialStoredCustomThemesRef.current
+          ) {
+            void Promise.resolve(saveCustomThemes(effectiveThemes)).catch(() => {});
+          }
+        }
+
+        // 2. UI Settings
+        if (snapshot.hasSavedSettings) {
+          const remoteSettings = sanitizeSettings(snapshot.settings);
+          saveSettings(remoteSettings);
+          setSettings(remoteSettings);
+        } else if (hadInitialStoredSettingsRef.current) {
+          const localSettings = loadSettings();
+          if (typeof updateUiSettings === "function") {
+            void Promise.resolve(updateUiSettings(localSettings)).catch(() => {});
+          }
+        }
+
+        // 3. Appearance
+        if (snapshot.hasSavedAppearance) {
+          const remoteAppearance =
+            sanitizeAppearance(snapshot.appearance, effectiveThemes) ?? {
+              ...DEFAULT_APPEARANCE,
+            };
+          saveAppearance(remoteAppearance);
+          setAppearance(remoteAppearance);
+        } else if (hadInitialStoredAppearanceRef.current) {
+          const localAppearance = loadAppearance(effectiveThemes);
+          if (typeof updateUiAppearance === "function") {
+            void Promise.resolve(updateUiAppearance(localAppearance)).catch(
+              () => {},
+            );
+          }
+        } else if (snapshot.hasSavedCustomThemes) {
+          setAppearance((prev) => sanitizeAppearance(prev, effectiveThemes) ?? prev);
+        }
+
+        // 4. Pinned sessions
+        if (snapshot.hasSavedPinnedSessions) {
+          const remotePinned = sanitizePinnedSessionIds(snapshot.pinnedSessionIds);
+          savePinnedSessionsToStorage(remotePinned);
+          setPinnedSessionIds(remotePinned);
+        } else if (hadInitialStoredPinnedSessionsRef.current) {
+          const localPinned = loadPinnedSessions();
+          if (typeof setPinnedSessions === "function") {
+            void Promise.resolve(setPinnedSessions(localPinned)).catch(() => {});
           }
         }
       })
       .catch(() => {
-        // Offline / unsupported backend — localStorage cache remains authoritative
+        if (!cancelled) {
+          fallbackCustomThemesOnly();
+        }
       });
+
     return () => {
       cancelled = true;
     };
@@ -2750,13 +2919,13 @@ function App() {
       }
     },
     updateSettings: (patch: Partial<AppSettings>) => {
-      const next = { ...settings, ...patch };
-      setSettings(next);
+      const next = sanitizeSettings({ ...settings, ...patch });
+      commitSettings(next);
       return next;
     },
     resetSettings: (patch?: Partial<AppSettings>) => {
-      const next = { ...DEFAULT_SETTINGS, ...patch };
-      setSettings(next);
+      const next = sanitizeSettings({ ...DEFAULT_SETTINGS, ...patch });
+      commitSettings(next);
       return next;
     },
     focusSession: (session: Session) => openSession(session, "focus"),
@@ -2873,7 +3042,23 @@ function App() {
         .then(setProjects)
         .catch(() => {});
     } else if (scope === "settings") {
-      setSettings(loadSettings());
+      if (typeof getUiSettings === "function") {
+        void Promise.resolve(getUiSettings())
+          .then((remote) => {
+            if (remote && typeof remote === "object") {
+              const sanitized = sanitizeSettings(remote);
+              saveSettings(sanitized);
+              setSettings(sanitized);
+            } else {
+              setSettings(loadSettings());
+            }
+          })
+          .catch(() => {
+            setSettings(loadSettings());
+          });
+      } else {
+        setSettings(loadSettings());
+      }
     }
 
     if (typeof window !== "undefined") {
@@ -2921,6 +3106,46 @@ function App() {
         (event) => {
           if (!active || !event.payload?.scope) return;
           handleAppControlChangedRef.current(event.payload.scope);
+        },
+      ),
+    );
+
+    register(
+      backendListen<UiPreferencesUpdatedEvent>(
+        UI_PREFERENCES_UPDATED_EVENT,
+        (event) => {
+          if (!active || !event.payload) return;
+          const payload = event.payload;
+          if (payload.kind === "settings" && payload.settings) {
+            const next = sanitizeSettings(payload.settings);
+            saveSettings(next);
+            setSettings(next);
+          } else if (payload.kind === "appearance" && payload.appearance) {
+            const next = sanitizeAppearance(
+              payload.appearance,
+              customThemesRef.current,
+            );
+            if (next) {
+              saveAppearance(next);
+              setAppearance(next);
+            }
+          } else if (
+            payload.kind === "custom_themes" &&
+            Array.isArray(payload.customThemes)
+          ) {
+            const next = sanitizeCustomThemes(payload.customThemes);
+            saveCustomThemesToStorage(next);
+            customThemesRef.current = next;
+            setCustomThemes(next);
+            setAppearance((prev) => sanitizeAppearance(prev, next) ?? prev);
+          } else if (
+            payload.kind === "pinned_sessions" &&
+            Array.isArray(payload.pinnedSessionIds)
+          ) {
+            const next = sanitizePinnedSessionIds(payload.pinnedSessionIds);
+            savePinnedSessionsToStorage(next);
+            setPinnedSessionIds(next);
+          }
         },
       ),
     );
@@ -3576,7 +3801,7 @@ function App() {
                     onDetachWindow={() => detachSessionToWindow(sess)}
                     settings={settings}
                     onUpdateSettings={(patch) =>
-                      setSettings((prev) => ({ ...prev, ...patch }))
+                      commitSettings((prev) => ({ ...prev, ...patch }))
                     }
                     onDelegateToAgent={(opts) =>
                       handleDelegateToAgent(sess, opts)
@@ -4056,11 +4281,11 @@ function App() {
               .catch(() => {});
           }}
           onUpdateSettings={(patch) =>
-            setSettings((prev) => ({ ...prev, ...patch }))
+            commitSettings((prev) => ({ ...prev, ...patch }))
           }
-          onResetSettings={() => setSettings({ ...DEFAULT_SETTINGS })}
+          onResetSettings={() => commitSettings({ ...DEFAULT_SETTINGS })}
           onUpdateAppearance={updateAppearance}
-          onResetAppearance={() => setAppearance(resetAppearance())}
+          onResetAppearance={() => commitAppearance(resetAppearance())}
           onSaveCustomTheme={handleSaveCustomTheme}
           onDeleteCustomTheme={handleDeleteCustomTheme}
           onOpenMemoryExplorer={() => {

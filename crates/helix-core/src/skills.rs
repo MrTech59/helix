@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use sqlx::{query, query_as};
 
@@ -14,6 +15,12 @@ pub const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_SKILL_BODY_BYTES: usize = 200 * 1024;
 pub const MAX_RESOURCE_FILES: usize = 100;
 pub const MAX_CATALOG_CHARS: usize = 8_000;
+
+pub const MAX_PROPAGATED_SKILLS: usize = 32;
+pub const MAX_PROPAGATED_SKILL_FILES: usize = 32;
+pub const MAX_PROPAGATED_FILE_BYTES: usize = 256 * 1024;
+pub const MAX_PROPAGATED_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PROPAGATED_PATH_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1485,4 +1492,485 @@ pub fn format_activated_skill_prompt(skill: &AgentSkill, body: &str, args: &str)
         body.trim_end(),
         user_req
     )
+}
+
+// ---------------------------------------------------------------------------
+// Remote Worker Skills Propagation (Packaging, Validation, Materialization)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PropagatedSkillFile {
+    /// Relative POSIX path inside the skill directory (`SKILL.md`, `scripts/...`, `references/...`, `assets/...`).
+    pub relative_path: String,
+    /// Base64-encoded file contents.
+    pub content_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PropagatedSkill {
+    pub name: String,
+    pub scope: SkillScope,
+    #[serde(default)]
+    pub description: String,
+    pub files: Vec<PropagatedSkillFile>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagedSkillsResult {
+    pub skills: Vec<PropagatedSkill>,
+    pub skipped: Vec<String>,
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct MaterializedSkills {
+    pub root_dir: PathBuf,
+    pub created_skill_dirs: Vec<PathBuf>,
+    pub skills: Vec<AgentSkill>,
+}
+
+impl MaterializedSkills {
+    /// Remove only the skill directories created during materialization (and empty parent dirs).
+    pub fn cleanup(&self) {
+        for dir in &self.created_skill_dirs {
+            let _ = fs::remove_dir_all(dir);
+        }
+        // Remove `.agents/skills` and `.agents` only if empty.
+        let _ = fs::remove_dir(&self.root_dir);
+        if let Some(parent) = self.root_dir.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
+/// Validate a relative file path inside a propagated skill directory.
+/// Only `"SKILL.md"` and files under `"scripts/"`, `"references/"`, or `"assets/"` are permitted.
+pub fn validate_propagated_relative_path(relative_path: &str) -> Result<Vec<&str>, String> {
+    if relative_path.is_empty() || relative_path.trim() != relative_path {
+        return Err("Propagated skill file path cannot be empty or have leading/trailing whitespace".to_string());
+    }
+    if relative_path.contains('\0') {
+        return Err("Propagated skill file path contains NUL byte".to_string());
+    }
+    if relative_path.contains('\\') {
+        return Err(format!(
+            "Propagated skill file path '{}' must use POSIX '/' separators",
+            relative_path
+        ));
+    }
+    if relative_path.starts_with('/') || relative_path.contains(':') {
+        return Err(format!(
+            "Propagated skill file path '{}' must be a safe relative path",
+            relative_path
+        ));
+    }
+
+    let segments: Vec<&str> = relative_path.split('/').collect();
+    if segments.len() > MAX_PROPAGATED_PATH_DEPTH {
+        return Err(format!(
+            "Propagated skill file path '{}' exceeds maximum depth of {}",
+            relative_path, MAX_PROPAGATED_PATH_DEPTH
+        ));
+    }
+    for seg in &segments {
+        if seg.is_empty() || *seg == "." || *seg == ".." {
+            return Err(format!(
+                "Propagated skill file path '{}' contains invalid path traversal segment",
+                relative_path
+            ));
+        }
+    }
+
+    if segments.len() == 1 {
+        if segments[0] != "SKILL.md" {
+            return Err(format!(
+                "Only 'SKILL.md' is permitted at the skill root (got '{}')",
+                relative_path
+            ));
+        }
+        return Ok(segments);
+    }
+
+    if !matches!(segments[0], "scripts" | "references" | "assets") {
+        return Err(format!(
+            "Propagated skill resource '{}' must reside under scripts/, references/, or assets/",
+            relative_path
+        ));
+    }
+
+    Ok(segments)
+}
+
+/// Validate a batch of propagated skills and decode all file contents in memory,
+/// enforcing strict count, byte-size, name, and path-traversal limits.
+pub fn validate_and_decode_propagated_skills(
+    skills: &[PropagatedSkill],
+) -> Result<Vec<(String, Vec<(String, Vec<u8>)>)>, String> {
+    if skills.len() > MAX_PROPAGATED_SKILLS {
+        return Err(format!(
+            "Too many propagated skills ({} > limit {})",
+            skills.len(),
+            MAX_PROPAGATED_SKILLS
+        ));
+    }
+
+    let mut seen_skill_names: HashSet<String> = HashSet::with_capacity(skills.len());
+    let mut total_bytes: usize = 0;
+    let mut decoded_all = Vec::with_capacity(skills.len());
+
+    for skill in skills {
+        validate_skill_name(&skill.name)?;
+        if !seen_skill_names.insert(skill.name.clone()) {
+            return Err(format!(
+                "Duplicate propagated skill name '{}'",
+                skill.name
+            ));
+        }
+        if skill.files.is_empty() {
+            return Err(format!(
+                "Propagated skill '{}' must include at least SKILL.md",
+                skill.name
+            ));
+        }
+        if skill.files.len() > MAX_PROPAGATED_SKILL_FILES {
+            return Err(format!(
+                "Propagated skill '{}' exceeds max file count ({} > {})",
+                skill.name,
+                skill.files.len(),
+                MAX_PROPAGATED_SKILL_FILES
+            ));
+        }
+
+        let mut seen_paths: HashSet<String> = HashSet::with_capacity(skill.files.len());
+        let mut has_skill_md = false;
+        let mut decoded_files = Vec::with_capacity(skill.files.len());
+
+        for file in &skill.files {
+            validate_propagated_relative_path(&file.relative_path)?;
+            if !seen_paths.insert(file.relative_path.clone()) {
+                return Err(format!(
+                    "Duplicate file '{}' in propagated skill '{}'",
+                    file.relative_path, skill.name
+                ));
+            }
+            if file.relative_path == "SKILL.md" {
+                has_skill_md = true;
+            }
+            // Reject obviously oversized base64 before decoding to avoid DoS allocations.
+            let max_b64_len = ((MAX_PROPAGATED_FILE_BYTES + 2) / 3) * 4 + 16;
+            if file.content_base64.len() > max_b64_len {
+                return Err(format!(
+                    "File '{}' in skill '{}' exceeds {} byte limit",
+                    file.relative_path, skill.name, MAX_PROPAGATED_FILE_BYTES
+                ));
+            }
+            let bytes = BASE64_STANDARD
+                .decode(file.content_base64.as_bytes())
+                .map_err(|e| {
+                    format!(
+                        "Invalid base64 in skill '{}' file '{}': {}",
+                        skill.name, file.relative_path, e
+                    )
+                })?;
+            if bytes.len() > MAX_PROPAGATED_FILE_BYTES {
+                return Err(format!(
+                    "File '{}' in skill '{}' exceeds {} byte limit",
+                    file.relative_path, skill.name, MAX_PROPAGATED_FILE_BYTES
+                ));
+            }
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            if total_bytes > MAX_PROPAGATED_TOTAL_BYTES {
+                return Err(format!(
+                    "Propagated skills payload exceeds total {} byte limit",
+                    MAX_PROPAGATED_TOTAL_BYTES
+                ));
+            }
+            decoded_files.push((file.relative_path.clone(), bytes));
+        }
+
+        if !has_skill_md {
+            return Err(format!(
+                "Propagated skill '{}' is missing required SKILL.md",
+                skill.name
+            ));
+        }
+
+        decoded_all.push((skill.name.clone(), decoded_files));
+    }
+
+    Ok(decoded_all)
+}
+
+/// Package all enabled, non-shadowed project & global skills for remote worker dispatch,
+/// enforcing strict size and path-containment limits.
+pub async fn package_enabled_skills_for_dir(
+    db: &Db,
+    project_id: Option<&str>,
+    working_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Result<PackagedSkillsResult, String> {
+    let skills = list_agent_skills_for_dir(db, project_id, working_dir, home_dir).await?;
+    Ok(package_skills_list(&skills))
+}
+
+pub fn package_skills_list(skills: &[AgentSkill]) -> PackagedSkillsResult {
+    let mut result = PackagedSkillsResult::default();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for skill in skills {
+        if !skill.enabled || skill.shadowed_by.is_some() {
+            continue;
+        }
+        if skill.warnings.iter().any(|w| w.contains("exceeds")) {
+            result
+                .skipped
+                .push(format!("{}: SKILL.md exceeds size limit", skill.name));
+            continue;
+        }
+        if result.skills.len() >= MAX_PROPAGATED_SKILLS {
+            result
+                .skipped
+                .push(format!("{}: exceeded max skill count ({})", skill.name, MAX_PROPAGATED_SKILLS));
+            continue;
+        }
+        if validate_skill_name(&skill.name).is_err() || !seen_names.insert(skill.name.clone()) {
+            continue;
+        }
+
+        let skill_dir = Path::new(&skill.base_dir);
+        let Ok(canonical_skill_dir) = fs::canonicalize(skill_dir) else {
+            result
+                .skipped
+                .push(format!("{}: skill directory unreadable", skill.name));
+            continue;
+        };
+
+        let mut skill_files: Vec<PropagatedSkillFile> = Vec::new();
+        let mut skill_bytes: usize = 0;
+
+        // 1. Package SKILL.md
+        let skill_md_path = skill_dir.join("SKILL.md");
+        if ensure_not_symlink_and_inside(&skill_md_path, &canonical_skill_dir).is_err() {
+            result
+                .skipped
+                .push(format!("{}: SKILL.md failed symlink/containment check", skill.name));
+            continue;
+        }
+        let Ok(skill_md_bytes) = fs::read(&skill_md_path) else {
+            result
+                .skipped
+                .push(format!("{}: failed to read SKILL.md", skill.name));
+            continue;
+        };
+        if skill_md_bytes.len() > MAX_PROPAGATED_FILE_BYTES {
+            result
+                .skipped
+                .push(format!("{}: SKILL.md exceeds size limit", skill.name));
+            continue;
+        }
+        if result.total_bytes.saturating_add(skill_md_bytes.len()) > MAX_PROPAGATED_TOTAL_BYTES {
+            result
+                .skipped
+                .push(format!("{}: total payload size limit reached", skill.name));
+            continue;
+        }
+        skill_bytes = skill_bytes.saturating_add(skill_md_bytes.len());
+        skill_files.push(PropagatedSkillFile {
+            relative_path: "SKILL.md".to_string(),
+            content_base64: BASE64_STANDARD.encode(&skill_md_bytes),
+        });
+
+        // 2. Package scripts/, references/, assets/ resources within limits
+        let all_resources = skill
+            .resources
+            .scripts
+            .iter()
+            .chain(skill.resources.references.iter())
+            .chain(skill.resources.assets.iter());
+
+        for rel in all_resources {
+            if skill_files.len() >= MAX_PROPAGATED_SKILL_FILES {
+                break;
+            }
+            if validate_propagated_relative_path(rel).is_err() {
+                continue;
+            }
+            let res_path = skill_dir.join(rel);
+            let Ok(canon_res) = fs::canonicalize(&res_path) else {
+                continue;
+            };
+            if !canon_res.starts_with(&canonical_skill_dir) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&canon_res) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() as usize > MAX_PROPAGATED_FILE_BYTES {
+                continue;
+            }
+            if result
+                .total_bytes
+                .saturating_add(skill_bytes)
+                .saturating_add(meta.len() as usize)
+                > MAX_PROPAGATED_TOTAL_BYTES
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&canon_res) else {
+                continue;
+            };
+            if bytes.len() > MAX_PROPAGATED_FILE_BYTES
+                || result
+                    .total_bytes
+                    .saturating_add(skill_bytes)
+                    .saturating_add(bytes.len())
+                    > MAX_PROPAGATED_TOTAL_BYTES
+            {
+                continue;
+            }
+            skill_bytes = skill_bytes.saturating_add(bytes.len());
+            skill_files.push(PropagatedSkillFile {
+                relative_path: rel.clone(),
+                content_base64: BASE64_STANDARD.encode(&bytes),
+            });
+        }
+
+        result.total_bytes = result.total_bytes.saturating_add(skill_bytes);
+        result.skills.push(PropagatedSkill {
+            name: skill.name.clone(),
+            scope: skill.scope,
+            description: skill.description.clone(),
+            files: skill_files,
+        });
+    }
+
+    result
+}
+
+/// Safely materialize validated propagated skills into `<target_working_dir>/.agents/skills/<name>/`.
+/// Never overwrites an already-existing skill directory in the target workspace, and verifies
+/// every path stays strictly inside the canonicalized skills root without following symlinks.
+pub fn materialize_propagated_skills(
+    target_working_dir: &Path,
+    skills: &[PropagatedSkill],
+) -> Result<MaterializedSkills, String> {
+    let decoded = validate_and_decode_propagated_skills(skills)?;
+    let root_dir = target_working_dir.join(".agents").join("skills");
+    if decoded.is_empty() {
+        return Ok(MaterializedSkills {
+            root_dir,
+            created_skill_dirs: Vec::new(),
+            skills: Vec::new(),
+        });
+    }
+
+    if !target_working_dir.is_dir() {
+        return Err(format!(
+            "Target working directory does not exist: {}",
+            target_working_dir.display()
+        ));
+    }
+
+    let agents_dir = target_working_dir.join(".agents");
+    if let Ok(meta) = fs::symlink_metadata(&agents_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to materialize skills through .agents symlink".to_string());
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(&root_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to materialize skills through .agents/skills symlink".to_string());
+        }
+    }
+
+    fs::create_dir_all(&root_dir)
+        .map_err(|e| format!("Failed to create skills root '{}': {}", root_dir.display(), e))?;
+    let canonical_working_dir = fs::canonicalize(target_working_dir)
+        .map_err(|e| format!("Failed to canonicalize working dir: {}", e))?;
+    let canonical_root = fs::canonicalize(&root_dir)
+        .map_err(|e| format!("Failed to canonicalize skills root: {}", e))?;
+    if !canonical_root.starts_with(&canonical_working_dir) {
+        return Err("Skills root escapes target working directory".to_string());
+    }
+
+    let mut created_skill_dirs = Vec::new();
+    let mut materialized_agent_skills = Vec::new();
+
+    for (skill_name, files) in decoded {
+        let skill_dir = root_dir.join(&skill_name);
+        if skill_dir.exists() || fs::symlink_metadata(&skill_dir).is_ok() {
+            // Preserve existing skill directory in the repository/workspace; still include if valid.
+            continue;
+        }
+
+        fs::create_dir_all(&skill_dir)
+            .map_err(|e| format!("Failed to create skill dir '{}': {}", skill_dir.display(), e))?;
+        if let Err(e) = ensure_not_symlink_and_inside(&skill_dir, &canonical_root) {
+            let _ = fs::remove_dir_all(&skill_dir);
+            return Err(e);
+        }
+        let canonical_skill_dir = fs::canonicalize(&skill_dir)
+            .map_err(|e| format!("Failed to canonicalize skill dir: {}", e))?;
+
+        for (rel_path, bytes) in files {
+            let mut dest = skill_dir.clone();
+            for seg in rel_path.split('/') {
+                dest.push(seg);
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!("Failed to create parent dir '{}': {}", parent.display(), e)
+                })?;
+                ensure_not_symlink_and_inside(parent, &canonical_skill_dir)?;
+            }
+            if let Ok(meta) = fs::symlink_metadata(&dest) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "Refusing to write propagated skill file through symlink: {}",
+                        dest.display()
+                    ));
+                }
+            }
+            fs::write(&dest, &bytes)
+                .map_err(|e| format!("Failed to write '{}': {}", dest.display(), e))?;
+        }
+
+        created_skill_dirs.push(skill_dir.clone());
+
+        let skill_md_path = skill_dir.join("SKILL.md");
+        if let Ok(raw) = fs::read_to_string(&skill_md_path) {
+            let parsed = parse_skill_md(&raw, &skill_name);
+            let resources = discover_resources(&skill_dir);
+            materialized_agent_skills.push(AgentSkill {
+                skill_key: make_skill_key(SkillScope::Project, SkillSource::Agents, &skill_name),
+                name: parsed.name,
+                description: parsed.description,
+                scope: SkillScope::Project,
+                source: SkillSource::Agents,
+                is_writable: true,
+                enabled: true,
+                shadowed_by: None,
+                file_path: skill_md_path.to_string_lossy().to_string(),
+                base_dir: skill_dir.to_string_lossy().to_string(),
+                license: parsed.license,
+                compatibility: parsed.compatibility,
+                allowed_tools: parsed.allowed_tools,
+                paths: parsed.paths,
+                metadata: parsed.metadata,
+                disable_model_invocation: parsed.disable_model_invocation,
+                resources,
+                warnings: parsed.warnings,
+                body: None,
+            });
+        }
+    }
+
+    Ok(MaterializedSkills {
+        root_dir,
+        created_skill_dirs,
+        skills: materialized_agent_skills,
+    })
 }

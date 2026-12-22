@@ -77,6 +77,7 @@ async fn worker_node_persists_environment_id_and_max_permission_mode() {
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -118,6 +119,7 @@ async fn worker_node_persists_environment_id_and_max_permission_mode() {
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )

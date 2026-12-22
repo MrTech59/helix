@@ -262,6 +262,8 @@ async fn peer_worker_manager_keep_alive_retains_session_and_worktree_and_emits_i
             max_permission_mode: None,
             max_continuations: 0,
             keep_alive: true,
+            propagated_skills: vec![],
+            inject_skills_catalog: None,
         },
     )
     .await
@@ -328,6 +330,8 @@ async fn peer_worker_manager_keep_alive_retains_session_and_worktree_and_emits_i
             max_permission_mode: None,
             max_continuations: 0,
             keep_alive: false,
+            propagated_skills: vec![],
+            inject_skills_catalog: None,
         },
     )
     .await
@@ -562,6 +566,7 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
             labels: vec!["linux".to_string()],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -596,6 +601,7 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
             auto_approve: true,
             config_options: HashMap::new(),
             detach: false,
+            propagate_skills: None,
         },
     )
     .await
@@ -714,6 +720,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             labels: vec![],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: false,
         },
     )
@@ -735,6 +742,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             auto_approve: true,
             config_options: HashMap::new(),
             detach: false,
+            propagate_skills: None,
         },
     )
     .await
@@ -763,6 +771,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             labels: vec![],
             default_agent_connection_id: None,
             config_json: ssh_cfg.to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -797,6 +806,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             auto_approve: true,
             config_options: HashMap::new(),
             detach: false,
+            propagate_skills: None,
         },
         Some(ssh_mgr),
         Arc::new(CliContainerRuntime),
@@ -872,6 +882,7 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
             labels: vec![],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -906,6 +917,7 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
             auto_approve: true,
             config_options: HashMap::new(),
             detach: true,
+            propagate_skills: None,
         },
     )
     .await
@@ -1200,6 +1212,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
             labels: vec![],
             default_agent_connection_id: None,
             config_json: "{}".to_string(),
+            propagate_skills: false,
             enabled: true,
         },
     )
@@ -1234,6 +1247,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
             auto_approve: true,
             config_options: HashMap::new(),
             detach: true,
+            propagate_skills: None,
         },
     )
     .await
