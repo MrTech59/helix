@@ -113,6 +113,8 @@ pub struct UiSettings {
     pub sound_alert_volume: f64,
     #[serde(default)]
     pub desktop_notifications_enabled: bool,
+    #[serde(default)]
+    pub experimental_project_worker_sync: bool,
 }
 
 impl Default for UiSettings {
@@ -136,6 +138,7 @@ impl Default for UiSettings {
             sound_alert_preset: default_sound_alert_preset(),
             sound_alert_volume: default_sound_alert_volume(),
             desktop_notifications_enabled: false,
+            experimental_project_worker_sync: false,
         }
     }
 }

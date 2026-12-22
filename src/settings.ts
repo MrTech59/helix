@@ -62,6 +62,7 @@ export interface AppSettings {
   soundAlertPreset: SoundAlertPreset;
   soundAlertVolume: number;
   desktopNotificationsEnabled: boolean;
+  experimentalProjectWorkerSync: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -85,6 +86,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundAlertPreset: "crisp-ping",
   soundAlertVolume: 0.5,
   desktopNotificationsEnabled: false,
+  experimentalProjectWorkerSync: false,
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -158,6 +160,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.desktopNotificationsEnabled === "boolean"
         ? parsed.desktopNotificationsEnabled
         : DEFAULT_SETTINGS.desktopNotificationsEnabled,
+    experimentalProjectWorkerSync:
+      typeof parsed.experimentalProjectWorkerSync === "boolean"
+        ? parsed.experimentalProjectWorkerSync
+        : DEFAULT_SETTINGS.experimentalProjectWorkerSync,
   };
 }
 

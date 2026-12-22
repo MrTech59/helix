@@ -4,6 +4,7 @@ pub mod fleet_update;
 pub mod git_sync;
 pub mod mcp;
 pub mod peer;
+pub mod project_sync;
 pub mod ssh;
 pub mod sync;
 pub mod tokens;

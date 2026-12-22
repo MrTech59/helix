@@ -1052,6 +1052,26 @@ export default function SettingsModal({
 
                 <div className="pt-3 space-y-2 border-t border-border/60">
                   <div>
+                    <h3 className="text-sm font-semibold">Experimental</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Opt-in experimental features that may change or be removed in future versions.
+                    </p>
+                  </div>
+                  <ToggleRow
+                    id="setting-experimental-project-worker-sync"
+                    label="Project sync with remote workers"
+                    description="Enable pushing and pulling full project files, sessions, chats, and metadata to/from remote worker nodes without Git."
+                    checked={Boolean(settings.experimentalProjectWorkerSync)}
+                    onChange={(next) =>
+                      onUpdateSettings({
+                        experimentalProjectWorkerSync: next,
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="pt-3 space-y-2 border-t border-border/60">
+                  <div>
                     <h3 className="text-sm font-semibold">Context Transfer</h3>
                     <p className="text-xs text-muted-foreground">
                       Choose how Helix transfers conversation history when switching ACP agents in a non-empty chat.

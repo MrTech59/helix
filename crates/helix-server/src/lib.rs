@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub mod project_sync;
 pub mod service_mgr;
 pub mod updater;
 
@@ -273,6 +274,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
             "/api/teamwork/runs/{run_id}/bundle",
             get(teamwork_run_bundle),
         )
+        .merge(project_sync::project_sync_routes())
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CorsLayer::permissive())
@@ -463,7 +465,7 @@ async fn pair(
     })))
 }
 
-async fn require_auth_scope(
+pub(crate) async fn require_auth_scope(
     headers: &HeaderMap,
     state: &ServerState,
     required_scope: &str,
@@ -1383,6 +1385,9 @@ async fn rpc_dispatch(
 }
 
 async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> Result<Value, String> {
+    if let Some(res) = project_sync::try_dispatch_rpc(state, command, args).await {
+        return res;
+    }
     let db = &state.db;
     let acp = &state.acp_manager;
     let sink = Some(state.event_sink.clone());

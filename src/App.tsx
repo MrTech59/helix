@@ -125,6 +125,8 @@ import ImportSessionsModal from "./components/ImportSessionsModal";
 import ProjectCreateModal, {
   type ProjectCreatePayload,
 } from "./components/ProjectCreateModal";
+import ProjectWorkerSyncModal from "./components/ProjectWorkerSyncModal";
+import PullRemoteProjectModal from "./components/PullRemoteProjectModal";
 import ProjectDetail from "./components/ProjectDetail";
 import ProjectSidebar, {
   isTeamworkStatusWorking,
@@ -294,6 +296,8 @@ function App() {
   const [showBackends, setShowBackends] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
+  const [workerSyncProject, setWorkerSyncProject] = useState<Project | null>(null);
+  const [showPullRemoteProject, setShowPullRemoteProject] = useState(false);
   const [showImportSessions, setShowImportSessions] = useState(false);
   const [pendingNewProjectForSessionId, setPendingNewProjectForSessionId] =
     useState<string | null>(null);
@@ -3254,6 +3258,22 @@ function App() {
         closeSidebarOnMobile();
         setShowCreateProject(true);
       }}
+      onOpenPullRemoteProject={
+        settings.experimentalProjectWorkerSync
+          ? () => {
+              closeSidebarOnMobile();
+              setShowPullRemoteProject(true);
+            }
+          : undefined
+      }
+      onSyncProjectWithWorker={
+        settings.experimentalProjectWorkerSync
+          ? (proj) => {
+              closeSidebarOnMobile();
+              setWorkerSyncProject(proj);
+            }
+          : undefined
+      }
       onCreateSession={handleQuickCreateSession}
       onCreateStandaloneSession={handleCreateStandaloneSession}
       onCreateQuickChat={handleCreateQuickChat}
@@ -3644,6 +3664,11 @@ function App() {
                 setSelectedProjectId(pid);
                 setShowMemory(true);
               }}
+              onOpenWorkerSync={
+                settings.experimentalProjectWorkerSync
+                  ? (proj) => setWorkerSyncProject(proj)
+                  : undefined
+              }
               onOpenPullRequestTab={(pr, repoPath) =>
                 openPullRequestDetailTab({
                   projectId: focusedProjectTab.id,
@@ -4225,6 +4250,28 @@ function App() {
           onClose={() => {
             setPendingNewProjectForSessionId(null);
             setShowCreateProject(false);
+          }}
+        />
+      )}
+
+      {settings.experimentalProjectWorkerSync && workerSyncProject && (
+        <ProjectWorkerSyncModal
+          project={workerSyncProject}
+          onClose={() => setWorkerSyncProject(null)}
+          onSynced={(res) => {
+            void loadProjects();
+            void refreshProjectSessions(res.projectId);
+          }}
+        />
+      )}
+
+      {settings.experimentalProjectWorkerSync && showPullRemoteProject && (
+        <PullRemoteProjectModal
+          onClose={() => setShowPullRemoteProject(false)}
+          onPulled={(res) => {
+            void loadProjects();
+            void refreshProjectSessions(res.projectId);
+            openProjectTab(res.projectId);
           }}
         />
       )}

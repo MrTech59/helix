@@ -2,6 +2,7 @@ pub use helix_core::{acp, models};
 pub mod commands;
 pub mod db;
 pub mod native_browser;
+pub mod project_sync_commands;
 pub mod remote_server;
 
 use std::sync::Arc;
@@ -653,6 +654,11 @@ pub fn run() {
             commands::set_worker_node_propagate_skills,
             commands::get_worker_settings_sync_payload,
             commands::sync_settings_to_worker_node,
+            project_sync_commands::list_remote_worker_projects,
+            project_sync_commands::browse_remote_worker_directory,
+            project_sync_commands::preview_project_sync,
+            project_sync_commands::push_project_to_worker,
+            project_sync_commands::pull_project_from_worker,
             commands::probe_worker_node,
             commands::check_fleet_updates,
             commands::run_fleet_update,

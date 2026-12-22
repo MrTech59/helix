@@ -145,6 +145,8 @@ interface ProjectSidebarProps {
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, description: string, workingDir: string) => void;
   onOpenCreateProject?: () => void;
+  onOpenPullRemoteProject?: () => void;
+  onSyncProjectWithWorker?: (project: Project) => void;
   onCreateSession: (projectId: string) => void;
   onCreateStandaloneSession: () => void;
   onCreateQuickChat?: () => void;
@@ -192,6 +194,8 @@ export default function ProjectSidebar({
   onSelectProject,
   onCreateProject,
   onOpenCreateProject,
+  onOpenPullRemoteProject,
+  onSyncProjectWithWorker,
   onCreateSession,
   onCreateStandaloneSession,
   onCreateQuickChat,
@@ -1936,12 +1940,26 @@ export default function ProjectSidebar({
                       {filteredProjects.length}
                     </span>
                   )}
+                  {onOpenPullRemoteProject && (
+                    <button
+                      type="button"
+                      aria-label="Pull project from worker"
+                      title="Pull project from remote worker"
+                      onClick={onOpenPullRemoteProject}
+                      className="ml-auto p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label="Add project"
                     title="New project"
                     onClick={handleOpenCreateProject}
-                    className="ml-auto p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    className={cn(
+                      "p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer",
+                      !onOpenPullRemoteProject && "ml-auto",
+                    )}
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -2068,16 +2086,29 @@ export default function ProjectSidebar({
                           Move here
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          aria-label={`New chat in ${project.name}`}
-                          title={`New chat in ${project.name}`}
-                          disabled={isCreatingSession}
-                          onClick={() => onCreateSession(project.id)}
-                          className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex items-center shrink-0">
+                          {onSyncProjectWithWorker && (
+                            <button
+                              type="button"
+                              aria-label={`Sync ${project.name} with worker`}
+                              title={`Sync ${project.name} with remote worker`}
+                              onClick={() => onSyncProjectWithWorker(project)}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0"
+                            >
+                              <Server className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`New chat in ${project.name}`}
+                            title={`New chat in ${project.name}`}
+                            disabled={isCreatingSession}
+                            onClick={() => onCreateSession(project.id)}
+                            className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
                     </div>
 

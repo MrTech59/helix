@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Server,
   Sparkles,
   Trash2,
   Users,
@@ -113,6 +114,7 @@ interface ProjectDetailProps {
   onOpenPullRequestTab?: (pr: PullRequestSummary, repoPath?: string) => void;
   onOpenSourceControlSettings?: () => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
+  onOpenWorkerSync?: (project: Project) => void;
   isCreatingSession?: boolean;
 }
 
@@ -164,6 +166,7 @@ export default function ProjectDetail({
   onOpenPullRequestTab,
   onOpenSourceControlSettings,
   onStartTeamwork,
+  onOpenWorkerSync,
   isCreatingSession: externalIsCreatingSession = false,
 }: ProjectDetailProps) {
   const creatingLocalSessionRef = useRef(false);
@@ -685,6 +688,20 @@ export default function ProjectDetail({
                     aria-label="Project actions menu"
                     className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 z-50 text-xs"
                   >
+                    {onOpenWorkerSync && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowOverflowMenu(false);
+                          onOpenWorkerSync(project);
+                        }}
+                        className="w-full flex items-center gap-2 text-left px-2.5 py-1.5 rounded hover:bg-accent transition-colors"
+                      >
+                        <Server className="h-3.5 w-3.5" />
+                        <span>Sync with Worker</span>
+                      </button>
+                    )}
                     {onOpenMemory && (
                       <button
                         type="button"

@@ -1103,6 +1103,7 @@ describe("api Tauri invoke wrappers", () => {
       soundAlertPreset: "soft-chime" as const,
       soundAlertVolume: 0.75,
       desktopNotificationsEnabled: true,
+      experimentalProjectWorkerSync: false,
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
