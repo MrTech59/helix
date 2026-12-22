@@ -27,15 +27,18 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Tag as TagIcon,
   Trash2,
   UnfoldVertical,
   Users,
+  X,
 } from "lucide-react";
-import type { AgentConnection, Project, Session } from "../types";
+import type { AgentConnection, Project, Session, Tag } from "../types";
 import { cn } from "../lib/utils";
 import { pickDirectory } from "../api";
 import { isLocalBackend } from "../backend";
 import RemotePathPickerModal from "./RemotePathPickerModal";
+import TagManagerModal, { TAG_COLOR_SWATCHES } from "./TagManagerModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { OverlayScrollArea } from "./OverlayScrollArea";
@@ -135,6 +138,12 @@ interface ProjectSidebarProps {
     session: Session,
     projectId: string | null,
   ) => Promise<void> | void;
+  tags?: Tag[];
+  sessionTagIds?: Record<string, string[]>;
+  onCreateTag?: (name: string, color: string) => Promise<Tag>;
+  onUpdateTag?: (id: string, name: string, color: string) => Promise<Tag>;
+  onDeleteTag?: (id: string) => Promise<void>;
+  onToggleSessionTag?: (sessionId: string, tagId: string) => Promise<void> | void;
   onOpenAgents?: () => void;
   onOpenBackends: () => void;
   onOpenMcpServers?: () => void;
@@ -172,6 +181,12 @@ export default function ProjectSidebar({
   onOpenSession,
   onRenameSession,
   onMoveSessionToProject,
+  tags = [],
+  sessionTagIds = {},
+  onCreateTag,
+  onUpdateTag,
+  onDeleteTag,
+  onToggleSessionTag,
   onOpenBackends,
   onOpenMcpServers,
   onOpenMemory,
@@ -186,6 +201,90 @@ export default function ProjectSidebar({
   width,
 }: ProjectSidebarProps) {
   const [isCreating, setIsCreating] = useState(false);
+  const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
+  const [showTagManager, setShowTagManager] = useState(false);
+  const [tagPopover, setTagPopover] = useState<{
+    session: Session;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [inlineTagName, setInlineTagName] = useState("");
+  const [inlineTagColor, setInlineTagColor] = useState(TAG_COLOR_SWATCHES[0]);
+  const [inlineTagError, setInlineTagError] = useState<string | null>(null);
+  const [inlineTagSaving, setInlineTagSaving] = useState(false);
+  const tagPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const tagsById = useMemo(
+    () => new Map(tags.map((t) => [t.id, t])),
+    [tags],
+  );
+
+  useEffect(() => {
+    if (selectedTagId && !tagsById.has(selectedTagId)) {
+      setSelectedTagId(null);
+    }
+  }, [selectedTagId, tagsById]);
+
+  useEffect(() => {
+    if (!tagPopover) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        tagPopoverRef.current &&
+        !tagPopoverRef.current.contains(e.target as Node)
+      ) {
+        setTagPopover(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTagPopover(null);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [tagPopover]);
+
+  const openTagPopoverAt = (session: Session, x: number, y: number) => {
+    const clampedX = Math.max(
+      8,
+      Math.min(x, (typeof window !== "undefined" ? window.innerWidth : 1024) - 248),
+    );
+    const clampedY = Math.max(
+      8,
+      Math.min(y, (typeof window !== "undefined" ? window.innerHeight : 768) - 290),
+    );
+    setInlineTagName("");
+    setInlineTagError(null);
+    setInlineTagColor(TAG_COLOR_SWATCHES[tags.length % TAG_COLOR_SWATCHES.length]);
+    setTagPopover({ session, x: clampedX, y: clampedY });
+  };
+
+  const handleQuickCreateAndAssignTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tagPopover || !onCreateTag) return;
+    const trimmed = inlineTagName.trim();
+    if (!trimmed) return;
+    setInlineTagSaving(true);
+    setInlineTagError(null);
+    try {
+      const created = await onCreateTag(trimmed, inlineTagColor);
+      if (onToggleSessionTag) {
+        await onToggleSessionTag(tagPopover.session.id, created.id);
+      }
+      setInlineTagName("");
+      setInlineTagColor(
+        TAG_COLOR_SWATCHES[(tags.length + 1) % TAG_COLOR_SWATCHES.length],
+      );
+    } catch (err) {
+      setInlineTagError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInlineTagSaving(false);
+    }
+  };
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [workingDir, setWorkingDir] = useState("");
@@ -569,7 +668,7 @@ export default function ProjectSidebar({
     }
   };
 
-  const isFiltering = statusFilter !== "all";
+  const isFiltering = statusFilter !== "all" || selectedTagId !== null;
 
   const matchesSession = (session: Session): boolean => {
     const act = sessionActivity[session.id];
@@ -578,6 +677,10 @@ export default function ProjectSidebar({
 
     if (statusFilter === "working" && !isRunning && !needsPerm) return false;
     if (statusFilter === "approval" && !needsPerm) return false;
+    if (selectedTagId) {
+      const assigned = sessionTagIds[session.id] ?? [];
+      if (!assigned.includes(selectedTagId)) return false;
+    }
     return true;
   };
 
@@ -655,7 +758,7 @@ export default function ProjectSidebar({
 
   const filteredStandalone = useMemo(
     () => visibleStandalone.filter((s) => matchesSession(s)),
-    [visibleStandalone, statusFilter, sessionActivity],
+    [visibleStandalone, statusFilter, selectedTagId, sessionTagIds, sessionActivity],
   );
 
   const filteredProjects = useMemo(() => {
@@ -676,6 +779,8 @@ export default function ProjectSidebar({
     projects,
     visibleProjectSessions,
     statusFilter,
+    selectedTagId,
+    sessionTagIds,
     isFiltering,
     sessionActivity,
   ]);
@@ -963,6 +1068,21 @@ export default function ProjectSidebar({
                   >
                     <Pencil className="h-3.5 w-3.5 md:h-3 md:w-3" />
                   </button>
+                  {onToggleSessionTag && (
+                    <button
+                      type="button"
+                      aria-label={`Manage tags for ${session.title}`}
+                      title="Tags"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        openTagPopoverAt(session, rect.left, rect.bottom + 6);
+                      }}
+                      className="h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-black/10 dark:hover:bg-black/25 text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <TagIcon className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={`Tile ${session.title}`}
@@ -1034,6 +1154,47 @@ export default function ProjectSidebar({
                 )}
               </div>
             )}
+
+            {/* Row 3: Assigned Conversation Tags */}
+            {(() => {
+              const assignedIds = sessionTagIds[session.id] ?? [];
+              const assignedTags = assignedIds
+                .map((id) => tagsById.get(id))
+                .filter((t): t is Tag => Boolean(t));
+              if (assignedTags.length === 0) return null;
+              const visibleTags = assignedTags.slice(0, 3);
+              const overflowCount = assignedTags.length - visibleTags.length;
+              return (
+                <div
+                  data-testid={`session-tags-${session.id}`}
+                  className="mt-1 pl-3 flex flex-wrap items-center gap-1"
+                >
+                  {visibleTags.map((tag) => (
+                    <span
+                      key={tag.id}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[10px] leading-tight font-medium border max-w-[96px]"
+                      style={{
+                        backgroundColor: `${tag.color}1a`,
+                        borderColor: `${tag.color}4d`,
+                        color: tag.color,
+                      }}
+                      title={tag.name}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tag.color }}
+                      />
+                      <span className="truncate">{tag.name}</span>
+                    </span>
+                  ))}
+                  {overflowCount > 0 && (
+                    <span className="text-[10px] text-muted-foreground px-1">
+                      +{overflowCount}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </>
         )}
       </div>
@@ -1370,6 +1531,23 @@ export default function ProjectSidebar({
               )}
             </div>
 
+            {(onCreateTag || onUpdateTag || onDeleteTag) && (
+              <button
+                type="button"
+                aria-label="Manage tags"
+                title="Manage conversation tags"
+                onClick={() => setShowTagManager(true)}
+                className={cn(
+                  "h-6 w-6 inline-flex items-center justify-center rounded-md transition-colors shrink-0 cursor-pointer",
+                  selectedTagId
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                )}
+              >
+                <TagIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             {viewMode === "grouped" && (
               <button
                 type="button"
@@ -1392,6 +1570,57 @@ export default function ProjectSidebar({
             )}
           </div>
         </div>
+
+        {/* Row 3: Tag Filter Chips (shown when tags exist) */}
+        {tags.length > 0 && (
+          <div
+            data-testid="sidebar-tag-filter-bar"
+            role="group"
+            aria-label="Filter by tag"
+            className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5"
+          >
+            {selectedTagId && (
+              <button
+                type="button"
+                aria-label="Clear tag filter"
+                onClick={() => setSelectedTagId(null)}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium border border-border bg-muted/60 text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" />
+                All
+              </button>
+            )}
+            {tags.map((tag) => {
+              const active = selectedTagId === tag.id;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`Filter by tag ${tag.name}`}
+                  onClick={() =>
+                    setSelectedTagId((prev) => (prev === tag.id ? null : tag.id))
+                  }
+                  className={cn(
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors shrink-0 max-w-[120px] cursor-pointer",
+                    active ? "ring-1 ring-offset-1 ring-offset-sidebar" : "opacity-80 hover:opacity-100",
+                  )}
+                  style={{
+                    backgroundColor: active ? `${tag.color}30` : `${tag.color}14`,
+                    borderColor: active ? tag.color : `${tag.color}45`,
+                    color: tag.color,
+                  }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: tag.color }}
+                  />
+                  <span className="truncate">{tag.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {isCreating && (
@@ -2127,6 +2356,22 @@ export default function ProjectSidebar({
               <Pencil className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>Rename chat</span>
             </button>
+            {onToggleSessionTag && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetSession = contextMenu.session;
+                  const { x, y } = contextMenu;
+                  setContextMenu(null);
+                  openTagPopoverAt(targetSession, x, y);
+                }}
+                className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+              >
+                <TagIcon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <span>Manage tags…</span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -2157,6 +2402,144 @@ export default function ProjectSidebar({
           </div>,
           document.body,
         )}
+
+      {tagPopover &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={tagPopoverRef}
+            role="dialog"
+            aria-label={`Tags for ${tagPopover.session.title}`}
+            className="fixed z-[65] w-60 rounded-lg border border-border bg-popover p-2 shadow-xl text-popover-foreground text-xs space-y-2"
+            style={{ left: tagPopover.x, top: tagPopover.y }}
+          >
+            <div className="flex items-center justify-between gap-2 pb-1 border-b border-border/70">
+              <span className="font-semibold text-[11px] truncate">
+                Tags · {tagPopover.session.title}
+              </span>
+              <button
+                type="button"
+                aria-label="Close tag picker"
+                onClick={() => setTagPopover(null)}
+                className="p-0.5 rounded text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {tags.length === 0 ? (
+              <p className="text-[11px] text-muted-foreground py-1">
+                No tags yet. Create one below.
+              </p>
+            ) : (
+              <div className="max-h-40 overflow-y-auto space-y-0.5">
+                {tags.map((tag) => {
+                  const assigned = (
+                    sessionTagIds[tagPopover.session.id] ?? []
+                  ).includes(tag.id);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={assigned}
+                      onClick={() =>
+                        void onToggleSessionTag?.(tagPopover.session.id, tag.id)
+                      }
+                      className="w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: tag.color }}
+                        />
+                        <span className="truncate">{tag.name}</span>
+                      </span>
+                      <Check
+                        className={cn(
+                          "h-3.5 w-3.5 shrink-0 text-primary",
+                          assigned ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {onCreateTag && (
+              <form
+                onSubmit={handleQuickCreateAndAssignTag}
+                className="pt-1.5 border-t border-border/70 space-y-1.5"
+              >
+                <div className="flex items-center gap-1">
+                  <Input
+                    value={inlineTagName}
+                    onChange={(e) => setInlineTagName(e.target.value)}
+                    placeholder="New tag name..."
+                    aria-label="New tag name"
+                    maxLength={40}
+                    className="h-7 text-xs px-2"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={inlineTagSaving || !inlineTagName.trim()}
+                    className="h-7 px-2 text-xs shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {TAG_COLOR_SWATCHES.slice(0, 7).map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      aria-label={`Tag color ${swatch}`}
+                      onClick={() => setInlineTagColor(swatch)}
+                      className={cn(
+                        "h-4 w-4 rounded-full cursor-pointer border",
+                        inlineTagColor === swatch
+                          ? "ring-2 ring-offset-1 ring-offset-popover ring-primary border-white/70"
+                          : "border-black/20",
+                      )}
+                      style={{ backgroundColor: swatch }}
+                    />
+                  ))}
+                </div>
+                {inlineTagError && (
+                  <p className="text-[11px] text-destructive">
+                    {inlineTagError}
+                  </p>
+                )}
+              </form>
+            )}
+
+            {(onCreateTag || onUpdateTag || onDeleteTag) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTagPopover(null);
+                  setShowTagManager(true);
+                }}
+                className="w-full pt-1.5 border-t border-border/70 text-[11px] text-muted-foreground hover:text-foreground text-left cursor-pointer"
+              >
+                Manage all tags…
+              </button>
+            )}
+          </div>,
+          document.body,
+        )}
+
+      {showTagManager && onCreateTag && onUpdateTag && onDeleteTag && (
+        <TagManagerModal
+          tags={tags}
+          onCreateTag={onCreateTag}
+          onUpdateTag={onUpdateTag}
+          onDeleteTag={onDeleteTag}
+          onClose={() => setShowTagManager(false)}
+        />
+      )}
     </aside>
   );
 }

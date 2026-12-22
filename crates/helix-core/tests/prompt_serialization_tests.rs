@@ -194,6 +194,7 @@ async fn setup_session_with_transport(
             supports_session_list: false,
             supports_session_load: false,
             supports_session_resume: false,
+            supports_session_fork: false,
             working_dir: std::env::temp_dir()
                 .join(format!("helix-prompt-test-{}", session.id))
                 .to_string_lossy()

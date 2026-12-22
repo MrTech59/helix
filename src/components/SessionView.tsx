@@ -314,6 +314,7 @@ import {
   createTeamPreset,
   deleteTeamPreset,
   deleteTeamworkTask,
+  forkSession,
   generateSessionHandoffSummary,
   getProject,
   getSessionLiveState,
@@ -418,6 +419,9 @@ interface SessionViewProps {
   projectName?: string;
   onOpenProject?: () => void;
   onSessionUpdated?: (session: Session) => void;
+  onSessionForked?: (result: import("../types").ForkSessionResult) => void;
+  scrollToMessageId?: string | null;
+  scrollToMessageToken?: number;
   onBack?: () => void;
   onClose?: () => void;
   initialIsLoading?: boolean;
@@ -712,6 +716,9 @@ export default function SessionView({
   projectName,
   onOpenProject,
   onSessionUpdated,
+  onSessionForked,
+  scrollToMessageId,
+  scrollToMessageToken = 0,
   onBack,
   onClose,
   initialIsLoading = false,
@@ -1159,6 +1166,28 @@ export default function SessionView({
     alt: string;
   } | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [forkingMessageId, setForkingMessageId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<
+    string | null
+  >(null);
+  const lastScrolledTokenRef = useRef<number>(0);
+
+  const handleForkFromMessage = useCallback(
+    async (messageId: string) => {
+      if (forkingMessageId) return;
+      setForkingMessageId(messageId);
+      try {
+        const result = await forkSession(session.id, messageId);
+        onSessionForked?.(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setComposerNotice({ message: `Failed to fork session: ${msg}` });
+      } finally {
+        setForkingMessageId((curr) => (curr === messageId ? null : curr));
+      }
+    },
+    [forkingMessageId, onSessionForked, session.id],
+  );
   const [rememberedMessageId, setRememberedMessageId] = useState<string | null>(
     null,
   );
@@ -1479,6 +1508,38 @@ export default function SessionView({
     });
   }, []);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!scrollToMessageId || scrollToMessageToken === 0) return;
+    if (lastScrolledTokenRef.current === scrollToMessageToken) return;
+    const exists = messages.some((m) => m.id === scrollToMessageId);
+    if (!exists) return;
+
+    lastScrolledTokenRef.current = scrollToMessageToken;
+    const frame = window.requestAnimationFrame(() => {
+      const container = messagesContainerRef.current ?? document;
+      const escapedId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(scrollToMessageId)
+          : scrollToMessageId.replace(/"/g, '\\"');
+      const el = container.querySelector<HTMLElement>(
+        `[data-message-id="${escapedId}"]`,
+      );
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      setHighlightedMessageId(scrollToMessageId);
+    });
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedMessageId((curr) =>
+        curr === scrollToMessageId ? null : curr,
+      );
+    }, 2600);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(clearTimer);
+    };
+  }, [scrollToMessageId, scrollToMessageToken, messages]);
   const [selectionAction, setSelectionAction] = useState<{
     text: string;
     left: number;
@@ -6425,9 +6486,13 @@ export default function SessionView({
           return (
             <div
               key={msg.id}
-              className={`flex min-w-0 ${
-                msg.role === "user" ? "justify-end" : "justify-start"
-              }`}
+              data-message-id={msg.id}
+              className={cn(
+                "flex min-w-0 transition-shadow duration-300",
+                msg.role === "user" ? "justify-end" : "justify-start",
+                highlightedMessageId === msg.id &&
+                  "ring-2 ring-primary/70 rounded-xl bg-primary/5 p-1 -m-1",
+              )}
             >
               {msg.role === "user" ? (
                 (() => {
@@ -6739,6 +6804,24 @@ export default function SessionView({
                         </span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      aria-label="Fork from here"
+                      disabled={isLoading || forkingMessageId !== null}
+                      onClick={() => void handleForkFromMessage(msg.id)}
+                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {forkingMessageId === msg.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <GitFork className="h-3.5 w-3.5" />
+                      )}
+                      <span role="tooltip" className={tooltipClass}>
+                        {forkingMessageId === msg.id
+                          ? "Forking…"
+                          : "Fork from here"}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       aria-label="Copy message"

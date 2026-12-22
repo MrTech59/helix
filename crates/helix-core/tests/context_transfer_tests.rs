@@ -227,6 +227,7 @@ fn make_cached_session(
         supports_session_list: false,
         supports_session_load: false,
         supports_session_resume: false,
+        supports_session_fork: false,
         working_dir: std::env::temp_dir().to_string_lossy().to_string(),
         last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
     }

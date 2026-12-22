@@ -419,3 +419,395 @@ pub async fn delete_pr_filter_preset(db: &Db, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Full-text session & message search (SQLite FTS5)
+// ---------------------------------------------------------------------------
+
+pub fn build_fts5_query(raw: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for token in raw.split_whitespace() {
+        let cleaned = token.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        // Keep tokens that contain at least one alphanumeric character so
+        // punctuation-only fragments don't fail or match nothing unexpectedly.
+        if !cleaned.chars().any(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        let escaped = cleaned.replace('"', "\"\"");
+        terms.push(format!("\"{}\"*", escaped));
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
+}
+
+pub async fn search_sessions_fts(
+    db: &Db,
+    raw_query: &str,
+    limit: Option<u32>,
+) -> Result<Vec<crate::models::SessionSearchHit>, String> {
+    let Some(fts_query) = build_fts5_query(raw_query) else {
+        return Ok(Vec::new());
+    };
+    let max_results = limit.unwrap_or(25).clamp(1, 100) as i64;
+
+    // 1) Ranked message content matches
+    let message_rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        f64,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT
+            s.id,
+            s.title,
+            s.project_id,
+            p.name,
+            mf.message_id,
+            mf.role,
+            snippet(messages_fts, 3, '<<HL>>', '<</HL>>', '…', 20) AS snippet,
+            bm25(messages_fts) AS rank,
+            m.created_at
+         FROM messages_fts mf
+         JOIN messages m ON m.id = mf.message_id
+         JOIN sessions s ON s.id = mf.session_id
+         LEFT JOIN projects p ON p.id = s.project_id
+         WHERE messages_fts MATCH ?
+           AND s.parent_session_id IS NULL
+         ORDER BY rank ASC, m.created_at DESC
+         LIMIT ?",
+    )
+    .bind(&fts_query)
+    .bind(max_results)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("FTS5 message search failed: {}", e))?;
+
+    // 2) Ranked session title matches
+    let title_rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        f64,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT
+            s.id,
+            s.title,
+            s.project_id,
+            p.name,
+            snippet(sessions_fts, 1, '<<HL>>', '<</HL>>', '…', 16) AS snippet,
+            bm25(sessions_fts) AS rank,
+            s.updated_at
+         FROM sessions_fts sf
+         JOIN sessions s ON s.id = sf.session_id
+         LEFT JOIN projects p ON p.id = s.project_id
+         WHERE sessions_fts MATCH ?
+           AND s.parent_session_id IS NULL
+         ORDER BY rank ASC, s.updated_at DESC
+         LIMIT ?",
+    )
+    .bind(&fts_query)
+    .bind(max_results)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("FTS5 title search failed: {}", e))?;
+
+    let mut hits: Vec<crate::models::SessionSearchHit> =
+        Vec::with_capacity(message_rows.len() + title_rows.len());
+    let mut sessions_with_message_hits = std::collections::HashSet::new();
+
+    for (
+        session_id,
+        session_title,
+        project_id,
+        project_name,
+        message_id,
+        message_role,
+        snippet,
+        rank,
+        created_at,
+    ) in message_rows
+    {
+        sessions_with_message_hits.insert(session_id.clone());
+        hits.push(crate::models::SessionSearchHit {
+            session_id,
+            session_title,
+            project_id,
+            project_name,
+            message_id: Some(message_id),
+            message_role: Some(message_role),
+            snippet,
+            match_kind: "message".to_string(),
+            rank,
+            created_at,
+        });
+    }
+
+    for (session_id, session_title, project_id, project_name, snippet, rank, created_at) in
+        title_rows
+    {
+        if sessions_with_message_hits.contains(&session_id) {
+            continue;
+        }
+        hits.push(crate::models::SessionSearchHit {
+            session_id,
+            session_title,
+            project_id,
+            project_name,
+            message_id: None,
+            message_role: None,
+            snippet,
+            match_kind: "title".to_string(),
+            rank,
+            created_at,
+        });
+    }
+
+    hits.sort_by(|a, b| {
+        a.rank
+            .partial_cmp(&b.rank)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    hits.truncate(max_results as usize);
+    Ok(hits)
+}
+
+// ---------------------------------------------------------------------------
+// Conversation tags CRUD
+// ---------------------------------------------------------------------------
+
+pub fn sanitize_tag_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        trimmed.to_ascii_lowercase()
+    } else {
+        "#3b82f6".to_string()
+    }
+}
+
+fn validate_tag_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Tag name cannot be empty".to_string());
+    }
+    if trimmed.chars().count() > 40 {
+        return Err("Tag name must be 40 characters or fewer".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn list_tags(db: &Db) -> Result<Vec<crate::models::Tag>, String> {
+    sqlx::query_as::<_, crate::models::Tag>(
+        "SELECT id, name, color, created_at, updated_at
+         FROM tags
+         ORDER BY name COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn create_tag(
+    db: &Db,
+    name: &str,
+    color: &str,
+) -> Result<crate::models::Tag, String> {
+    let clean_name = validate_tag_name(name)?;
+    let clean_color = sanitize_tag_color(color);
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+
+    sqlx::query(
+        "INSERT INTO tags (id, name, color, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&clean_name)
+    .bind(&clean_color)
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            format!("A tag named \"{}\" already exists", clean_name)
+        } else {
+            msg
+        }
+    })?;
+
+    Ok(crate::models::Tag {
+        id,
+        name: clean_name,
+        color: clean_color,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub async fn update_tag(
+    db: &Db,
+    id: &str,
+    name: &str,
+    color: &str,
+) -> Result<crate::models::Tag, String> {
+    let clean_name = validate_tag_name(name)?;
+    let clean_color = sanitize_tag_color(color);
+    let now = chrono::Utc::now();
+
+    let result = sqlx::query(
+        "UPDATE tags SET name = ?, color = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&clean_name)
+    .bind(&clean_color)
+    .bind(now)
+    .bind(id)
+    .execute(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            format!("A tag named \"{}\" already exists", clean_name)
+        } else {
+            msg
+        }
+    })?;
+
+    if result.rows_affected() == 0 {
+        return Err(format!("Tag not found: {}", id));
+    }
+
+    sqlx::query_as::<_, crate::models::Tag>(
+        "SELECT id, name, color, created_at, updated_at FROM tags WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn delete_tag(db: &Db, id: &str) -> Result<(), String> {
+    sqlx::query("DELETE FROM tags WHERE id = ?")
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn list_all_session_tags(
+    db: &Db,
+) -> Result<Vec<crate::models::SessionTagAssignment>, String> {
+    sqlx::query_as::<_, crate::models::SessionTagAssignment>(
+        "SELECT st.session_id, st.tag_id
+         FROM session_tags st
+         JOIN tags t ON t.id = st.tag_id
+         ORDER BY t.name COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn list_tags_for_session(
+    db: &Db,
+    session_id: &str,
+) -> Result<Vec<crate::models::Tag>, String> {
+    sqlx::query_as::<_, crate::models::Tag>(
+        "SELECT t.id, t.name, t.color, t.created_at, t.updated_at
+         FROM tags t
+         JOIN session_tags st ON st.tag_id = t.id
+         WHERE st.session_id = ?
+         ORDER BY t.name COLLATE NOCASE ASC",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn add_tag_to_session(
+    db: &Db,
+    session_id: &str,
+    tag_id: &str,
+) -> Result<Vec<crate::models::Tag>, String> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO session_tags (session_id, tag_id, created_at)
+         VALUES (?, ?, ?)",
+    )
+    .bind(session_id)
+    .bind(tag_id)
+    .bind(chrono::Utc::now())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    list_tags_for_session(db, session_id).await
+}
+
+pub async fn remove_tag_from_session(
+    db: &Db,
+    session_id: &str,
+    tag_id: &str,
+) -> Result<Vec<crate::models::Tag>, String> {
+    sqlx::query("DELETE FROM session_tags WHERE session_id = ? AND tag_id = ?")
+        .bind(session_id)
+        .bind(tag_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    list_tags_for_session(db, session_id).await
+}
+
+pub async fn set_session_tags(
+    db: &Db,
+    session_id: &str,
+    tag_ids: &[String],
+) -> Result<Vec<crate::models::Tag>, String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM session_tags WHERE session_id = ?")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let now = chrono::Utc::now();
+    for tag_id in tag_ids {
+        let trimmed = tag_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "INSERT OR IGNORE INTO session_tags (session_id, tag_id, created_at)
+             VALUES (?, ?, ?)",
+        )
+        .bind(session_id)
+        .bind(trimmed)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    list_tags_for_session(db, session_id).await
+}

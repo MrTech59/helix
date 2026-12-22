@@ -39,6 +39,7 @@ vi.mock("../api", () => ({
   createTeamPreset: vi.fn(),
   deleteTeamPreset: vi.fn(),
   deleteTeamworkTask: vi.fn(),
+  forkSession: vi.fn(),
   generateTeamPreset: vi.fn(),
   getTeamworkRunSnapshot: vi.fn(),
   listTeamPresets: vi.fn().mockResolvedValue([]),
@@ -7465,6 +7466,70 @@ describe("SessionView", () => {
         expect(api.createMessage).toHaveBeenCalled();
       });
       expect(api.createSessionWorktree).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("session fork and message jump", () => {
+    it("forks session from a completed assistant turn and scrolls to a matched message ID", async () => {
+      const user = userEvent.setup();
+      const onSessionForked = vi.fn();
+      const forkedSession: Session = {
+        ...baseSession,
+        id: "s-forked",
+        title: "Test Session (Fork)",
+      };
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-user-1",
+          session_id: baseSession.id,
+          role: "user",
+          content: "Explain FTS5 ranking",
+          attachments: "[]",
+          created_at: "2026-12-22T00:00:00Z",
+        },
+        {
+          id: "m-asst-1",
+          session_id: baseSession.id,
+          role: "assistant",
+          content: "FTS5 uses BM25 scoring to rank full-text matches.",
+          attachments: "[]",
+          created_at: "2026-12-22T00:00:01Z",
+        },
+      ]);
+      vi.mocked(api.forkSession).mockResolvedValue({
+        session: forkedSession,
+        copiedMessageCount: 2,
+        usedNativeFork: false,
+      });
+
+      const scrollIntoViewSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+      render(
+        <SessionView
+          session={baseSession}
+          onSessionForked={onSessionForked}
+          scrollToMessageId="m-asst-1"
+          scrollToMessageToken={1}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByText(/FTS5 uses BM25 scoring/i),
+      ).toBeInTheDocument();
+
+      const forkBtn = screen.getByRole("button", { name: "Fork from here" });
+      await user.click(forkBtn);
+
+      await waitFor(() => {
+        expect(api.forkSession).toHaveBeenCalledWith(baseSession.id, "m-asst-1");
+      });
+      expect(onSessionForked).toHaveBeenCalledWith({
+        session: forkedSession,
+        copiedMessageCount: 2,
+        usedNativeFork: false,
+      });
     });
   });
 });

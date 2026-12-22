@@ -1089,6 +1089,98 @@ pub fn pty_close(
     service::pty_close(&acp_manager, pty_id)
 }
 
+// Session fork, FTS5 search & conversation tags
+#[tauri::command]
+pub async fn fork_session(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    up_to_message_id: Option<String>,
+    title: Option<String>,
+) -> Result<helix_core::models::ForkSessionResult, String> {
+    service::fork_session(&db, &acp_manager, session_id, up_to_message_id, title).await
+}
+
+#[tauri::command]
+pub async fn search_sessions(
+    db: State<'_, Db>,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<helix_core::models::SessionSearchHit>, String> {
+    service::search_sessions(&db, query, limit).await
+}
+
+#[tauri::command]
+pub async fn list_tags(db: State<'_, Db>) -> Result<Vec<helix_core::models::Tag>, String> {
+    service::list_tags(&db).await
+}
+
+#[tauri::command]
+pub async fn create_tag(
+    db: State<'_, Db>,
+    name: String,
+    color: String,
+) -> Result<helix_core::models::Tag, String> {
+    service::create_tag(&db, name, color).await
+}
+
+#[tauri::command]
+pub async fn update_tag(
+    db: State<'_, Db>,
+    id: String,
+    name: String,
+    color: String,
+) -> Result<helix_core::models::Tag, String> {
+    service::update_tag(&db, id, name, color).await
+}
+
+#[tauri::command]
+pub async fn delete_tag(db: State<'_, Db>, id: String) -> Result<(), String> {
+    service::delete_tag(&db, id).await
+}
+
+#[tauri::command]
+pub async fn list_all_session_tags(
+    db: State<'_, Db>,
+) -> Result<Vec<helix_core::models::SessionTagAssignment>, String> {
+    service::list_all_session_tags(&db).await
+}
+
+#[tauri::command]
+pub async fn list_tags_for_session(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<helix_core::models::Tag>, String> {
+    service::list_tags_for_session(&db, session_id).await
+}
+
+#[tauri::command]
+pub async fn add_tag_to_session(
+    db: State<'_, Db>,
+    session_id: String,
+    tag_id: String,
+) -> Result<Vec<helix_core::models::Tag>, String> {
+    service::add_tag_to_session(&db, session_id, tag_id).await
+}
+
+#[tauri::command]
+pub async fn remove_tag_from_session(
+    db: State<'_, Db>,
+    session_id: String,
+    tag_id: String,
+) -> Result<Vec<helix_core::models::Tag>, String> {
+    service::remove_tag_from_session(&db, session_id, tag_id).await
+}
+
+#[tauri::command]
+pub async fn set_session_tags(
+    db: State<'_, Db>,
+    session_id: String,
+    tag_ids: Vec<String>,
+) -> Result<Vec<helix_core::models::Tag>, String> {
+    service::set_session_tags(&db, session_id, tag_ids).await
+}
+
 // Browser
 #[tauri::command]
 pub async fn get_browser_config(

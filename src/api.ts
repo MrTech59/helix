@@ -58,8 +58,12 @@ import type {
   MemoryScope,
   Message,
   PermissionPolicy,
+  ForkSessionResult,
   PtyScrollback,
   PtySessionInfo,
+  SessionSearchHit,
+  SessionTagAssignment,
+  Tag,
   PermissionRule,
   PermissionScope,
   PrFilterPreset,
@@ -1000,6 +1004,62 @@ export const ptyGetScrollback = (ptyId: string): Promise<PtyScrollback> =>
 
 export const ptyClose = (ptyId: string): Promise<void> =>
   invoke("pty_close", { ptyId });
+
+// Session fork, FTS5 search & conversation tags
+export const forkSession = (
+  sessionId: string,
+  upToMessageId?: string | null,
+  title?: string | null,
+): Promise<ForkSessionResult> =>
+  invoke("fork_session", {
+    sessionId,
+    upToMessageId: upToMessageId ?? null,
+    title: title ?? null,
+  });
+
+export const searchSessions = (
+  query: string,
+  limit?: number,
+): Promise<SessionSearchHit[]> =>
+  invoke("search_sessions", {
+    query,
+    limit: limit ?? null,
+  });
+
+export const listTags = (): Promise<Tag[]> => invoke("list_tags");
+
+export const createTag = (name: string, color: string): Promise<Tag> =>
+  invoke("create_tag", { name, color });
+
+export const updateTag = (
+  id: string,
+  name: string,
+  color: string,
+): Promise<Tag> => invoke("update_tag", { id, name, color });
+
+export const deleteTag = (id: string): Promise<void> =>
+  invoke("delete_tag", { id });
+
+export const listAllSessionTags = (): Promise<SessionTagAssignment[]> =>
+  invoke("list_all_session_tags");
+
+export const listTagsForSession = (sessionId: string): Promise<Tag[]> =>
+  invoke("list_tags_for_session", { sessionId });
+
+export const addTagToSession = (
+  sessionId: string,
+  tagId: string,
+): Promise<Tag[]> => invoke("add_tag_to_session", { sessionId, tagId });
+
+export const removeTagFromSession = (
+  sessionId: string,
+  tagId: string,
+): Promise<Tag[]> => invoke("remove_tag_from_session", { sessionId, tagId });
+
+export const setSessionTags = (
+  sessionId: string,
+  tagIds: string[],
+): Promise<Tag[]> => invoke("set_session_tags", { sessionId, tagIds });
 
 // App Shell Control (helix-app MCP)
 export const getAppControlConfig = (): Promise<AppControlConfig> =>

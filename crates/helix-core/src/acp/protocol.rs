@@ -121,6 +121,15 @@ impl InitializeResult {
         )
     }
 
+    pub fn supports_session_fork(&self) -> bool {
+        let caps = self.agent_capabilities.as_ref();
+        Self::cap_enabled(caps.and_then(|c| c.get("forkSession")))
+            || Self::cap_enabled(
+                caps.and_then(|c| c.get("sessionCapabilities"))
+                    .and_then(|sc| sc.get("fork")),
+            )
+    }
+
     pub fn supports_image_prompts(&self) -> bool {
         Self::cap_enabled(
             self.agent_capabilities
@@ -186,6 +195,17 @@ pub struct SessionLoadParams {
     pub session_id: String,
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkParams {
+    pub session_id: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub mcp_servers: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

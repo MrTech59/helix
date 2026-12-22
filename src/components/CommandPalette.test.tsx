@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CommandPalette from "./CommandPalette";
-import type { Project, Session } from "../types";
+import type { Project, Session, SessionSearchHit } from "../types";
 import { clonePresetToCustomTheme, DEFAULT_APPEARANCE } from "../themes";
+import * as api from "../api";
+
+vi.mock("../api", () => ({
+  searchSessions: vi.fn().mockResolvedValue([]),
+}));
 
 const project: Project = {
   id: "p1",
@@ -385,6 +390,57 @@ describe("CommandPalette", () => {
 
     await user.click(screen.getByText("Jump to next tab needing attention"));
     expect(onJumpToNextAttentionTab).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches full message contents via FTS5, highlights snippets, and jumps to the matched message", async () => {
+    const user = userEvent.setup();
+    const onSelectSearchHit = vi.fn();
+    const onClose = vi.fn();
+
+    const hit: SessionSearchHit = {
+      sessionId: "s-fts-1",
+      sessionTitle: "TLS Migration",
+      projectId: "p1",
+      projectName: "Helix Core",
+      messageId: "msg-42",
+      messageRole: "assistant",
+      snippet: "Use <<HL>>cert-manager<</HL>> with ClusterIssuer",
+      matchKind: "message",
+      rank: -1.5,
+      createdAt: "2026-12-22T00:00:00Z",
+    };
+    vi.mocked(api.searchSessions).mockResolvedValueOnce([hit]);
+
+    render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onSelectSearchHit={onSelectSearchHit}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(search, "cert-manager");
+
+    await waitFor(() => {
+      expect(api.searchSessions).toHaveBeenCalledWith("cert-manager", 20);
+    });
+
+    expect(await screen.findByText("Message Matches")).toBeInTheDocument();
+    expect(screen.getByText("TLS Migration")).toBeInTheDocument();
+    const mark = screen.getByText("cert-manager");
+    expect(mark.tagName).toBe("MARK");
+
+    await user.click(screen.getByText("TLS Migration"));
+    expect(onSelectSearchHit).toHaveBeenCalledWith(hit);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

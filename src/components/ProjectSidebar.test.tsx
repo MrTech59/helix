@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ProjectSidebar, { formatRelativeTime } from "./ProjectSidebar";
-import type { AgentConnection, Project, Session } from "../types";
+import type { AgentConnection, Project, Session, Tag } from "../types";
 import * as api from "../api";
 
 vi.mock("../api", () => ({
@@ -1553,5 +1553,103 @@ describe("ProjectSidebar", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders conversation tag chips, filters project and quick chats by tag, and toggles tags via popover", async () => {
+    const user = userEvent.setup();
+    const bugTag: Tag = {
+      id: "t-bug",
+      name: "Bug",
+      color: "#ef4444",
+      createdAt: "2026-12-22T00:00:00Z",
+      updatedAt: "2026-12-22T00:00:00Z",
+    };
+    const ideaTag: Tag = {
+      id: "t-idea",
+      name: "Idea",
+      color: "#10b981",
+      createdAt: "2026-12-22T00:00:00Z",
+      updatedAt: "2026-12-22T00:00:00Z",
+    };
+    const quickChat: Session = {
+      id: "q1",
+      project_id: null,
+      title: "Quick Idea Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-02T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+
+    const onToggleSessionTag = vi.fn();
+    const onCreateTag = vi.fn().mockResolvedValue({
+      id: "t-urgent",
+      name: "Urgent",
+      color: "#f59e0b",
+      createdAt: "2026-12-22T00:00:00Z",
+      updatedAt: "2026-12-22T00:00:00Z",
+    });
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sampleSessions}
+        standaloneSessions={[quickChat]}
+        selectedProjectId="p1"
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        tags={[bugTag, ideaTag]}
+        sessionTagIds={{ s1: ["t-bug"], q1: ["t-idea"] }}
+        onCreateTag={onCreateTag}
+        onUpdateTag={vi.fn()}
+        onDeleteTag={vi.fn()}
+        onToggleSessionTag={onToggleSessionTag}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={false}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Filter bar shows both tags
+    const bugFilterBtn = screen.getByRole("button", { name: "Filter by tag Bug" });
+    const ideaFilterBtn = screen.getByRole("button", { name: "Filter by tag Idea" });
+
+    // Filter by Bug -> shows Chat Alpha (s1), hides Quick Idea Chat (q1)
+    await user.click(bugFilterBtn);
+    expect(screen.getByText("Chat Alpha")).toBeInTheDocument();
+    expect(screen.queryByText("Quick Idea Chat")).not.toBeInTheDocument();
+    expect(screen.getByTestId("session-tags-s1")).toHaveTextContent("Bug");
+
+    // Filter by Idea -> shows Quick Idea Chat (q1), hides Chat Alpha (s1)
+    await user.click(ideaFilterBtn);
+    expect(screen.getByText("Quick Idea Chat")).toBeInTheDocument();
+    expect(screen.queryByText("Chat Alpha")).not.toBeInTheDocument();
+
+    // Clear filter and expand Quick Chats to verify unfiltered state
+    await user.click(screen.getByRole("button", { name: "Clear tag filter" }));
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    expect(screen.getByText("Quick Idea Chat")).toBeInTheDocument();
+
+    // Open session tag popover and toggle Bug tag on Quick Idea Chat
+    await user.click(
+      screen.getByRole("button", { name: "Manage tags for Quick Idea Chat" }),
+    );
+    const bugCheckbox = screen.getByRole("menuitemcheckbox", { name: "Bug" });
+    await user.click(bugCheckbox);
+    expect(onToggleSessionTag).toHaveBeenCalledWith("q1", "t-bug");
+
+    // Inline create tag assigns it immediately
+    await user.type(screen.getByLabelText("New tag name"), "Urgent");
+    await user.keyboard("{Enter}");
+    expect(onCreateTag).toHaveBeenCalledWith("Urgent", expect.any(String));
   });
 });

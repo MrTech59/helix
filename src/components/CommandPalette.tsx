@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   Bell,
   Bot,
+  FileSearch,
   FolderInput,
   FolderKanban,
+  Loader2,
   MessageSquare,
   Palette,
   Plus,
@@ -12,7 +14,8 @@ import {
   Server,
   X,
 } from "lucide-react";
-import type { Project, Session } from "../types";
+import type { Project, Session, SessionSearchHit } from "../types";
+import { searchSessions } from "../api";
 import {
   DARK_PRESET_IDS,
   DARK_THEME_PRESETS,
@@ -35,6 +38,7 @@ interface CommandPaletteProps {
   activeSession?: Session | null;
   onSelectProject: (projectId: string) => void;
   onSelectSession: (session: Session) => void;
+  onSelectSearchHit?: (hit: SessionSearchHit) => void;
   onMoveSessionToProject?: (
     session: Session,
     projectId: string | null,
@@ -65,13 +69,34 @@ interface PaletteItem {
     | "Projects"
     | "Quick Chats"
     | "Project Chats"
+    | "Message Matches"
     | "Appearance"
     | "Move to";
   label: string;
   subtitle?: string;
-  icon: "action" | "project" | "chat" | "theme" | "move" | "attention";
+  snippet?: string;
+  badge?: string;
+  icon: "action" | "project" | "chat" | "theme" | "move" | "attention" | "search-hit";
   keywords?: string[];
   onSelect: () => void;
+}
+
+function renderHighlightedSnippet(snippet: string) {
+  const parts = snippet.split(/(<<HL>>[\s\S]*?<<\/HL>>)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("<<HL>>") && part.endsWith("<</HL>>")) {
+      const text = part.slice(6, -7);
+      return (
+        <mark
+          key={idx}
+          className="bg-primary/20 text-foreground rounded-xs px-0.5 font-medium"
+        >
+          {text}
+        </mark>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
 }
 
 export default function CommandPalette({
@@ -81,6 +106,7 @@ export default function CommandPalette({
   activeSession,
   onSelectProject,
   onSelectSession,
+  onSelectSearchHit,
   onMoveSessionToProject,
   onNewQuickChat,
   onOpenAgents,
@@ -102,7 +128,43 @@ export default function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [mode, setMode] = useState<"default" | "move-session">("default");
+  const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([]);
+  const [isSearchingMessages, setIsSearchingMessages] = useState(false);
+  const latestSearchSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (mode !== "default" || trimmed.length < 2) {
+      latestSearchSeqRef.current += 1;
+      setSearchHits([]);
+      setIsSearchingMessages(false);
+      return;
+    }
+
+    const seq = ++latestSearchSeqRef.current;
+    setIsSearchingMessages(true);
+    const timer = window.setTimeout(() => {
+      void searchSessions(trimmed, 20)
+        .then((hits) => {
+          if (latestSearchSeqRef.current !== seq) return;
+          setSearchHits(Array.isArray(hits) ? hits : []);
+        })
+        .catch(() => {
+          if (latestSearchSeqRef.current !== seq) return;
+          setSearchHits([]);
+        })
+        .finally(() => {
+          if (latestSearchSeqRef.current === seq) {
+            setIsSearchingMessages(false);
+          }
+        });
+    }, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [query, mode]);
 
   const canMoveActiveSession = Boolean(
     activeSession && !activeSession.parent_session_id && onMoveSessionToProject,
@@ -475,13 +537,52 @@ export default function CommandPalette({
 
     const q = query.trim().toLowerCase();
     if (!q) return list;
-    return list.filter(
+    const localFiltered = list.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         (item.subtitle?.toLowerCase().includes(q) ?? false) ||
         item.group.toLowerCase().includes(q) ||
         (item.keywords ?? []).some((keyword) => keyword.includes(q)),
     );
+
+    const allKnownSessions = new Map<string, Session>();
+    for (const s of standaloneSessions) allKnownSessions.set(s.id, s);
+    for (const project of projects) {
+      for (const s of sessionsByProject[project.id] ?? []) {
+        allKnownSessions.set(s.id, s);
+      }
+    }
+
+    const hitItems: PaletteItem[] = searchHits.map((hit, hitIdx) => {
+      const roleBadge =
+        hit.matchKind === "message"
+          ? hit.messageRole === "user"
+            ? "You"
+            : "Assistant"
+          : "Title";
+      return {
+        id: `fts-${hit.sessionId}-${hit.messageId ?? "title"}-${hitIdx}`,
+        group: "Message Matches",
+        label: hit.sessionTitle,
+        subtitle: hit.projectName ?? "Quick Chat",
+        snippet: hit.snippet,
+        badge: roleBadge,
+        icon: "search-hit",
+        onSelect: () => {
+          if (onSelectSearchHit) {
+            onSelectSearchHit(hit);
+          } else {
+            const known = allKnownSessions.get(hit.sessionId);
+            if (known) {
+              onSelectSession(known);
+            }
+          }
+          onClose();
+        },
+      };
+    });
+
+    return [...localFiltered, ...hitItems];
   }, [
     mode,
     activeSession,
@@ -491,8 +592,10 @@ export default function CommandPalette({
     sessionsByProject,
     standaloneSessions,
     query,
+    searchHits,
     onSelectProject,
     onSelectSession,
+    onSelectSearchHit,
     onNewQuickChat,
     onOpenAgents,
     onOpenBackends,
@@ -585,12 +688,18 @@ export default function CommandPalette({
             placeholder={
               mode === "move-session" && activeSession
                 ? `Move "${activeSession.title}" to...`
-                : "Jump to project, chat, or action..."
+                : "Search commands, chats, or message contents..."
             }
             className="border-0 shadow-none focus-visible:ring-0 h-9 sm:h-8 px-1 text-base sm:text-sm"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          {isSearchingMessages && (
+            <Loader2
+              aria-label="Searching messages"
+              className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0"
+            />
+          )}
           <kbd className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded border border-border bg-muted text-muted-foreground shrink-0">
             Esc
           </kbd>
@@ -627,36 +736,50 @@ export default function CommandPalette({
                     onClick={item.onSelect}
                     onMouseEnter={() => setActiveIndex(idx)}
                     className={cn(
-                      "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-left text-xs transition-colors",
+                      "w-full flex flex-col gap-1 px-2.5 py-2 rounded-md text-left text-xs transition-colors",
                       idx === activeIndex
                         ? "bg-accent text-accent-foreground"
                         : "hover:bg-accent/60",
                     )}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
-                      {item.icon === "project" ? (
-                        <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : item.icon === "chat" ? (
-                        <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : item.icon === "theme" ? (
-                        <Palette className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : item.icon === "move" ? (
-                        <FolderInput className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : item.icon === "attention" ? (
-                        <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : item.id === "action-agents" ? (
-                        <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : item.id === "action-backends" ? (
-                        <Server className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      ) : (
-                        <Plus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      )}
-                      <span className="font-medium truncate">{item.label}</span>
-                    </span>
-                    {item.subtitle && (
-                      <span className="text-[11px] text-muted-foreground truncate max-w-[180px]">
-                        {item.subtitle}
+                    <div className="w-full flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 min-w-0">
+                        {item.icon === "project" ? (
+                          <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.icon === "chat" ? (
+                          <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.icon === "search-hit" ? (
+                          <FileSearch className="h-3.5 w-3.5 text-primary shrink-0" />
+                        ) : item.icon === "theme" ? (
+                          <Palette className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.icon === "move" ? (
+                          <FolderInput className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.icon === "attention" ? (
+                          <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.id === "action-agents" ? (
+                          <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.id === "action-backends" ? (
+                          <Server className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        )}
+                        <span className="font-medium truncate">{item.label}</span>
+                        {item.badge && (
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground shrink-0">
+                            {item.badge}
+                          </span>
+                        )}
                       </span>
+                      {item.subtitle && (
+                        <span className="text-[11px] text-muted-foreground truncate max-w-[180px] shrink-0">
+                          {item.subtitle}
+                        </span>
+                      )}
+                    </div>
+                    {item.snippet && (
+                      <p className="pl-5.5 text-[11px] leading-relaxed text-muted-foreground line-clamp-2 break-words">
+                        {renderHighlightedSnippet(item.snippet)}
+                      </p>
                     )}
                   </button>
                 </div>

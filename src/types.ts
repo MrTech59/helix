@@ -150,6 +150,38 @@ export interface PtyExitEvent {
   signal?: string | null;
 }
 
+export interface ForkSessionResult {
+  session: Session;
+  copiedMessageCount: number;
+  usedNativeFork: boolean;
+}
+
+export interface SessionSearchHit {
+  sessionId: string;
+  sessionTitle: string;
+  projectId: string | null;
+  projectName: string | null;
+  messageId: string | null;
+  messageRole: string | null;
+  snippet: string;
+  matchKind: "message" | "title" | string;
+  rank: number;
+  createdAt: string;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionTagAssignment {
+  sessionId: string;
+  tagId: string;
+}
+
 export interface BrowserElementRef {
   refId: string;
   tag: string;

@@ -2277,6 +2277,77 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             service::pty_close(&state.acp_manager, str_arg(args, "ptyId")?)?;
             Ok(Value::Null)
         }
+        // Session fork, FTS5 search & conversation tags
+        "fork_session" => {
+            let res = service::fork_session(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "upToMessageId"),
+                opt_str_arg(args, "title"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "search_sessions" => {
+            let limit = opt_usize_arg(args, "limit")?.and_then(|n| u32::try_from(n).ok());
+            let res = service::search_sessions(db, str_arg(args, "query")?, limit).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_tags" => {
+            let res = service::list_tags(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_tag" => {
+            let res =
+                service::create_tag(db, str_arg(args, "name")?, str_arg(args, "color")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_tag" => {
+            let res = service::update_tag(
+                db,
+                str_arg(args, "id")?,
+                str_arg(args, "name")?,
+                str_arg(args, "color")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_tag" => {
+            service::delete_tag(db, str_arg(args, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "list_all_session_tags" => {
+            let res = service::list_all_session_tags(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_tags_for_session" => {
+            let res = service::list_tags_for_session(db, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "add_tag_to_session" => {
+            let res = service::add_tag_to_session(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "tagId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "remove_tag_from_session" => {
+            let res = service::remove_tag_from_session(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "tagId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_session_tags" => {
+            let tag_ids: Vec<String> = json_arg(args, "tagIds")?;
+            let res = service::set_session_tags(db, str_arg(args, "sessionId")?, tag_ids).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         // Browser
         "get_browser_config" => {
             let res = service::get_browser_config(db).await;

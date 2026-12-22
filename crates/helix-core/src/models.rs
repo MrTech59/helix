@@ -326,3 +326,43 @@ pub struct PrViewState {
     pub active_preset_id: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkSessionResult {
+    pub session: Session,
+    pub copied_message_count: usize,
+    pub used_native_fork: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSearchHit {
+    pub session_id: String,
+    pub session_title: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub message_id: Option<String>,
+    pub message_role: Option<String>,
+    pub snippet: String,
+    pub match_kind: String,
+    pub rank: f64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTagAssignment {
+    pub session_id: String,
+    pub tag_id: String,
+}

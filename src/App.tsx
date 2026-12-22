@@ -13,13 +13,16 @@ import {
   X,
 } from "lucide-react";
 import {
+  addTagToSession,
   createAgentConnection,
   createMessage,
   createProject,
   createSession,
   createSessionWorktree,
+  createTag,
   delegateRemoteTask,
   deleteSession,
+  deleteTag,
   disconnectSessionAcp,
   focusSessionWindow,
   getCustomThemes,
@@ -27,12 +30,15 @@ import {
   listActiveSessions,
   listAgentConnections,
   listAllPullRequests,
+  listAllSessionTags,
   listProjects,
   listSessionsForProject,
   listStandaloneSessions,
+  listTags,
   nativeBrowserClose,
   nativeBrowserHide,
   openSessionWindow,
+  removeTagFromSession,
   respondAppControl,
   saveCustomThemes,
   sendPrompt,
@@ -41,6 +47,7 @@ import {
   updateProjectMemory,
   updateSessionProject,
   updateSessionTitle,
+  updateTag,
 } from "./api";
 import {
   backendListen,
@@ -58,10 +65,13 @@ import type {
   AgentConnection,
   AppControlChangedEvent,
   AppControlRequestEvent,
+  ForkSessionResult,
   NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
   Project,
   Session,
+  SessionSearchHit,
+  Tag,
   TeamworkRun,
 } from "./types";
 import {
@@ -944,6 +954,103 @@ function App() {
     }
   };
 
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [sessionTagIds, setSessionTagIds] = useState<Record<string, string[]>>(
+    {},
+  );
+  const [scrollToMessageRequest, setScrollToMessageRequest] = useState<{
+    sessionId: string;
+    messageId: string;
+    token: number;
+  } | null>(null);
+
+  const handleCreateTag = async (name: string, color: string): Promise<Tag> => {
+    const created = await createTag(name, color);
+    setTags((prev) =>
+      [...prev, created].sort((a, b) => a.name.localeCompare(b.name)),
+    );
+    return created;
+  };
+
+  const handleUpdateTag = async (
+    id: string,
+    name: string,
+    color: string,
+  ): Promise<Tag> => {
+    const updated = await updateTag(id, name, color);
+    setTags((prev) =>
+      prev
+        .map((t) => (t.id === updated.id ? updated : t))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    );
+    return updated;
+  };
+
+  const handleDeleteTag = async (id: string): Promise<void> => {
+    await deleteTag(id);
+    setTags((prev) => prev.filter((t) => t.id !== id));
+    setSessionTagIds((prev) => {
+      const next: Record<string, string[]> = {};
+      for (const [sid, ids] of Object.entries(prev)) {
+        const filtered = ids.filter((tid) => tid !== id);
+        if (filtered.length > 0) next[sid] = filtered;
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSessionTag = async (
+    sessionId: string,
+    tagId: string,
+  ): Promise<void> => {
+    const current = sessionTagIds[sessionId] ?? [];
+    const hasTag = current.includes(tagId);
+    const updatedTags = hasTag
+      ? await removeTagFromSession(sessionId, tagId)
+      : await addTagToSession(sessionId, tagId);
+    setSessionTagIds((prev) => ({
+      ...prev,
+      [sessionId]: updatedTags.map((t) => t.id),
+    }));
+  };
+
+  const handleSessionForked = (
+    sourceSessionId: string,
+    result: ForkSessionResult,
+  ) => {
+    const forked = result.session;
+    handleSessionUpdated(forked);
+    const inheritedTags = sessionTagIds[sourceSessionId];
+    if (inheritedTags && inheritedTags.length > 0) {
+      setSessionTagIds((prev) => ({
+        ...prev,
+        [forked.id]: [...inheritedTags],
+      }));
+    }
+    openSession(forked, "focus");
+  };
+
+  const handleSelectSearchHit = async (hit: SessionSearchHit) => {
+    let target = allSessions.find((s) => s.id === hit.sessionId);
+    if (!target) {
+      try {
+        target = await getSession(hit.sessionId);
+        handleSessionUpdated(target);
+      } catch {
+        return;
+      }
+    }
+    openSession(target, "focus");
+    if (hit.messageId) {
+      const messageId = hit.messageId;
+      setScrollToMessageRequest((prev) => ({
+        sessionId: target!.id,
+        messageId,
+        token: (prev?.token ?? 0) + 1,
+      }));
+    }
+  };
+
   const handleSessionUpdated = (updated: Session) => {
     setOpenSessions((prev) =>
       prev.map((item) => (item.id === updated.id ? updated : item)),
@@ -1342,6 +1449,20 @@ function App() {
       } catch {
         setStandaloneSessions([]);
       setEphemeralQuickChatIds([]);
+      }
+      try {
+        const [loadedTags, loadedAssignments] = await Promise.all([
+          listTags(),
+          listAllSessionTags(),
+        ]);
+        setTags(loadedTags);
+        const tagMap: Record<string, string[]> = {};
+        for (const item of loadedAssignments) {
+          (tagMap[item.sessionId] ??= []).push(item.tagId);
+        }
+        setSessionTagIds(tagMap);
+      } catch {
+        // Ignore if backend does not support tags yet
       }
       if (!hasRestoredWorkspaceRef.current) {
         hasRestoredWorkspaceRef.current = true;
@@ -2880,6 +3001,12 @@ function App() {
         handleSessionUpdated(updated);
       }}
       onMoveSessionToProject={handleMoveSessionToProject}
+      tags={tags}
+      sessionTagIds={sessionTagIds}
+      onCreateTag={handleCreateTag}
+      onUpdateTag={handleUpdateTag}
+      onDeleteTag={handleDeleteTag}
+      onToggleSessionTag={handleToggleSessionTag}
       onOpenAgents={() => {
         closeSidebarOnMobile();
         openSettings("agents");
@@ -3331,6 +3458,19 @@ function App() {
                         : undefined
                     }
                     onSessionUpdated={handleSessionUpdated}
+                    onSessionForked={(result) =>
+                      handleSessionForked(sess.id, result)
+                    }
+                    scrollToMessageId={
+                      scrollToMessageRequest?.sessionId === sess.id
+                        ? scrollToMessageRequest.messageId
+                        : null
+                    }
+                    scrollToMessageToken={
+                      scrollToMessageRequest?.sessionId === sess.id
+                        ? scrollToMessageRequest.token
+                        : 0
+                    }
                     onOpenSession={(sid) =>
                       void handleOpenSessionById(sid, sess.project_id)
                     }
@@ -3911,6 +4051,7 @@ function App() {
             openProjectTab(id);
           }}
           onSelectSession={(sess) => openSession(sess, "focus")}
+          onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
           onMoveSessionToProject={handleMoveSessionToProject}
           onNewQuickChat={handleCreateStandaloneSession}
           onOpenAgents={() => openSettings("agents")}

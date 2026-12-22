@@ -18,8 +18,9 @@ use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
-    AgentConnection, ContextTransferMode, HandoffDividerPayload, Message, PermissionRule, Project,
-    SecretMetadata, SecretStoreInfo, SecretSummary, Session, Skill,
+    AgentConnection, ContextTransferMode, ForkSessionResult, HandoffDividerPayload, Message,
+    PermissionRule, Project, SecretMetadata, SecretStoreInfo, SecretSummary, Session,
+    SessionSearchHit, SessionTagAssignment, Skill, Tag,
 };
 
 pub struct PendingPermission {
@@ -50,6 +51,7 @@ pub struct CachedAcpSession {
     pub supports_session_list: bool,
     pub supports_session_load: bool,
     pub supports_session_resume: bool,
+    pub supports_session_fork: bool,
     pub working_dir: String,
     pub last_activity: Arc<StdMutex<std::time::Instant>>,
 }
@@ -1225,6 +1227,221 @@ pub async fn delete_session(
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub async fn fork_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    up_to_message_id: Option<String>,
+    title: Option<String>,
+) -> Result<ForkSessionResult, String> {
+    let source = fetch_session(db, &session_id).await?;
+    let all_messages: Vec<Message> = query_as::<_, Message>(
+        "SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+    )
+    .bind(&session_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (messages_to_copy, is_latest_turn): (&[Message], bool) =
+        if let Some(ref target_msg_id) = up_to_message_id {
+            let Some(pos) = all_messages.iter().position(|m| &m.id == target_msg_id) else {
+                return Err(format!(
+                    "Message {} not found in session {}",
+                    target_msg_id, session_id
+                ));
+            };
+            (&all_messages[..=pos], pos + 1 == all_messages.len())
+        } else {
+            (&all_messages[..], true)
+        };
+
+    let fork_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            let base = source.title.trim();
+            if base.is_empty() {
+                "Forked chat".to_string()
+            } else if base.ends_with("(Fork)") {
+                base.to_string()
+            } else {
+                format!("{} (Fork)", base)
+            }
+        });
+
+    // Attempt native ACP `session/fork` when a live cached ACP client supports it
+    // and we have a backing ACP session ID.
+    let mut forked_acp_session_id: Option<String> = None;
+    let mut used_native_fork = false;
+
+    if let Some(source_acp_id) = source.acp_session_id.as_deref() {
+        let live_cached = acp_manager.sessions.lock().await.get(&session_id).cloned();
+        if let Some(cached) = live_cached {
+            if cached.supports_session_fork {
+                let fork_msg_param = if is_latest_turn {
+                    None
+                } else {
+                    up_to_message_id.clone()
+                };
+                match cached
+                    .client
+                    .session_fork_with_mcp(
+                        source_acp_id.to_string(),
+                        cached.working_dir.clone(),
+                        vec![],
+                        fork_msg_param,
+                    )
+                    .await
+                {
+                    Ok(fork_res) if !fork_res.session_id.trim().is_empty() => {
+                        forked_acp_session_id = Some(fork_res.session_id);
+                        used_native_fork = true;
+                    }
+                    Ok(_) | Err(_) => {
+                        // Cleanly fall back to local history-copy fork
+                    }
+                }
+            }
+        }
+    }
+
+    let new_session_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    // When falling back to local history copy (and there are copied messages),
+    // schedule `pending_context_mode = 'full'` so the first prompt in the forked
+    // session injects the copied transcript into the fresh ACP session.
+    let pending_context_mode: Option<&str> = if !used_native_fork && !messages_to_copy.is_empty() {
+        Some(ContextTransferMode::Full.as_str())
+    } else {
+        None
+    };
+
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    query(
+        "INSERT INTO sessions (
+            id, project_id, title, agent_connection_id, acp_session_id,
+            worktree_path, worktree_branch, parent_session_id, enabled_mcp_server_ids,
+            pending_context_mode, pending_context_payload, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)",
+    )
+    .bind(&new_session_id)
+    .bind(&source.project_id)
+    .bind(&fork_title)
+    .bind(&source.agent_connection_id)
+    .bind(&forked_acp_session_id)
+    .bind(&source.worktree_path)
+    .bind(&source.worktree_branch)
+    .bind(&source.enabled_mcp_server_ids)
+    .bind(pending_context_mode)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for msg in messages_to_copy {
+        let new_msg_id = Uuid::new_v4().to_string();
+        query(
+            "INSERT INTO messages (id, session_id, role, content, attachments, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&new_msg_id)
+        .bind(&new_session_id)
+        .bind(&msg.role)
+        .bind(&msg.content)
+        .bind(&msg.attachments)
+        .bind(msg.created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Copy any conversation tags from the source session to the fork
+    query(
+        "INSERT OR IGNORE INTO session_tags (session_id, tag_id, created_at)
+         SELECT ?, tag_id, ? FROM session_tags WHERE session_id = ?",
+    )
+    .bind(&new_session_id)
+    .bind(now)
+    .bind(&session_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+
+    let new_session = fetch_session(db, &new_session_id).await?;
+    Ok(ForkSessionResult {
+        session: new_session,
+        copied_message_count: messages_to_copy.len(),
+        used_native_fork,
+    })
+}
+
+pub async fn search_sessions(
+    db: &Db,
+    query_text: String,
+    limit: Option<u32>,
+) -> Result<Vec<SessionSearchHit>, String> {
+    crate::db::search_sessions_fts(db, &query_text, limit).await
+}
+
+pub async fn list_tags(db: &Db) -> Result<Vec<Tag>, String> {
+    crate::db::list_tags(db).await
+}
+
+pub async fn create_tag(db: &Db, name: String, color: String) -> Result<Tag, String> {
+    crate::db::create_tag(db, &name, &color).await
+}
+
+pub async fn update_tag(
+    db: &Db,
+    id: String,
+    name: String,
+    color: String,
+) -> Result<Tag, String> {
+    crate::db::update_tag(db, &id, &name, &color).await
+}
+
+pub async fn delete_tag(db: &Db, id: String) -> Result<(), String> {
+    crate::db::delete_tag(db, &id).await
+}
+
+pub async fn list_all_session_tags(db: &Db) -> Result<Vec<SessionTagAssignment>, String> {
+    crate::db::list_all_session_tags(db).await
+}
+
+pub async fn list_tags_for_session(db: &Db, session_id: String) -> Result<Vec<Tag>, String> {
+    crate::db::list_tags_for_session(db, &session_id).await
+}
+
+pub async fn add_tag_to_session(
+    db: &Db,
+    session_id: String,
+    tag_id: String,
+) -> Result<Vec<Tag>, String> {
+    crate::db::add_tag_to_session(db, &session_id, &tag_id).await
+}
+
+pub async fn remove_tag_from_session(
+    db: &Db,
+    session_id: String,
+    tag_id: String,
+) -> Result<Vec<Tag>, String> {
+    crate::db::remove_tag_from_session(db, &session_id, &tag_id).await
+}
+
+pub async fn set_session_tags(
+    db: &Db,
+    session_id: String,
+    tag_ids: Vec<String>,
+) -> Result<Vec<Tag>, String> {
+    crate::db::set_session_tags(db, &session_id, &tag_ids).await
 }
 
 // ---------------------------------------------------------------------------
@@ -3319,6 +3536,7 @@ async fn ensure_acp_session(
         supports_session_list: init_res.supports_session_list(),
         supports_session_load: init_res.supports_session_load(),
         supports_session_resume: init_res.supports_session_resume(),
+        supports_session_fork: init_res.supports_session_fork(),
         working_dir: cwd.clone(),
         last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
     };

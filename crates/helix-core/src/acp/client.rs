@@ -351,6 +351,65 @@ impl AcpClient {
         self.session_load_with_mcp(session_id, cwd, vec![]).await
     }
 
+    pub async fn session_fork_with_mcp(
+        &self,
+        session_id: String,
+        cwd: String,
+        mcp_servers: Vec<serde_json::Value>,
+        message_id: Option<String>,
+    ) -> Result<SessionNewResult, TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: "session/fork".to_string(),
+            params: Some(SessionForkParams {
+                session_id,
+                cwd,
+                mcp_servers,
+                message_id,
+            }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let cmds_ref = self.available_commands.clone();
+        let response = self
+            .transport
+            .request_response_with_notifications(
+                request,
+                Box::new(move |line| {
+                    Self::capture_update_line(&cmds_ref, &line);
+                }),
+            )
+            .await?;
+        let resp: JsonRpcResponse<SessionNewResult> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(r), _) => {
+                if r.session_id.trim().is_empty() {
+                    return Err(TransportError::Agent(
+                        "session/fork returned empty sessionId".to_string(),
+                    ));
+                }
+                if !r.available_commands.is_empty() {
+                    if let Ok(mut guard) = self.available_commands.lock() {
+                        *guard = r.available_commands.clone();
+                    }
+                }
+                Ok(r)
+            }
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+            _ => Err(TransportError::NoResponse),
+        }
+    }
+
+    pub async fn session_fork(
+        &self,
+        session_id: String,
+        cwd: String,
+    ) -> Result<SessionNewResult, TransportError> {
+        self.session_fork_with_mcp(session_id, cwd, vec![], None)
+            .await
+    }
+
     pub async fn session_list(
         &self,
         cwd: Option<String>,

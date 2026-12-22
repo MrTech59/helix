@@ -129,6 +129,7 @@ fn make_cached_session(
         supports_session_list: false,
         supports_session_load,
         supports_session_resume,
+        supports_session_fork: false,
         working_dir: ".".to_string(),
         last_activity: Arc::new(StdMutex::new(last_activity)),
     }
